@@ -1127,3 +1127,19 @@ For failures, retain `/bootlog.txt`, recovery `/run/storage.txt` and relevant
 QEMU stop/register state or slow-motion display footage. A GUI Paused state can
 mean a guest triple fault/shutdown; do not assume it is an ordinary OS wait.
 Tests demonstrate the listed cases, not every power-cut point or hardware model.
+
+For a physical machine stuck at the loading ring, build with
+`make iso BOOT_DIAGNOSTICS=1` and update the boot USB from the resulting image.
+Photograph the stage at the top of the splash and record whether the timer
+interrupt count changes while the ring moves. The ring uses TSC polling and
+does not by itself prove that timer interrupts or the scheduler work. Stages
+cover PIT/LAPIC verification, PS/2, memory/archive setup, PCI/GPU discovery,
+USB initialization, root mounting, desktop assets and the first composition.
+The count is sampled when the splash is pumped; a completely frozen display
+alone cannot distinguish lost interrupts from a stalled boot task. Compare a
+`GPU=0 BOOT_DIAGNOSTICS=1` build if the last stage is graphics initialization.
+
+Run `python3 tests/qemu_boot_splash_test.py --diagnostics` after a diagnostic ISO
+build to check readable stage text, an advancing displayed timer counter and
+desktop/shell handoff. After rebuilding with `BOOT_DIAGNOSTICS=0`, run the same
+test without `--diagnostics` to verify that the normal splash stays clear.

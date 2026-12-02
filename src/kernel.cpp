@@ -642,6 +642,7 @@ static bool calibrate_tsc_pit() {
 }
 
 static void init_boot_timer() {
+    boot_splash_stage("[boot] Checking PIT timer interrupts...");
     init_irq();
     init_timer(1000);
     __asm__ volatile("sti" ::: "memory");
@@ -651,7 +652,9 @@ static void init_boot_timer() {
     }
     __asm__ volatile("cli" ::: "memory");
     irq_unregister(0); // prevent double ticks if legacy IRQ0 arrives later
+    boot_splash_stage("[boot] Calibrating local APIC timer...");
     if (init_local_apic_timer(tsc_hz)) {
+        boot_splash_stage("[boot] Checking local APIC timer interrupts...");
         uint64_t first = g_tick_count;
         uint64_t start = rdtsc();
         __asm__ volatile("sti" ::: "memory");
@@ -912,6 +915,7 @@ void compositor_thread_main() {
         boot_splash_tick();
         task_sleep_ms(16);
     }
+    boot_splash_stage("[boot] Composing first desktop frame...");
     // Keep the ring on screen throughout the expensive initial composition.
     // The normal dirty-rectangle presenter starts only after this full handoff.
     if (!fb || !g_master_backbuffer) {
@@ -1411,10 +1415,11 @@ extern "C" void kmain(void) {
 
 	// LAPIC/HPET fallback needs MMIO mappings, so start the timer after PMM/VMM.
 	init_boot_timer();
-	print((char*)"[boot] Initializing PS/2 input...");
+	boot_splash_stage("[boot] Initializing PS/2 input...");
 	synaptics_init();
 	ps2kb_init();
 	print((char*)"Interrupts enabled. Timer running.");
+	boot_splash_stage("[boot] Initializing heap and boot buffers...");
 	init_heap();
     
     // Allocate backbuffer for double buffering + huge scrollback history
@@ -1454,6 +1459,7 @@ extern "C" void kmain(void) {
     limine_file* recovery_archive = nullptr;
 
     // Check for initrd tar archive in Limine modules and unpack into ramfs
+    boot_splash_stage("[boot] Unpacking recovery archive...");
     if (module_req.response) {
         for (uint64_t m = 0; m < module_req.response->module_count; m++) {
             struct limine_file* mod = module_req.response->modules[m];
@@ -1469,6 +1475,7 @@ extern "C" void kmain(void) {
     }
 
 
+    boot_splash_stage("[boot] Initializing scheduler and window manager...");
     scheduler_init();
     // Initializing graphical UI components
 #if BOOT_DIAGNOSTICS
@@ -1493,7 +1500,7 @@ extern "C" void kmain(void) {
 
 
 
-    print((char*)"[boot] Discovering PCI through ACPI (XSDT/RSDT)...");
+    boot_splash_stage("[boot] Discovering PCI through ACPI (XSDT/RSDT)...");
     volatile struct MCFGHeader *mcfg = (volatile struct MCFGHeader*)find_acpi_table("MCFG");
     if (!mcfg || mcfg->header.length < sizeof(struct ACPISDTHeader) + 8) {
         print((char*)"[boot] ERROR: No valid ACPI MCFG table.");
@@ -1567,6 +1574,7 @@ extern "C" void kmain(void) {
     trace_nvidia_power("GPU PCI power snapshot: boot");
 #endif
 	if (g_igpu.found) {
+        boot_splash_stage("[boot] Initializing graphics hardware...");
 		// Full bring-up + self-test (fill, copy, 64x backbuffer flip). Never halts: on any
 		// failure the compositor simply keeps using the CPU copy path.
 #if GPU_BRINGUP
@@ -1614,6 +1622,7 @@ extern "C" void kmain(void) {
     
         for (int c = 0; c < xhci_count; c++) {
             if (xhci_hc[c].needsResetting && !xhci_hc[c].unavailable) {
+                boot_splash_stage("[boot] Initializing USB controller and devices...");
                 usb_restarted[c] = true;
                 setupUSB(&xhci_hc[c]);
                 if (xhci_hc[c].needsResetting) {
@@ -1630,7 +1639,9 @@ extern "C" void kmain(void) {
 
     // Select once before launching userspace; never switch roots after unplug/replug.
     if (!storage_selected) {
+        boot_splash_stage("[boot] Waiting for USB boot storage...");
         usb_wait_for_boot_storage();
+        boot_splash_stage("[boot] Probing and mounting system volume...");
         storage_selected = true;
         vnode* candidate = nullptr;
         static wy_ext4_volume ext4_candidate;
@@ -1722,12 +1733,14 @@ extern "C" void kmain(void) {
 #if BOOT_DIAGNOSTICS
         uint64_t font_started = rdtsc();
 #endif
+        boot_splash_stage("[boot] Loading desktop fonts...");
         wm_load_disk_font();
 #if BOOT_DIAGNOSTICS
         char asset_elapsed[32];
         to_str((rdtsc() - font_started) / (_usb_tsc_hz() / 1000), asset_elapsed);
         print((char*)"[font] Load/bake milliseconds:"); print(asset_elapsed);
 #endif
+        boot_splash_stage("[boot] Loading wallpaper and desktop resources...");
         if (disk_root_active) wm_load_disk_wallpaper();
         else print((char*)"[wallpaper] RAM recovery root active; using generated wallpaper.");
         g_resources_requested=false;

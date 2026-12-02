@@ -10,6 +10,31 @@ static uint64_t g_boot_splash_frame_ticks = 1;
 static uint32_t g_boot_splash_phase = 0;
 static constexpr uint32_t BOOT_SPLASH_BG = 0xFF0A0F1E;
 
+// Diagnostic text uses the same IRQ exclusion as the splash handoff. Never
+// borrow a terminal backbuffer: boot may already have scheduled other tasks.
+static void boot_splash_diagnostic_line(int32_t y, const char* message) {
+#if BOOT_DIAGNOSTICS
+    if (!g_boot_splash_active || !fb || g_fatal_screen_visible) return;
+    uint64_t flags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    if (g_boot_splash_active && !g_fatal_screen_visible) {
+        for (int32_t row = y; row < y + 10; ++row)
+            for (uint32_t x = 0; x < fb->width; ++x)
+                vram_putpx(x, row, BOOT_SPLASH_BG);
+        vram_draw_string_8x8(8, y, message, 0xFFC6D6EE);
+        vram_fence();
+    }
+    if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");
+#else
+    (void)y; (void)message;
+#endif
+}
+
+static void boot_splash_stage(const char* message) {
+    print((char*)message);
+    boot_splash_diagnostic_line(8, message);
+}
+
 static uint32_t boot_splash_blend(uint32_t from, uint32_t to, uint32_t alpha) {
     uint32_t color = 0xFF000000;
     for (uint32_t shift = 0; shift < 24; shift += 8) {
@@ -70,6 +95,11 @@ void boot_splash_tick() {
         g_boot_splash_last = now;
         g_boot_splash_phase = (g_boot_splash_phase + frames * 6) & 255;
         boot_splash_render(g_boot_splash_phase);
+#if BOOT_DIAGNOSTICS
+        char status[64] = "Timer interrupt count: ";
+        to_str(g_tick_count, status + 23);
+        boot_splash_diagnostic_line(20, status);
+#endif
     }
     if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");
 }

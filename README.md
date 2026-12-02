@@ -79,7 +79,7 @@ options; header dependencies are tracked automatically.
 | `GPU_RCS_ALPHA=0` | follows `GPU_RENDER` | Use CPU SIMD for translucency while keeping validated Intel scaling and presentation |
 | `GPU_WORKLOAD=1 GPU_FRAME_DIAGNOSTICS=1` | `0` | Enable GPU performance reports, workload counts and detailed frame timings |
 | `DEBUG=1` | `0` | Fixed-size USB root policy; not a compiler debug switch |
-| `BOOT_DIAGNOSTICS=1` | `0` | Extra boot timings |
+| `BOOT_DIAGNOSTICS=1` | `0` | Visible boot stage and timer interrupt count on the splash, plus extra boot timings |
 | `CLOCK_UTC_OFFSET_MIN=-420` | `0` | Minutes added to RTC for tray display |
 | `CLOCK_SHOW_SECONDS=1` | `0` | Show seconds in the tray |
 | `PERSIST_DISK=another.img` | `wyzar-usb.img` | Select the host system image |
