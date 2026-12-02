@@ -2259,6 +2259,49 @@ static void wm_draw_button(uint32_t min_y,uint32_t max_y,int32_t bx, int32_t by,
         edge_px(by + bh - 1, 0xFF101828);
     }
 }
+// A separate count keeps grouped windows visible even when their title is
+// shortened. Return the title's right edge so text cannot run into the badge.
+static int32_t wm_draw_instance_badge(int count,bool active,int32_t x,int32_t y,
+                                     int32_t width,int32_t height,int32_t content_left,
+                                     uint32_t min_y,uint32_t max_y) {
+    int32_t title_right=x+width-8;
+    if(count<2)return title_right;
+    char number[24];to_str(count,number);
+    const UiFont* font=wm_ui_font(g_font_scale_100*80/100);
+    if((int32_t)font->height+6>height)font=ui_font_for_pixels(12);
+    int32_t h=font->height+4,w=ui_text_width(font,number)+12;
+    if(w<h)w=h;
+    int32_t bx=x+width-w-6,by=y+(height-h)/2;
+    if(bx<content_left+6||h>height-2)return title_right;
+    uint32_t fill=active?0xff665282:0xff39344f;
+    uint32_t ink=active?0xffeeebfa:0xffc6b3f3;
+    // Sample the capsule at four subpixel positions for clean rounded ends.
+    int radius=h/2;
+    for(int py=0;py<h;++py){
+        int row=by+py;
+        if(row<(int)min_y||row>(int)max_y||row<g_ui_clip_top||row>=g_ui_clip_bottom||row<0||row>=(int)fb->height)continue;
+        auto* pixels=(uint32_t*)(g_master_backbuffer+(uint64_t)row*fb->pitch);
+        for(int px=0;px<w;++px){
+            int column=bx+px;
+            if(column<g_ui_clip_left||column>=g_ui_clip_right||column<0||column>=(int)fb->width)continue;
+            unsigned coverage=0;
+            for(int sy=1;sy<4;sy+=2)for(int sx=1;sx<4;sx+=2){
+                int ax=px*4+sx,ay=py*4+sy,dx=0,dy=0;
+                if(ax<radius*4)dx=radius*4-ax;else if(ax>(w-radius)*4)dx=ax-(w-radius)*4;
+                if(ay<radius*4)dy=radius*4-ay;else if(ay>(h-radius)*4)dy=ay-(h-radius)*4;
+                if(dx*dx+dy*dy<=radius*radius*16)++coverage;
+            }
+            if(coverage)pixels[column]=ui_font_blend(pixels[column],fill,(uint8_t)(coverage*255/4));
+        }
+    }
+    int32_t top=(int32_t)min_y>g_ui_clip_top?(int32_t)min_y:g_ui_clip_top;
+    int32_t bottom=(int32_t)max_y+1<g_ui_clip_bottom?(int32_t)max_y+1:g_ui_clip_bottom;
+    ui_text_draw((uint32_t*)g_master_backbuffer,fb->width,fb->height,fb->pitch/4,font,
+                 bx+(w-ui_text_width(font,number))/2,by+(h-font->height)/2,number,ink,
+                 bx>g_ui_clip_left?bx:g_ui_clip_left,top,
+                 bx+w<g_ui_clip_right?bx+w:g_ui_clip_right,bottom);
+    return bx-6;
+}
 // Stage 2.8: Start menu popup (topmost scene layer, below the cursor overlay)
 static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=false) {
     if(!g_menu_open||!fb)return;
@@ -4017,15 +4060,12 @@ retry_scene:
                              cur_x,min_y,cur_x+button_width,max_y+1);
                 text_offset=12+task_icon.width;
             }
-            char label[96];resources::copy(label,sizeof(label),win->title);
-            if(tasks.layout.groups[group].count>1){
-                char number[24];to_str(tasks.layout.groups[group].count,number);
-                resources::append(label,sizeof(label)," (");resources::append(label,sizeof(label),number);resources::append(label,sizeof(label),")");
-            }
-            if(button_width>text_offset+8)wm_draw_string(cur_x + text_offset, sb_y + (int32_t)(sb_h - char_h) / 2,
-                        label,
+            int32_t title_right=wm_draw_instance_badge(tasks.layout.groups[group].count,active,
+                cur_x,sb_y,button_width,sb_h,cur_x+text_offset,min_y,max_y);
+            if(title_right>cur_x+text_offset)wm_draw_string(cur_x + text_offset, sb_y + (int32_t)(sb_h - char_h) / 2,
+                        win->title,
                         active ? 0xFFEEEEFF : 0xFF8888AA,
-                        g_font_scale_100, button_width - text_offset - 8);
+                        g_font_scale_100, title_right-cur_x-text_offset);
 
             cur_x += button_width + WBTN_GAP;
         }

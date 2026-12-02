@@ -200,12 +200,15 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         int y=panel.y+36+row*32;
         bool hover=g_mouse_x>=panel.x&&g_mouse_x<panel.x+panel.w&&g_mouse_y>=y&&g_mouse_y<y+32;
         if(hover)rect(panel.x+2,y,panel.w-4,32,0xff364366);
-        const Image& icon=wm_window_icons(win).task;
-        if(icon.pixels)wm_draw_icon(icon,panel.x+8,y+4,
-            panel.x>g_ui_clip_left?panel.x:g_ui_clip_left,
-            min_y>g_ui_clip_top?min_y:g_ui_clip_top,
-            panel.x+panel.w<g_ui_clip_right?panel.x+panel.w:g_ui_clip_right,
-            max_y+1<g_ui_clip_bottom?max_y+1:g_ui_clip_bottom);
+        const Image& icon=wm_window_icons(win).popup;
+        int slot_x=panel.x+8,slot_y=y+4,size=resources::popup_icon_size;
+        int top=min_y>g_ui_clip_top?min_y:g_ui_clip_top;
+        int bottom=max_y+1<g_ui_clip_bottom?max_y+1:g_ui_clip_bottom;
+        if(icon.pixels)wm_draw_icon(icon,slot_x+(size-(int)icon.width)/2,slot_y+(size-(int)icon.height)/2,
+            slot_x>g_ui_clip_left?slot_x:g_ui_clip_left,
+            slot_y>top?slot_y:top,
+            slot_x+size<g_ui_clip_right?slot_x+size:g_ui_clip_right,
+            slot_y+size<bottom?slot_y+size:bottom);
         char label[96];resources::copy(label,sizeof(label),win->title);
         if(g_taskbar_popup==2){char number[24];to_str(win->id,number);resources::append(label,sizeof(label)," #");resources::append(label,sizeof(label),number);}
         wm_draw_string(panel.x+40,y+8,label,win->id==g_focused_win_id?0xffffffff:0xffbfc9e8,g_font_scale_100,panel.w-52);

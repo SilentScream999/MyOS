@@ -85,6 +85,7 @@ int main(int argc,char** argv) {
     assert(resources::equal(catalog->apps[0].app.id,"pictures"));
     assert(!catalog->apps[0].icons.menu.pixels && !catalog->apps[1].icons.menu.pixels);
     assert(!catalog->apps[0].icons.title.pixels && !catalog->apps[0].icons.task.pixels);
+    assert(!catalog->apps[0].icons.popup.pixels);
     assert(store.decodes==decodes);
     for(const auto& path:reads) assert(path.find(".png")==std::string::npos);
     assert(resources::equal(catalog->apps[1].app.exec,"/bin/counter.wiz"));
@@ -112,8 +113,24 @@ int main(int argc,char** argv) {
     resources::copy(demand.executables[0],256,"/bin/counter.wiz");
     auto* running=resources::build(store,24,16,24,demand,catalog);
     assert(running && running->apps[1].icons.title.pixels && running->apps[1].icons.task.pixels);
+    assert(running->apps[1].icons.popup.width==24&&running->apps[1].icons.popup.height==12);
+    assert(running->apps[1].icons.popup.pixels==running->apps[1].icons.task.pixels);
     assert(!running->apps[1].icons.menu.pixels && !running->apps[0].icons.title.pixels);
     resources::release(running);
+    // High-resolution taskbars use larger icons; fixed-height popup rows must
+    // retain their own aspect-preserving size, shared across catalog refreshes.
+    demand={};demand.window_count=1;resources::copy(demand.executables[0],256,"/apps/pictures/main.wiz");
+    demand.system[0]=true;
+    auto* large=resources::build(store,48,32,64,demand,catalog);
+    assert(large&&large->apps[0].icons.task.width==64&&large->apps[0].icons.task.height==32);
+    assert(large->apps[0].icons.popup.width==24&&large->apps[0].icons.popup.height==12);
+    assert(large->system[0].popup.width==24&&large->system[0].popup.height==12);
+    reads.clear();decodes=store.decodes;
+    auto* large_again=resources::build(store,48,32,64,demand,large);
+    assert(large_again&&reads.empty()&&store.decodes==decodes);
+    assert(large_again->apps[0].icons.popup.pixels==large->apps[0].icons.popup.pixels);
+    resources::release(large);assert(large_again->apps[0].icons.popup.pixels[0]);
+    resources::release(large_again);
     resources::release(catalog);
     // Manifest registration takes precedence over the compatibility bin scan.
     text("/apps/pictures/app.manifest","name=Counter\nexec=/bin/counter.wiz\nicon=pictures\n");

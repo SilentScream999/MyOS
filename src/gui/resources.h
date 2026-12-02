@@ -222,7 +222,8 @@ struct Store {
         return image_resize(*source,w?w:1,h?h:1,out);
     }
 };
-struct Icons { Image menu, title, task; };
+constexpr uint32_t popup_icon_size = 24;
+struct Icons { Image menu, title, task, popup; };
 struct Entry { App app; Icons icons; };
 constexpr unsigned max_extra = 4;
 constexpr unsigned system_icon_count = 6, file_dialog_icon = 5;
@@ -241,7 +242,7 @@ struct Demand {
         return false;
     }
 };
-static void release_icons(Icons& icons) { image_free(&icons.menu); image_free(&icons.title); image_free(&icons.task); }
+static void release_icons(Icons& icons) { image_free(&icons.menu); image_free(&icons.title); image_free(&icons.task); image_free(&icons.popup); }
 static void release(Catalog* catalog) {
     if (!catalog) return;
     for (auto& entry:catalog->apps) release_icons(entry.icons);
@@ -261,11 +262,17 @@ static void load_icons(Store& store, const char* theme, const char* name, Icons&
         if(store.io.checkpoint)store.io.checkpoint();
     };
     // Keep previously demanded Start icons warm while the menu is closed.
-    // At most max_apps small menu images survive; title/task icons stay lazy.
+    // At most max_apps small menu images survive; window icons stay lazy.
     if (menu_visible || (cached && cached->menu.pixels)) variant(menu,out.menu,cached ? &cached->menu : nullptr);
     if (window_visible) {
         variant(title,out.title,cached ? &cached->title : nullptr);
         variant(task,out.task,cached ? &cached->task : nullptr);
+        // Popup rows stay 32 pixels tall regardless of display resolution.
+        // Resolve their own size in the worker rather than drawing a larger
+        // taskbar image over neighbouring rows or allocating while painting.
+        const Image* popup=cached&&cached->popup.pixels?&cached->popup:
+            task==popup_icon_size?&out.task:nullptr;
+        variant(popup_icon_size,out.popup,popup);
     }
 }
 static bool has_exec(const Catalog* c, const char* exec) {

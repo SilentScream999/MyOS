@@ -11,12 +11,19 @@ and the draggable volume bar change this player's output only. The app level
 is retained when stopping, opening another song, or replaying. Hardware volume
 keys and the tray mixer control the independent system master level.
 
+Click or drag the timeline to choose a playback position. Dragging previews the
+destination time; releasing seeks there and preserves the paused state. The
+timeline becomes available after an incremental MP3 header scan, including for
+variable-bitrate files. Home restarts the track; R or the repeat icon toggles
+repeat-one. Restart, stop and repeat sit beside the centered Play/Pause control.
+
 The app supports MPEG Layer III mono/stereo at 8–48 kHz. It streams files through
 a 64 KiB input buffer, skips ID3v2 metadata, and uses the existing minimp3 decoder
 and continuous windowed-sinc resampler. Native 44.1/48 kHz playback bypasses
 conversion when supported by the output. There is no whole-song allocation.
-This first version has elapsed playback time, open/play/pause/stop, and volume;
-it does not provide seeking, playlists, cover art, or other audio formats.
+The seek index has bounded memory and restores decoder history before playing
+from the chosen sample. The player shows elapsed/total time and audio format;
+it does not provide playlists, cover art, or other audio formats.
 
 Rendering uses NativeSurface, shared native vector controls, runtime UI fonts,
 immutable WIN_PUBLISH snapshots and the desktop compositor's normal CPU/GPU
@@ -53,10 +60,12 @@ python3 tests/qemu_volume_popup_test.py
 
 The host app test uses the actual decoder and native renderer with a simulated
 syscall backend. It checks partial writes, backpressure, pause/resume, drain,
-cleanup, invalid data and small-window rendering. It writes a preview under
+cleanup, invalid data, variable-bitrate indexing, paused/backward/end seeks and
+centered rendering at multiple sizes. It writes a preview under
 `.storage-test/music-player.png`. The diskless QEMU GUI test checks real PCM
 consumption, pause past the service deadline, an idle paused worker, the common
-picker, resume, stop/replay and close cleanup. Physical sound and device
+picker, resume, paused/active scrubbing, stop/replay and close cleanup. It builds
+the current player package into a private test ISO. Physical sound and device
 pause/resume still require a hardware check.
 
 Verified on 2026-11-25 in Ubuntu WSL: sanitizer player/Explorer/audio/package
