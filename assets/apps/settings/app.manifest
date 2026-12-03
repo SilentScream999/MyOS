@@ -1,0 +1,7 @@
+id=settings
+name=Settings
+version=1.0.0
+abi=13
+type=gui
+icon=settings
+description=Adjust system output volume and mute.

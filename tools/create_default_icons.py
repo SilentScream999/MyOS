@@ -39,6 +39,14 @@ def inside(x, y, points):
 def desktop_symbol(name, x, y):
     """Full-size desktop silhouettes, without a padded background tile."""
     color = None
+    if name == 'settings':
+        for row, knob in ((16, 23), (32, 42), (48, 28)):
+            if 6 <= x <= 58 and abs(y-row) <= 2:
+                color = (168, 151, 196)
+            radius = (x-knob)**2 + (y-row)**2
+            if radius <= 49:
+                color = (137, 100, 181) if radius > 25 else (226, 207, 248)
+        return color
     if name == 'explorer':
         if inside(x, y, [(4, 13), (7, 9), (25, 9), (31, 16), (57, 16), (60, 20), (59, 54), (5, 54)]):
             color = (209, 140, 35)
@@ -159,7 +167,7 @@ def icon(name, size):
             for sy in range(4):
                 for sx in range(4):
                     x, y = (px+(sx+.5)/4)*64/size, (py+(sy+.5)/4)*64/size
-                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player'):
+                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings'):
                         color = desktop_symbol(name, x, y)
                         if color is not None:
                             for i in range(3): sums[i] += color[i]
@@ -201,7 +209,7 @@ def icon(name, size):
 
 
 def main():
-    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player')
+    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=names, help='Regenerate one icon family')
     args = parser.parse_args()

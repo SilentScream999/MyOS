@@ -258,7 +258,7 @@ FORCE_USER_CONFIG:
 	@printf '%s\n' '$(CC) $(CXX) $(USER_CFLAGS)' > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(addprefix user/,init.o counter.o win_test.o gpu_test.o mp3_player.o music_player.o fn_diag.o bundle_demo.o explorer.o notepad.o task_manager.o image_viewer.o image_codec.o console.o): .storage-test/user-config
+$(addprefix user/,init.o counter.o win_test.o gpu_test.o mp3_player.o music_player.o fn_diag.o bundle_demo.o explorer.o settings.o notepad.o task_manager.o image_viewer.o image_codec.o console.o): .storage-test/user-config
 
 user/init.o: user/init.c user/shell_line.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/fs/fileinfo.h
 	$(CC) $(USER_CFLAGS) -I. -c $< -o $@
@@ -302,7 +302,7 @@ init.elf: user/init.o
 WIZ_ASSETS = tools/wiz_pack.py $(wildcard assets/apps/*/app.manifest) $(wildcard assets/apps/*/data/*) \
              $(wildcard assets/icons/hicolor/*/apps/*.png)
 PACKAGE_DIR := build/packages
-PACKAGES := $(addprefix $(PACKAGE_DIR)/,counter.wiz win_test.wiz bundle_demo.wiz explorer.wiz notepad.wiz task_manager.wiz image_viewer.wiz music_player.wiz)
+PACKAGES := $(addprefix $(PACKAGE_DIR)/,counter.wiz win_test.wiz bundle_demo.wiz explorer.wiz settings.wiz notepad.wiz task_manager.wiz image_viewer.wiz music_player.wiz)
 $(PACKAGE_DIR)/%.wiz: %.elf $(WIZ_ASSETS)
 	mkdir -p $(@D)
 	$(if $(wildcard assets/apps/$*/app.manifest),python3 tools/wiz_pack.py pack --elf $< --manifest assets/apps/$*/app.manifest --icons assets/icons/hicolor $(if $(wildcard assets/apps/$*/data),--data assets/apps/$*/data,) -o $@,cp $< $@)
@@ -391,6 +391,12 @@ user/explorer.o: user/explorer.cpp user/native_ui.h user/native_audio.h user/nat
 explorer.elf: user/explorer.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
+user/settings.o: user/settings.cpp user/native_audio.h user/native_controls.h user/native_ui.h src/gui/window_alpha.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
+	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
+
+settings.elf: user/settings.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
+
 user/notepad.o: user/notepad.cpp user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_controls.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
@@ -449,6 +455,7 @@ initrd.tar: init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_t
 	mkdir -p initrd_root/share/samples
 	cp $(PACKAGES) initrd_root/share/samples/
 	cp $(PACKAGE_DIR)/explorer.wiz initrd_root/bin/
+	cp $(PACKAGE_DIR)/settings.wiz initrd_root/bin/
 	cp $(PACKAGE_DIR)/notepad.wiz initrd_root/bin/
 	cp $(PACKAGE_DIR)/task_manager.wiz initrd_root/bin/
 	cp $(PACKAGE_DIR)/image_viewer.wiz initrd_root/bin/
@@ -567,7 +574,7 @@ clean:
 	rm -f user/music_player.o music_player.elf music_player.wiz
 	rm -f user/gpu_test.o gpu_test.elf
 	rm -f user/image_viewer.o user/image_codec.o image_viewer.elf image_viewer.wiz
-	rm -rf iso_root initrd_root $(PACKAGE_DIR) build/console.elf $(OBJ) $(OBJ:.o=.d) $(EXT4_OBJ) $(EXT4_OBJ:.o=.d) user/init.o user/counter.o user/win_test.o user/bundle_demo.o user/explorer.o user/notepad.o user/task_manager.o user/console.o wyzar wyzar.iso myos myos.iso init.elf counter.elf win_test.elf bundle_demo.elf explorer.elf notepad.elf task_manager.elf counter.wiz win_test.wiz bundle_demo.wiz initrd.tar
+	rm -rf iso_root initrd_root $(PACKAGE_DIR) build/console.elf $(OBJ) $(OBJ:.o=.d) $(EXT4_OBJ) $(EXT4_OBJ:.o=.d) user/init.o user/counter.o user/win_test.o user/bundle_demo.o user/explorer.o user/settings.o user/notepad.o user/task_manager.o user/console.o wyzar wyzar.iso myos myos.iso init.elf counter.elf win_test.elf bundle_demo.elf explorer.elf settings.elf notepad.elf task_manager.elf counter.wiz win_test.wiz bundle_demo.wiz initrd.tar
 
 # Refresh boot files and bundled system apps, preserving user files/settings.
 usb-image: all
