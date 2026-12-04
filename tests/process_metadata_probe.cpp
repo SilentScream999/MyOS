@@ -14,7 +14,9 @@ static bool check() {
         if(metadata.kinds[i]>=PROCESS_KIND_COUNT)return false;
         if(rows[i].pid==0)kernel=metadata.kinds[i]==PROCESS_KERNEL;
         if(rows[i].pid==self)program=metadata.kinds[i]==PROCESS_PROGRAM;
-        if(equal(rows[i].name,"/bin/init.elf"))shell=metadata.kinds[i]==PROCESS_BACKGROUND;
+        // The interactive shell owns a userspace terminal console and is
+        // therefore a visible program in the current process metadata ABI.
+        if(equal(rows[i].name,"/bin/init.elf"))shell=metadata.kinds[i]==PROCESS_PROGRAM;
         if(equal(rows[i].name,"/bin/task_manager.wiz"))manager=metadata.kinds[i]==PROCESS_PROGRAM;
     }
     if(!kernel||!shell||!program||!manager)return false;

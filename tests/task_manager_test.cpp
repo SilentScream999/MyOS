@@ -5,9 +5,16 @@
 #include "user/task_manager.cpp"
 static unsigned syncs;
 static GpuInfo mock_gpu{};
+static CpuSnapshot mock_cpu{};
+static CpuTopology mock_topology{};
+static unsigned cpu_reads,gpu_reads,kernel_reads;
+static bool gpu_read_failed;
 static uint64_t native_call(uint64_t n,uint64_t arg,uint64_t,uint64_t,uint64_t,uint64_t) {
     if(n==222)++syncs;
-    if(n==228)*reinterpret_cast<GpuInfo*>(arg)=mock_gpu;
+    if(n==226){++cpu_reads;*reinterpret_cast<CpuSnapshot*>(arg)=mock_cpu;}
+    if(n==227)*reinterpret_cast<CpuTopology*>(arg)=mock_topology;
+    if(n==219)++kernel_reads;
+    if(n==228){++gpu_reads;if(gpu_read_failed)return (uint64_t)-1;*reinterpret_cast<GpuInfo*>(arg)=mock_gpu;}
     return 0;
 }
 static uint32_t pixels[760*600];
@@ -44,32 +51,18 @@ int main(int argc,char** argv) {
     history.add(79000,500);assert(history.count==61&&history.at(60).cpu==800);
     history.add(80000,2000);assert(history.at(60).cpu==1000);
     usage.history=history;render();assert(syncs==1&&!dirty);
-    // Independently sampled logical CPUs; a halted CPU includes its live halt.
-    logical.incoming.count=4;logical.incoming.tick_ms=1000;
-    for(unsigned i=0;i<4;++i)logical.incoming.cpus[i]={i,i==2?CPU_INFO_COMPOSITOR:0,10000,1000};
-    logical.update(0);assert(!logical.failed&&!logical.sampled);
-    logical.incoming.tick_ms=2000;
-    const uint32_t busy[]={80,0,50,1000};
-    for(unsigned i=0;i<4;++i){logical.incoming.cpus[i].sampled_at+=1000;logical.incoming.cpus[i].idle_cycles+=1000-busy[i];}
-    logical.update(0);assert(logical.sampled);
-    topology_available=true;topology={4,2,1,0,{}};
-    for(unsigned i=0;i<4;++i)topology.cpus[i]={i,i/2,i%2,3u<<(i/2*2)};
-    char summary[96],detail[256];topology_summary(summary,sizeof(summary));
-    assert(!strcmp(summary,"Cores: 2 | Logical processors: 4"));
-    for(unsigned i=0;i<4;++i)assert(logical.cpu[i]==busy[i]&&logical.history[i].count==1);
-    handle_event({1,330,60,1,0,0});assert(selected_cpu==2);
-    topology_detail(detail,sizeof(detail));
-    assert(!strcmp(detail,"60 s | Core 1 / Thread 0 | CPUs sharing core: 2, 3"));
+    LogicalCpuUsage test_cpu;
+    test_cpu.incoming.count=4;test_cpu.incoming.tick_ms=1000;
+    for(unsigned i=0;i<4;++i)test_cpu.incoming.cpus[i]={i,i==2?CPU_INFO_COMPOSITOR:0,10000,1000};
+    test_cpu.update(0);assert(!test_cpu.failed&&!test_cpu.aggregate_valid);
+    test_cpu.incoming.tick_ms=2000;
+    for(unsigned i=0;i<4;++i){test_cpu.incoming.cpus[i].sampled_at+=1000;test_cpu.incoming.cpus[i].idle_cycles+=i==2?0:1000;}
+    test_cpu.update(0);
+    assert(test_cpu.aggregate_valid&&test_cpu.total==250&&test_cpu.cpu[2]==1000&&test_cpu.aggregate.count==1);
+    test_cpu.incoming.tick_ms=3000;
+    test_cpu.incoming.cpus[1].index=0;test_cpu.update(0);
+    assert(test_cpu.failed&&!test_cpu.aggregate_valid&&test_cpu.aggregate.count==2&&!test_cpu.aggregate.at(1).valid);
     render();assert(syncs==2);
-    handle_event({1,735,60,1,0,0});assert(selected_cpu==3);
-    handle_event({1,735,60,1,0,0});assert(selected_cpu==0);
-    logical.incoming.count=33;logical.update(0);assert(logical.failed&&logical.snapshot.count==4);
-    logical.incoming.count=4;logical.incoming.cpus[3].index=2;
-    logical.update(0);assert(logical.failed);
-    logical.incoming.cpus[3].index=3;logical.update(0);assert(!logical.failed);
-    topology.complete=0;topology_summary(summary,sizeof(summary));
-    assert(!strcmp(summary,"Cores: unknown | Logical processors: 4"));
-    topology.complete=1;
     assert(pixels[TABLE_TOP*760]==PANEL&&pixels[(TABLE_TOP+32)*760]==LINE);
     if(argc>1){FILE* f=fopen(argv[1],"wb");assert(f);fprintf(f,"P6\n760 600\n255\n");
         for(auto p:pixels){unsigned char rgb[]={(unsigned char)(p>>16),(unsigned char)(p>>8),(unsigned char)p};fwrite(rgb,1,3,f);}fclose(f);}
@@ -91,7 +84,7 @@ int main(int argc,char** argv) {
     kernel_usage.update(0);
     assert(kernel_usage.total==3000&&kernel_usage.cpu[KCPU_INTERRUPTS]==1000&&kernel_usage.calls[KCPU_INTERRUPTS]==1000);
     kernel_details=true;render();assert(syncs==3);
-    surface={pixels,620,440};scroll=999;clamp_scroll();render();assert(scroll==row_count()-visible_rows());
+    surface={pixels,620,440};scroll=999;clamp_scroll();render();assert(scroll==(row_count()>visible_rows()?row_count()-visible_rows():0));
     kernel_usage.update(-1);assert(kernel_usage.failed&&kernel_usage.total==3000);
     const int widths[]={620,760};
     for(int width:widths){
@@ -107,15 +100,80 @@ int main(int argc,char** argv) {
     kernel_usage.reset();assert(!kernel_usage.sampled&&!kernel_usage.initialized);
     kernel_usage.incoming={};kernel_usage.incoming.sampled_at=30000;kernel_usage.update(0);
     assert(!kernel_usage.sampled&&kernel_usage.total==0);
-    handle_event({5,0,0,'g',0,0});assert(gpu_tab);render();
-    mock_gpu.device=0x5916;mock_gpu.accelerated=mock_gpu.clock_valid=mock_gpu.timing_valid=1;
+    mock_cpu.count=4;
+    mock_topology={4,2,1,0,{}};
+    for(unsigned i=0;i<4;++i){mock_cpu.cpus[i]={i,i==2?CPU_INFO_COMPOSITOR:0,10000,5000};mock_topology.cpus[i]={i,i/2,i%2,3u<<(i/2*2)};}
+    mock_gpu.device=0x5912;mock_gpu.accelerated=mock_gpu.clock_valid=mock_gpu.timing_valid=1;
     mock_gpu.actual_mhz=600;mock_gpu.requested_mhz=700;
-    mock_gpu.tick_ms=1000;refresh();assert(!gpu_sampled);
-    mock_gpu.tick_ms=2000;mock_gpu.render_us=250000;mock_gpu.blit_us=500000;refresh();
+    mock_gpu.tick_ms=mock_cpu.tick_ms=1000;
+    handle_event({1,160,28,1,0,0});
+    assert(performance&&!gpu_tab&&!gpu_sampled&&cpu_reads==1&&gpu_reads==1);
+    mock_gpu.tick_ms=mock_cpu.tick_ms=2000;mock_gpu.render_us=250000;mock_gpu.blit_us=500000;
+    for(unsigned i=0;i<4;++i){mock_cpu.cpus[i].sampled_at+=1000;mock_cpu.cpus[i].idle_cycles+=i==2?0:1000;}
+    refresh();
+    assert(logical.aggregate_valid&&logical.total==250&&gpu_reads==2&&cpu_reads==2);
     assert(gpu_sampled&&render_history.at(0).cpu==250&&blit_history.at(0).cpu==500);
-    render();assert(pixels[134*surface.w+INSET+24]==0xff211e30);
-    ++mock_gpu.invalid_frames;mock_gpu.tick_ms=3000;refresh();
-    assert(!gpu_sampled&&!render_history.count&&!blit_history.count);
-    handle_event({1,details_x()-40,HEADER_Y+8,1,0,0});assert(!gpu_tab);
-    puts("Task Manager sampling and rendering passed");
+    handle_event({1,30,153,1,0,0});assert(performance&&gpu_tab&&gpu_sampled);
+    char adapter[72];gpu_name(adapter,sizeof(adapter));assert(!strcmp(adapter,"Intel HD Graphics 630"));
+    mock_gpu.tick_ms=mock_cpu.tick_ms=3000;++mock_gpu.invalid_frames;refresh();
+    assert(!gpu_sampled&&render_history.count==2&&render_history.at(0).valid&&!render_history.at(1).valid);
+    mock_gpu.tick_ms=mock_cpu.tick_ms=4000;mock_gpu.render_us=500000;mock_gpu.blit_us=600000;refresh();
+    assert(gpu_sampled&&render_history.count==3&&render_history.at(2).valid&&render_history.at(2).tick==now_ms);
+    gpu_read_failed=true;mock_cpu.tick_ms=5000;refresh();
+    assert(!gpu_available&&!gpu_sampled&&render_history.count==4&&!render_history.at(3).valid&&now_ms==5000);
+    gpu_read_failed=false;
+    assert(now_ms==5000);
+    gpu={};gpu_available=true;render();assert(!dirty); // software fallback safely renders.
+    mock_gpu.tick_ms=mock_cpu.tick_ms=6000;refresh();
+    assert(!gpu_sampled); // First interval after telemetry returned is just a baseline.
+    for(int t=7;t<=65;++t){
+        mock_gpu.tick_ms=mock_cpu.tick_ms=t*1000;
+        mock_gpu.render_us+=(uint64_t)(180+(t*19)%160)*1000;
+        mock_gpu.blit_us+=(uint64_t)(55+(t*23)%90)*1000;
+        for(unsigned i=0;i<4;++i){mock_cpu.cpus[i].sampled_at+=1000;mock_cpu.cpus[i].idle_cycles+=1000-(i==2?400:130)-(t*11+i*17)%100;}
+        refresh();
+    }
+    auto snapshot=[&](const char* name){
+        if(argc<3)return;
+        char path[1024];snprintf(path,sizeof(path),"%s-%s.ppm",argv[2],name);
+        FILE* f=fopen(path,"wb");assert(f);fprintf(f,"P6\n%d %d\n255\n",surface.w,surface.h);
+        for(int i=0;i<surface.w*surface.h;++i){auto p=pixels[i];unsigned char rgb[]={(unsigned char)(p>>16),(unsigned char)(p>>8),(unsigned char)p};fwrite(rgb,1,3,f);}fclose(f);
+    };
+    for(int w:widths){
+        surface={pixels,w,w==760?600:440};
+        gpu_tab=false;render();snapshot(w==760?"cpu-760":"cpu-620");
+        handle_event({1,pane_x()+pane_w()-10,83,1,0,0});assert(logical_grid);
+        render();snapshot(w==760?"logical-760":"logical-620");
+        handle_event({1,pane_x()+pane_w()-170,83,1,0,0});assert(!logical_grid);
+        handle_event({1,30,153,1,0,0});assert(gpu_tab);render();snapshot(w==760?"gpu-760":"gpu-620");
+    }
+    // One logical CPU uses a short graph and a single compact tile at both
+    // supported window sizes; the logical-processor toggle stays usable.
+    logical={};mock_cpu.count=1;mock_topology={1,1,1,0,{}};
+    mock_cpu.cpus[0]={0,0,0,0};mock_gpu={};
+    for(unsigned t=0;t<=60;++t){
+        mock_cpu.tick_ms=66000+t*1000;
+        mock_cpu.cpus[0].sampled_at+=1000;
+        mock_cpu.cpus[0].idle_cycles+=1000-(90+(t*17)%85+((t>15&&t<31)?(15-(t>23?t-23:23-t))*25:0));
+        refresh();
+    }
+    gpu_tab=false;
+    for(int w:widths){
+        int h=w==760?600:440;
+        surface={pixels,w,h};render();
+        int x=pane_x(),y=118+h*7/20+72;
+        assert(pixels[(y+8)*w+x+5]==CARD);
+        assert(pixels[(y+8)*w+x+pane_w()/2]==BG);
+        assert(pixels[(118+h*7/20+1)*w+x+pane_w()/2]==BG);
+        snapshot(w==760?"single-cpu-760":"single-cpu-620");
+        handle_event({1,x+pane_w()-10,83,1,0,0});assert(logical_grid);
+        render();
+        assert(pixels[123*w+x+5]==CARD&&pixels[123*w+x+pane_w()/2]==BG);
+        handle_event({1,x+pane_w()-170,83,1,0,0});assert(!logical_grid);
+    }
+    auto prior_gpu_reads=gpu_reads, prior_cpu_reads=cpu_reads, prior_kernel_reads=kernel_reads;
+    handle_event({5,0,0,'k',0,0});assert(!performance&&kernel_details);
+    assert(gpu_reads==prior_gpu_reads&&cpu_reads==prior_cpu_reads&&kernel_reads>prior_kernel_reads);
+    handle_event({5,0,0,'p',0,0});assert(!performance&&!kernel_details);
+    puts("Task Manager tabs, CPU aggregate, GPU gaps, and layout sizes passed");
 }

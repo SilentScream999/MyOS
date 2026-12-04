@@ -3,13 +3,13 @@
 #include "src/core/process_info.h"
 struct CpuHistory {
     static constexpr unsigned capacity=61;
-    struct Sample { uint64_t tick;uint32_t cpu; } samples[capacity]{};
+    struct Sample { uint64_t tick;uint32_t cpu;bool valid; } samples[capacity]{};
     unsigned head=0,count=0;
     const Sample& at(unsigned index)const{return samples[(head+capacity-count+index)%capacity];}
-    void add(uint64_t tick,uint32_t cpu) {
+    void add(uint64_t tick,uint32_t cpu,bool valid=true) {
         if(count&&tick<=at(count-1).tick)return;
         if(cpu>1000)cpu=1000;
-        samples[head]={tick,cpu};head=(head+1)%capacity;if(count<capacity)++count;
+        samples[head]={tick,cpu,valid};head=(head+1)%capacity;if(count<capacity)++count;
     }
 };
 struct TaskUsage {
@@ -72,30 +72,48 @@ struct LogicalCpuUsage {
     CpuSnapshot incoming{},snapshot{};
     CpuHistory history[32];
     uint32_t cpu[32]{};
-    bool failed=false,sampled=false;
-    void update(int64_t result){
+    CpuHistory aggregate;
+    uint32_t total=0;
+    bool failed=false,sampled=false,aggregate_valid=false;
+    void update(int64_t result,uint64_t tick=0){
+        aggregate_valid=false;sampled=false;
+        if(!tick)tick=incoming.tick_ms;
+        auto gap=[&](){
+            if(tick){
+                aggregate.add(tick,0,false);
+                for(unsigned i=0;i<snapshot.count;++i)history[snapshot.cpus[i].index].add(tick,0,false);
+            }
+            snapshot={};
+        };
         failed=result<0||incoming.count==0||incoming.count>32;
-        if(failed)return;
+        if(failed){gap();return;}
         // Reject malformed/repeated indices before indexing history storage.
         uint32_t seen=0;
         for(unsigned i=0;i<incoming.count;++i){
             unsigned id=incoming.cpus[i].index;
-            if(id>=32||(seen&(1u<<id))){failed=true;return;}seen|=1u<<id;
+            if(id>=32||(seen&(1u<<id))){failed=true;gap();return;}seen|=1u<<id;
         }
-        sampled=false;
+        uint64_t total_busy=0,total_elapsed=0;unsigned valid=0;
         for(unsigned i=0;i<incoming.count;++i){
-            const auto& next=incoming.cpus[i];cpu[i]=0;
+            const auto& next=incoming.cpus[i];cpu[i]=0;bool matched=false;
             for(unsigned j=0;j<snapshot.count;++j){
                 const auto& previous=snapshot.cpus[j];
                 if(next.index!=previous.index)continue;
-                if(next.sampled_at<=previous.sampled_at||next.idle_cycles<previous.idle_cycles)break;
+                if(next.sampled_at<=previous.sampled_at||next.idle_cycles<previous.idle_cycles||
+                   incoming.tick_ms<=snapshot.tick_ms||incoming.tick_ms-snapshot.tick_ms>=2500)break;
                 uint64_t elapsed=next.sampled_at-previous.sampled_at;
                 uint64_t idle=next.idle_cycles-previous.idle_cycles;
                 if(idle>elapsed)idle=elapsed;
                 cpu[i]=(uint32_t)((elapsed-idle)*1000/elapsed);
-                history[next.index].add(incoming.tick_ms,cpu[i]);sampled=true;break;
+                history[next.index].add(incoming.tick_ms,cpu[i]);
+                total_busy+=elapsed-idle;total_elapsed+=elapsed;++valid;
+                sampled=true;matched=true;break;
             }
+            if(!matched&&history[next.index].count)history[next.index].add(incoming.tick_ms,0,false);
         }
+        aggregate_valid=valid==incoming.count;
+        if(aggregate_valid){total=(uint32_t)(total_busy*1000/total_elapsed);aggregate.add(incoming.tick_ms,total);}
+        else if(aggregate.count)aggregate.add(incoming.tick_ms,0,false);
         snapshot=incoming;
     }
 };
