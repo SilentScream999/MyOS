@@ -2,6 +2,7 @@
 #define WYZAR_GPU_RENDER_COMMANDS_H
 #include <stdint.h>
 #include "gpu_gen9_pipeline.h"
+#include "gen9_glass_shader.h"
 
 // Internal BGRA8 texture contract. Coordinates and endpoints are in pixels.
 // Alpha is premultiplied. Window opacity remains a separate WM policy.
@@ -14,6 +15,11 @@ struct GpuTextureDraw {
     bool padded=false; // Scratch-only draws may sample beyond client edges.
     bool cache_source=false; // Read-only texture MOCS[1]; destination stays MOCS[0].
     unsigned threads=16; // Boot-verified pixel shader dispatch limit.
+    bool linear=false;
+    GpuRenderRect sample{}; // Linear draws sample this subrectangle of the source.
+    GpuRenderSurface overlay{}; // Optional nearest-sampled premultiplied client.
+    GpuRenderRect overlay_client{}; // Screen coordinates before viewport clipping.
+    bool l3_destination=false; // Gen9 RCS MOCS[2]: L3 WB, outside L3 uncached.
 };
 // Hardware readback fixtures use binary-exact scaling. Their pixel centers
 // stay away from nearest-sampler selection boundaries on every covered pixel.
@@ -130,6 +136,9 @@ static bool gpu_render_surface_valid(const GpuRenderSurface& s) {
 }
 static bool gpu_texture_draw_valid(const GpuTextureDraw& d) {
     return gpu_render_surface_valid(d.source) && gpu_render_surface_valid(d.destination) &&
+        (!d.linear || (d.source.address!=d.destination.address &&
+        d.sample.x1>=0 && d.sample.y1>=0 && d.sample.x2>d.sample.x1 && d.sample.y2>d.sample.y1 &&
+        d.sample.x2<=(int)d.source.width && d.sample.y2<=(int)d.source.height)) &&
         d.client.x1<d.client.x2 && d.client.y1<d.client.y2 &&
         (int64_t)d.client.x2-d.client.x1<=32767 && (int64_t)d.client.y2-d.client.y1<=32767 &&
         d.client.x1>=-32768 && d.client.y1>=-32768 &&
@@ -157,6 +166,10 @@ static bool gpu_build_texture_batch(uint32_t* words,uint64_t batch_address,
        (batch_address&4095) || batch_address>0xFFFFF000ULL ||
        !gpu_texture_draw_valid(draw)||!rect_count||rect_count>GPU_RENDER_MAX_RECTS||
        (!rects&&rect_count!=1)||(rects&&solid_probe))return false;
+    if(draw.overlay.address && (!draw.linear || draw.blend || solid_probe ||
+       !gpu_render_surface_valid(draw.overlay) || draw.overlay.address==draw.destination.address ||
+       draw.overlay_client.x1>draw.client.x1 || draw.overlay_client.y1>draw.client.y1 ||
+       draw.overlay_client.x2<draw.client.x2 || draw.overlay_client.y2<draw.client.y2))return false;
     if(rects)for(unsigned i=0;i<rect_count;++i){
         const auto& r=rects[i];
         if(r.x1<draw.clip.x1||r.y1<draw.clip.y1||r.x2>draw.clip.x2||r.y2>draw.clip.y2||
@@ -191,6 +204,32 @@ static bool gpu_build_texture_batch(uint32_t* words,uint64_t batch_address,
     // Gen9 surface DW1[30:24] holds MOCS, whose bits 6:1 select the entry.
     // Entry one is explicitly programmed and readback-tested by the driver.
     if(draw.cache_source)words[GPU_RENDER_SRC_STATE/4+1]=2u<<24;
+    if(draw.l3_destination)words[GPU_RENDER_DST_STATE/4+1]=4u<<24;
+    if(draw.linear)words[0x8c0/4]|=(1u<<14)|(1u<<17); // SAMPLER_STATE min/mag linear
+    if(draw.overlay.address){
+        // Free heap space between MI_BATCH_BUFFER_END and the binding table.
+        constexpr unsigned kernel=1216,surface=1536;
+        static_assert(kernel+sizeof(gen9_glass_shader)<=surface && surface+64<=2048);
+        words[210]=kernel;
+        const auto& outer=draw.overlay_client;
+        const auto& pane=draw.client;
+        bool cropped=outer.x1!=pane.x1||outer.y1!=pane.y1||outer.x2!=pane.x2||outer.y2!=pane.y2;
+        // Instructions 3..6 map pane UVs to the corresponding client UVs.
+        // Full-client draws use the shorter identity variant.
+        for(unsigned i=0,out=kernel/4;i<sizeof(gen9_glass_shader)/4;++i)
+            if(cropped||i<12||i>=28)words[out++]=gen9_glass_shader[i];
+        if(cropped){
+            float width=(float)((int64_t)outer.x2-outer.x1),height=(float)((int64_t)outer.y2-outer.y1);
+            words[kernel/4+15]=gpu_float_bits((pane.x2-pane.x1)/width);
+            words[kernel/4+19]=gpu_float_bits((pane.y2-pane.y1)/height);
+            words[kernel/4+23]=gpu_float_bits(((int64_t)pane.x1-outer.x1)/width);
+            words[kernel/4+27]=gpu_float_bits(((int64_t)pane.y1-outer.y1)/height);
+        }
+        words[212]|=1u<<18; // Three binding-table entries, one group of four samplers.
+        words[2048/4+2]=surface;
+        gpu_render_surface_state(words+surface/4,draw.overlay);
+        words[0x8d0/4+3]=0x92; // Sampler 1: nearest, clamp to edge.
+    }
     // IGT blit.g7a Gen9 SIMD16 sampler and render-target-write shader.
     static constexpr uint32_t shader[]={
         0x0080005A,0x2F403AE8,0x3A0000C0,0x008D0040,
@@ -234,6 +273,10 @@ static bool gpu_build_texture_batch(uint32_t* words,uint64_t batch_address,
         words[offset]=((uint32_t)x[i]&0xFFFFu)|((uint32_t)y[i]<<16);
         float u=(float)(x[i]-draw.client.x1)/(draw.client.x2-draw.client.x1);
         float v=(float)(y[i]-draw.client.y1)/(draw.client.y2-draw.client.y1);
+        if(draw.linear){
+            u=(draw.sample.x1+u*(draw.sample.x2-draw.sample.x1))/draw.source.width;
+            v=(draw.sample.y1+v*(draw.sample.y2-draw.sample.y1))/draw.source.height;
+        }
         if(solid_probe){
             // The constant-color shader ignores attributes. Fix its unused
             // input data to isolate changing interpolation state from raster.

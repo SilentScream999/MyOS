@@ -56,8 +56,7 @@ using pid_t = uint32_t;
 static constexpr uint64_t TASK_STACK_CANARY=0x57595a415253544bULL;
 
 // ── Per-task kernel stack tracking for syscalls ──────────────────────────────
-extern uint64_t g_current_kstack_top;
-extern uint64_t g_user_rsp_scratch;
+// Kernel stack and entry scratch live in CpuLocal (cpu_local.h).
 
 // ── PCB ────────────────────────────────────────────────────────────────────────
 // Keep this struct small — it lives in the kernel heap and is iterated every
@@ -122,6 +121,7 @@ struct Task {
     char launch_target[256];
     char document_path[256]; // Optional document supplied by desktop Open with.
     bool owns_address_space; // Private user PML4; kernel tasks never own theirs.
+    uint32_t pinned_cpu; // 0 = BSP; dedicated AP tasks are excluded from BSP selection.
 };
 
 // ── Global PID counter ─────────────────────────────────────────────────────────

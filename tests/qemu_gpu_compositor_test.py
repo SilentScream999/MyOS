@@ -92,7 +92,7 @@ def main():
         helper=smoke.OUT/'gpu-fb-offset.cpp';binary=smoke.OUT/'gpu-fb-offset'
         wm=(ROOT/'src/gui/wm.h').read_text()
         event='struct WinEvent {'+wm.split('struct WinEvent {',1)[1].split('\n};',1)[0]+'\n};'
-        published='struct PublishedPixels {'+wm.split('struct PublishedPixels {',1)[1].split('\n};',1)[0]+'\n};'
+        published='#include "src/gui/published_pixels.h"\n'
         window=('struct Window {'+wm.split('struct Window {',1)[1].split('\n};',1)[0]+'\n};').replace('pid_t','uint32_t')
         helper.write_text('#include <cstdio>\n#include <cstddef>\n#include <cstdint>\n#include "limine.h"\n'
                           '#include "src/gui/window_resize.h"\n#define WIN_EVENT_QUEUE_SIZE 64\n'+published+event+window+
@@ -194,6 +194,10 @@ def main():
             # Retire damage queued by boot and the windows hidden above before
             # injecting a sentinel outside this test's explicit damage region.
             for _ in range(4):frame()
+            debug.write(address('g_gpu_test_scene_repair_request'),bytes([13]))
+            frame()
+            assert value('g_gpu_test_scene_repair_accepted',1),'Small opaque repair submitted BCS or touched pixels outside damage'
+            print('Small direct repair restored native client pixels, preserved its neighbor and submitted zero BCS batches.',flush=True)
             before=value('g_gpu_retained_fast_count')
             rcs_before=value('g_gpu_test_render_calls');bcs_before=value('g_gpu_test_calls')
             sentinel=0xFF2468AC
@@ -365,6 +369,17 @@ def main():
             debug.write(slot+revision_offset,(1000001).to_bytes(8,'little'))
             repaint()
             uploaded=value('g_gpu_test_uploads');reused=value('g_gpu_test_upload_reuses')
+            debug.write(address('g_gpu_test_scene_repair_request'),b'\x0a')
+            frame()
+            assert value('g_gpu_test_scene_repair_accepted',1),'Publication during a frame invalidated the captured repair source'
+            print('Stationary publication race: captured source/repair packet survives a newer publication; next frame sees the update.',flush=True)
+            expected=pixel_at(1084,228)
+            neighbor=pixel_at(1085,228)
+            debug.write(master+228*pitch+1084*4,struct.pack('<II',0xffdeadbe,0xff2468ac))
+            debug.write(address('g_gpu_test_scene_repair_request'),bytes([12]));frame()
+            assert value('g_gpu_test_scene_repair_accepted',1)
+            assert pixel_at(1084,228)==expected and pixel_at(1085,228)==0xff2468ac,'Local alpha recovery escaped its clip or blended twice'
+            debug.write(master+228*pitch+1085*4,struct.pack('<I',neighbor))
             for _ in range(4):repaint(1084,228,1084,228)
             assert value('g_gpu_test_uploads')==uploaded,'Unchanged immutable foreground was uploaded again'
             assert value('g_gpu_test_upload_reuses')>reused
@@ -419,6 +434,9 @@ def main():
             assert value('g_gpu_test_calls')-blits<=6,'HUD crossing fragmented Rainbow into extra blit batches'
             if present_test:assert value('g_gpu_test_present_calls')-presents==4
             assert pixel_at(600,49)==0xCC1A1F35,'Alpha/Rainbow overwrote the HUD'
+            debug.write(address('g_gpu_test_scene_repair_request'),bytes([11]));frame()
+            assert value('g_gpu_test_scene_repair_accepted',1),'Manual/maximized retained alpha or HUD coverage failed'
+            print('Manual and maximized geometry retained alpha with correct HUD coverage.',flush=True)
             debug.write(upper+alpha_offset,b'\0');debug.write(rain+visible_offset,b'\0')
             debug.write(rain+x_offset,rain_geometry);debug.write(upper+x_offset,upper_geometry)
             debug.write(lower+visible_offset,b'\1')

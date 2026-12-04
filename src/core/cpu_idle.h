@@ -7,11 +7,14 @@
 struct CpuIdleClock {
     uint64_t started=0;
     bool halted=false;
-    void begin(uint64_t now) { started=now; halted=true; }
+    void begin(uint64_t now) {
+        __atomic_store_n(&started,now,__ATOMIC_RELAXED);
+        __atomic_store_n(&halted,true,__ATOMIC_RELAXED);
+    }
     uint64_t end(uint64_t now) {
-        if (!halted) return 0;
-        halted=false;
-        return now-started;
+        if (!__atomic_load_n(&halted,__ATOMIC_RELAXED)) return 0;
+        __atomic_store_n(&halted,false,__ATOMIC_RELAXED);
+        return now-__atomic_load_n(&started,__ATOMIC_RELAXED);
     }
 };
 // One clock shared by scheduled tasks. Each checkpoint charges the outgoing

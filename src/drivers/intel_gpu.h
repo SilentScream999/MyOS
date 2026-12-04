@@ -38,6 +38,9 @@ static const uint32_t IGPU_RING_BYTES         = 32768;
 static constexpr uint64_t GPU_SOURCE_BYTES = 64ULL*1024*1024;
 static uint64_t g_gpu_source_capacity;
 static uint64_t g_gpu_source_base, g_gpu_palette_base;
+static uint8_t* g_glass_stage_pixels;
+static uint64_t g_glass_stage_map_bytes;
+static bool g_glass_stage_mapped;
 static GpuGttSpan g_gpu_firmware_alias{};
 static GpuGttSpan g_gpu_takeover{};
 static uint64_t* g_gpu_takeover_ptes=nullptr;
@@ -64,6 +67,7 @@ static bool g_gpu_direct_verified=false;
 static int g_gpu_direct_back=-1;
 static uint8_t* g_gpu_retained_master=nullptr;
 static bool gpu_direct_active(){return g_gpu_direct_back>=0;}
+static uint8_t* gpu_direct_cached_master(){return gpu_direct_active()?g_gpu_retained_master:nullptr;}
 static void gpu_direct_end(){
     if(g_gpu_direct_back<0)return;
     g_master_backbuffer=g_gpu_retained_master;
@@ -74,6 +78,9 @@ static GpuFlipState g_gpu_display_flip;
 static uint8_t* g_gpu_firmware_scanout=nullptr;
 static bool g_gpu_present_prepared=false,g_gpu_present_ready=false,g_gpu_scanout_uncached=false;
 static bool g_gpu_scanout_streaming_copy=false;
+static bool g_gpu_backdrop_native=false;
+static bool g_gpu_cached_rain_stream=false;
+static bool gpu_probe_cached_rain();
 static uint64_t g_gpu_present_count=0,g_gpu_present_sleeps=0;
 static void gpu_present_stop();
 static bool gpu_probe_scanout_copy();
@@ -107,6 +114,24 @@ struct IntelGPU {
 };
 
 static IntelGPU g_igpu;
+#include "gpu_kbl_clock.h"
+static KblClockRequest g_kbl_clock;
+struct KblClockIO {
+    uint32_t read(uint32_t reg){return *(volatile uint32_t*)(g_igpu.mmio_virt+reg);}
+    void write(uint32_t reg,uint32_t value){*(volatile uint32_t*)(g_igpu.mmio_virt+reg)=value;}
+};
+static KblClockIO g_kbl_clock_io;
+static void gpu_release_clock(){
+    if(!g_kbl_clock.release(g_kbl_clock_io))
+        print((char*)"GPU: GT clock request restore readback failed");
+}
+struct GpuWorkClock {
+    bool raised;
+    explicit GpuWorkClock(uint64_t pixels,bool probe=false):
+        raised((probe||g_kbl_clock.qualified)&&pixels&&
+               (pixels>=65536||g_kbl_clock.ratio>g_kbl_clock.base_ratio)&&g_kbl_clock.raise(g_kbl_clock_io)){}
+    ~GpuWorkClock(){if(raised)gpu_release_clock();}
+};
 static uint64_t g_fb_gfx_addr = 0;          // graphics address of the framebuffer origin
 static uint64_t g_backbuffer_gfx_addr = 0;  // graphics address of master backbuffer origin
 static GpuRing  g_gpu;
@@ -639,6 +664,7 @@ static void gpu_dump_state(const char* why) {
 // Direct composition can write only the unarmed back surface. Stop flips and
 // release the target binding before rollback. All GPU destinations stay pinned.
 static bool gpu_scene_abort(const char* reason) {
+    gpu_release_clock();
     gpu_present_stop();
     g_gpu_compose_ready=false;g_gpu_ready=false;
     g_gpu_compose_hook=nullptr;g_gpu_flip_hook=nullptr;
@@ -710,7 +736,7 @@ static bool gpu_scene_wait(uint32_t sequence) {
         if(elapsed>timeout){g_gpu.hung=true;return false;}
         if(elapsed>spin && (flags&(1u<<9)) && g_current_task){
             ++g_gpu_scene_sleeps;
-            gpu_perf_sleep_one(g_gpu_perf.bcs_sleep,tsc_hz,[](uint64_t ms){task_sleep_ms(ms);});
+            gpu_perf_sleep_one(g_gpu_perf.bcs_sleep,tsc_hz,[](uint64_t){task_gpu_wait();});
         }else __asm__ volatile("pause");
     }
 }
@@ -774,6 +800,7 @@ static bool gpu_compose_scene(const GpuScenePlan& plan) {
     if(plan.client_count>GpuScenePlan::max_clients || plan.count>GpuScenePlan::capacity)
         return gpu_scene_abort("GPU: invalid composition plan");
     uint32_t sources_used=0;
+    uint64_t copy_pixels=0;
     for(unsigned i=0;i<plan.count;++i){
         if(plan.copies[i].source>=plan.client_count)
             return gpu_scene_abort("GPU: invalid composition source");
@@ -796,6 +823,7 @@ static bool gpu_compose_scene(const GpuScenePlan& plan) {
     }
     bool mappings_changed=!g_gpu_mapping_cache.matches(mapping_keys,mapping_count,g_gpu_surface_epoch);
     if(mappings_changed){
+        if(used>g_gpu_source_capacity-g_glass_stage_map_bytes)g_glass_stage_mapped=false;
         uint64_t offset=0;
         for(unsigned i=0;i<mapping_count;++i){
             if(!gtt_map_range(g_gpu_source_base+offset,(uint8_t*)mapping_keys[i].address,mapping_keys[i].bytes))
@@ -816,6 +844,7 @@ static bool gpu_compose_scene(const GpuScenePlan& plan) {
             return gpu_scene_abort("GPU: invalid composition rectangle");
         const auto& c=plan.clients[copy.source];
         uint32_t width=r.x2-r.x1,height=r.y2-r.y1;
+        copy_pixels+=(uint64_t)width*height;
         if((uint64_t)copy.source_x+width>c.width || (uint64_t)copy.source_y+height>c.height)
             return gpu_scene_abort("GPU: source rectangle out of bounds");
         // Destination cache lines may include adjacent CPU-rendered chrome.
@@ -829,6 +858,7 @@ static bool gpu_compose_scene(const GpuScenePlan& plan) {
     }
     gpu_mfence();
     uint32_t first_tail=g_gpu.tail;
+    GpuWorkClock work_clock(g_gpu_timeline.begin?copy_pixels:0);
     if(!gpu_scene_timing_begin())return gpu_scene_abort("GPU: timestamp command rejected");
     uint32_t mapping_sequence;
     if(mappings_changed && !gpu_emit_fence(&g_gpu,&mapping_sequence,true))
@@ -863,6 +893,104 @@ static bool gpu_compose_scene(const GpuScenePlan& plan) {
     }
     gpu_mfence();++g_gpu_scene_batches;
     return true;
+}
+
+// BCS copies just the glass backdrop to coherent RAM. The CPU never needs to
+// sample the uncached scanout, and other windows keep their direct target.
+static bool gpu_cpu_glass_stage(unsigned back,VisibleRect pane,const GpuSceneClient* client,bool& fused){
+    uint64_t capacity=g_cpu_glass_stage_capacity;
+    if(back>=2||!visibility_valid(pane)||pane.x1<0||pane.y1<0||
+       pane.x2>(int)fb->width||pane.y2>(int)fb->height||!gpu_glass_stage_fits(pane,capacity))return false;
+    int w=pane.x2-pane.x1,h=pane.y2-pane.y1;
+    GlassOverlay overlay{};
+    if(client){
+        if(!client->pixels||!client->width||!client->height||client->pitch%4||
+           client->pitch/4<client->width||pane.x1<client->client.x1||pane.y1<client->client.y1||
+           pane.x2>client->client.x2||pane.y2>client->client.y2)return false;
+        overlay={client->pixels,(int)client->width,(int)client->height,(int)client->pitch/4,
+                 client->client.x2-client->client.x1,client->client.y2-client->client.y1,
+                 pane.x1-client->client.x1,pane.y1-client->client.y1};
+    }
+    uint64_t gfx=g_gpu_source_base+g_gpu_source_capacity-g_glass_stage_map_bytes;
+#if GPU_FRAME_DIAGNOSTICS
+    uint64_t read_start=gpu_tsc();
+#endif
+    if(!g_glass_stage_mapped){
+        if(!gtt_map_range(gfx,g_glass_stage_pixels,g_glass_stage_map_bytes))return false;
+        gtt_flush();
+        g_gpu_mapping_cache.valid=false;
+        uint32_t sequence;
+        if(!gpu_emit_fence(&g_gpu,&sequence,true))return gpu_scene_abort("GPU: glass staging invalidation failed");
+        g_glass_stage_mapped=true;
+    }
+    gpu_mfence();
+    if(!gpu_scene_timing_begin()||!gpu_emit_copy(&g_gpu,g_gpu_scanout_gfx[back],fb->pitch,pane.x1,pane.y1,gfx,w*4,0,0,w,h)||
+       !gpu_scene_submit())return gpu_scene_abort("GPU: glass staging read failed");
+    gpu_mfence();
+#if GPU_FRAME_DIAGNOSTICS
+    uint64_t filter_start=gpu_tsc();
+#endif
+    window_glass_blur((uint32_t*)g_glass_stage_pixels,w,w,h,client?&overlay:nullptr);
+    gpu_mfence();
+#if GPU_FRAME_DIAGNOSTICS
+    uint64_t write_start=gpu_tsc();
+#endif
+    if(!gpu_scene_timing_begin()||!gpu_emit_copy(&g_gpu,gfx,w*4,0,0,g_gpu_scanout_gfx[back],fb->pitch,pane.x1,pane.y1,w,h)||
+       !gpu_scene_submit())return gpu_scene_abort("GPU: glass staging write failed");
+    fused=client!=nullptr;
+#if GPU_FRAME_DIAGNOSTICS
+    auto& glass=g_gpu_timeline.glass;
+    glass.stage_read+=filter_start-read_start;glass.stage_filter+=write_start-filter_start;
+    glass.stage_write+=gpu_tsc()-write_start;
+#endif
+    return true;
+}
+
+static bool gpu_cpu_glass_direct(VisibleRect pane,const GpuSceneClient* client,bool& fused){
+    if(!gpu_cpu_glass_stage(g_gpu_direct_back,pane,client,fused))return false;
+    ++g_gpu_perf.staged_glass_draws;
+    g_gpu_perf.staged_glass_bytes+=(uint64_t)(pane.x2-pane.x1)*(pane.y2-pane.y1)*8;
+    return true;
+}
+
+static void gpu_probe_cpu_glass_stage(){
+    if(!g_gpu_scene_coherent||!g_gpu_present_ready||g_gpu_display_flip.front>=0||
+       fb->width<20||fb->height<16)return;
+    uint64_t budget=(uint64_t)fb->width*fb->height; // quarter-screen of 32-bit pixels
+    if(budget>g_gpu_source_capacity)budget=g_gpu_source_capacity;
+    if(budget<13*11*4)return;
+    g_glass_stage_map_bytes=(budget+4095)&~4095ULL;
+    g_glass_stage_pixels=gpu_alloc_aligned(g_glass_stage_map_bytes);
+    if(!g_glass_stage_pixels)return;
+    g_cpu_glass_stage_capacity=budget;
+    uint32_t tint[]={0,0x80502010,0xff124020,0x40300010};
+    GpuSceneClient client{};
+    client.client={1,0,18,16};client.pixels=tint;client.width=client.height=2;client.pitch=8;
+    GlassOverlay overlay{tint,2,2,2,17,16,2,2};
+    for(unsigned back=0;back<2;++back){
+        uint32_t expected[13*11];
+        auto* pixels=(volatile uint32_t*)g_gpu_scanout_cpu[back];
+        for(int y=0;y<16;++y)for(int x=0;x<20;++x){
+            uint32_t color=0xff123456;
+            if(x>=3&&x<16&&y>=2&&y<13){
+                color=0xff000000|(((x*731+y*967+back*17)*5311)&0xffffff);
+                expected[(y-2)*13+x-3]=color;
+            }
+            pixels[y*(fb->pitch/4)+x]=color;
+        }
+        window_glass_blur(expected,13,13,11,back?&overlay:nullptr);
+        bool fused=false;
+        if(!gpu_cpu_glass_stage(back,{3,2,16,13},back?&client:nullptr,fused))return;
+        for(int y=0;y<16;++y)for(int x=0;x<20;++x){
+            uint32_t want=x>=3&&x<16&&y>=2&&y<13?expected[(y-2)*13+x-3]:0xff123456;
+            if(pixels[y*(fb->pitch/4)+x]!=want||fused!=(back!=0)){
+                print((char*)"GPU: CPU glass region readback mismatch; using cached master");
+                return;
+            }
+        }
+    }
+    g_cpu_glass_scanout_hook=gpu_cpu_glass_direct;
+    print((char*)"GPU: CPU glass region readback PASSED");
 }
 
 static bool gpu_scene_initialize(const uint32_t* colors) {
@@ -951,7 +1079,8 @@ static bool gpu_scene_initialize(const uint32_t* colors) {
     }
     print((char*)"GPU: dirty CPU/GPU cache coherence PASSED - bulk clflush disabled");
     g_gpu_present_ready=display_prepared && g_gpu_scanout_uncached;
-    if(GPU_SCANOUT_COPY_AUTO && g_gpu_present_ready && !gpu_probe_scanout_copy())return false;
+    if((GPU_SCANOUT_COPY_AUTO||(GPU_BACKDROP_STREAM&&GPU_RCS_ALPHA)) && g_gpu_present_ready && !gpu_probe_scanout_copy())return false;
+    if(GPU_BACKDROP_STREAM&&GPU_RCS_ALPHA&&g_gpu_present_ready&&!gpu_probe_cached_rain())return false;
     gpu_status_set(g_gpu_present_ready?"GPU:opaque+rainbow flip UC":"GPU:opaque+rainbow LLC");
     return true;
 }
@@ -966,6 +1095,7 @@ static uint8_t* gpu_alloc_scanout(uint64_t bytes) {
     auto* cpu=(uint8_t*)(HHDM+physical);
     gpu_clflush_nofence(cpu,pages*4096);gpu_mfence();
     TtyIrqGuard guard;
+    PagingBatchGuard mappings;
     for(uint64_t i=0;i<pages;++i)
         map_page((uint64_t)cpu+i*4096,physical+i*4096,WRITABLE|CACHE_DISABLE|NX);
     return cpu; // pinned until reboot, including failure/rollback
@@ -1004,9 +1134,9 @@ static bool gpu_display_wait(uint32_t expected,bool require_frame,uint32_t befor
             uint64_t sleep_started=trace?gpu_tsc():0;
 #if GPU_FRAME_DIAGNOSTICS
             CompositorSleepTrace wake{};
-            gpu_perf_sleep_one(g_gpu_perf.flip_sleep,tsc_hz,[&](uint64_t ms){task_sleep_ms(ms,trace?&wake:nullptr);});
+            gpu_perf_sleep_one(g_gpu_perf.flip_sleep,tsc_hz,[&](uint64_t){task_gpu_wait(trace?&wake:nullptr);});
 #else
-            gpu_perf_sleep_one(g_gpu_perf.flip_sleep,tsc_hz,[](uint64_t ms){task_sleep_ms(ms);});
+            gpu_perf_sleep_one(g_gpu_perf.flip_sleep,tsc_hz,[](uint64_t){task_gpu_wait();});
 #endif
             if(trace){
                 uint64_t slept=gpu_tsc()-sleep_started;
@@ -1017,8 +1147,15 @@ static bool gpu_display_wait(uint32_t expected,bool require_frame,uint32_t befor
                     g_gpu_timeline.sleep_ready_pid=valid?wake.ready_pid:-1;
                     g_gpu_timeline.sleep_to_ready=valid?wake.ready-wake.start:0;
                     g_gpu_timeline.ready_to_resume=valid?wake.resumed-wake.ready:0;
-                    g_gpu_timeline.ready_late_ticks=valid?wake.ready_tick-wake.deadline:0;
-                    g_gpu_timeline.resume_late_ticks=valid?wake.resume_tick-wake.deadline:0;
+                    if(valid&&wake.fine&&tsc_hz>=1000){
+                        g_gpu_timeline.ready_late_ticks=wake.ready>wake.deadline_tsc?
+                            (wake.ready-wake.deadline_tsc)/(tsc_hz/1000):0;
+                        g_gpu_timeline.resume_late_ticks=wake.resumed>wake.deadline_tsc?
+                            (wake.resumed-wake.deadline_tsc)/(tsc_hz/1000):0;
+                    }else{
+                        g_gpu_timeline.ready_late_ticks=valid?wake.ready_tick-wake.deadline:0;
+                        g_gpu_timeline.resume_late_ticks=valid?wake.resume_tick-wake.deadline:0;
+                    }
 #endif
                 }
             }
@@ -1147,7 +1284,7 @@ static bool gpu_copy_scanout(unsigned back,bool streaming) {
         gpu_mfence();
         return true;
     }
-    return gpu_emit_copy(&g_gpu,g_backbuffer_gfx_addr,fb->pitch,0,0,
+    return gpu_scene_timing_begin()&&gpu_emit_copy(&g_gpu,g_backbuffer_gfx_addr,fb->pitch,0,0,
                          g_gpu_scanout_gfx[back],fb->pitch,0,0,fb->width,fb->height)
         && gpu_scene_submit(true);
 }
@@ -1187,7 +1324,10 @@ static bool gpu_probe_scanout_copy() {
     if(!submitted||!readback[0])return gpu_scene_abort("GPU: hidden scanout copy probe failed");
     for(unsigned i=0;i<samples;++i)
         *reinterpret_cast<uint32_t*>(g_master_backbuffer+offsets[i])=saved[i];
-    g_gpu_scanout_streaming_copy=gpu_scanout_use_streaming_copy(readback[1],totals[1],totals[0]);
+    g_gpu_backdrop_native=gpu_scanout_use_streaming_copy(readback[1],totals[1],totals[0]);
+    g_gpu_scanout_streaming_copy=GPU_SCANOUT_COPY_AUTO&&g_gpu_backdrop_native;
+    g_gpu_backdrop_native=g_gpu_backdrop_native&&GPU_BACKDROP_STREAM;
+    if(g_gpu_backdrop_native)print((char*)"GPU: verified streaming copies enabled for translucent backdrops");
     auto log_us=[](const char* label,uint64_t ticks){
         char digits[24];
         print((char*)label);
@@ -1202,7 +1342,91 @@ static bool gpu_probe_scanout_copy() {
     return true;
 }
 
+static bool gpu_stream_backdrop(const GpuScenePlan& plan){
+    if(!g_gpu_ready||!g_gpu_scene_coherent||!g_gpu_compose_ready||g_gpu.hung||g_gpu_fw_released||
+       plan.client_count!=1)return false;
+    if(g_gpu_direct_back>=0?!g_gpu_backdrop_native:!(plan.clients[0].rainbow&&g_gpu_cached_rain_stream))return false;
+    if(!gpu_copy_backdrop_rows(plan,fb->width,fb->height,fb->pitch,g_master_backbuffer,
+                              g_gpu_palette,720*GPU_RAIN_TILE_ROWS,memcpy_vram_sse_headless))return false;
+    gpu_mfence();
+    for(unsigned i=0;i<plan.count;++i){
+        const auto r=plan.copies[i].destination;
+        g_gpu_perf.streamed_backdrop_bytes+=(uint64_t)(r.x2-r.x1)*(r.y2-r.y1)*4;
+    }
+    return true;
+}
+
+// A large CPU glass pane composes into cached RAM. Benchmark that destination
+// separately, preserving the master and using exactly the production row copy.
+static bool gpu_probe_cached_rain(){
+    unsigned w=fb->width,h=fb->height;
+    if(!tsc_hz||w<4||h<4||w>8191||h>32767||(uint64_t)(w-2)*(h-2)<65536)return true;
+    static GpuScenePlan plan{};
+    plan.count=plan.client_count=1;
+    plan.clients[0]={{},{0,0,(int)w,(int)h},g_gpu_palette,w,h,(uint32_t)fb->pitch,true,true};
+    plan.copies[0]={0,{1,1,(int)w-1,(int)h-1},1,1};
+    uint64_t bytes=(uint64_t)fb->pitch*h;
+    memcpy(g_gpu_recovery_buffer,g_master_backbuffer,bytes);
+    uint64_t ticks[2]{};bool verified=true;
+    auto* pixels=(volatile uint32_t*)g_master_backbuffer;
+    pixels[0]=0xff123456;
+    for(unsigned round=0;round<4;++round)for(unsigned step=0;step<2;++step){
+        unsigned stream=step^(round>>1);
+        plan.scroll=719+(round*2+step)*117;
+        gpu_mfence();uint64_t start=gpu_tsc();
+        if(stream){
+            if(!gpu_copy_backdrop_rows(plan,w,h,fb->pitch,g_master_backbuffer,g_gpu_palette,
+                    720*GPU_RAIN_TILE_ROWS,memcpy_vram_sse_headless))verified=false;
+            gpu_mfence();
+        }else if(!gpu_emit_rainbow(&g_gpu,g_gpu_palette_base,g_backbuffer_gfx_addr,fb->pitch,
+                   plan.copies[0],plan.scroll,GPU_RAIN_TILE_ROWS,GPU_WIDE_BLITS)||!gpu_scene_submit())
+            return gpu_scene_abort("GPU: cached Rainbow probe failed");
+        ticks[stream]+=gpu_tsc()-start;
+        if(pixels[0]!=0xff123456)verified=false;
+        for(unsigned i=0;i<17;++i){
+            unsigned x=1+(w-3)*i/16,y=1+(h-3)*i/16;
+            if(pixels[(uint64_t)y*(fb->pitch/4)+x]!=g_gpu_palette[(plan.scroll+x)%720])verified=false;
+        }
+    }
+    memcpy(g_master_backbuffer,g_gpu_recovery_buffer,bytes);gpu_mfence();
+    g_gpu_cached_rain_stream=gpu_scanout_use_streaming_copy(verified,ticks[1],ticks[0]);
+    char line[160];char* end=line;
+    auto text=[&](const char* s){while(*s)*end++=*s++;};
+    auto number=[&](uint64_t n){char digits[24];to_str(n,digits);text(digits);};
+    text("GPU cached Rainbow: bcsUs=");number(ticks[0]/4*1000000/tsc_hz);
+    text(" streamUs=");number(ticks[1]/4*1000000/tsc_hz);
+    text(" verified=");number(verified);text(" stream=");number(g_gpu_cached_rain_stream);*end=0;print(line);
+    return true;
+}
+
+static bool gpu_copy_master_damage(unsigned back,bool streaming){
+    if(!g_master_scanout_damage.seeded[back]){
+        g_gpu_perf.master_copy_bytes+=(uint64_t)fb->pitch*fb->height;
+        return gpu_copy_scanout(back,streaming);
+    }
+    const auto& damage=g_master_scanout_damage.pending[back];
+    gpu_mfence();
+    if(damage.n&&!streaming&&!gpu_scene_timing_begin())return false;
+    for(unsigned i=0;i<damage.n;++i){
+        const auto& r=damage.r[i];
+        unsigned width=r.x2-r.x1+1,height=r.y2-r.y1+1;
+        g_gpu_perf.master_copy_bytes+=(uint64_t)width*height*4;
+        if(streaming){
+            for(unsigned y=r.y1;y<=r.y2;++y){
+                uint64_t offset=(uint64_t)y*fb->pitch+r.x1*4;
+                memcpy_vram_sse_headless(g_gpu_scanout_cpu[back]+offset,g_master_backbuffer+offset,width*4);
+            }
+        }else if(!gpu_emit_copy(&g_gpu,g_backbuffer_gfx_addr,fb->pitch,r.x1,r.y1,
+            g_gpu_scanout_gfx[back],fb->pitch,r.x1,r.y1,width,height))return false;
+    }
+    gpu_mfence();
+    return !damage.n||streaming||gpu_scene_submit(true);
+}
+
 static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) {
+#if GPU_FRAME_DIAGNOSTICS
+    g_gpu_timeline.glass.driver_entry=gpu_tsc();
+#endif
     gpu_trace_stage("PRESENT");
     if(!g_gpu_present_ready || !g_gpu_scanout_uncached || !g_gpu_ready || !g_desktop_ready)return false;
     int back=g_gpu_display_flip.writable();
@@ -1220,6 +1444,9 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
         gpu_present_stop();gpu_status_set("GPU:flip state changed -> CPU present");return false;
     }
     gpu_trace_stage("COPY");
+#if GPU_FRAME_DIAGNOSTICS
+    if(g_gpu_timeline.begin)g_gpu_timeline.glass.present=gpu_tsc();
+#endif
     ++g_gpu_perf.present_calls;
     if(g_gpu_direct_back<0){
         g_gpu_scanout_scene_valid[0]=g_gpu_scanout_scene_valid[1]=false;
@@ -1228,9 +1455,10 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
         g_gpu_scanout_exact_damage[0].count=g_gpu_scanout_exact_damage[1].count=0;
 #endif
         GpuPerfTimer copy_timer(g_gpu_perf.scanout_copy_ticks);
-        if(!gpu_copy_scanout(back,g_gpu_scanout_streaming_copy))
+        bool streaming=g_gpu_scanout_streaming_copy||(g_cached_glass_frame==g_compositor_frame&&g_gpu_backdrop_native);
+        if(!gpu_copy_master_damage(back,streaming))
             return gpu_scene_abort("GPU: hidden scanout copy failed");
-        if(g_gpu_scanout_streaming_copy)++g_gpu_perf.scanout_cpu_copies;
+        if(streaming)++g_gpu_perf.scanout_cpu_copies;
         if(g_rain_trace.update)g_rain_trace.copy_done=gpu_tsc();
     }else gpu_mfence(); // Finish WC scene stores before the overlay reads them.
     OverlayTarget target{g_gpu_scanout_cpu[back],g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch};
@@ -1244,7 +1472,7 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
             g_gpu_cursor_save[back].paint(target.destination,target.width,target.height,target.pitch,frame.cursor,sprite);
         }else
 #endif
-        overlay_render_transition(target,empty,frame,sprite,true);
+        overlay_render_transition(target,g_gpu_direct_back<0?g_gpu_scanout_overlay[back]:empty,frame,sprite,true);
         gpu_mfence(); // WC overlay stores must reach RAM before the display reads.
     }
     GpuPerfTimer flip_timer(g_gpu_perf.flip_ticks);
@@ -1260,6 +1488,14 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
     gpu_display_arm(g_gpu_display_flip.surfaces[back],g_gpu_scanout_cpu[back]);
 #endif
     if(g_gpu_timeline.begin)g_gpu_timeline.arm=gpu_tsc();
+#if GPU_FRAME_DIAGNOSTICS
+    if(g_gpu_timeline.begin&&g_gpu_timeline.glass.draws){
+        auto& g=g_gpu_timeline.glass;
+        g.bcs_at_arm=g_gpu_perf.bcs_wait-g_gpu_timeline.bcs;
+        g.rcs_at_arm=g_gpu_perf.rcs_wait-g_gpu_timeline.rcs;
+        g.cpu_at_arm=wm_trace_cpu_cycles()-g_gpu_timeline.cpu;
+    }
+#endif
     if(!gpu_display_wait(g_gpu_display_flip.surfaces[back],true,before)){
         gpu_present_stop();gpu_status_set("GPU:flip timeout -> CPU present");return false;
     }
@@ -1267,6 +1503,7 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
     if(!g_gpu_display_flip.observe(g_gpu_display_flip.surfaces[back],now)){gpu_present_stop();return false;}
     g_gpu_scanout_overlay[back]=frame;
     bool direct=g_gpu_direct_back>=0;
+    if(!direct)g_master_scanout_damage.presented(back);
     if(direct)damage_clear(&g_gpu_scanout_damage[back]);
 #if GPU_EXACT_REPAIRS
     if(direct)g_gpu_scanout_exact_damage[back].count=0;
@@ -1283,7 +1520,7 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
     }
     g_gpu_flip_cadence.record(gpu_tsc(),g_compositor_frame,now);
     gpu_menu_present(gpu_tsc(),true);
-    gpu_launch_flip(g_compositor_frame,gpu_tsc(),direct);
+    gpu_launch_flip(g_compositor_frame,gpu_tsc(),direct,g_rain_trace.update!=0);
     if(g_rain_trace.update && g_gpu_flip_cadence.last_interval){
         g_rain_trace.latch=g_gpu_flip_cadence.last_tick;
         g_rain_trace.interval=g_gpu_flip_cadence.last_interval;

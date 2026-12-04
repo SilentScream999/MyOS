@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // Opt-in client pixel contract. Legacy surfaces ignore their alpha byte.
-enum : uint32_t { WIN_ALPHA_OPAQUE=0, WIN_ALPHA_PREMULTIPLIED=1 };
+enum : uint32_t { WIN_ALPHA_OPAQUE=0, WIN_ALPHA_PREMULTIPLIED=1, WIN_ALPHA_GLASS=2 };
 
 // Premultiplied source-over onto the opaque desktop. Round to nearest just as
 // the UNORM render target does. Input RGB components must be at most alpha.

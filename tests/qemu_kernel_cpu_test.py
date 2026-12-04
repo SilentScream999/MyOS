@@ -40,9 +40,12 @@ try:
         time.sleep(.5)
         try:log=q.capture('kernel-cpu-boot')
         except AssertionError:continue
-        if '[wm] Shell task started inside WM frame.' in log:break
+        if '[wm] Shell task started inside WM frame.' in log and 'About to enter main loop' in log:break
     else:raise AssertionError('boot timeout')
     assert value('g_kernel_cpu_until_tick')==0
+    # USB enumeration/input activation may finish after the shell task starts.
+    # Warm up with an empty command so an early lost key cannot turn run into un.
+    q.type('\n',pause=.5)
     q.type('run /bin/task_manager.wiz\n',pause=1)
     q.capture('kernel-cpu-launched')
     # Window creation places it on top; clicking its button also gives it input

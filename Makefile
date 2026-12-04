@@ -25,6 +25,12 @@ GPU_COMPOSE ?= $(GPU)
 GPU_PRESENT ?= $(GPU_COMPOSE)
 GPU_RENDER ?= $(GPU_COMPOSE)
 GPU_RCS_ALPHA ?= $(GPU_RENDER)
+GPU_GLASS ?= $(GPU_RCS_ALPHA)
+# CPU-blur builds may use measured streaming copies. GPU builds keep large
+# translucent backdrops on the blitter unless explicitly overridden.
+GPU_BACKDROP_STREAM ?= $(if $(filter 1,$(GPU_GLASS)),0,1)
+# Dedicated compositor AP: halt between fence checks; 0 keeps 1-ms sleeps.
+SMP_GPU_WAIT_US ?= 250
 
 # Enable the measured compositor optimizations with their parent paths.
 GPU_OPAQUE_RETAIN ?= $(GPU_RCS_ALPHA)
@@ -68,13 +74,21 @@ CLOCK_UTC_OFFSET_MIN ?= 0
 CLOCK_SHOW_SECONDS ?= 0
 # Extra boot performance counters are opt-in; normal logs retain errors/status.
 BOOT_DIAGNOSTICS ?= 0
+# AP startup and a pinned compositor; application scheduling stays on the BSP.
+# SMP=0 omits Limine's MP request for firmware troubleshooting.
+SMP ?= 1
+SMP_COMPOSITOR ?= 1
+SMP_SELF_TEST ?= 0
 
 CXXFLAGS = $(CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -mno-red-zone -DGPU_BRINGUP=$(GPU) \
+           -DSMP_ENABLED=$(SMP) -DSMP_SELF_TEST=$(SMP_SELF_TEST) -DSMP_COMPOSITOR=$(SMP_COMPOSITOR) \
            -DGPU_COMPOSE=$(GPU_COMPOSE) \
            -DGPU_PRESENT=$(GPU_PRESENT) \
            -DGPU_RENDER=$(GPU_RENDER) \
            -DGPU_TRACE=$(GPU_TRACE) \
            -DGPU_RCS_ALPHA=$(GPU_RCS_ALPHA) \
+           -DGPU_GLASS=$(GPU_GLASS) \
+           -DGPU_BACKDROP_STREAM=$(GPU_BACKDROP_STREAM) \
            -DGPU_WORKLOAD=$(GPU_WORKLOAD) \
            -DGPU_OPAQUE_RETAIN=$(GPU_OPAQUE_RETAIN) \
            -DGPU_ALPHA_MERGE=$(GPU_ALPHA_MERGE) \
@@ -84,6 +98,7 @@ CXXFLAGS = $(CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -mno-red-zone -DGPU_BR
            -DGPU_WIDE_BLITS=$(GPU_WIDE_BLITS) \
            -DGPU_EXACT_REPAIRS=$(GPU_EXACT_REPAIRS) \
            -DGPU_FRAME_DIAGNOSTICS=$(GPU_FRAME_DIAGNOSTICS) \
+           -DSMP_GPU_WAIT_US=$(SMP_GPU_WAIT_US) \
            -DGPU_SCANOUT_COPY_AUTO=$(GPU_SCANOUT_COPY_AUTO) \
            -DCLOCK_UTC_OFFSET_MIN=$(CLOCK_UTC_OFFSET_MIN) -DCLOCK_SHOW_SECONDS=$(CLOCK_SHOW_SECONDS) \
            -DBOOT_DIAGNOSTICS=$(BOOT_DIAGNOSTICS)
@@ -91,7 +106,7 @@ CXXFLAGS = $(CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -mno-red-zone -DGPU_BR
 LDFLAGS=-nostdlib -z max-page-size=0x1000
 
 SRC=src/kernel.cpp
-OBJ=$(SRC:.cpp=.o) src/gui/image.o src/gui/overlay_renderer.o src/gui/window_shadow.o src/gui/title_bar.o src/gui/alpha_renderer.o src/gui/gpu_opaque_coverage.o
+OBJ=$(SRC:.cpp=.o) src/gui/image.o src/gui/overlay_renderer.o src/gui/window_shadow.o src/gui/title_bar.o src/gui/window_glass.o src/gui/alpha_renderer.o src/gui/gpu_opaque_coverage.o
 include src/fs/ext4_config_flags.mk
 EXT4_OBJ = $(EXT4_SRC:.c=.o) src/fs/ext4_libc.o third_party/fatfs/ff.o third_party/fatfs/ffunicode.o
 CXXFLAGS += $(EXT4_CONFIG) $(EXT4_INC) -Isrc/fs/ext4_libc
@@ -117,7 +132,7 @@ test-gpu-alpha-wait:
 
 test-gpu-perf: test-gpu-alpha-wait
 	mkdir -p .storage-test
-	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DGPU_FRAME_DIAGNOSTICS=1 -I. tests/gpu_perf_test.cpp -o .storage-test/gpu-perf-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DGPU_FRAME_DIAGNOSTICS=1 -DGPU_RCS_ALPHA=1 -I. tests/gpu_perf_test.cpp -o .storage-test/gpu-perf-test
 	.storage-test/gpu-perf-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DSTORAGE_HOST_TEST=1 -I. -iquote src/core -iquote src/drivers tests/live_log_test.cpp -o .storage-test/live-log-test
 	.storage-test/live-log-test
@@ -157,6 +172,9 @@ src/gui/overlay_renderer.o: src/gui/overlay_renderer.cpp src/gui/overlay_rendere
 src/gui/window_shadow.o: src/gui/window_shadow.cpp src/gui/window_shadow.h src/gui/window_alpha.h
 	$(CXX) $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
 
+src/gui/window_glass.o: src/gui/window_glass.cpp src/gui/window_glass.h
+	$(CXX) $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
+
 src/gui/title_bar.o: src/gui/title_bar.cpp src/gui/title_bar.h src/gui/window_decorations.h
 	$(CXX) $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
 
@@ -166,11 +184,28 @@ src/gui/alpha_renderer.o: src/gui/alpha_renderer.cpp src/gui/alpha_renderer.h sr
 src/gui/gpu_opaque_coverage.o: src/gui/gpu_opaque_coverage.cpp src/gui/gpu_opaque_coverage.h src/gui/visibility.h
 	$(CXX) $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
 
+.PHONY: test-cpu-mailbox test-kernel-gate
+test-kernel-gate:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -pthread -no-pie -fsanitize=address,undefined -I. tests/kernel_gate_test.cpp -o .storage-test/kernel-gate-test
+	.storage-test/kernel-gate-test
+
+test-cpu-mailbox:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -pthread -no-pie -fsanitize=address,undefined -I. tests/cpu_mailbox_test.cpp src/gui/alpha_renderer.cpp -o .storage-test/cpu-mailbox-test
+	.storage-test/cpu-mailbox-test
+
 .PHONY: test-alpha-renderer
 test-alpha-renderer:
 	mkdir -p .storage-test
 	$(CXX) -std=c++20 -O2 -g -no-pie -fsanitize=address,undefined -I. tests/alpha_renderer_test.cpp src/gui/alpha_renderer.cpp -o .storage-test/alpha-renderer-test
 	.storage-test/alpha-renderer-test
+
+.PHONY: test-heap-regions
+test-heap-regions:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -pthread -no-pie -fsanitize=address,undefined -I. -iquote src/core -iquote src/arch tests/heap_regions_test.cpp -o .storage-test/heap-regions-test
+	.storage-test/heap-regions-test
 
 .PHONY: test-title-bar test-physical-pages
 test-physical-pages:
@@ -258,7 +293,7 @@ FORCE_USER_CONFIG:
 	@printf '%s\n' '$(CC) $(CXX) $(USER_CFLAGS)' > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(addprefix user/,init.o counter.o win_test.o gpu_test.o mp3_player.o music_player.o fn_diag.o bundle_demo.o explorer.o settings.o notepad.o task_manager.o image_viewer.o image_codec.o console.o): .storage-test/user-config
+$(addprefix user/,init.o counter.o win_test.o gpu_test.o glass_test.o mp3_player.o music_player.o fn_diag.o bundle_demo.o explorer.o settings.o notepad.o task_manager.o image_viewer.o image_codec.o console.o): .storage-test/user-config
 
 user/init.o: user/init.c user/shell_line.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/fs/fileinfo.h
 	$(CC) $(USER_CFLAGS) -I. -c $< -o $@
@@ -302,7 +337,7 @@ init.elf: user/init.o
 WIZ_ASSETS = tools/wiz_pack.py $(wildcard assets/apps/*/app.manifest) $(wildcard assets/apps/*/data/*) \
              $(wildcard assets/icons/hicolor/*/apps/*.png)
 PACKAGE_DIR := build/packages
-PACKAGES := $(addprefix $(PACKAGE_DIR)/,counter.wiz win_test.wiz bundle_demo.wiz explorer.wiz settings.wiz notepad.wiz task_manager.wiz image_viewer.wiz music_player.wiz)
+PACKAGES := $(addprefix $(PACKAGE_DIR)/,glass_test.wiz counter.wiz win_test.wiz bundle_demo.wiz explorer.wiz settings.wiz notepad.wiz task_manager.wiz image_viewer.wiz music_player.wiz)
 $(PACKAGE_DIR)/%.wiz: %.elf $(WIZ_ASSETS)
 	mkdir -p $(@D)
 	$(if $(wildcard assets/apps/$*/app.manifest),python3 tools/wiz_pack.py pack --elf $< --manifest assets/apps/$*/app.manifest --icons assets/icons/hicolor $(if $(wildcard assets/apps/$*/data),--data assets/apps/$*/data,) -o $@,cp $< $@)
@@ -332,10 +367,18 @@ test-task-manager:
 	.storage-test/task-manager-test .storage-test/task-manager.ppm
 .PHONY: test-task-manager
 
+.PHONY: test-cpu-snapshot
+test-cpu-snapshot:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -pthread -no-pie -fsanitize=address,undefined -I. tests/cpu_snapshot_test.cpp -o .storage-test/cpu-snapshot-test
+	.storage-test/cpu-snapshot-test
+
 test-gpu:
 	mkdir -p .storage-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. -Isrc/gui -Isrc/drivers tests/gpu_compositor_test.cpp src/gui/gpu_opaque_coverage.cpp -o .storage-test/gpu-compositor-test
 	.storage-test/gpu-compositor-test
+	$(CXX) -std=c++20 -O2 -g -no-pie -fsanitize=address,undefined -I. tests/window_glass_test.cpp src/gui/window_glass.cpp -o .storage-test/window-glass-test
+	.storage-test/window-glass-test
 .PHONY: test-gpu
 
 test-text-input:
@@ -373,10 +416,10 @@ counter.elf: user/counter.o
 user/win_test.o: user/win_test.c
 	$(CC) $(USER_CFLAGS) -I. -c $< -o $@
 
-user/gpu_test.o: user/gpu_test.cpp user/native_ui.h src/gui/ui_font.h src/gui/ui_font_data.h src/gui/window_alpha.h
+user/gpu_test.o user/glass_test.o: user/%.o: user/%.cpp user/native_ui.h src/gui/ui_font.h src/gui/ui_font_data.h src/gui/window_alpha.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-gpu_test.elf: user/gpu_test.o
+gpu_test.elf glass_test.elf: %.elf: user/%.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/bundle_demo.o: user/bundle_demo.c user/wizlib.h src/core/wiz.h
@@ -454,6 +497,7 @@ initrd.tar: init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_t
 	cp gpu_test.elf initrd_root/bin/
 	mkdir -p initrd_root/share/samples
 	cp $(PACKAGES) initrd_root/share/samples/
+	cp $(PACKAGE_DIR)/glass_test.wiz initrd_root/bin/
 	cp $(PACKAGE_DIR)/explorer.wiz initrd_root/bin/
 	cp $(PACKAGE_DIR)/settings.wiz initrd_root/bin/
 	cp $(PACKAGE_DIR)/notepad.wiz initrd_root/bin/
@@ -572,7 +616,7 @@ clean:
 	rm -f user/power_diag.o power_diag.elf
 	rm -f user/mp3_player.o mp3_player.elf
 	rm -f user/music_player.o music_player.elf music_player.wiz
-	rm -f user/gpu_test.o gpu_test.elf
+	rm -f user/gpu_test.o gpu_test.elf user/glass_test.o glass_test.elf
 	rm -f user/image_viewer.o user/image_codec.o image_viewer.elf image_viewer.wiz
 	rm -rf iso_root initrd_root $(PACKAGE_DIR) build/console.elf $(OBJ) $(OBJ:.o=.d) $(EXT4_OBJ) $(EXT4_OBJ:.o=.d) user/init.o user/counter.o user/win_test.o user/bundle_demo.o user/explorer.o user/settings.o user/notepad.o user/task_manager.o user/console.o wyzar wyzar.iso myos myos.iso init.elf counter.elf win_test.elf bundle_demo.elf explorer.elf settings.elf notepad.elf task_manager.elf counter.wiz win_test.wiz bundle_demo.wiz initrd.tar
 

@@ -6,6 +6,7 @@
 #include "gpu_upload_cache.h"
 #include "gpu_alpha_coverage.h"
 #include "gpu_alpha_tail_wait.h"
+#include "power_diag.h"
 
 // One kernel-owned logical RCS context. All allocations stay pinned until
 // reboot, so neither a delayed context save nor a late GPU write can hit freed
@@ -17,6 +18,9 @@ static uint32_t g_render_sequence=0;
 static uint32_t g_render_power_request=0;
 static bool g_render_ready=false,g_render_busy=false;
 static bool g_render_cached_sources=false;
+static bool g_render_l3_available=false,g_render_l3_alpha=false;
+struct AlphaClockSample {uint32_t actual=0,requested=0;bool valid=false;};
+static AlphaClockSample* g_render_probe_clock=nullptr;
 static bool g_render_source_cache_rejected=false;
 static unsigned g_render_ps_threads=16;
 static uint64_t g_render_timestamp_hz=0;
@@ -139,6 +143,7 @@ static bool render_map(uint64_t address,const uint8_t* cpu,uint64_t bytes) {
     gpu_mfence();return true;
 }
 static bool render_stop(const char* reason,const char* code="RCSFAIL") {
+    gpu_release_clock();
     gpu_direct_end();
     if(g_render_isolated_probe){
         // This probe writes only dedicated pinned RAM before the first display
@@ -258,6 +263,13 @@ static bool render_program_context() {
         render_write(0xB020,(render_read(0xB020)&0xFFFFu)|0x00300000u);
         g_render_cached_sources=render_read(0xC804)==0x3B&&(render_read(0xB020)>>16)==0x30;
     }else g_render_cached_sources=false;
+    g_render_l3_available=false;g_render_l3_alpha=false;
+    if(GPU_RCS_ALPHA&&(g_igpu.devid>>8)==0x59){
+        // Keep the existing LLC-uncached display policy, varying only L3.
+        render_write(0xC808,9);
+        render_write(0xB024,(render_read(0xB024)&0xffff0000u)|0x30);
+        g_render_l3_available=render_read(0xC808)==9&&(render_read(0xB024)&0xffff)==0x30;
+    }
     // Gen9 hardware uses MOCS[63] for L3 evictions, independently of the
     // surface's MOCS index. Match i915 skl_mocs_table[63]: LLC WB, LRU=3,
     // L3 UC. Preserve entry 62 in the shared packed L3 register.
@@ -275,7 +287,7 @@ static bool render_program_context() {
     render_write(0x209C,0x01000000);
     return (render_read(0x229C)&0x8000)!=0;
 }
-static bool render_submit(bool texture,bool timing_probe=false) {
+static bool render_submit(bool texture,bool timing_probe=false,int glass_pass=-1,GpuExecutionTiming* comparison=nullptr) {
     gpu_trace_stage("RING");
     if(g_render_busy || !g_render_storage)return false;
     g_render_busy=true;
@@ -300,7 +312,7 @@ static bool render_submit(bool texture,bool timing_probe=false) {
         g_render_timestamp_ready&&g_render_timestamp_hz&&tsc_hz;
     if(tail_eligible)g_render_alpha_wait.select(g_render_alpha_workload);
     bool timed=g_render_timestamp_hz&&(timing_probe||
-        ((regular_sample||trace_completion||tail_eligible)&&g_render_timestamp_ready));
+        ((regular_sample||trace_completion||tail_eligible||comparison)&&g_render_timestamp_ready));
     if(timed){
         uint32_t sentinel=render_read(0x2358)-(uint32_t)g_render_timestamp_hz;
         for(unsigned i=16;i<32;++i)fence[i]=sentinel;
@@ -345,6 +357,10 @@ static bool render_submit(bool texture,bool timing_probe=false) {
         (void)render_read(0x2234);
     }
     uint64_t started=gpu_tsc(),timeout=tsc_hz?tsc_hz/5:GPU_TIMEOUT_TSC;
+    bool sample_clock=g_render_probe_clock!=nullptr;
+    sample_clock|=(GPU_FRAME_DIAGNOSTICS||g_gpu_timeline.monitor)&&
+        (g_igpu.devid>>8)==0x59&&regular_sample&&texture;
+    uint64_t next_clock=started+tsc_hz/2000;
     uint64_t spin=tsc_hz?tsc_hz/20000:150000;
     uint64_t wait_flags;
     __asm__ volatile("pushfq; pop %0":"=r"(wait_flags));
@@ -373,6 +389,21 @@ static bool render_submit(bool texture,bool timing_probe=false) {
         // Poll context status in MMIO while the GPU owns the stamp line.
         // On timeout take a final sample even if no retirement was reported.
         bool expired=gpu_tsc()-started>=timeout;
+        if(sample_clock&&!retired&&!expired&&gpu_tsc()>=next_clock){
+            next_clock=gpu_tsc()+tsc_hz/1000;
+            uint32_t actual=render_read(0xa01c),requested=render_read(0xa008);
+            if(actual!=UINT32_MAX&&requested!=UINT32_MAX){
+                AlphaClockSample reading{power_diag::gen9_mhz(actual),power_diag::gen9_mhz(requested),true};
+                if(g_render_probe_clock)*g_render_probe_clock=reading;
+                uint64_t outstanding=gpu_tsc()-started;
+                if(regular_sample&&outstanding>=g_gpu_timeline.gt_sample_draw_ticks){
+                    g_gpu_timeline.gt_sample_draw_ticks=outstanding;
+                    g_gpu_timeline.gt_actual_mhz=reading.actual;
+                    g_gpu_timeline.gt_requested_mhz=reading.requested;
+                    g_gpu_timeline.gt_clock_sampled=true;
+                }
+            }
+        }
         if(retired || expired){
             gpu_clflush_nofence(fence,40);gpu_mfence();
             fenced=(*fence==sequence);
@@ -394,10 +425,22 @@ static bool render_submit(bool texture,bool timing_probe=false) {
                 completion.sequence=sequence;
             }
 #endif
-            if(timed&&(timing_probe||regular_sample||capture||tail_eligible)){
+            if(timed&&(timing_probe||regular_sample||capture||tail_eligible||glass_pass>=0||comparison)){
                 uint32_t observed=render_read(0x2358);uint64_t cpu_last=gpu_tsc();
                 gpu_clflush_nofence(fence+16,64);gpu_mfence();
                 uint32_t stamps[5];for(unsigned i=0;i<5;++i)stamps[i]=fence[16+i];
+                if(comparison)gpu_execution_record(*comparison,g_render_timestamp_hz,submitted,stamps,
+                                                   observed,cpu_last-timing_cpu_first,tsc_hz);
+#if GPU_FRAME_DIAGNOSTICS
+                if(glass_pass>=0){
+                    GpuExecutionTiming sample{};
+                    if(gpu_execution_record(sample,g_render_timestamp_hz,submitted,stamps,observed,cpu_last-timing_cpu_first,tsc_hz)){
+                        auto& pass=g_gpu_perf.glass_pass[glass_pass];
+                        ++pass.samples;
+                        pass.engine_us+=sample.setup_us+sample.parse_us+sample.rt_us+sample.drain_us;
+                    }
+                }
+#endif
                 if(tail_eligible){
                     GpuExecutionTiming sample{};
                     gpu_execution_record(sample,g_render_timestamp_hz,submitted,stamps,observed,
@@ -440,7 +483,7 @@ static bool render_submit(bool texture,bool timing_probe=false) {
             if(trace_completion){
                 CompositorSleepTrace wake{};
                 auto before=gpu_tsc();
-                gpu_perf_sleep_one(g_gpu_perf.rcs_sleep,tsc_hz,[&](uint64_t ms){task_sleep_ms(ms,&wake);});
+                gpu_perf_sleep_one(g_gpu_perf.rcs_sleep,tsc_hz,[&](uint64_t){task_gpu_wait(&wake);});
                 auto elapsed=gpu_tsc()-before;
                 if(elapsed>completion.max_sleep){
                     completion.max_sleep=elapsed;
@@ -451,7 +494,7 @@ static bool render_submit(bool texture,bool timing_probe=false) {
                 }
             }else
 #endif
-            gpu_perf_sleep_one(g_gpu_perf.rcs_sleep,tsc_hz,[](uint64_t ms){task_sleep_ms(ms);});
+            gpu_perf_sleep_one(g_gpu_perf.rcs_sleep,tsc_hz,[](uint64_t){task_gpu_wait();});
         }
         else __asm__ volatile("pause");
     }
@@ -517,22 +560,34 @@ static bool render_submit(bool texture,bool timing_probe=false) {
     return result;
 }
 static bool render_texture(const GpuTextureDraw& draw,bool solid_probe=false,
-                           const GpuRenderRect* rects=nullptr,unsigned count=1) {
+                           const GpuRenderRect* rects=nullptr,unsigned count=1,int glass_pass=-1,
+                           GpuExecutionTiming* comparison=nullptr) {
     GpuPerfTimer timer(g_gpu_perf.rcs_wait);++g_gpu_perf.rcs_draws;
     auto submitted=draw;
-    submitted.cache_source=g_render_cached_sources;
+    // Glass samples GPU-written targets, including the alternating scanouts.
+    submitted.cache_source=!draw.linear && g_render_cached_sources;
+    if(g_render_l3_alpha&&draw.blend&&g_gpu_direct_back>=0&&
+       draw.destination.address==RENDER_SCANOUT_VA[g_gpu_direct_back])
+        submitted.l3_destination=true;
     submitted.threads=g_render_ps_threads;
     g_render_current_draw=submitted;
     auto* batch=(uint32_t*)(g_render_storage+RENDER_BATCH_OFFSET);
     // The page stays pinned at the address installed during initialization.
     // Its contents can change after retirement without changing its PTE.
     if(!gpu_build_texture_batch(batch,RENDER_BATCH_VA,submitted,solid_probe,rects,count))return false;
+    uint64_t draw_pixels=0;
+    if(g_kbl_clock.qualified&&g_gpu_timeline.begin)for(unsigned i=0;i<count;++i){
+        const auto& r=rects?rects[i]:draw.clip;
+        draw_pixels+=(uint64_t)(r.x2-r.x1)*(r.y2-r.y1);
+    }
+    GpuWorkClock work_clock(draw_pixels);
     // Reuse a timing hint only for identical geometry, sampling and surface
     // policy. Destination address may alternate between equivalent scanouts.
     g_render_alpha_workload=0;
     if(GPU_RCS_ALPHA&&submitted.blend&&g_gpu_direct_back>=0&&g_rain_trace.update){
         uint64_t key=1469598103934665603ULL,pixels=0;
         auto hash=[&](uint64_t value){key=(key^value)*1099511628211ULL;};
+        hash(work_clock.raised?g_kbl_clock.ratio:0);
         hash(submitted.source.address);hash(submitted.source.width);hash(submitted.source.height);hash(submitted.source.pitch);
         hash(submitted.destination.width);hash(submitted.destination.height);hash(submitted.destination.pitch);
         hash(submitted.cache_source);hash(submitted.padded);hash(submitted.threads);hash(count);
@@ -545,7 +600,7 @@ static bool render_texture(const GpuTextureDraw& draw,bool solid_probe=false,
         if(pixels>=65536)g_render_alpha_workload=key?key:1;
     }
     gpu_clflush_nofence(batch,4096);gpu_mfence();
-    if(!render_submit(true))return false;
+    if(!render_submit(true,false,glass_pass,comparison))return false;
 #if GPU_WORKLOAD
     if(g_gpu_timeline.begin){
         gpu_workload_render(g_gpu_timeline.workload,rects?rects:&draw.clip,count,draw.blend);
@@ -553,6 +608,197 @@ static bool render_texture(const GpuTextureDraw& draw,bool solid_probe=false,
 #endif
     ++g_render_draws;return true;
 }
+static constexpr uint64_t glass_scratch_va=0x30000000;
+static uint64_t glass_quarter_va;
+
+static GpuRenderSurface glass_level(uint64_t address,unsigned width,unsigned height){
+    return {address,width,height,(width*4+63)&~63u};
+}
+
+static bool render_glass(unsigned back,VisibleRect region,GpuRenderSurface overlay={},VisibleRect client={}){
+    GpuRenderSurface screen{RENDER_SCANOUT_VA[back],(unsigned)fb->width,(unsigned)fb->height,(unsigned)fb->pitch};
+    unsigned w=region.x2-region.x1,h=region.y2-region.y1;
+    auto half=glass_level(glass_scratch_va,(w+1)/2,(h+1)/2);
+    auto quarter=glass_level(glass_quarter_va,(half.width+1)/2,(half.height+1)/2);
+    auto bounds=[](GpuRenderSurface s){return GpuRenderRect{0,0,(int)s.width,(int)s.height};};
+    auto pass=[&](int index,GpuRenderSurface src,GpuRenderRect sample,GpuRenderSurface dst,GpuRenderRect output,
+                 GpuRenderSurface tint=GpuRenderSurface{}){
+        GpuTextureDraw draw{src,dst,output,output};
+        draw.linear=true;draw.sample=sample;draw.overlay=tint;
+        draw.overlay_client={client.x1,client.y1,client.x2,client.y2};
+#if GPU_FRAME_DIAGNOSTICS
+        if(g_render_ready && !g_render_isolated_probe){
+            auto& metric=g_gpu_perf.glass_pass[index];
+            uint64_t started=gpu_tsc();
+            if(!render_texture(draw,false,nullptr,1,index))return false;
+            uint64_t ticks=gpu_tsc()-started;
+            metric.ticks+=ticks;++metric.draws;
+            g_gpu_timeline.glass.pass_ticks[index]+=ticks;
+            return true;
+        }
+#endif
+        return render_texture(draw);
+    };
+    GpuRenderRect pane{region.x1,region.y1,region.x2,region.y2};
+    gpu_mfence();
+    return pass(0,screen,pane,half,bounds(half)) &&
+           pass(1,half,bounds(half),quarter,bounds(quarter)) &&
+           pass(2,quarter,bounds(quarter),screen,pane,overlay);
+}
+
+static bool render_upload_source(const void*,uint64_t,uint64_t);
+static bool g_render_fused_glass=false;
+static bool gpu_render_glass(VisibleRect region,const GpuSceneClient* client,bool& fused){
+    if(!g_render_ready||g_gpu_direct_back<0)return false;
+    GpuRenderSurface overlay{};
+    if(client && g_render_fused_glass){
+#if GPU_FRAME_DIAGNOSTICS
+        GpuPerfTimer upload_timer(g_gpu_timeline.glass.upload);
+#endif
+        if(!render_upload_source(client->pixels,(uint64_t)client->pitch*client->height,client->revision))return false;
+        overlay={render_source_address(g_render_upload_slot),client->width,client->height,client->pitch};
+    }
+    fused=overlay.address!=0;
+    return render_glass(g_gpu_direct_back,region,overlay,client?client->client:region);
+}
+
+// The firmware surface is still live. Exercise both private scanouts before
+// enabling this path, including an unaligned crop and the interpolation edge.
+#if GPU_FRAME_DIAGNOSTICS
+static bool render_glass_final_comparison(uint8_t* quarter_pixels){
+    if(!tsc_hz||fb->height<=g_taskbar_h+g_title_h)return true;
+    unsigned w=fb->width<1920?fb->width:1920,h=fb->height-g_taskbar_h-g_title_h;
+    if(h>1080)h=1080;
+    auto source=glass_level(glass_quarter_va,(w+3)/4,(h+3)/4);
+    uint64_t bytes=(uint64_t)source.pitch*source.height;
+    auto* gray=(uint32_t*)quarter_pixels;
+    for(unsigned i=0;i<bytes/4;++i)gray[i]=0xff4080c0;
+    gpu_clflush_nofence(gray,bytes);gpu_mfence();
+    constexpr unsigned tint_w=320,tint_h=200;
+    auto* tint=(uint32_t*)kmalloc(tint_w*tint_h*4);
+    if(!tint){print((char*)"GPU glass comparison skipped: tint allocation");return true;}
+    for(unsigned i=0;i<tint_w*tint_h;++i)tint[i]=0x80400000;
+    bool uploaded=render_upload_source(tint,tint_w*tint_h*4,0);
+    kfree(tint);
+    if(!uploaded)return false;
+    GpuRenderSurface overlay{render_source_address(g_render_upload_slot),tint_w,tint_h,tint_w*4};
+    GpuRenderRect pane{0,0,(int)w,(int)h};
+    GpuTextureDraw draw{source,{RENDER_SCANOUT_VA[0],(unsigned)fb->width,(unsigned)fb->height,(unsigned)fb->pitch},pane,pane};
+    draw.linear=true;draw.sample={0,0,(int)source.width,(int)source.height};draw.overlay_client=pane;
+    constexpr uint64_t offscreen_va=0x38000000;
+    uint64_t target_bytes=(uint64_t)fb->pitch*fb->height;
+    auto* offscreen=gpu_alloc_aligned(target_bytes);
+    unsigned targets=1;
+    if(offscreen&&render_map(offscreen_va,offscreen,target_bytes)){
+        gpu_clflush_nofence(offscreen,target_bytes);gpu_mfence();targets=2;
+    }else print((char*)"GPU glass comparison: offscreen target unavailable");
+    struct Result {GpuExecutionTiming hw{};uint64_t ticks=0;unsigned verified=0;} results[2][3]{};
+    const char* names[]={"solid","bilinear","bilinear+tint"};
+    const uint32_t expected[]={0xffffffff,0xff4080c0,0xff604060};
+    // Warm each variant once. Rotate submission order in the measured rounds.
+    for(unsigned round=0;round<4;++round)for(unsigned n=0;n<3;++n)for(unsigned step=0;step<targets;++step){
+        unsigned target=(step+n+round)%targets;
+        unsigned i=(round+n)%3;
+        draw.destination.address=target?offscreen_va:RENDER_SCANOUT_VA[0];
+        draw.overlay=i==2?overlay:GpuRenderSurface{};
+        auto& result=results[target][i];
+        auto* pixels=(volatile uint32_t*)(target?offscreen:g_gpu_scanout_cpu[0]);
+        auto* center=pixels+(uint64_t)(h/2)*(fb->pitch/4)+w/2;
+        *center=0;
+        if(target)gpu_clflush_nofence(center,sizeof(*center));
+        gpu_mfence();
+        uint64_t start=gpu_tsc();
+        if(!render_texture(draw,i==0,nullptr,1,-1,round?&result.hw:nullptr))return false;
+        uint64_t end=gpu_tsc();
+        if(!round)continue;
+        result.ticks+=end-start;
+        if(target){gpu_clflush_nofence(center,sizeof(*center));gpu_mfence();}
+        uint32_t actual=*center;
+        bool match=true;
+        for(unsigned shift=0;shift<32;shift+=8){
+            int diff=(int)((actual>>shift)&255)-(int)((expected[i]>>shift)&255);
+            if(diff < -1 || diff>1)match=false;
+        }
+        if(match)++result.verified;
+    }
+    for(unsigned target=0;target<targets;++target)for(unsigned i=0;i<3;++i){
+        const auto& r=results[target][i];const auto& hw=r.hw;
+        char line[256];char* end=line;
+        auto text=[&](const char* s){while(*s&&end<line+sizeof(line)-1)*end++=*s++;};
+        auto number=[&](uint64_t value){char digits[24];to_str(value,digits);text(digits);};
+        text("GPU glass comparison: mode=");text(names[i]);text(" size=");number(w);text("x");number(h);
+        text(" target=");text(target?"offscreen":"scanout");
+        text(" tint=320x200 draws=3 verified=");number(r.verified);
+        text(" avgWallUs=");number(r.ticks*1000000/tsc_hz/3);
+        text(" engineSamples=");number(hw.samples);text(" avgEngineUs=");
+        if(hw.samples)number((hw.setup_us+hw.parse_us+hw.rt_us+hw.drain_us)/hw.samples);else text("-");
+        *end=0;print(line);
+    }
+    return true;
+}
+#endif
+static bool render_glass_probe(){
+    auto half=glass_level(glass_scratch_va,(fb->width+1)/2,(fb->height+1)/2);
+    uint64_t half_bytes=((uint64_t)half.pitch*half.height+4095)&~4095ULL;
+    glass_quarter_va=glass_scratch_va+half_bytes;
+    auto quarter=glass_level(glass_quarter_va,(half.width+1)/2,(half.height+1)/2);
+    uint64_t bytes=half_bytes+(uint64_t)quarter.pitch*quarter.height;
+    auto* scratch=gpu_alloc_aligned(bytes);
+    if(!scratch||!render_map(glass_scratch_va,scratch,bytes)){
+        print((char*)"GPU: glass scratch unavailable; using cached CPU blur");return true;
+    }
+    gpu_clflush_nofence(scratch,bytes);gpu_mfence();
+    uint32_t probe_tint[16];
+    for(int i=0;i<16;++i)probe_tint[i]=i<5?0:i<12?0x80602010:0xff106030;
+    for(unsigned probe=0;probe<4;++probe){
+        unsigned back=probe%2;
+        GpuRenderSurface overlay{};
+        if(probe>=2){
+            if(!render_upload_source(probe_tint,sizeof(probe_tint),0))return false;
+            overlay={render_source_address(g_render_upload_slot),16,1,64};
+        }
+        auto* pixels=(volatile uint32_t*)g_gpu_scanout_cpu[back];
+        unsigned stride=fb->pitch/4;
+        for(int y=0;y<20;++y)for(int x=0;x<20;++x){
+            uint32_t c=0xff00ff00;
+            if(x>=3&&x<19&&y>=2&&y<18){
+                unsigned gray=(x>=11?128:0)+(((x+y)&1)?126:0);
+                if(back)gray=254-gray;
+                c=0xff000000u|gray*0x010101;
+            }
+            pixels[y*stride+x]=c;
+        }
+        if(!render_glass(back,{3,2,19,18},overlay,{probe==3?-13:3,2,19,18}))return false;
+        gpu_mfence();
+        for(int y=0;y<20;++y)for(int x=0;x<20;++x){
+            auto pixel=pixels[y*stride+x];
+            bool inside=x>=3&&x<19&&y>=2&&y<18;
+            int gray=x<=8?63:x>=13?191:63+(2*(x-9)+1)*16;
+            if(back)gray=254-gray;
+            bool ok=inside?(pixel>>24)==255:pixel==0xff00ff00;
+            if(inside)for(int shift=0;shift<24;shift+=8){
+                uint32_t tint=probe>=2?probe_tint[probe==3?8+(x-3)/2:x-3]:0;
+                int expected=((tint>>shift)&255)+(gray*(255-(tint>>24))+127)/255;
+                int delta=(int)((pixel>>shift)&255)-expected;
+                ok=ok&&delta>=-2&&delta<=2;
+            }
+            if(!ok){
+                print((char*)(probe<2?"GPU: glass readback mismatch; using cached CPU blur":
+                                     "GPU: fused glass mismatch; using separate tint draw"));
+                return true;
+            }
+        }
+        if(probe==1)g_gpu_glass_hook=gpu_render_glass;
+    }
+    g_render_fused_glass=true;
+    print((char*)"GPU: direct glass blur readback PASSED (fused tint)");
+#if GPU_FRAME_DIAGNOSTICS
+    return render_glass_final_comparison(scratch+half_bytes);
+#else
+    return true;
+#endif
+}
+
 static bool render_staged_texture(const GpuTextureDraw& draw,uint64_t destination_gfx,bool solid=false) {
     if(draw.clip.x2-draw.clip.x1>128||draw.clip.y2-draw.clip.y1>128)
         return render_stop("GPU: staged draw exceeds scratch bounds","TILESIZE");
@@ -929,6 +1175,108 @@ static bool render_timestamp_probe(){
     text(" rcsVerified=");number(g_render_timestamp_ready);*end=0;print(line);
     return true;
 }
+// Compare the complete premultiplied draw with realistic destination reads.
+// Both display buffers are hidden and each repetition starts with fresh BCS
+// and CPU writes so a stale L3 line cannot pass a repeated-color check.
+static bool render_probe_alpha_destination(){
+    if((g_igpu.devid>>8)!=0x59||!tsc_hz||fb->width<64||fb->height<=g_title_h+g_taskbar_h+64)return true;
+    unsigned w=fb->width<1920?fb->width:1920,h=fb->height-g_title_h-g_taskbar_h;
+    if(h>1080)h=1080;
+    constexpr unsigned sw=320,sh=200;
+    auto* tint=(uint32_t*)kmalloc(sw*sh*4);
+    if(!tint)return true;
+    constexpr uint32_t fg=0x80402010;
+    for(unsigned i=0;i<sw*sh;++i)tint[i]=fg;
+    bool uploaded=render_upload_source(tint,sw*sh*4,0);kfree(tint);
+    if(!uploaded)return false;
+    GpuRenderRect pane{0,0,(int)w,(int)h},clip{1,1,(int)w-1,(int)h-1};
+    GpuTextureDraw draw{{render_source_address(g_render_upload_slot),sw,sh,sw*4},{},pane,clip,true};
+    constexpr uint32_t caps_reg=0x145998;
+    unsigned modes[3]={0},mode_count=1;
+    if(g_render_l3_available)modes[mode_count++]=1;
+    if(g_igpu.mmio_size/2>=caps_reg+4){
+        uint32_t caps=render_read(caps_reg),inherited=render_read(KblClockRequest::reg);
+        bool available=g_kbl_clock.configure(caps,inherited);
+        char line[192];char* end=line;
+        auto text=[&](const char* s){while(*s)*end++=*s++;};
+        auto number=[&](unsigned n){char digits[24];to_str(n,digits);text(digits);};
+        text("GPU GT limits: minMHz=");number(g_kbl_clock.min_mhz);text(" nominalMHz=");number(g_kbl_clock.nominal_mhz);
+        text(" maxMHz=");number(g_kbl_clock.max_mhz);text(" inheritedMHz=");number(power_diag::gen9_mhz(inherited));
+        text(" testMHz=");number(available?g_kbl_clock.ratio*50/3:0);*end=0;print(line);
+        if(available)modes[mode_count++]=2;
+    }
+    struct Result {uint64_t wall=0,actual=0,requested=0;unsigned clocks=0,verified=0,raised=0;GpuExecutionTiming hw{};} result[3]{};
+    for(unsigned round=0;round<5;++round)for(unsigned step=0;step<mode_count;++step){
+        unsigned mode=modes[(round+step)%mode_count],back=round%2;
+        auto& r=result[mode];auto* pixels=(volatile uint32_t*)g_gpu_scanout_cpu[back];
+        uint32_t bg=0xff203040+(round*2+step)*0x020407,patch=bg^0x00101010;
+        if(!gpu_emit_fill(&g_gpu,g_gpu_scanout_gfx[back],fb->pitch,0,0,w,h,bg)||!gpu_scene_submit())
+            return gpu_scene_abort("GPU: alpha target probe backdrop failed");
+        unsigned stride=fb->pitch/4;
+        for(unsigned x=w/4;x<w/2;++x)pixels[(uint64_t)(h/2)*stride+x]=patch;
+        gpu_mfence();
+        draw.destination={RENDER_SCANOUT_VA[back],(unsigned)fb->width,(unsigned)fb->height,(unsigned)fb->pitch};
+        draw.l3_destination=mode==1;
+        AlphaClockSample clock{};
+        g_render_probe_clock=&clock;
+        uint64_t start=gpu_tsc();
+        bool ok;
+        {
+            GpuWorkClock work_clock(mode==2?(uint64_t)w*h:0,true);
+            if(work_clock.raised)++r.raised;
+            ok=render_texture(draw,false,nullptr,1,-1,round?&r.hw:nullptr);
+        }
+        uint64_t elapsed=gpu_tsc()-start;
+        g_render_probe_clock=nullptr;
+        if(!ok)return false;
+        if(g_kbl_clock.owned)return render_stop("GPU: GT request could not be restored");
+        bool correct=true;
+        for(unsigned iy=0;iy<=16;++iy)for(unsigned ix=0;ix<=16;++ix){
+            unsigned y=iy==8?h/2:(h-1)*iy/16,x=(w-1)*ix/16;
+            uint32_t expected=y==h/2&&x>=w/4&&x<w/2?patch:bg;
+            if(x&&x<w-1&&y&&y<h-1)expected=window_source_over(fg,expected);
+            if(pixels[(uint64_t)y*stride+x]!=expected)correct=false;
+        }
+        if(correct)++r.verified;
+        if(round){
+            r.wall+=elapsed;
+            if(clock.valid){r.actual+=clock.actual;r.requested+=clock.requested;++r.clocks;}
+        }
+    }
+    for(unsigned step=0;step<mode_count;++step){
+        unsigned mode=modes[step];
+        const auto& r=result[mode];const auto& hw=r.hw;
+        char line[256];char* end=line;
+        auto text=[&](const char* s){while(*s&&end<line+sizeof(line)-1)*end++=*s++;};
+        auto number=[&](uint64_t n){char digits[24];to_str(n,digits);text(digits);};
+        text("GPU alpha target: policy=");text(mode==1?"L3":"UC");
+        text(" clock=");text(mode==2?"raised":"inherited");text(" verified=");number(r.verified);
+        text("/5 avgWallUs=");number(r.wall/4*1000000/tsc_hz);
+        text(" engineSamples=");number(hw.samples);text(" avgEngineUs=");
+        if(hw.samples)number((hw.setup_us+hw.parse_us+hw.rt_us+hw.drain_us)/hw.samples);else text("-");
+        text(" clockSamples=");number(r.clocks);text(" actualMHz=");if(r.clocks)number(r.actual/r.clocks);else text("-");
+        text(" requestedMHz=");if(r.clocks)number(r.requested/r.clocks);else text("-");
+        if(mode==2){text(" restored=");number(r.raised);text("/5");}
+        *end=0;print(line);
+    }
+    if(result[0].verified!=5){
+        g_gpu_direct_verified=false;
+        print((char*)"GPU: uncached alpha target readback failed; selecting master composition");
+        return true;
+    }
+    g_render_l3_alpha=result[1].verified==5&&
+        gpu_render_dispatch_faster(result[0].wall,result[1].wall);
+    const auto& base=result[0];const auto& high=result[2];
+    g_kbl_clock.qualified=!g_kbl_clock.fault&&high.raised==5&&high.verified==5&&
+        high.clocks&&base.clocks&&high.actual*base.clocks>base.actual*high.clocks&&
+        high.requested==high.clocks*((g_kbl_clock.ratio*50+1)/3)&&
+        gpu_render_dispatch_faster(g_render_l3_alpha?result[1].wall:base.wall,high.wall);
+    if(g_kbl_clock.qualified)g_render_l3_alpha=false; // Use the measured UC + raised pair.
+    print((char*)(g_kbl_clock.qualified?"GPU: verified GT clock request enabled for large submissions":
+                                      "GPU: inherited GT clock request retained"));
+    print((char*)(g_render_l3_alpha?"GPU: scanout alpha selected L3":"GPU: scanout alpha selected UC"));
+    return true;
+}
 static bool gpu_render_initialize() {
     if(!GPU_RENDER || !g_gpu_render_gfx ||
        (uint64_t)fb->pitch*fb->height>RENDER_SOURCE_VA-RENDER_MASTER_VA)return false;
@@ -1096,12 +1444,24 @@ static bool gpu_render_initialize() {
                               "GPU: direct scanout readback unavailable; using master copy"));
     }
     if(!render_timestamp_probe())return false;
+    if(g_gpu_direct_verified){
+        g_render_isolated_probe=true;
+        bool ok=render_probe_alpha_destination();
+        g_render_isolated_probe=false;
+        if(!ok)return false;
+    }
+    if(GPU_GLASS && g_gpu_direct_verified){
+        g_render_isolated_probe=true;
+        bool ok=render_glass_probe();
+        g_render_isolated_probe=false;
+        if(!ok)return false;
+    }
     g_render_ready=true;
     print((char*)"GPU: RCS textured copy, scaling and premultiplied alpha readback PASSED");
     if(GPU_RCS_ALPHA)print((char*)"GPU: RCS interior alpha gap readback PASSED");
     if(GPU_RCS_ALPHA)print((char*)(g_render_cached_sources?
-        "GPU: RCS texture sampling selected L3+LLC WB; destination UC":
-        "GPU: RCS texture sampling selected UC; destination UC"));
+        "GPU: RCS texture sampling selected L3+LLC WB":
+        "GPU: RCS texture sampling selected UC"));
     gpu_status_set(g_gpu_present_ready?"GPU:rainbow+RCS flip UC":"GPU:rainbow+RCS LLC");
     return true;
 }

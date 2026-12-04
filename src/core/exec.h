@@ -203,7 +203,11 @@ static int64_t launch_program(const char* path,bool desktop,bool* gui,const char
 #if GPU_FRAME_DIAGNOSTICS
     GpuGapScope load(GpuGapActivity::Launch,path);
 #endif
-    auto* trace=gpu_launch_begin(path);
+    GpuLaunchTrace* trace=nullptr;
+    if(GPU_RCS_ALPHA){
+        TtyIrqGuard guard;
+        trace=gpu_launch_begin(path);
+    }
     if(app_path_is_shell(path)&&!desktop)return -1;
     *gui=exec_is_gui(path);bool host=desktop&&!*gui;
     if(document&&*document&&!*gui&&desktop)return -1; // Private console hosts do not forward documents yet.

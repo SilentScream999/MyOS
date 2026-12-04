@@ -760,4 +760,78 @@ static void retained_translucency_test(bool opaque_cutouts,bool defer_repairs=fa
     if(defer_repairs)assert(deferred_frames>=20);
 }
 
-int main(){scene_repair_batch_test();cursor_save_test();scene_test();rainbow_test();invalid_test();memory_and_capacity_test();firmware_layout_test();mapping_cache_test();display_plane_test();complete_frame_flip_test();fullscreen_damage_test();retained_animation_test();opaque_coverage_test();retained_translucency_test(false);retained_translucency_test(true);retained_translucency_test(true,true);retained_translucency_test(true,true,true);retained_translucency_test(true,true,true,true);retained_translucency_test(true,false,false,true,true);timestamp_command_test();puts("GPU composition, timestamp packets, retained animation/alpha/shadows, opaque cutouts, deferred repairs, menu replay, complete flips and retirement tests passed.");}
+static void backdrop_copy_test(){
+    // A clipped native video and a wrapping Rainbow share the same backdrop
+    // path. Check each visible pixel, the cutout and both pitch paddings.
+    constexpr unsigned w=400,h=230,pitch=w+8;
+    std::vector<uint32_t> video((w+4)*h),screen(pitch*h),palette(1440);
+    for(unsigned i=0;i<video.size();++i)video[i]=0xff000000|i;
+    for(unsigned i=0;i<palette.size();++i)palette[i]=0xff001000+i%720;
+    GpuScenePlan plan{};
+    plan.client_count=1;plan.count=2;plan.scroll=715;
+    plan.clients[0]={{},{-5,-3,(int)w-5,(int)h-3},video.data(),w,h,(w+4)*4,true,false};
+    plan.copies[0]={0,{2,1,170,220},7,4};
+    plan.copies[1]={0,{190,1,390,220},195,4};
+    auto paint=[&](){return gpu_copy_backdrop_rows(plan,w,h,pitch*4,(uint8_t*)screen.data(),
+        palette.data(),palette.size(),[](void* d,const void* s,size_t bytes){memcpy(d,s,bytes);});};
+    for(bool rainbow:{false,true}){
+        plan.clients[0].rainbow=rainbow;std::fill(screen.begin(),screen.end(),0);
+        assert(paint());
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<pitch;++x){
+            bool covered=y>=1&&y<220&&((x>=2&&x<170)||(x>=190&&x<390));
+            auto expected=covered?(rainbow?palette[(715+5+x)%720]:video[(y+3)*(w+4)+x+5]):0;
+            assert(screen[y*pitch+x]==expected);
+        }
+    }
+    // Repaint two different frames under the same semi-transparent panel and
+    // opaque text. Previous blends must disappear when the video advances.
+    plan.clients[0].rainbow=false;
+    uint32_t editor[]={0x80402010,0xffabcdef};
+    VisibleRect panel{20,24,120,124};
+    for(uint32_t background:{0xff000000u,0xffffffffu}){
+        std::fill(video.begin(),video.end(),background);assert(paint());
+        assert(alpha_render({screen.data(),w,h,pitch*4},{editor,2,1,8},panel,panel)==10000);
+        assert(screen[30*pitch+32]==(background==0xff000000u?0xff402010:0xffbf9f8f));
+        assert(screen[30*pitch+110]==editor[1]&&screen[30*pitch+121]==background);
+    }
+    std::fill(screen.begin(),screen.end(),0);plan.copies[1].source_y=h;
+    assert(!paint()&&screen[pitch+2]==0);
+}
+
+static void cached_scanout_test(){
+    backdrop_copy_test();
+    uint64_t budget=64*4;
+    assert(gpu_glass_stage_fits(visibility_clip(-4,0,8,8,0,16,16),budget)&&budget==32*4);
+    assert(!gpu_glass_stage_fits({0,0,6,6},budget)&&budget==32*4);
+    assert(gpu_glass_stage_fits({4,2,12,6},budget)&&budget==0);
+    assert(gpu_glass_stage_fits({0,0,0,0},budget));
+    DamageList glass{};
+    damage_add(&glass,4,8,4,8);damage_add(&glass,40,41,9,10);damage_add(&glass,5,6,60,61);
+    damage_coalesce_glass(glass,{2,2,50,30});
+    assert(glass.n==2 && dmg_area(glass.r[0])==49*29 && glass.r[1].y1==60);
+    MasterScanoutDamage tracker;
+    unsigned master[32]{},buffers[2][32]{};
+    unsigned copied=0;
+    auto present=[&](unsigned back){
+        auto& rects=tracker.pending[back];
+        for(unsigned i=0;i<32;++i){
+            bool needed=!tracker.seeded[back];
+            for(unsigned j=0;j<rects.n;++j){
+                auto r=rects.r[j];unsigned x=i%8,y=i/8;
+                needed|=x>=r.x1&&x<=r.x2&&y>=r.y1&&y<=r.y2;
+            }
+            if(needed){buffers[back][i]=master[i];++copied;}
+            assert(buffers[back][i]==master[i]);
+        }
+        tracker.presented(back);
+    };
+    present(0);present(1);copied=0;
+    master[2]=1;tracker.changed(2,2,0,0);present(0);
+    master[20]=2;tracker.changed(4,4,2,2);present(1);present(0);
+    assert(copied==4);
+    present(1);assert(copied==4); // Pointer-only flip after both are current.
+    tracker.invalidate();master[11]=3;present(1);present(0);
+    assert(copied==68);
+}
+
+int main(){cached_scanout_test();scene_repair_batch_test();cursor_save_test();scene_test();rainbow_test();invalid_test();memory_and_capacity_test();firmware_layout_test();mapping_cache_test();display_plane_test();complete_frame_flip_test();fullscreen_damage_test();retained_animation_test();opaque_coverage_test();retained_translucency_test(false);retained_translucency_test(true);retained_translucency_test(true,true);retained_translucency_test(true,true,true);retained_translucency_test(true,true,true,true);retained_translucency_test(true,false,false,true,true);timestamp_command_test();puts("GPU composition, timestamp packets, retained animation/alpha/shadows, opaque cutouts, deferred repairs, menu replay, complete flips and retirement tests passed.");}

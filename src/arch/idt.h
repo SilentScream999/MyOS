@@ -51,6 +51,7 @@
 #include "helpers.h"   // print(), to_hex(), hcf()
 #include "fp_context.h"
 #include "msr_probe.h"
+#include "../core/kernel_gate.h"
 
 // ── Gate descriptor ───────────────────────────────────────────────────────────
 struct IDTEntry {
@@ -93,8 +94,13 @@ static irq_handler_t g_irq_handlers[16] = {};
 // Local APIC interrupts bypass the PIC. Their handler acknowledges the LAPIC
 // before scheduling, since a context switch may delay its return indefinitely.
 static constexpr uint8_t LOCAL_TIMER_VECTOR = 64;
+static constexpr uint8_t CPU_WORK_VECTOR = 65;
+static constexpr uint8_t CPU_TLB_VECTOR = 66;
 static constexpr uint8_t LOCAL_SPURIOUS_VECTOR = 255;
 static irq_handler_t g_local_timer_handler = nullptr;
+// Secondary CPUs must bypass BSP scheduler/accounting, including on faults.
+static bool (*g_secondary_interrupt_handler)(ExceptionFrame*) = nullptr;
+static bool (*g_tlb_interrupt_handler)(ExceptionFrame*) = nullptr;
 
 // ── Minimal PIC EOI helper ────────────────────────────────────────────────────
 // Used only by exception_dispatch().  The full port I/O API (outb/inb) lives
@@ -190,8 +196,16 @@ static const char* const exception_names[32] = {
 static void scheduler_idle_interrupt();
 extern "C" __attribute__((used))
 void exception_dispatch(ExceptionFrame* f) {
+    if(g_tlb_interrupt_handler&&g_tlb_interrupt_handler(f))return;
+#if SMP_SELF_TEST
+    if(f->vector==2){++cpu_local().test_nmis;return;}
+#endif
+    if(g_secondary_interrupt_handler && g_secondary_interrupt_handler(f))return;
     if(f->vector==13&&power_msr_fixup(f->vector,f->error_code,f->cs,f->rip))return;
+    if(f->vector==2){kpanic("Non-maskable interrupt",f);return;}
+    if(f->vector<32&&cpu_local().kernel_waiting){kpanic("Exception waiting for kernel ownership",f);return;}
     scheduler_idle_interrupt();
+    kernel_gate_enter();
     KernelCpuScope cpu_scope(KCPU_INTERRUPTS);
     if (f->vector == LOCAL_SPURIOUS_VECTOR) return; // APIC spurious: no EOI
     if (f->vector == LOCAL_TIMER_VECTOR && g_local_timer_handler) {
@@ -228,6 +242,17 @@ void exception_dispatch(ExceptionFrame* f) {
     kpanic(name, f);
 }
 
+extern "C" __attribute__((used)) void kernel_interrupt_leave(ExceptionFrame* frame){
+    if(frame->cs&3)kernel_gate_leave();
+    else if(!cpu_local().index&&
+            (frame->vector==32||frame->vector==LOCAL_TIMER_VECTOR)&&kernel_gate_contended()){
+        // A kernel task interrupted with IF=1 was preemptible in the UP
+        // scheduler too. Give the queued compositor a turn even during long
+        // BSP syscalls, rather than waiting for a userspace/idle transition.
+        kernel_gate_release(frame->rip);kernel_gate_enter();
+    }
+}
+
 // ── isr_common_stub ───────────────────────────────────────────────────────────
 // All per-vector stubs jump here.
 // On entry: [rsp] = vector, [rsp+8] = error_code (real or 0), then CPU frame.
@@ -235,6 +260,9 @@ void exception_dispatch(ExceptionFrame* f) {
 __attribute__((naked)) extern "C"
 void isr_common_stub() {
     __asm__ volatile (
+        // Trap gates preserve IF; kernel-gate acquisition must not be reentered
+        // by a maskable IRQ while this CPU is waiting for its ticket.
+        "cli\n\t"
         // ── Save all general-purpose registers ────────────────────────────────
         "pushq %%rax\n\t"
         "pushq %%rcx\n\t"
@@ -252,6 +280,20 @@ void isr_common_stub() {
         "pushq %%r14\n\t"
         "pushq %%r15\n\t"
 
+        // NMI can land between SWAPGS and SYSRET/IRET, or before syscall's
+        // SWAPGS, with kernel CS but user GS. Inspect the actual base instead
+        // of guessing from CS. R12 records exactly whether THIS entry swapped;
+        // nested handlers and context switches preserve it independently.
+        "xorl %%r12d,%%r12d\n\t"
+        "movl $0xc0000101,%%ecx\n\t"
+        "rdmsr\n\t"
+        "testl %%edx,%%edx\n\t"
+        "js 1f\n\t"
+        "swapgs\n\t"
+        "movl $1,%%r12d\n\t"
+        "1: lfence\n\t"
+        "cld\n\t"
+
         // ── Call exception_dispatch(ExceptionFrame* f) ────────────────────────
         "movq %%rsp, %%rdi\n\t"
 
@@ -267,11 +309,18 @@ void isr_common_stub() {
         FP_ENTRY_SAVE("%%rsp")
 
         "callq exception_dispatch\n\t"
+        "movq %%rbx,%%rdi\n\t"
+        "callq kernel_interrupt_leave\n\t"
 
         FP_ENTRY_RESTORE("%%rsp")
 
         // ── Restore rsp and registers ─────────────────────────────────────────
         "movq %%rbx, %%rsp\n\t"
+
+        "testl %%r12d,%%r12d\n\t"
+        "jz 2f\n\t"
+        "swapgs\n\t"
+        "2:\n\t"
 
         "popq %%r15\n\t"
         "popq %%r14\n\t"
@@ -375,6 +424,8 @@ ISR_NO_ERR(47)   // IRQ 15 — ATA secondary / spurious PIC2
 // Generic placeholder for unhandled vectors, plus dedicated local APIC stubs.
 ISR_NO_ERR(48)
 ISR_NO_ERR(64)    // Local APIC timer
+ISR_NO_ERR(65)    // Secondary CPU work notification
+ISR_NO_ERR(66)    // Acknowledged TLB shootdown (also serviced by IF=0 waiters)
 ISR_NO_ERR(255)   // Local APIC spurious interrupt
 
 // ── init_idt ──────────────────────────────────────────────────────────────────
@@ -385,12 +436,14 @@ static void init_idt() {
     for (int i = 0; i < 256; i++)
         idt_set_gate((uint8_t)i, (void*)isr_stub_48, 0, IDT_GATE_INTERRUPT);
     idt_set_gate(LOCAL_TIMER_VECTOR, (void*)isr_stub_64, 0, IDT_GATE_INTERRUPT);
+    idt_set_gate(CPU_WORK_VECTOR, (void*)isr_stub_65, 0, IDT_GATE_INTERRUPT);
+    idt_set_gate(CPU_TLB_VECTOR, (void*)isr_stub_66, 0, IDT_GATE_INTERRUPT);
     idt_set_gate(LOCAL_SPURIOUS_VECTOR, (void*)isr_stub_255, 0, IDT_GATE_INTERRUPT);
 
     // ── CPU exceptions 0-31 ───────────────────────────────────────────────────
     idt_set_gate(0,  (void*)isr_stub_0,  0, IDT_GATE_INTERRUPT);
     idt_set_gate(1,  (void*)isr_stub_1,  0, IDT_GATE_TRAP);       // #DB: trap gate
-    idt_set_gate(2,  (void*)isr_stub_2,  0, IDT_GATE_INTERRUPT);
+    idt_set_gate(2,  (void*)isr_stub_2,  2, IDT_GATE_INTERRUPT); // private NMI IST
     idt_set_gate(3,  (void*)isr_stub_3,  0, IDT_GATE_TRAP);       // #BP: trap gate
     idt_set_gate(4,  (void*)isr_stub_4,  0, IDT_GATE_INTERRUPT);
     idt_set_gate(5,  (void*)isr_stub_5,  0, IDT_GATE_INTERRUPT);

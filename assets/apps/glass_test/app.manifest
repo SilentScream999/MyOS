@@ -1,0 +1,7 @@
+id=glass_test
+name=Glass Test
+version=1.0.0
+abi=1
+type=gui
+description=Live frosted glass. Press Space to toggle the backdrop blur.
+icon=win_test

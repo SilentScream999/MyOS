@@ -34,7 +34,65 @@ struct GpuScenePlan {
 };
 using gpu_compose_hook_fn = bool (*)(const GpuScenePlan&);
 extern gpu_compose_hook_fn g_gpu_compose_hook;
+inline gpu_compose_hook_fn g_gpu_backdrop_copy_hook=nullptr;
+inline uint64_t g_cached_glass_frame=0;
+
+// Copy native opaque source spans at their original stack position. Validate
+// the whole plan first so the normal blitter can replay a rejected plan.
+template<class CopyRow> static inline bool gpu_copy_backdrop_rows(const GpuScenePlan& plan,
+        unsigned width,unsigned height,unsigned pitch,uint8_t* dst,
+        const uint32_t* repeating_palette,unsigned palette_pixels,CopyRow copy_row){
+    if(plan.client_count!=1||!plan.count||plan.count>GpuScenePlan::capacity||!dst||
+       pitch<(uint64_t)width*4)return false;
+    const auto& c=plan.clients[0];
+    if(c.premultiplied||!c.pixels||c.pitch<(uint64_t)c.width*4||
+       (int64_t)c.client.x2-c.client.x1!=c.width||(int64_t)c.client.y2-c.client.y1!=c.height)return false;
+    uint64_t pixels=0;
+    for(unsigned i=0;i<plan.count;++i){
+        const auto& op=plan.copies[i];auto r=op.destination;
+        if(op.source||!visibility_valid(r)||r.x1<0||r.y1<0||
+           (unsigned)r.x2>width||(unsigned)r.y2>height)return false;
+        unsigned w=r.x2-r.x1,h=r.y2-r.y1;
+        if((uint64_t)op.source_x+w>c.width||(uint64_t)op.source_y+h>c.height)return false;
+        if(c.rainbow&&(!repeating_palette||palette_pixels<(uint64_t)w+719))return false;
+        pixels+=(uint64_t)w*h;
+    }
+    if(pixels<65536)return false;
+    for(unsigned i=0;i<plan.count;++i){
+        const auto& op=plan.copies[i];auto r=op.destination;
+        const uint8_t* src=c.rainbow?(const uint8_t*)(repeating_palette+((uint64_t)plan.scroll+op.source_x)%720):
+            (const uint8_t*)c.pixels+(uint64_t)op.source_y*c.pitch+op.source_x*4;
+        for(int y=r.y1;y<r.y2;++y){
+            copy_row(dst+(uint64_t)y*pitch+r.x1*4,src,(r.x2-r.x1)*4);
+            if(!c.rainbow&&y+1<r.y2)src+=c.pitch;
+        }
+    }
+    return true;
+}
 extern gpu_compose_hook_fn g_gpu_render_hook;
+inline bool (*g_gpu_glass_hook)(VisibleRect,const GpuSceneClient*,bool&)=nullptr;
+inline bool (*g_cpu_glass_scanout_hook)(VisibleRect,const GpuSceneClient*,bool&)=nullptr;
+inline uint64_t g_cpu_glass_stage_capacity=0;
+static inline bool gpu_glass_stage_fits(VisibleRect pane,uint64_t& remaining){
+    if(!visibility_valid(pane))return true;
+    uint64_t bytes=(uint64_t)(pane.x2-pane.x1)*(pane.y2-pane.y1)*4;
+    if(bytes>remaining)return false;
+    remaining-=bytes;
+    return true;
+}
+// Each hidden buffer accumulates changes until its next successful flip.
+struct MasterScanoutDamage {
+    DamageList pending[2]{};
+    bool seeded[2]{};
+    void changed(uint32_t left,uint32_t right,uint32_t top,uint32_t bottom){
+        for(unsigned i=0;i<2;++i)if(seeded[i])damage_add(&pending[i],left,right,top,bottom);
+    }
+    void invalidate(){
+        for(unsigned i=0;i<2;++i){seeded[i]=false;damage_clear(&pending[i]);}
+    }
+    void presented(unsigned back){seeded[back]=true;damage_clear(&pending[back]);}
+};
+inline MasterScanoutDamage g_master_scanout_damage{};
 extern bool g_gpu_quarantine_sources;
 extern uint64_t g_gpu_surface_epoch;
 

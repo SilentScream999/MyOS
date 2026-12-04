@@ -11,7 +11,7 @@ from qemu_debug_memory import DebugMemory
 
 ROOT=Path(__file__).resolve().parents[1]
 
-def main():
+def main(cpus=4):
     symbols=subprocess.check_output(['nm','-n','-C','wyzar'],text=True).splitlines()
     def address(name):
         return next(int(line.split()[0],16) for line in symbols if line.split()[-1]==name)
@@ -25,7 +25,8 @@ def main():
     subprocess.run(['clang++','-std=c++20','-I.',str(helper),'-o',str(binary)],check=True)
     state,nxt,stack_base,stack_size,wake,cpu_alpha=map(int,subprocess.check_output([str(binary)]).split())
     smoke.BOOT_ISO=True
-    q=smoke.Qemu(storage=False,resolution=(1280,800),extra_args=('-no-shutdown','-gdb','tcp:127.0.0.1:45456'))
+    q=smoke.Qemu(storage=False,resolution=(1280,800),extra_args=(
+        '-no-shutdown','-gdb','tcp:127.0.0.1:45456','-smp',str(cpus),'-cpu','max'))
     debug=None
     def stop():
         nonlocal debug
@@ -67,10 +68,21 @@ def main():
         assert debug.read(pixels+(40*320+40)*4,4)==bytes(4),'Alpha test did not activate'
         rain_before=value('g_rain_render_count')
         alpha_before=int.from_bytes(debug.read(address('g_gpu_perf')+cpu_alpha,8),'little')
+        # Clear maxima after boot/warmup. Preserve live gate_started timestamps.
+        for cpu in range(cpus):
+            debug.write(address('g_cpu_stalls')+cpu*80,bytes(72))
+        debug.write(address('g_frame_intervals'),bytes(24))
         resume()
         for path in ['/bin/notepad.wiz','/bin/explorer.wiz','/bin/task_manager.wiz','/bin/gpu_test.elf']*2:
             launch(path);time.sleep(.7)
         time.sleep(5);stop()
+        hz=value('tsc_hz')
+        for cpu in range(cpus):
+            samples=struct.unpack('<9Q',debug.read(address('g_cpu_stalls')+cpu*80,72))
+            print(f'CPU {cpu} launch maxima (ms): gate wait={samples[2]*1000/hz:.3f}, '
+                  f'gate hold={samples[5]*1000/hz:.3f}, heap IRQ-off={samples[8]*1000/hz:.3f}',flush=True)
+        count,total,maximum=struct.unpack('<3Q',debug.read(address('g_frame_intervals'),24))
+        print(f'Launch frame intervals: count={count}, mean={total*1000/hz/max(1,count):.3f} ms, max={maximum*1000/hz:.3f} ms',flush=True)
         titles=[title for _,title in windows()]
         assert value('g_rain_render_count')>rain_before,'Rainbow stopped during app launches'
         assert int.from_bytes(debug.read(address('g_gpu_perf')+cpu_alpha,8),'little')>alpha_before,'SIMD alpha did not execute'
@@ -100,4 +112,13 @@ def main():
         if debug:debug.close()
         q.close()
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    import argparse
+    import qemu_smp_test
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cpus',type=int,choices=(1,2,4),default=4)
+    args=parser.parse_args()
+    smoke.BOOT_ISO=True
+    smoke.ISO_PATH=smoke.OUT/'smp.iso'
+    qemu_smp_test.package_iso()
+    main(args.cpus)

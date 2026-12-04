@@ -15,7 +15,7 @@
 // ──────────────────────────────────────────────────────────────────────────────
 
 #if defined(GPU_FRAME_DIAGNOSTICS) && GPU_FRAME_DIAGNOSTICS
-#define KLOG_BUFFER_SIZE (256 * 1024)
+#define KLOG_BUFFER_SIZE (768 * 1024)
 #else
 #define KLOG_BUFFER_SIZE (64 * 1024)
 #endif

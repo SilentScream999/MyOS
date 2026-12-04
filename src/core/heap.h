@@ -21,8 +21,8 @@
 //     krealloc()  — in-place grow if the next block is free and large enough,
 //                   otherwise alloc + copy + free.
 //
-// THREAD SAFETY: disable preemption/interrupts on the current single-core kernel.
-// SMP will require a sleeping lock or spinlock in addition to this guard.
+// THREAD SAFETY: IRQ-safe CPU-owned metadata lock. Arena reservation/clearing
+// and realloc copying happen outside it; never schedule while holding it.
 //
 // USAGE:
 //   Call init_heap() once, after init_physical_allocator() and after
@@ -38,13 +38,19 @@
 #include "pagingstuff.h"
 #include "helpers.h"
 
-struct heap_guard {
 #ifndef HEAP_HOST_TEST
-    uint64_t flags;
-    heap_guard() { __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory"); }
-    ~heap_guard() { if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory"); }
-#endif
+#include "stall_metrics.h"
+static RecursiveSpinLock g_heap_lock;
+struct heap_guard:IrqSpinGuard {
+    uint64_t started;
+    heap_guard():IrqSpinGuard(g_heap_lock),started(stall_clock()){}
+    ~heap_guard(){g_cpu_stalls[cpu_local().index].heap_hold.add(stall_clock()-started);}
 };
+#else
+#ifndef HEAP_HOST_GUARD
+struct heap_guard {};
+#endif
+#endif
 
 // ── Configuration ──────────────────────────────────────────────────────────────
 
@@ -70,7 +76,7 @@ struct HeapBlock {
     uint64_t   size;    // total bytes: header + payload (always HEAP_ALIGN multiple)
     bool       free;
     uint8_t    padding[7]; // Pad bool to 8 bytes
-    HeapBlock* prev;    // previous block in address order (nullptr for first)
+    HeapBlock* prev;    // previous block in arena publication order (nullptr for first)
     HeapBlock* next;    // next block in address order (nullptr for last)
     uint64_t   magic;   // 0xDEADBEEFCAFEBABE — detects header corruption
     uint64_t   reserved; // Padding to make header 48 bytes (divisible by 16)
@@ -115,12 +121,14 @@ static inline void heap_check(HeapBlock* b, const char* ctx) {
 // Reserve a genuinely contiguous extent and merge only physically adjacent blocks.
 
 static void heap_grow(uint32_t pages) {
-    heap_guard guard;
     uint64_t bytes = (uint64_t)pages * PAGE_SIZE;
 
+    // Own the extent before publishing it. Another CPU may grow concurrently;
+    // each publishes its independent extent under the short metadata lock.
     uint64_t first_phys = alloc_phys_pages(pages);
     uint8_t* start      = (uint8_t*)(HHDM + first_phys);
 
+    heap_guard guard;
     HeapBlock* nb = (HeapBlock*)start;
     nb->size  = bytes;
     nb->free  = true;
@@ -157,50 +165,52 @@ static void init_heap() {
 // Returns nullptr if size == 0.  The returned pointer is HEAP_ALIGN aligned.
 
 static void* kmalloc(uint64_t size) {
-    heap_guard guard;
     if (size == 0) return nullptr;
 
     uint64_t payload = heap_align_up(size, HEAP_ALIGN);
     uint64_t need    = payload + sizeof(HeapBlock);
 
-    // First-fit scan.
-    HeapBlock* b = g_heap_head;
-    while (b) {
-        heap_check(b, "kmalloc scan");
-        if (b->free && b->size >= need) break;
-        b = b->next;
-    }
+    for(;;){
+        {
+            heap_guard guard;
+            // First-fit scan.
+            HeapBlock* b = g_heap_head;
+            while (b) {
+                heap_check(b, "kmalloc scan");
+                if (b->free && b->size >= need) break;
+                b = b->next;
+            }
 
-    if (!b) {
-        // No suitable block — grow and retry.
+            if (b) {
+                // Split if the remainder would be usable.
+                if (b->size >= need + HEAP_MIN_SPLIT) {
+                    HeapBlock* rem  = (HeapBlock*)((uint8_t*)b + need);
+                    rem->size  = b->size - need;
+                    rem->free  = true;
+                    rem->magic = HEAP_MAGIC;
+                    rem->prev  = b;
+                    rem->next  = b->next;
+
+                    if (b->next) {
+                        heap_check(b->next, "kmalloc split fix-next");
+                        b->next->prev = rem;
+                    } else {
+                        g_heap_tail = rem;
+                    }
+                    b->next = rem;
+                    b->size = need;
+                }
+
+                b->free = false;
+                g_heap_bytes_used += (b->size - sizeof(HeapBlock));
+                return (void*)((uint8_t*)b + sizeof(HeapBlock));
+            }
+        }
+        // Drop the metadata lock (and restore IF) before reserving/clearing pages.
         uint32_t grow = (uint32_t)((need + PAGE_SIZE - 1) / PAGE_SIZE);
         if (grow < HEAP_GROW_PAGES) grow = HEAP_GROW_PAGES;
         heap_grow(grow);
-        return kmalloc(size);
     }
-
-    // Split if the remainder would be usable.
-    if (b->size >= need + HEAP_MIN_SPLIT) {
-        HeapBlock* rem  = (HeapBlock*)((uint8_t*)b + need);
-        rem->size  = b->size - need;
-        rem->free  = true;
-        rem->magic = HEAP_MAGIC;
-        rem->prev  = b;
-        rem->next  = b->next;
-
-        if (b->next) {
-            heap_check(b->next, "kmalloc split fix-next");
-            b->next->prev = rem;
-        } else {
-            g_heap_tail = rem;
-        }
-        b->next = rem;
-        b->size = need;
-    }
-
-    b->free = false;
-    g_heap_bytes_used += (b->size - sizeof(HeapBlock));
-    return (void*)((uint8_t*)b + sizeof(HeapBlock));
 }
 
 // ── kfree ──────────────────────────────────────────────────────────────────────
@@ -262,43 +272,55 @@ static void kfree(void* ptr) {
 //   krealloc(ptr,    size)  == resize in place if possible, else alloc+copy+free
 
 static void* krealloc(void* ptr, uint64_t new_size) {
-    heap_guard guard;
     if (!ptr)      return kmalloc(new_size);
     if (!new_size) { kfree(ptr); return nullptr; }
 
-    HeapBlock* b = (HeapBlock*)((uint8_t*)ptr - sizeof(HeapBlock));
-    heap_check(b, "krealloc");
+    uint64_t old_payload;
+    {
+        heap_guard guard;
+        HeapBlock* b = (HeapBlock*)((uint8_t*)ptr - sizeof(HeapBlock));
+        heap_check(b, "krealloc");
 
-    uint64_t payload     = heap_align_up(new_size, HEAP_ALIGN);
-    uint64_t need        = payload + sizeof(HeapBlock);
-    uint64_t old_payload = b->size - sizeof(HeapBlock);
+        uint64_t payload     = heap_align_up(new_size, HEAP_ALIGN);
+        uint64_t need        = payload + sizeof(HeapBlock);
+        old_payload = b->size - sizeof(HeapBlock);
 
-    // Already large enough — return as-is.
-    if (b->size >= need) return ptr;
+        // Already large enough — return as-is.
+        if (b->size >= need) return ptr;
 
-    // In-place grow: absorb a free next neighbour if it is large enough.
-    if (b->next && b->next->free && heap_adjacent(b, b->next) && (b->size + b->next->size) >= need) {
-        heap_check(b->next, "krealloc in-place");
-        HeapBlock* n = b->next;
-        b->size     += n->size;
-        b->next      = n->next;
-        if (n->next) {
-            heap_check(n->next, "krealloc in-place fix");
-            n->next->prev = b;
-        } else {
-            g_heap_tail = b;
+        // In-place grow: absorb a free next neighbour if it is large enough.
+        if (b->next && b->next->free && heap_adjacent(b, b->next) && (b->size + b->next->size) >= need) {
+            heap_check(b->next, "krealloc in-place");
+            HeapBlock* n = b->next;
+            b->size     += n->size;
+            b->next      = n->next;
+            if (n->next) {
+                heap_check(n->next, "krealloc in-place fix");
+                n->next->prev = b;
+            } else {
+                g_heap_tail = b;
+            }
+            g_heap_bytes_used += (b->size - sizeof(HeapBlock)) - old_payload;
+            return ptr;
         }
-        g_heap_bytes_used += (b->size - sizeof(HeapBlock)) - old_payload;
-        return ptr;
     }
 
-    // Alloc + copy + free.
+    // Both allocations remain owned by this caller while the lock is dropped.
+    // In particular, do not hold the heap lock through kmalloc growth or copy.
     void* np = kmalloc(new_size);
     if (!np) return nullptr;   // OOM — original block untouched
 
     uint8_t* src = (uint8_t*)ptr;
     uint8_t* dst = (uint8_t*)np;
-    for (uint64_t i = 0; i < old_payload; i++) dst[i] = src[i];
+    for(uint64_t remaining=old_payload;remaining;){
+        uint64_t chunk=remaining>65536?65536:remaining;
+        uint64_t count=chunk;
+        __asm__ volatile("rep movsb":"+D"(dst),"+S"(src),"+c"(count)::"memory");
+        remaining-=chunk;
+#ifndef HEAP_HOST_TEST
+        kernel_gate_checkpoint();
+#endif
+    }
 
     kfree(ptr);
     return np;

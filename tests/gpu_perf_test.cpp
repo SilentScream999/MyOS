@@ -154,7 +154,31 @@ static void frame_gap_test(){
     assert(!gpu_frame_gap_due(0,3,1000000));
 }
 
+static void launch_gap_test(){
+    gpu_launch_skipped_loop(true); // predates both launches
+    auto* first=gpu_launch_begin("first");
+    gpu_launch_skipped_loop(false);
+    auto* second=gpu_launch_begin("second");
+    gpu_launch_skipped_loop(true);
+    uint64_t end=second->started+10000;
+    gpu_launch_flip(10,end,true,true);
+    assert(first->max_gap_skips.total==2&&first->max_gap_skips.rain_visible==1);
+    assert(second->max_interval==10000&&second->max_gap_skips.total==1);
+    assert(second->max_gap_skips.rain_visible==1&&second->max_gap_rain_at_flip);
+    gpu_launch_skipped_loop(false);
+    gpu_launch_flip(12,end+5,false,false); // shorter interval preserves the maximum
+    assert(second->max_interval==10000&&second->max_gap_rain_at_flip);
+    gpu_launch_flip(13,end+30005,true,false); // one slow loop, no skipped flips
+    assert(second->max_interval==30000&&!second->max_gap_skips.total&&!second->max_gap_rain_at_flip);
+    for(unsigned i=0;i<19;++i)gpu_launch_skipped_loop(i<4);
+    gpu_launch_flip(33,end+346911,true,false);
+    assert(second->max_interval==316906&&second->max_gap_skips.total==19);
+    assert(second->max_gap_skips.rain_visible==4&&!second->max_gap_rain_at_flip);
+    puts("Launch gap: overlapping launches, mixed Rainbow visibility and skipped loops passed.");
+}
+
 int main() {
+    launch_gap_test();
     frame_gap_test();
     frame_diagnostics_test();
     exact_scanout_test();
@@ -259,6 +283,16 @@ int main() {
     gpu_perf_sleep_one(uncalibrated,0,[&](uint64_t ms){assert(ms==1);++calls;});
     assert(calls==1&&uncalibrated.calls==2);
     GpuFlipCadence cadence{};
+    GpuFrameTimeline glass{};
+    glass.previous_latch=100;glass.begin=110;glass.arm=126;glass.latch=132;
+    glass.glass.frame=10;glass.refreshes=1;
+    gpu_glass_capture(glass);assert(!g_glass_cadence[0].arm);
+    glass.glass.draws=1;gpu_glass_capture(glass);
+    glass.refreshes=2;glass.arm=140;glass.latch=162;glass.glass.frame=11;gpu_glass_capture(glass);
+    glass.arm=139;glass.latch=180;glass.glass.frame=12;gpu_glass_capture(glass);
+    assert(g_glass_cadence[0].glass.frame==10&&g_glass_cadence[1].glass.frame==11);
+    glass.refreshes=0;glass.arm=150;gpu_glass_capture(glass);
+    assert(g_glass_cadence[1].glass.frame==11);
     cadence.record(100,10,0xfffffffeu);
     cadence.record(133,11,0);
     cadence.record(184,12,3);

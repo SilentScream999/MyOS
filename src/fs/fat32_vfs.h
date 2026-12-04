@@ -577,10 +577,16 @@ static void fat_scan_external() {
         bool known = false;
         for (unsigned i = 0; i < fat_volume_count; ++i) if (fat_volumes[i].disk == disk) known = true;
         if (known) continue;
+#if GPU_FRAME_DIAGNOSTICS
+        GpuGapScope activity(GpuGapActivity::Usb,"partition probe and mount");
+#endif
         fat_probe_disk(disk);
     }
 }
 static void fat_mount_worker() {
+    // New kernel tasks first run with IRQs masked. Storage ownership spans
+    // these reads, but timer handoffs and USB completion sleeps need IF set.
+    __asm__ volatile("sti" ::: "memory");
     for (;;) {
         fat_scan_external();
         task_sleep_ms(500);

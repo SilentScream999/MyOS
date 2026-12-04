@@ -39,7 +39,31 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "../tests/gpu_compositor_backend.h"
 #endif
 #include "arch/apic_timer.h"
+#include "core/smp_foundation_test.h"
 #include "drivers/power_diag_collect.h"
+
+static uint64_t gpu_monitor_until;
+static GpuInfo gpu_monitor_totals{};
+static RecursiveSpinLock gpu_monitor_lock{};
+static GpuInfo gpu_info_snapshot(){
+    IrqSpinGuard guard(gpu_monitor_lock);
+    GpuInfo info=gpu_monitor_totals;
+    info.tick_ms=g_tick_count;
+    info.device=g_igpu.devid;
+    info.accelerated=g_gpu_ready&&(g_gpu_compose_hook||g_gpu_render_hook);
+    info.timing_valid=info.accelerated&&GPU_RCS_ALPHA&&g_bcs_timestamp_ready&&g_render_timestamp_ready;
+    if(info.timing_valid)__atomic_store_n(&gpu_monitor_until,info.tick_ms+2500,__ATOMIC_RELEASE);
+    if(g_render_ready&&(info.device>>8)==0x59&&g_igpu.mmio_size>=0xa020&&
+       (render_read(0xd84)&1)){
+        auto actual=render_read(0xa01c),requested=render_read(0xa008);
+        if(actual!=UINT32_MAX&&requested!=UINT32_MAX){
+            info.actual_mhz=power_diag::gen9_mhz(actual);
+            info.requested_mhz=power_diag::gen9_mhz(requested);
+            info.clock_valid=1;
+        }
+    }
+    return info;
+}
 
 // Each scanout retains a complete scene and accumulates all changes since its
 // last flip. Rebuild its pending damage before presenting it again.
@@ -54,6 +78,18 @@ static bool begin_direct_scanout(DamageList& damage,VisibleRegion* exact_damage=
     if(g_gpu_compose_hook!=gpu_compose_scene)return reject_scanout(Check::ComposeHook);
     if(g_gpu_render_hook!=gpu_render_scene)return reject_scanout(Check::RenderHook);
     if(g_cpu_alpha_pixel_limit)return reject_scanout(Check::Policy);
+    // Bound round-trip blit traffic across all visible CPU glass clients.
+    if(!g_gpu_glass_hook){
+        TtyIrqGuard guard;
+        uint64_t remaining=g_cpu_glass_stage_capacity;
+        for(int i=0;i<g_window_count;++i){
+            auto* win=g_window_list[i];
+            if(!wm_glass_needs_backdrop(win))continue;
+            auto pane=visibility_clip(win->x,win->y,win->w,win->h,0,fb->width,fb->height-g_taskbar_h);
+            if(!g_cpu_glass_scanout_hook||!gpu_glass_stage_fits(pane,remaining))
+                return reject_scanout(Check::Policy);
+        }
+    }
     int back=g_gpu_display_flip.writable();
     if(back<0)return reject_scanout(Check::Back);
     if(g_gpu_display_flip.front<0)return reject_scanout(Check::Front);
@@ -160,6 +196,7 @@ static bool begin_direct_scanout(DamageList& damage,VisibleRegion* exact_damage=
     gpu_mfence();
     g_gpu_retained_master=g_master_backbuffer;
     g_gpu_direct_back=back;
+    g_master_scanout_damage.invalidate();
     g_master_backbuffer=hidden;
     return true;
 }
@@ -207,6 +244,7 @@ static void log_frame_gap(const GpuFrameTimeline& frame) {
     text("GPU gap costs: frame=");number(g_compositor_frame);
     duration(" repairsUs=",frame.planning[GpuFrameTimeline::RepairPaint].wall);
     duration(" fallbackUs=",frame.planning[GpuFrameTimeline::Fallback].wall);
+    text(" fallbackReason=");text(frame.fallback_reason?frame.fallback_reason:"-");
     duration(" menuBuildUs=",frame.planning[GpuFrameTimeline::MenuBuild].wall);
     duration(" menuReplayUs=",frame.planning[GpuFrameTimeline::MenuReplay].wall);
     duration(" maxFlipSleepUs=",frame.max_flip_sleep);
@@ -214,6 +252,26 @@ static void log_frame_gap(const GpuFrameTimeline& frame) {
     duration(" readyToResumeUs=",frame.ready_to_resume);
     text(" readyPid=");if(frame.sleep_ready_pid<0)text("-");else number(frame.sleep_ready_pid);
     emit();
+    // The gate excludes every writer here. Copy records before print can
+    // preempt us; serial numbers reject overwritten ring slots on resumption.
+    uint64_t stall_latest=g_kernel_stall_serial;
+    unsigned reported_stalls=0;
+    constexpr const char* stall_kinds[]={"gate-wait","gate-hold","syscall-wall"};
+    for(unsigned offset=0;offset<128&&offset<stall_latest&&reported_stalls<8;++offset){
+        uint64_t serial=stall_latest-offset;
+        KernelStallEvent event;
+        {TtyIrqGuard guard;event=g_kernel_stalls[serial%128];}
+        if(event.serial!=serial||event.end<=frame.previous_latch||event.begin>=frame.latch)continue;
+        text("GPU kernel stall: frame=");number(g_compositor_frame);
+        text(" kind=");text(stall_kinds[event.kind]);text(" cpu=");number(event.cpu);
+        text(" pid=");if(event.pid==UINT32_MAX)text("-");else number(event.pid);
+        duration(" wallUs=",event.end-event.begin);
+        timestamp(" beginAtUs=",event.begin);timestamp(" endAtUs=",event.end);
+        if(event.kind==STALL_SYSCALL){text(" syscall=");number(event.detail);}
+        else {char address[24];to_hex(event.detail,address);text(" entry=");text(address);}
+        if(event.interrupted_rip){char pc[24];to_hex(event.interrupted_rip,pc);text(" interruptedRip=");text(pc);}
+        emit();++reported_stalls;
+    }
     const auto& rcs=frame.slowest_rcs;
     if(rcs.submitted){
         text("GPU gap RCS: frame=");number(g_compositor_frame);
@@ -235,7 +293,7 @@ static void log_frame_gap(const GpuFrameTimeline& frame) {
 
     uint64_t latest;
     {TtyIrqGuard guard;latest=g_gpu_gap_history.latest;}
-    constexpr const char* activities[]={"load","resources","catalog-publish","start-open","start-close"};
+    constexpr const char* activities[]={"load","resources","catalog-publish","start-open","start-close","usb"};
     unsigned reported=0;
     for(unsigned offset=0;offset<GpuGapHistory::capacity&&offset<latest&&reported<6;++offset){
         uint64_t serial=latest-offset;
@@ -264,7 +322,7 @@ static void log_app_launches(uint64_t now){
         if(trace.printed || now-trace.started<tsc_hz ||
            (!trace.displayed && now-trace.started<tsc_hz*5))continue;
         trace.printed=true;
-        char line[512];char* end=line;
+        char line[768];char* end=line;
         auto text=[&](const char* value){while(*value && end<line+sizeof(line)-1)*end++=*value++;};
         auto number=[&](uint64_t value){char digits[24];to_str(value,digits);text(digits);};
         auto phase=[&](const char* label,uint64_t tick){
@@ -274,7 +332,18 @@ static void log_app_launches(uint64_t now){
         phase(" readyUs=",trace.ready);phase(" createdUs=",trace.created);
         phase(" paintedUs=",trace.painted);phase(" composedFlipUs=",trace.displayed);
         text(" maxFlipUs=");number(trace.max_interval*1000000/tsc_hz);
+        text(" maxGapSkippedLoops=");number(trace.max_gap_skips.total);
+        text(" maxGapRainVisibleSkips=");number(trace.max_gap_skips.rain_visible);
+        text(" maxGapRainAtFlip=");
+        if(trace.direct||trace.copied)number(trace.max_gap_rain_at_flip);else text("-");
         text(" directFlips=");number(trace.direct);text(" copiedFlips=");number(trace.copied);
+        // Peaks since compositor migration; the gate protects these snapshots.
+        // Keep the hardware boot log useful without a debugger attached.
+        const auto& bsp=g_cpu_stalls[0];
+        const auto& renderer=g_cpu_stalls[g_smp_compositor_cpu];
+        text(" bspGatePeakUs=");number(bsp.gate_hold.maximum*1000000/tsc_hz);
+        text(" compositorWaitPeakUs=");number(renderer.gate_wait.maximum*1000000/tsc_hz);
+        text(" heapPeakUs=");number(bsp.heap_hold.maximum*1000000/tsc_hz);
         *end=0;print(line);
     }
 }
@@ -415,9 +484,8 @@ static volatile struct limine_stack_size_request stack_size_req = {
 	.stack_size = 4 * 1024 * 1024
 };
 
-// The scheduler runs on the BSP only. Do not request Limine SMP startup merely
-// for a CPU count: it starts/parks APs and adds an unnecessary firmware/APIC
-// dependency before kmain. The HUD already obtains topology through CPUID.
+// The MP request lives in arch/smp.h. SMP=0 omits it entirely for firmware
+// fallback. APs execute isolated compositor jobs; task scheduling stays on BSP.
 
 __attribute__((used, section(".limine_requests_start")))
 static volatile LIMINE_REQUESTS_START_MARKER;
@@ -518,8 +586,20 @@ static void storage_setup_progress(const char* message) {
 
 // ── Syscall globals ───────────────────────────────────────────────────────────
 alignas(16) static uint8_t g_boot_kstack[4096];
-uint64_t g_current_kstack_top = (uint64_t)(g_boot_kstack + sizeof(g_boot_kstack));
-uint64_t g_user_rsp_scratch = 0;
+extern "C" { __attribute__((used)) CpuLocal g_bsp_cpu{}; }
+// Preserve BSP-only diagnostic symbols used by existing QEMU tests. Runtime
+// C++ and entry assembly use CpuLocal, never these compatibility symbols.
+__asm__(".globl g_current_task\n.set g_current_task,g_bsp_cpu+24\n"
+        ".globl g_current_kstack_top\n.set g_current_kstack_top,g_bsp_cpu+8\n"
+        ".globl g_user_rsp_scratch\n.set g_user_rsp_scratch,g_bsp_cpu+16\n"
+        ".globl g_idle_tsc_accum\n.set g_idle_tsc_accum,g_bsp_cpu+48\n"
+        ".globl g_cpu_idle_clock\n.set g_cpu_idle_clock,g_bsp_cpu+56\n"
+        ".globl g_cpu_task_clock\n.set g_cpu_task_clock,g_bsp_cpu+72\n"
+        ".globl g_cpu_started_at\n.set g_cpu_started_at,g_bsp_cpu+80\n"
+        ".globl g_kernel_cpu_until_tick\n.set g_kernel_cpu_until_tick,g_bsp_cpu+88\n"
+        ".globl g_kernel_cpu\n.set g_kernel_cpu,g_bsp_cpu+96\n"
+        ".globl g_cpu_test_nmis\n.set g_cpu_test_nmis,g_bsp_cpu+224\n"
+        ".globl g_scheduler_ready\n.set g_scheduler_ready,g_bsp_cpu+232\n");
 
 // ── klog globals ──────────────────────────────────────────────────────────────
 #include "core/klog.h"
@@ -565,7 +645,6 @@ int32_t g_mouse_y = 300;
 uint8_t g_mouse_buttons = 0;
 uint8_t g_mouse_prev_buttons = 0;
 uint64_t tsc_hz = 3000000000ULL; // Calibrated at boot
-volatile uint64_t g_idle_tsc_accum = 0;
 volatile uint64_t g_tick_count = 0;
 volatile bool g_needs_refresh = true;
 volatile bool g_desktop_ready = false;
@@ -787,6 +866,9 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
                 } else if(window_control_hit(win->x,win->y-g_title_h,win->w,g_title_h,mx,my)==WINDOW_MINIMIZE) {
                     wm_minimize_window(idx);
                 } else if(window_control_hit(win->x,win->y-g_title_h,win->w,g_title_h,mx,my)==WINDOW_MAXIMIZE) {
+#if GPU_FRAME_DIAGNOSTICS
+                    win->last_size_action=Window::SizeAction::Button;
+#endif
                     wm_toggle_maximize(win);
                 } else if(unsigned edges=win->maximized?0:resize_hit({win->x,win->y,win->w,win->h},g_title_h,mx,my)) {
                     win->resize_edges=edges;win->resize_original={win->x,win->y,win->w,win->h};
@@ -796,6 +878,9 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
                     static uint64_t last_title_click=0;static int last_title_id=-1,last_title_x=0,last_title_y=0;
                     uint64_t now=rdtsc();int tx=mx-last_title_x,ty=my-last_title_y;
                     if(last_title_id==win->id&&now-last_title_click<_usb_tsc_hz()*4/10&&tx>=-5&&tx<=5&&ty>=-5&&ty<=5){
+#if GPU_FRAME_DIAGNOSTICS
+                        win->last_size_action=Window::SizeAction::DoubleClick;
+#endif
                         wm_toggle_maximize(win);last_title_id=-1;
                     }else {
                         last_title_click=now;last_title_id=win->id;last_title_x=mx;last_title_y=my;
@@ -845,6 +930,9 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
             if(move_x<=-4||move_x>=4||move_y<=-4||move_y>=4){
                 ResizeRect target=restore_drag_rect(win->restore_rect,win->w,win->drag_off_x,win->drag_off_y,
                     g_mouse_x,g_mouse_y,g_title_h,fb->width);
+#if GPU_FRAME_DIAGNOSTICS
+                win->last_size_action=Window::SizeAction::RestoreDrag;
+#endif
                 wm_toggle_maximize(win);
                 win->restore_drag_pending=false;win->ghost_dragging=true;
                 win->drag_off_x=g_mouse_x-target.x;win->drag_off_y=g_mouse_y-target.y;
@@ -963,18 +1051,30 @@ void compositor_thread_main() {
 
     uint64_t target_tsc = rdtsc(); // Start cadence from current time
     uint64_t rainbow_epoch=target_tsc;
+    uint64_t previous_frame=0;
     static uint64_t last_hud_tick     = 0;
     static uint64_t last_clock_tick   = 0;
     uint64_t fps_sample_begin=target_tsc;
     uint64_t fps_presentations=0;
 
     while (true) {
+        uint64_t frame_started=stall_clock();
+        if(previous_frame)g_frame_intervals.add(frame_started-previous_frame);
+        previous_frame=frame_started;
+#if SMP_SELF_TEST && SMP_GPU_WAIT_US > 0
+        if(g_smp_compositor_cpu&&g_smp_fine_wait_calls<8)task_gpu_wait();
+#endif
         uint64_t frame_present_count=g_gpu_present_count;
         bool software_presented=false;
+        bool monitor_gpu=GPU_RCS_ALPHA&&g_tick_count<__atomic_load_n(&gpu_monitor_until,__ATOMIC_ACQUIRE);
         if(GPU_RCS_ALPHA){
             g_gpu_timeline={};
-            g_gpu_timeline.measure=(g_compositor_frame%16)==0;
+            g_gpu_timeline.monitor=monitor_gpu;
+            g_gpu_timeline.measure=monitor_gpu||(g_compositor_frame%16)==0;
             g_gpu_timeline.begin=rdtsc();
+#if GPU_FRAME_DIAGNOSTICS
+            g_gpu_timeline.glass.frame=g_compositor_frame;
+#endif
 #if GPU_WORKLOAD
             g_gpu.workload=&g_gpu_timeline.workload;
 #endif
@@ -992,6 +1092,7 @@ void compositor_thread_main() {
         gpu_test_repair_scene();
 #endif
         wm_collect_retired_surfaces();
+        wm_flush_log_updates();
         wm_titlebar_hover_damage();
         uint64_t frame_interval = (tsc_hz / 60);
         target_tsc += frame_interval;
@@ -1132,6 +1233,16 @@ void compositor_thread_main() {
                     for(unsigned i=0;i<retained_repairs.count;++i){auto r=retained_repairs.rects[i];
                         g_gpu_perf.exact_repair_pixels+=(uint64_t)(r.x2-r.x1)*(r.y2-r.y1);}
                 }
+                if(!retained_animation && frame_dmg.n>1){
+                    TtyIrqGuard guard;
+                    for(int i=0;i<g_window_count;++i){
+                        auto* w=g_window_list[i];
+                        if(!wm_glass_needs_backdrop(w))continue;
+                        auto area=visibility_clip(w->x,w->y,w->w,w->h,0,fb->width,fb->height-g_taskbar_h);
+                        if(visibility_valid(area))damage_coalesce_glass(frame_dmg,{(unsigned)area.x1,
+                            (unsigned)area.y1,(unsigned)area.x2-1,(unsigned)area.y2-1});
+                    }
+                }
                 uint32_t total = retained_animation?retained_repairs.count:frame_dmg.n;
 #if GPU_ALPHA_REPAIR_BATCH
                 wm_begin_alpha_repairs(retained_animation);
@@ -1178,7 +1289,13 @@ void compositor_thread_main() {
                         stable=prepared&&layout==g_retained_animation_layout;
                     }
 #if GPU_ALPHA_REPAIR_BATCH
-                    stable=stable&&wm_alpha_repairs_ready();
+                    auto finish_alpha_repairs=[&](){
+                        if(!stable||wm_alpha_repairs_ready())return;
+                        wm_repaint_deferred_alpha();
+                        prepared=gpu_direct_active()&&wm_prepare_retained_animation(rain_win);
+                        stable=prepared&&layout==g_retained_animation_layout;
+                    };
+                    finish_alpha_repairs();
                     if(!stable)wm_cancel_alpha_repairs();
 #endif
                     // One layout transition can be repaired against the fresh
@@ -1206,11 +1323,11 @@ void compositor_thread_main() {
 #if GPU_FRAME_DIAGNOSTICS
                                 GpuCpuPhaseTimer cost(gpu_phase_cost(GpuFrameTimeline::Revalidate),wm_trace_cpu_cycles);
 #endif
-                                stable=gpu_direct_active()&&wm_prepare_retained_animation(rain_win)&&
-                                    layout==g_retained_animation_layout;
+                                prepared=gpu_direct_active()&&wm_prepare_retained_animation(rain_win);
+                                stable=prepared&&layout==g_retained_animation_layout;
                             }
 #if GPU_ALPHA_REPAIR_BATCH
-                            stable=stable&&wm_alpha_repairs_ready();
+                            finish_alpha_repairs();
                             if(!stable)wm_cancel_alpha_repairs();
 #endif
                             if(!stable)++g_gpu_perf.transition_rebase_failed;
@@ -1220,6 +1337,8 @@ void compositor_thread_main() {
                     if(stable)drawn=wm_draw_retained_animation(repair_menu_key);
                     else {
 #if GPU_FRAME_DIAGNOSTICS
+                        g_gpu_timeline.fallback_reason=!prepared?"prepare":
+                            layout!=g_retained_animation_layout?"layout":"alpha-repair";
                         GpuCpuPhaseTimer cost(gpu_phase_cost(GpuFrameTimeline::Fallback),wm_trace_cpu_cycles);
 #endif
                         retained_animation=false;
@@ -1227,6 +1346,7 @@ void compositor_thread_main() {
                     }
                     if(stable&&drawn&&g_retained_scene_invalidated){
 #if GPU_FRAME_DIAGNOSTICS
+                        g_gpu_timeline.fallback_reason="popup-menu";
                         GpuCpuPhaseTimer cost(gpu_phase_cost(GpuFrameTimeline::Fallback),wm_trace_cpu_cycles);
 #endif
 #if GPU_ALPHA_REPAIR_BATCH
@@ -1243,6 +1363,7 @@ void compositor_thread_main() {
                     }
                     if(retained_animation&&(!drawn||!overlay_done)){
 #if GPU_FRAME_DIAGNOSTICS
+                        g_gpu_timeline.fallback_reason="draw-present";
                         GpuCpuPhaseTimer cost(gpu_phase_cost(GpuFrameTimeline::Fallback),wm_trace_cpu_cycles);
 #endif
 #if GPU_ALPHA_REPAIR_BATCH
@@ -1271,9 +1392,33 @@ void compositor_thread_main() {
             term_dirty_reset();
         }
 
+        if(GPU_RCS_ALPHA && g_gpu_present_count==frame_present_count){
+            TtyIrqGuard guard;
+            gpu_launch_skipped_loop(rain_region.count!=0);
+        }
         if(!fps_only_refresh&&(software_presented||g_gpu_present_count!=frame_present_count))
             ++fps_presentations;
-        if(GPU_RCS_ALPHA)gpu_timeline_finish(rdtsc(),wm_trace_cpu_cycles(),g_gpu_perf);
+        if(GPU_RCS_ALPHA){
+            gpu_timeline_finish(rdtsc(),wm_trace_cpu_cycles(),g_gpu_perf);
+            if(monitor_gpu){
+                auto engine_us=[](const GpuExecutionTiming& sample){
+                    return sample.setup_us+sample.parse_us+sample.rt_us+sample.drain_us;
+                };
+                const auto& frame=g_gpu_timeline;
+                IrqSpinGuard guard(gpu_monitor_lock);
+                gpu_monitor_totals.blit_us+=engine_us(frame.bcs_gpu);
+                gpu_monitor_totals.render_us+=engine_us(frame.rcs_gpu);
+                if(frame.gt_clock_sampled){
+                    gpu_monitor_totals.draw_tick_ms=g_tick_count;
+                    gpu_monitor_totals.draw_requested_mhz=frame.gt_requested_mhz;
+                    gpu_monitor_totals.draw_actual_mhz=frame.gt_actual_mhz;
+                }
+                if(frame.rcs_gpu.invalid||frame.bcs_gpu.invalid||
+                   frame.rcs_gpu.samples!=frame.rcs_draws||frame.bcs_gpu.samples!=frame.bcs_batches)
+                    ++gpu_monitor_totals.invalid_frames;
+            }
+            g_kbl_clock.finish_frame(g_gpu_timeline.bcs+g_gpu_timeline.rcs,frame_interval);
+        }
 #if GPU_FRAME_DIAGNOSTICS
         if(GPU_RCS_ALPHA)log_frame_gap(g_gpu_timeline);
 #endif
@@ -1341,10 +1486,11 @@ extern "C" void kmain(void) {
         !boot_framebuffer->width || !boot_framebuffer->height ||
         boot_framebuffer->width>UINT64_MAX/4 || boot_framebuffer->pitch<boot_framebuffer->width*4 ||
         boot_framebuffer->pitch>UINT64_MAX/boot_framebuffer->height) hcf();
-	print((char*)"[boot] Kernel entered. Limine handoff complete (BSP only).");
+	print((char*)"[boot] Kernel entered. Limine handoff complete.");
 
 	// ── NEW ──────────────────────────────────────
 	init_gdt();
+    init_cpu_local(g_bsp_cpu,0,&g_tss,(uint64_t)(g_boot_kstack+sizeof(g_boot_kstack)));
 	syscall_init();
 	print((char*)"GDT loaded.");
 	init_idt();
@@ -1421,6 +1567,19 @@ extern "C" void kmain(void) {
 	print((char*)"Interrupts enabled. Timer running.");
 	boot_splash_stage("[boot] Initializing heap and boot buffers...");
 	init_heap();
+    paging_prepare_shared_kernel();
+    // Initialize APs before tasks can run. Production pixel callbacks never use
+    // the heap, scheduler or devices; idle workers sleep on work IPIs.
+    {
+        uint64_t flags;__asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+        init_smp(tsc_hz);
+        __asm__ volatile("pushq %0; popfq"::"r"(flags):"memory","cc");
+    }
+#if SMP_SELF_TEST
+    smp_foundation_self_test();
+    smp_tlb_self_test();
+    smp_compositor_self_test();
+#endif
     
     // Allocate backbuffer for double buffering + huge scrollback history
     if (fb_req.response && fb_req.response->framebuffer_count > 0) {
@@ -1495,7 +1654,8 @@ extern "C" void kmain(void) {
     
     // Spawn compositor thread extremely early so it guarantees 60fps
     // screen refreshes regardless of whether USB enumeration blocks.
-    scheduler_add_task(task_create(compositor_thread_main,16,"Compositor"));
+    Task* compositor_task=task_create(compositor_thread_main,16,"Compositor");
+    scheduler_add_task(compositor_task);
     scheduler_add_task(task_create(hda::service_task,16,"Audio service"));
 
 
@@ -1580,7 +1740,10 @@ extern "C" void kmain(void) {
 #if GPU_BRINGUP
 		if (gpu_bringup(g_rainbow_wide)) {
             if(g_gpu_compose_ready)g_gpu_compose_hook=gpu_compose_scene;
+            if(g_gpu_compose_ready&&(g_gpu_backdrop_native||g_gpu_cached_rain_stream))
+                g_gpu_backdrop_copy_hook=gpu_stream_backdrop;
             if(GPU_RENDER && g_gpu_compose_ready && gpu_render_initialize())g_gpu_render_hook=gpu_render_scene;
+            if(g_gpu_render_hook&&g_gpu_direct_verified&&!g_gpu_glass_hook)gpu_probe_cpu_glass_stage();
             if(g_gpu_present_ready)g_gpu_present_hook=gpu_present_frame;
             else if(!GPU_COMPOSE && g_gpu_flip_preferred)g_gpu_flip_hook=gpu_flip_rect;
         }
@@ -1976,14 +2139,17 @@ extern "C" void kmain(void) {
 
 	uint32_t event_count = 0;
 
-	// --- PHASE 18.5: GUARANTEED FULL-SCREEN SYNC ---
-	// Before we enter the reactive loop, ensure the VERY FIRST frame captures the whole screen.
-	g_dirty_min_x = 0;
-	g_dirty_max_x = fb->width - 1;
-	g_dirty_min_y = 0;
-	g_dirty_max_y = fb->height - 1;
-	g_needs_refresh = true;
-
+    static bool desktop_started=false;
+    if(!desktop_started){
+        desktop_started=true;
+        wm_dirty_add(0,fb->width-1,0,fb->height-1);
+        g_needs_refresh=true;
+#if SMP_COMPOSITOR
+        if(!smp_migrate_compositor(compositor_task))print((char*)"[smp] Compositor stays on the BSP.");
+#else
+        print((char*)"[smp] Compositor stays on the BSP (SMP_COMPOSITOR=0).");
+#endif
+    }
 	while (true) {
 		event_count = 0;
 

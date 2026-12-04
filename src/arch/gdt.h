@@ -75,13 +75,13 @@ struct GDTTable {
 
 // ── Module globals ─────────────────────────────────────────────────────────────
 static GDTTable   g_gdt;
-static GDTPointer g_gdt_ptr;
 static TSS        g_tss;
 
 // Dedicated 32 KiB stack for the double-fault IST1 entry.
 // Using IST for #DF means the CPU switches to this stack regardless of RSP,
 // so even a corrupted/overflowed kernel stack won't cause a triple fault.
 alignas(16) static uint8_t g_df_stack[32768];
+alignas(16) static uint8_t g_nmi_stack[16384];
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 static inline void gdt_write_entry(GDTEntry& e,
@@ -97,7 +97,9 @@ static inline void gdt_write_entry(GDTEntry& e,
 }
 
 // ── init_gdt ──────────────────────────────────────────────────────────────────
-static void init_gdt() {
+// Each processor needs a private TSS and descriptor (LTR marks it busy).
+static void init_cpu_gdt(GDTTable& g_gdt,TSS& g_tss,uint8_t* df_stack_top,uint8_t* nmi_stack_top) {
+    GDTPointer g_gdt_ptr{};
 
     // ── Null descriptor (required to be all-zero) ─────────────────────────────
     gdt_write_entry(g_gdt.null_desc, 0, 0, 0, 0);
@@ -127,7 +129,9 @@ static void init_gdt() {
     // ── TSS ───────────────────────────────────────────────────────────────────
     g_tss.iopb_offset = sizeof(TSS);  // no I/O permission bitmap entries
     // IST1 = top of df_stack (stacks grow down, so +sizeof gives the initial RSP).
-    g_tss.ist[0] = (uint64_t)(g_df_stack + sizeof(g_df_stack));
+    g_tss.ist[0] = (uint64_t)df_stack_top;
+    // NMI may arrive before syscall entry has switched away from user RSP.
+    g_tss.ist[1] = (uint64_t)nmi_stack_top;
     // rsp[0] will be set to the kernel stack pointer when we add syscalls;
     // it's unused for now (we never drop to ring 3 yet).
 
@@ -183,6 +187,10 @@ static void init_gdt() {
         : [gdtr] "m"(g_gdt_ptr)
         : "rax", "memory"
     );
+}
+
+static void init_gdt() {
+    init_cpu_gdt(g_gdt,g_tss,g_df_stack+sizeof(g_df_stack),g_nmi_stack+sizeof(g_nmi_stack));
 }
 
 #endif // gdt_h

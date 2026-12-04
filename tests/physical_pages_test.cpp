@@ -4,21 +4,22 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <mutex>
 #include <thread>
 #include <vector>
 #define helpers_h
 #define PMM_HOST_TEST
+#include "src/core/spinlock.h"
 static void print(char*) {}
 static void to_hex(uint64_t,char*) {}
 static void to_str(uint64_t,char*) {}
 static uint64_t read_cr3() { return 0; }
 [[noreturn]] static void hcf() { std::abort(); }
-// Model disabling preemption with a recursive lock: nested count==1 calls
-// and callers that already hold the guard must preserve exclusion.
-static std::recursive_mutex allocator_lock;
+// Exercise the kernel's actual lock, with unique simulated CPU owner IDs.
+static RecursiveSpinLock allocator_lock;
+static std::atomic<uint32_t> next_cpu{1};
+static thread_local uint32_t host_cpu=next_cpu.fetch_add(1);
 struct PmmGuard {
-    PmmGuard(){allocator_lock.lock();}
+    PmmGuard(){allocator_lock.lock(host_cpu);}
     ~PmmGuard(){allocator_lock.unlock();}
 };
 #include "src/arch/pagingstuff.h"

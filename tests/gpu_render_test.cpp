@@ -3,6 +3,48 @@
 #include <cstdio>
 #include <cstring>
 #include "src/drivers/gpu_render_commands.h"
+#include "src/drivers/gpu_kbl_clock.h"
+
+static void kbl_clock_test(){
+    struct Register {
+        uint32_t value=(6u<<23)|0x1234;
+        unsigned writes=0,ignore=0;
+        uint32_t read(uint32_t reg){assert(reg==0xa008);return value;}
+        void write(uint32_t reg,uint32_t v){assert(reg==0xa008);++writes;if(ignore)--ignore;else value=v;}
+    } io;
+    constexpr uint32_t caps=(2u<<16)|(12u<<8)|21u;
+    KblClockRequest clock{};
+    assert(!clock.configure(UINT32_MAX,io.value)&&!clock.configure(0,io.value));
+    assert(!clock.configure((20u<<16)|(12u<<8)|21u,io.value));
+    assert(!clock.configure(caps,UINT32_MAX));
+    assert(clock.configure(caps,io.value)&&clock.min_mhz==100&&clock.nominal_mhz==600&&clock.max_mhz==1050);
+    clock.finish_frame(100,100);
+    assert(clock.ratio==36); // Unqualified hardware keeps the probe request.
+    clock.qualified=true;
+    clock.finish_frame(75,100);
+    assert(clock.ratio==36);
+    clock.finish_frame(75,100);
+    assert(clock.ratio==42);
+    for(unsigned i=0;i<12;++i)clock.finish_frame(110,100);
+    assert(clock.ratio==63&&clock.raise(io)&&io.value==((63u<<23)|0x1234));
+    assert(clock.release(io)&&io.value==((6u<<23)|0x1234));
+    for(unsigned i=0;i<15;++i)clock.finish_frame(49,100);
+    assert(clock.ratio==63);
+    clock.finish_frame(49,100);
+    assert(clock.ratio==60);
+    clock.finish_frame(0,100);
+    assert(clock.ratio==36);
+    io.writes=0;
+    const uint32_t saved=io.value;
+    assert(clock.raise(io)&&io.value==((36u<<23)|0x1234));
+    assert(!clock.raise(io)&&io.writes==1);
+    io.ignore=1;assert(clock.release(io)&&io.value==saved&&io.writes==3);
+    assert(clock.release(io)&&io.writes==3);
+    io.value=63u<<23;assert(!clock.raise(io)&&!clock.configure(caps,io.value));
+    io.value=36u<<23;assert(clock.configure(caps,io.value)&&clock.ratio==63);
+    io.ignore=1;assert(!clock.raise(io)&&clock.fault&&!clock.owned&&io.value==(36u<<23));
+    puts("Kaby Lake GT limits, request readback, nested ownership and restore passed.");
+}
 #include "src/drivers/gpu_render_reset.h"
 #include "src/drivers/gpu_gen9_workarounds.h"
 #include "src/gui/gpu_compositor.h"
@@ -10,6 +52,7 @@
 #include "src/drivers/gpu_upload_cache.h"
 #include "src/drivers/gpu_alpha_coverage.h"
 #include "src/gui/gpu_deferred_alpha.h"
+#include "src/gui/published_pixels.h"
 
 static float floating(uint32_t word) { float f;memcpy(&f,&word,4);return f; }
 static void gen9_workaround_test() {
@@ -103,6 +146,31 @@ static void reset_handshake_test() {
     assert(!stuck.requested);
 }
 static void texture_state_test() {
+    {
+        uint32_t batch[1024]{};
+        GpuTextureDraw glass{{0x10000000,32,32,128},{0x2000000,8,8,64},{0,0,8,8},{0,0,8,8}};
+        glass.sample={3,2,19,18};glass.linear=true;
+        assert(gpu_build_texture_batch(batch,0x100000,glass));
+        assert(batch[0x8c0/4]==((1u<<14)|(1u<<17)));
+        const auto* corners=batch+GPU_RENDER_VERTEX_OFFSET/4;
+        assert(floating(corners[1])==19.f/32 && floating(corners[2])==18.f/32);
+        assert(floating(corners[7])==3.f/32 && floating(corners[8])==2.f/32);
+        glass.overlay={0x40000000,8,8,64};
+        glass.overlay_client=glass.client;
+        assert(gpu_build_texture_batch(batch,0x100000,glass));
+        assert(((batch[212]>>18)&255)==3 && batch[0x8d0/4+3]==0x92);
+        assert(batch[batch[2048/4+2]/4+8]==glass.overlay.address);
+        auto code=batch+batch[210]/4;
+        assert(!memcmp(code,gen9_glass_shader,12*4));
+        assert(!memcmp(code+12,gen9_glass_shader+28,sizeof(gen9_glass_shader)-28*4));
+        glass.overlay_client={-8,0,8,8};
+        assert(gpu_build_texture_batch(batch,0x100000,glass));
+        assert(floating(code[15])==.5f && floating(code[23])==.5f);
+        glass.overlay={};
+        glass.sample.x2=33;assert(!gpu_build_texture_batch(batch,0x100000,glass));
+        glass.linear=false;assert(gpu_build_texture_batch(batch,0x100000,glass));
+        assert(batch[0x8c0/4]==0);
+    }
     struct { uint32_t before;uint32_t words[1024];uint32_t after; } buffer{};
     buffer.before=0x12345678;buffer.after=0x87654321;
     GpuTextureDraw draw{{0x10000000,16,8,64},{0x2000000,96,64,384},
@@ -119,6 +187,10 @@ static void texture_state_test() {
     assert(gpu_build_texture_batch(buffer.words,0x100000,draw));
     assert(buffer.words[GPU_RENDER_SRC_STATE/4+1]==(2u<<24));
     assert(buffer.words[GPU_RENDER_DST_STATE/4+1]==0); // No cached destination.
+    draw.l3_destination=true;
+    assert(gpu_build_texture_batch(buffer.words,0x100000,draw));
+    assert(buffer.words[GPU_RENDER_DST_STATE/4+1]==(4u<<24)&&buffer.words[GPU_RENDER_SRC_STATE/4+1]==(2u<<24));
+    draw.l3_destination=false;
     draw.cache_source=false;
     assert(gpu_build_texture_batch(buffer.words,0x100000,draw));
     assert(buffer.words[18]==0x100001&&buffer.words[20]==0x100001&&buffer.words[24]==0x100001);
@@ -685,6 +757,23 @@ static void deferred_alpha_test(){
     uint32_t batch[1024];assert(gpu_build_texture_batch(batch,0x100000,draw,false,rects,count));
     auto changed=client;++changed.revision;
     assert(!deferred.ready(changed,animation));
+    // Reproduce a stationary client publishing while a GPU wait yields. The
+    // repaired packet and revalidation must use the same immutable source.
+    PublishedFrame frame;
+    PublishedPixels publication{nullptr,pixels,sizeof(pixels),0,64,64,client.revision};
+    auto pinned=frame.sample(41,publication);
+    alignas(64) uint32_t newer[64*64];for(auto& p:newer)p=0x80603018;
+    publication.pixels=newer;++publication.revision;
+    const auto& still_pinned=frame.sample(41,publication);
+    changed.pixels=still_pinned.pixels;changed.revision=still_pinned.revision;
+    assert(still_pinned.pixels==pinned.pixels&&deferred.ready(changed,animation));
+    const auto& next=frame.sample(42,publication);
+    changed.pixels=next.pixels;changed.revision=next.revision;
+    assert(next.pixels==newer&&!deferred.ready(changed,animation));
+    PublishedFrame initially_empty;PublishedPixels empty{};
+    assert(!initially_empty.sample(41,empty).pixels);
+    assert(!initially_empty.sample(41,publication).pixels);
+    assert(initially_empty.sample(42,publication).pixels==newer);
     changed=client;++changed.client.x1;assert(!deferred.ready(changed,animation));
     auto collision=animation;collision.copies[0].destination={0,10,64,64};
     assert(!deferred.ready(client,collision));
@@ -704,8 +793,8 @@ static void deferred_alpha_test(){
     for(unsigned i=0;i<64;++i)repair.copies[i]={0,{(int)(i%8)*4,(int)(i/8)*4,(int)(i%8)*4+1,(int)(i/8)*4+1},0,0};
     assert(deferred.append(repair,animation)&&deferred.count==64);
     repair.count=1;repair.copies[0]={0,{40,40,41,41},0,0};
-    assert(!deferred.append(repair,animation)&&deferred.failed&&deferred.count==64);
-    assert(!deferred.ready(client,animation));
+    assert(!deferred.append(repair,animation)&&!deferred.failed&&deferred.count==64);
+    assert(deferred.ready(client,animation));
     deferred.clear();assert(!deferred.active&&!deferred.failed&&!deferred.count);
     VisibleRect opaque{10,10,40,40};
     deferred.begin(client,true);animation.count=0;
@@ -714,7 +803,8 @@ static void deferred_alpha_test(){
     assert(!deferred.ready(changed,animation));
     deferred.begin(client,true);animation.count=1;animation.copies[0].destination={20,20,30,30};
     assert(!deferred.append_opaque(opaque,&opaque,1,animation)&&!deferred.count);
-    puts("Deferred alpha: repair + animation fit one existing batch; source/layout/overlap/grip guards passed.");
+    puts("Deferred alpha: repair + animation batching, frame-pinned publication race, source/layout/overlap/grip guards passed.");
 }
 int main(){gen9_workaround_test();reset_handshake_test();texture_state_test();logical_context_test();sustained_ring_test();readback_sampling_test();scissor_geometry_test();scaled_occlusion_test();resized_shape_test();retained_mixed_scene_test();window_alpha_test();immutable_upload_test();animation_batch_test();alpha_coverage_test();alpha_merge_test();deferred_alpha_test();
+    kbl_clock_test();
     puts("Gen9 texture/scaling/alpha state, logical contexts and occlusion tests passed.");}

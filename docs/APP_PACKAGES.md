@@ -91,8 +91,9 @@ Unknown keys are ignored, so newer packages stay readable on older systems.
 A package with a higher `abi` than the OS provides is **refused by the loader and
 hidden from Start**, rather than starting and crashing.
 
-The current OS supports ABI 10 (timestamped process categories). Task Manager
-requires ABI 10; older packages retain their existing requirements.
+Task Manager requires ABI 16. Its GPU tab uses syscall 228 to read device
+identity, clock samples and measured render and blit engine times. ABI 15
+added CPU topology, and ABI 10 added timestamped process categories.
 ABI 6 added common file-dialog window identity.
 ABI 5 added document launch paths and Open with.
 ABI 4 added native window resizing; ABI 3 added independent desktop launches and

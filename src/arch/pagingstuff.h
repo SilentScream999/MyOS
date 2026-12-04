@@ -119,13 +119,14 @@ static uint64_t max_hhdm_size      = 0;
 static uint64_t total_usable_ram   = 0;
 
 // Syscalls and GPU mapping allocate pages with interrupts enabled. Reserve an
-// extent atomically with respect to the single-core scheduler, including when
+// extent atomically across CPUs and against local preemption, including when
 // the heap grows in another task. Zeroing the reserved memory stays preemptible.
 #ifndef PMM_HOST_TEST
-struct PmmGuard {
-    uint64_t flags;
-    PmmGuard() { asm volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory"); }
-    ~PmmGuard() { if(flags&(1u<<9))asm volatile("sti" ::: "memory"); }
+#include "../core/irq_spinlock.h"
+#include "../core/kernel_gate.h"
+static RecursiveSpinLock g_pmm_lock;
+struct PmmGuard:IrqSpinGuard {
+    PmmGuard():IrqSpinGuard(g_pmm_lock){}
 };
 #endif
 
@@ -190,6 +191,21 @@ void init_physical_allocator() {
 // Return the physical address of a free 4 KiB page.
 // Drains the freelist before touching the bump pointer.
 
+// Reserved, unpublished memory only. Bound work between gate handoffs; the
+// caller's interrupt state decides whether a handoff is safe at this boundary.
+static void pmm_zero(uint64_t phys,uint64_t bytes){
+    auto* destination=(uint8_t*)(HHDM+phys);
+    while(bytes){
+        uint64_t chunk=bytes>65536?65536:bytes;
+        uint64_t words=chunk/8;
+        __asm__ volatile("rep stosq":"+D"(destination),"+c"(words):"a"(0ull):"memory");
+        bytes-=chunk;
+#ifndef PMM_HOST_TEST
+        kernel_gate_checkpoint();
+#endif
+    }
+}
+
 uint64_t alloc_phys_page() {
     uint64_t phys=0;
     {
@@ -210,8 +226,7 @@ uint64_t alloc_phys_page() {
         }
     }
     if(phys){
-        auto* va=(uint8_t*)(HHDM+phys);
-        for(uint64_t i=0;i<PAGE_SIZE;++i)va[i]=0;
+        pmm_zero(phys,PAGE_SIZE);
         return phys;
     }
     print((char*)"PMM: OUT OF MEMORY!");
@@ -242,8 +257,7 @@ uint64_t alloc_phys_pages(uint64_t count) {
         }
     }
     if(addr){
-        uint8_t* va=(uint8_t*)(HHDM+addr);
-        for(uint64_t i=0;i<size;++i)va[i]=0;
+        pmm_zero(addr,size);
         return addr;
     }
 
@@ -304,6 +318,34 @@ static inline volatile uint64_t* alloc_table(void) {
 // if none exists.  Splits huge pages if a finer mapping is requested.
 // We unconditionally add USER (0x04) to intermediate tables so that user mappings
 // can be traversed. The final leaf PTE's USER bit dictates actual security.
+static uint64_t g_shared_kernel_root=0;
+static void (*g_kernel_tlb_shootdown)()=nullptr;
+#ifndef PMM_HOST_TEST
+static RecursiveSpinLock g_page_table_lock;
+struct PagingBatchGuard:IrqSpinGuard {
+    PagingBatchGuard():IrqSpinGuard(g_page_table_lock){++cpu_local().mapping_depth;}
+    void touch(uint64_t va){if(va>=KERNELSPACE_BASE)cpu_local().mapping_dirty=true;}
+    ~PagingBatchGuard(){
+        auto& local=cpu_local();
+        if(--local.mapping_depth==0&&local.mapping_dirty){
+            local.mapping_dirty=false;
+            if(g_kernel_tlb_shootdown)g_kernel_tlb_shootdown();
+        }
+    }
+};
+#else
+struct PagingBatchGuard {void touch(uint64_t){}};
+#endif
+
+// Permanent high-half links make future driver mappings visible in every CR3.
+static void paging_prepare_shared_kernel(){
+    PagingBatchGuard guard;
+    g_shared_kernel_root=read_cr3()&PTE_ADDR_MASK;
+    auto* root=(volatile uint64_t*)(HHDM+g_shared_kernel_root);
+    for(unsigned i=256;i<512;++i)if(!(root[i]&PRESENT))
+        root[i]=((uint64_t)alloc_table()-HHDM)|PRESENT|WRITABLE;
+}
+
 static inline volatile uint64_t* descend(volatile uint64_t* parent, size_t idx, int level, uint64_t user_flag) {
     uint64_t e = parent[idx];
 
@@ -346,6 +388,8 @@ static inline volatile uint64_t* descend(volatile uint64_t* parent, size_t idx, 
 // CURRENT address space (CR3).  PRESENT is always added.
 
 void map_page_in(uint64_t pml4_phys, uint64_t va, uint64_t pa, uint64_t flags) {
+    PagingBatchGuard guard;
+    if(va>=KERNELSPACE_BASE&&g_shared_kernel_root)pml4_phys=g_shared_kernel_root;
     volatile uint64_t* pml4 = (volatile uint64_t*)(HHDM + (pml4_phys & PTE_ADDR_MASK));
     
     // Intermediate tables only get the USER bit if we are mapping a user address.
@@ -355,6 +399,8 @@ void map_page_in(uint64_t pml4_phys, uint64_t va, uint64_t pa, uint64_t flags) {
     volatile uint64_t* pd   = descend(pdpt, PDPT_INDEX(va), 3, intermediate_user_flag);
     volatile uint64_t* pt   = descend(pd,   PD_INDEX(va),   2, intermediate_user_flag);
     pt[PT_INDEX(va)] = (pa & PTE_ADDR_MASK) | (flags | PRESENT);
+    if(va>=KERNELSPACE_BASE)__asm__ volatile("invlpg (%0)"::"r"(va):"memory");
+    guard.touch(va);
 }
 
 void map_page(uint64_t va, uint64_t pa, uint64_t flags) {
@@ -369,7 +415,9 @@ void map_page(uint64_t va, uint64_t pa, uint64_t flags) {
 // separately if the physical memory should be reclaimed.
 
 void unmap_page(uint64_t va) {
-    volatile uint64_t* pml4 = (volatile uint64_t*)(HHDM + (read_cr3() & PTE_ADDR_MASK));
+    PagingBatchGuard guard;
+    uint64_t root=va>=KERNELSPACE_BASE&&g_shared_kernel_root?g_shared_kernel_root:read_cr3()&PTE_ADDR_MASK;
+    volatile uint64_t* pml4 = (volatile uint64_t*)(HHDM+root);
 
     uint64_t pml4e = pml4[PML4_INDEX(va)];
     if (!(pml4e & PRESENT)) return;
@@ -381,6 +429,7 @@ void unmap_page(uint64_t va) {
         // 1 GiB mapping — caller should not be unmapping individual pages here;
         // just clear this entry and flush.
         pdpt[PDPT_INDEX(va)] = 0;
+        guard.touch(va);
         asm volatile("invlpg (%0)" :: "r"(va) : "memory");
         return;
     }
@@ -390,24 +439,28 @@ void unmap_page(uint64_t va) {
     if (!(pde & PRESENT)) return;
     if (pde & HUGE) {
         pd[PD_INDEX(va)] = 0;
+        guard.touch(va);
         asm volatile("invlpg (%0)" :: "r"(va) : "memory");
         return;
     }
     volatile uint64_t* pt = (volatile uint64_t*)(HHDM + (pde & PTE_ADDR_MASK));
 
     pt[PT_INDEX(va)] = 0;
+    guard.touch(va);
     asm volatile("invlpg (%0)" :: "r"(va) : "memory");
 }
 
 // ── MMIO / ECAM mapping helpers ───────────────────────────────────────────────
 
 void map_ecam_region(uint64_t phys_base, uint64_t virt_base, uint64_t size) {
+    PagingBatchGuard guard;
     for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
         map_page(virt_base + offset, phys_base + offset,
                  WRITABLE | CACHE_DISABLE | WRITE_THROUGH);
 }
 
 void map_mmio_region(uint64_t phys_base, uint64_t virt_base, uint64_t size) {
+    PagingBatchGuard guard;
     for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
         map_page(virt_base + offset, phys_base + offset,
                  WRITABLE | CACHE_DISABLE | WRITE_THROUGH | NX);
@@ -416,16 +469,20 @@ void map_mmio_region(uint64_t phys_base, uint64_t virt_base, uint64_t size) {
 // ── Huge-page helpers (used for HHDM identity map and EFI) ───────────────────
 
 void map_2m(uint64_t va, uint64_t pa, uint64_t flags) {
-    volatile uint64_t* pml4 = (volatile uint64_t*)(HHDM + (read_cr3() & PTE_ADDR_MASK));
+    PagingBatchGuard guard;
+    uint64_t root=va>=KERNELSPACE_BASE&&g_shared_kernel_root?g_shared_kernel_root:read_cr3()&PTE_ADDR_MASK;
+    volatile uint64_t* pml4 = (volatile uint64_t*)(HHDM+root);
     uint64_t intermediate_user_flag = (va < KERNELSPACE_BASE) ? 0x04ULL : 0ULL;
     
     volatile uint64_t* pdpt = descend(pml4, PML4_INDEX(va), 4, intermediate_user_flag);
     volatile uint64_t* pd   = descend(pdpt, PDPT_INDEX(va), 3, intermediate_user_flag);
     pd[PD_INDEX(va)] = (pa & PD_2M_ADDR_MASK) | (flags | PRESENT | WRITABLE | HUGE);
+    guard.touch(va);
     asm volatile("invlpg (%0)" :: "r"(va) : "memory");
 }
 
 void map_range_huge(uint64_t va, uint64_t pa, uint64_t len, uint64_t flags) {
+    PagingBatchGuard guard;
     // Callers supply page-aligned addresses; lengths may include a partial
     // final page. Saturate the subtraction so that tail cannot wrap uint64_t.
     while (len) {
@@ -474,12 +531,13 @@ static void map_hhdm_usable(uint64_t flags) {
 //   by create_user_page_table() or the kernel's own PML4 physical address.
 
 uint64_t create_user_page_table() {
+    PagingBatchGuard guard;
     // Allocate and zero a new PML4.
     volatile uint64_t* new_pml4 = alloc_table();
     uint64_t           new_phys  = (uint64_t)new_pml4 - HHDM;
 
     // Current PML4 (kernel's address space).
-    volatile uint64_t* cur_pml4 = (volatile uint64_t*)(HHDM + (read_cr3() & PTE_ADDR_MASK));
+    volatile uint64_t* cur_pml4 = (volatile uint64_t*)(HHDM+(g_shared_kernel_root?g_shared_kernel_root:read_cr3()&PTE_ADDR_MASK));
 
     // Copy kernel half (entries 256–511) so kernel mappings are instantly
     // reachable from the new address space without any extra mapping work.

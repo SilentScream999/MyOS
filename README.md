@@ -80,6 +80,10 @@ options; header dependencies are tracked automatically.
 | `GPU_WORKLOAD=1 GPU_FRAME_DIAGNOSTICS=1` | `0` | Enable GPU performance reports, workload counts and detailed frame timings |
 | `DEBUG=1` | `0` | Fixed-size USB root policy; not a compiler debug switch |
 | `BOOT_DIAGNOSTICS=1` | `0` | Visible boot stage and timer interrupt count on the splash, plus extra boot timings |
+| `SMP=0` | `1` | Disable AP startup and compositor pixel workers; omit the Limine MP request |
+| `SMP_COMPOSITOR=0` | `1` | Keep the compositor task on the BSP while retaining AP startup and pixel workers |
+| `SMP_GPU_WAIT_US=0` | `250` | Compositor AP timer-halt interval for GPU/display checks (1–1000 µs); 0 restores one-millisecond sleeps |
+| `SMP_SELF_TEST=1` | `0` | Test AP compositor pixels, concurrent allocators and CPU-local entry; includes test-only NMI injections, used by `tests/qemu_smp_test.py` |
 | `CLOCK_UTC_OFFSET_MIN=-420` | `0` | Minutes added to RTC for tray display |
 | `CLOCK_SHOW_SECONDS=1` | `0` | Show seconds in the tray |
 | `PERSIST_DISK=another.img` | `wyzar-usb.img` | Select the host system image |
@@ -101,8 +105,17 @@ options; header dependencies are tracked automatically.
   The audio worker sleeps on events while idle, with timed service for active
   playback, held volume keys and explicitly armed diagnostics.
   See [audio](docs/AUDIO.md).
-- Limine boot, ACPI power actions, physical/page/heap allocation, per-task kernel
-  stacks/address spaces and a single-core preemptive scheduler.
+- Limine boot, ACPI power actions, physical/page/heap allocation and per-task
+  kernel stacks/address spaces. Up to 32 logical CPUs can come online. After
+  boot, the compositor task runs on a selected AP, preferring a separate
+  physical core, while application code executes on the BSP. Shared kernel
+  operations use a FIFO gate; kernel mapping changes use acknowledged TLB
+  shootdowns. Other APs halt while idle. A single CPU keeps the compositor on
+  the BSP; `SMP_COMPOSITOR=0` retains the earlier parallel-pixel-worker path.
+  Task Manager shows every online logical processor, selectable history graphs
+  and process CPU placement, with separate physical core/logical processor
+  counts and SMT sibling groups; the desktop HUD shows CPU 0. See the
+  [multicore plan](docs/MULTICORE_PLAN.md) for synchronization and validation.
 - Native `.wiz` packages (icons/metadata inside, portable or installed) and `.elf` programs, spawn/wait/exit, foreground Ctrl+C and mapped
   user-window surfaces/events. Both extensions currently contain WyzarOS ELFs.
 - Surface-backed desktop windows, damage tracking, taskbar, Start menu and
@@ -123,9 +136,10 @@ options; header dependencies are tracked automatically.
 - Native Music Player: MP3 streaming, play/pause/stop, elapsed time and app
   volume/mute. Open from Start or double-click an MP3 in Explorer. See
   [Music Player](docs/MUSIC_PLAYER.md).
-- Native Task Manager: a 60-second Core 0 CPU graph, collapsible Programs,
+- Native Task Manager: selectable 60-second logical CPU graphs, physical-core
+  and logical-processor counts, SMT sibling groups, collapsible Programs,
   Background processes and Kernel / System sections, CPU sorting within each,
-  PID and scheduler state. Open with Ctrl+Shift+Esc, from Start, or
+  PID, CPU placement and scheduler state. Open with Ctrl+Shift+Esc, from Start, or
   `run /bin/task_manager.wiz`. The shortcut restores/focuses an existing window.
   Click Kernel details for an on-demand breakdown of input, USB, interrupts and
   scheduler CPU time; return to Processes to stop profiling.

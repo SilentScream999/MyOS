@@ -32,15 +32,19 @@ struct GpuDeferredAlpha {
         if(!active||failed||!repair.count)return false;
         auto reject=[&](){if(count)failed=true;return false;};
         if(repair.client_count!=1||!same_client(repair.clients[0])||
-           repair.count>capacity-count||animation.count>GpuScenePlan::capacity)return reject();
+           repair.count>GpuScenePlan::capacity||animation.count>GpuScenePlan::capacity)return reject();
+        // An immediate draw over already deferred pixels needs a local repair.
+        // A disjoint draw can go ahead while the previous batch remains valid.
+        for(unsigned i=0;i<repair.count;++i)for(unsigned j=0;j<count;++j)
+            if(visibility_valid(visibility_intersect(repair.copies[i].destination,rects[j])))return reject();
+        if(repair.count>capacity-count)return false;
         VisibleRect body=client.client;if(client.resize_grip)body.y2-=12;
         for(unsigned i=0;i<repair.count;++i){
             const auto& copy=repair.copies[i];auto r=copy.destination;
-            if(copy.source||!visibility_valid(r)||r.x1<body.x1||r.y1<body.y1||r.x2>body.x2||r.y2>body.y2)return reject();
+            if(copy.source||!visibility_valid(r)||r.x1<body.x1||r.y1<body.y1||r.x2>body.x2||r.y2>body.y2)return false;
             for(unsigned j=0;j<animation.count;++j)
-                if(visibility_valid(visibility_intersect(r,animation.copies[j].destination)))return reject();
-            for(unsigned j=0;j<count;++j)if(visibility_valid(visibility_intersect(r,rects[j])))return reject();
-            for(unsigned j=0;j<i;++j)if(visibility_valid(visibility_intersect(r,repair.copies[j].destination)))return reject();
+                if(visibility_valid(visibility_intersect(r,animation.copies[j].destination)))return false;
+            for(unsigned j=0;j<i;++j)if(visibility_valid(visibility_intersect(r,repair.copies[j].destination)))return false;
         }
         for(unsigned i=0;i<repair.count;++i)rects[count++]=repair.copies[i].destination;
         return true;

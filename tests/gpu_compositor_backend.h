@@ -181,6 +181,88 @@ static void gpu_test_repair_scene(){
                 wm_audio_changed();wm_dirty_add(0,fb->width-1,0,fb->height-1);g_needs_refresh=true;
             }
         }
+    }else if(request==13){
+        uint64_t copies=g_gpu_perf.small_opaque_copies,batches=g_gpu_test_calls;
+        auto* row=(uint32_t*)(g_master_backbuffer+200*fb->pitch);
+        uint32_t neighbor=row[1199];
+        row[1199]=row[1200]=0xffcadafe;
+        wm_compose_dirty_band(1200,1202,200,201,false,true);
+        g_gpu_test_scene_repair_accepted=g_gpu_perf.small_opaque_copies==copies+1 &&
+            g_gpu_test_calls==batches && row[1200]==0xff113355 && row[1199]==0xffcadafe;
+        row[1199]=neighbor;
+    }else if(request==12){
+        // Simulate overlapping repair requests above a real immutable alpha
+        // window. The surrounding pixels are checked by the QEMU fixture.
+        VisibleRect r{1084,228,1085,229};
+        g_deferred_alpha.rects[0]=r;g_deferred_alpha.count=1;
+        g_deferred_alpha.failed=true;g_deferred_alpha.active=false;
+        uint64_t before=g_gpu_perf.alpha_local_rects;
+        wm_repaint_deferred_alpha();
+        g_gpu_test_scene_repair_accepted=g_gpu_perf.alpha_local_rects==before+1&&wm_alpha_repairs_ready();
+    }else if(request==11){
+        // Same full-size geometry with and without the maximize flag. The
+        // transparent foreground must remain in the plan in both cases.
+        auto* rain=g_win_rain;
+        int x=rain->x,y=rain->y,w=rain->w,h=rain->h;
+        int cw=rain->canvas_width,ch=rain->canvas_height;
+        bool maximized=rain->maximized;
+        rain->x=0;rain->y=26;rain->w=rain->canvas_width=fb->width;
+        rain->h=rain->canvas_height=fb->height-g_taskbar_h-26;
+        bool ok=true;
+        for(int maximize=0;maximize<2;++maximize){
+            rain->maximized=maximize;
+            ok=ok&&wm_prepare_retained_animation(rain)&&g_retained_animation_alpha;
+            bool touches=false;
+            for(unsigned i=0;i<g_retained_animation_plan.count;++i){
+                const auto r=g_retained_animation_plan.copies[i].destination;
+                touches|=visibility_valid(visibility_intersect(r,g_desktop_hud.cpu));
+            }
+            ok=ok&&touches==maximize;
+        }
+        rain->x=x;rain->y=y;rain->w=w;rain->h=h;rain->canvas_width=cw;rain->canvas_height=ch;
+        rain->maximized=maximized;
+        g_gpu_test_scene_repair_accepted=ok;
+    }else if(request==10){
+        Window* win=nullptr;
+        for(int i=0;i<g_window_count;++i)
+            if(g_window_list[i]->premultiplied&&g_window_list[i]->published[g_window_list[i]->published_slot].revision)
+                win=g_window_list[i];
+        bool ok=false;
+        if(win){
+            auto captured=wm_frame_publication(win);
+            uint64_t bytes=(uint64_t)captured.width*captured.height*4;
+            auto* allocation=(uint8_t*)kmalloc(bytes+63);
+            if(allocation){
+                auto* pixels=(uint32_t*)(((uintptr_t)allocation+63)&~uintptr_t(63));
+                memcpy(pixels,captured.pixels,bytes);
+                {
+                    TtyIrqGuard guard;
+                    auto saved=win->published[win->published_slot];auto cache=win->frame_publication;
+                    auto& live=win->published[win->published_slot];live.pixels=pixels;++live.revision;
+                    auto old=wm_frame_publication(win);
+                    GpuSceneClient client{{0,0,captured.width,captured.height},{0,0,captured.width,captured.height},
+                        captured.pixels,(uint32_t)captured.width,(uint32_t)captured.height,(uint32_t)captured.width*4,
+                        true,false,false,true,captured.revision};
+                    static GpuScenePlan animation{},repair{};
+                    memset(&animation,0,sizeof(animation));memset(&repair,0,sizeof(repair));
+                    animation.count=1;animation.copies[0]={0,{0,8,captured.width,captured.height},0,0};
+                    repair.client_count=repair.count=1;repair.clients[0]=client;
+                    repair.copies[0]={0,{0,0,captured.width,8},0,0};
+                    GpuDeferredAlpha packet;packet.begin(client,true);
+                    ok=packet.append(repair,animation)&&old.pixels==captured.pixels&&old.revision==captured.revision;
+                    auto same=client;same.pixels=old.pixels;same.revision=old.revision;
+                    ok=ok&&packet.ready(same,animation);
+                    // Advancing the cache epoch models the next frame without
+                    // disturbing the live frame's retirement/lifetime counter.
+                    win->frame_publication.frame=0;
+                    auto next=wm_frame_publication(win);same.pixels=next.pixels;same.revision=next.revision;
+                    ok=ok&&next.pixels==pixels&&!packet.ready(same,animation);
+                    win->published[win->published_slot]=saved;win->frame_publication=cache;
+                }
+                kfree(allocation);
+            }
+        }
+        g_gpu_test_scene_repair_accepted=ok;
     }else if(request==2){
         uint64_t bytes=(uint64_t)fb->pitch*g_taskbar_h;
         if(!g_gpu_test_taskbar_before)g_gpu_test_taskbar_before=(uint8_t*)kmalloc(bytes);

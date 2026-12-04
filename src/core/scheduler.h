@@ -47,23 +47,31 @@
 #include "helpers.h"
 #include "process_info.h"
 #include "scheduler_deadline.h"
+#include "kernel_gate.h"
+static void (*g_secondary_schedule)()=nullptr;
+static void (*g_task_ready_notify)(Task*)=nullptr;
 
 // ── Scheduler configuration ───────────────────────────────────────────────────
 
 // Timer ticks per time slice.  At 1000 Hz: 10 ticks = 10 ms per task.
 #define SCHEDULER_TICKS  10u
+#ifndef SMP_GPU_WAIT_US
+#define SMP_GPU_WAIT_US 250
+#endif
+static_assert(SMP_GPU_WAIT_US>=0&&SMP_GPU_WAIT_US<=1000,"SMP_GPU_WAIT_US must be 0..1000");
 
 // ── Module state ───────────────────────────────────────────────────────────────
 
-Task*    g_current_task    = nullptr;
 Task*    g_task_list       = nullptr;   // head of circular run-queue
-bool     g_scheduler_ready = false;
 static uint64_t g_kernel_cr3      = 0;         // master kernel PML4 physical address
-static uint32_t g_tick_counter    = 0;         // added back for time-slice tracking
 static pid_t g_terminal_shell_pid = 0;
 static pid_t g_terminal_foreground_pid = 0;
 static void (*g_task_exit_hook)(pid_t) = nullptr;
 static void (*g_stdio_exit_hook)(Task*) = nullptr;
+#if SMP_SELF_TEST
+__attribute__((used)) static uint32_t g_test_last_exit_pid=0;
+__attribute__((used)) static uint64_t g_test_last_exit_code=0;
+#endif
 
 // Mark only user processes for interruption. Do not free resources from a key
 // IRQ or abandon a suspended kernel operation; cancellation happens at a safe
@@ -96,25 +104,22 @@ static void task_wake_console(pid_t pid) {
 }
 
 // CPU idle cycles end before interrupt work or scheduler preemption.
-extern volatile uint64_t g_idle_tsc_accum;
 #include "cpu_idle.h"
-static CpuIdleClock g_cpu_idle_clock{};
-static CpuTaskClock g_cpu_task_clock{};
-static uint64_t g_cpu_started_at=0;
 extern volatile uint64_t g_tick_count;
-static uint64_t g_kernel_cpu_until_tick=0;
-static KernelCpuInfo g_kernel_cpu{};
 static bool kernel_cpu_active() { return g_kernel_cpu_until_tick && g_tick_count<g_kernel_cpu_until_tick; }
 static uint64_t scheduler_cycles() {
     uint32_t lo,hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi<<32)|lo;
 }
-#if GPU_FRAME_DIAGNOSTICS
 struct CompositorSleepTrace {
     uint64_t start,deadline,ready,ready_tick,resumed,resume_tick;
     int ready_pid;
+    uint64_t deadline_tsc=0;
+    bool fine=false;
 };
+static bool (*g_compositor_fine_wait)(uint32_t,CompositorSleepTrace*)=nullptr;
+#if GPU_FRAME_DIAGNOSTICS
 static CompositorSleepTrace* g_traced_sleep=nullptr;
 // All callers hold interrupts disabled. Record the task running when the
 // compositor became runnable, even when schedule() noticed the deadline first.
@@ -157,7 +162,7 @@ static void scheduler_idle_interrupt() {
     uint64_t now;
     __asm__ volatile("rdtsc; shl $32, %%rdx; or %%rdx, %%rax" : "=a"(now) :: "rdx");
     if (g_cpu_idle_clock.halted) {
-        g_idle_tsc_accum=g_idle_tsc_accum+g_cpu_idle_clock.end(now);
+        now=cpu_idle_end(cpu_local());
         g_cpu_task_clock.resume(now);
     }
 }
@@ -167,8 +172,10 @@ static void scheduler_idle_halt() {
     uint64_t now;
     __asm__ volatile("rdtsc; shl $32, %%rdx; or %%rdx, %%rax" : "=a"(now) :: "rdx");
     scheduler_account_cpu(now);
-    g_cpu_idle_clock.begin(now);
+    cpu_idle_begin(cpu_local(),now);
+    kernel_gate_leave();
     __asm__ volatile("sti; hlt; cli" ::: "memory");
+    kernel_gate_enter();
     scheduler_idle_interrupt();
 }
 
@@ -269,7 +276,7 @@ static void scheduler_reap_dead() {
 
     while (cur != g_task_list) {
         Task* nxt = cur->next;
-        if (cur != g_current_task && cur->state == TaskState::DEAD &&
+        if (cur != g_current_task && !cur->pinned_cpu && cur->state == TaskState::DEAD &&
             (!cur->owns_address_space || cur->cr3!=(read_cr3()&PTE_ADDR_MASK)) &&
             (cur->parent_pid == 0 || cur->exit_collected)) {
             prev->next = nxt;
@@ -281,7 +288,7 @@ static void scheduler_reap_dead() {
     }
 
     // Check the head node itself (never remove if it is the current task).
-    if (g_task_list != g_current_task &&
+    if (g_task_list != g_current_task && !g_task_list->pinned_cpu &&
         (!g_task_list->owns_address_space || g_task_list->cr3!=(read_cr3()&PTE_ADDR_MASK)) &&
         g_task_list->state == TaskState::DEAD &&
         (g_task_list->parent_pid == 0 || g_task_list->exit_collected) &&
@@ -295,6 +302,7 @@ static void scheduler_reap_dead() {
 
 static void schedule() {
     if (!g_scheduler_ready || !g_task_list) return;
+    if(cpu_local().index&&g_secondary_schedule){g_secondary_schedule();return;}
 
     // Prevent re-entrancy: save interrupt state and disable interrupts
     uint64_t rflags;
@@ -324,6 +332,7 @@ static void schedule() {
 #endif
                 scan->state = TaskState::READY;
                 scan->wake_at_tick = 0;
+                if(g_task_ready_notify)g_task_ready_notify(scan);
             }
         }
         scan = scan->next;
@@ -338,7 +347,7 @@ static void schedule() {
     // If the compositor is ready, it should almost always run immediately to maintain 60FPS.
     Task* comp = g_task_list;
     do {
-        if (comp->pid == 1 && comp->state == TaskState::READY) {
+        if (comp->pid == 1 && !comp->pinned_cpu && comp->state == TaskState::READY) {
             next = comp;
             goto switch_now;
         }
@@ -346,7 +355,7 @@ static void schedule() {
     } while (comp != g_task_list);
 
     do {
-        if (next->state == TaskState::READY) break;
+        if (!next->pinned_cpu&&next->state == TaskState::READY) break;
         next = next->next;
         if (++guard > 1024) {
             // list corruption
@@ -358,7 +367,7 @@ static void schedule() {
 switch_now:
 
     // Nothing to switch to.
-    if (next == g_current_task || next->state != TaskState::READY) {
+    if (next == g_current_task || next->pinned_cpu || next->state != TaskState::READY) {
         // The current stack can be halted inside task_sleep_ms with no other
         // runnable task. A timer waking it requires no context switch.
         if(next==g_current_task&&next->state==TaskState::READY)next->state=TaskState::RUNNING;
@@ -385,7 +394,7 @@ switch_now:
     if (next->stack_size > 0 && next->stack_base) {
         g_current_kstack_top = (uint64_t)(next->stack_base + next->stack_size);
     }
-    g_tss.rsp[0] = g_current_kstack_top;
+    cpu_local().tss->rsp[0] = g_current_kstack_top;
 
     // Kernel threads must not inherit a user CR3 that the reaper may release.
     switch_context(&old->saved_rsp, next->saved_rsp, next->cr3 ? next->cr3 : g_kernel_cr3);
@@ -421,6 +430,7 @@ static void task_sleep_ms(uint64_t ms
     if(trace&&self->pid==1){
         trace->start=scheduler_cycles();
         trace->deadline=self->wake_at_tick;
+        trace->deadline_tsc=0;trace->fine=false;
         g_traced_sleep=trace;
     }
 #endif
@@ -441,8 +451,18 @@ static void task_sleep_ms(uint64_t ms
     __asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
 }
 
-// Wait for one child, retaining completed children until status is collected.
+// GPU-owned immutable submissions can let the dedicated AP halt on its own
+// timer, avoiding a BSP deadline scan/IPI and a whole millisecond of latency.
+static void task_gpu_wait(CompositorSleepTrace* trace=nullptr){
+    if(SMP_GPU_WAIT_US>0&&g_compositor_fine_wait&&g_compositor_fine_wait(SMP_GPU_WAIT_US,trace))return;
+#if GPU_FRAME_DIAGNOSTICS
+    task_sleep_ms(1,trace);
+#else
+    (void)trace;task_sleep_ms(1);
+#endif
+}
 
+// Wait for one child, retaining completed children until status is collected.
 static int64_t task_wait_child(pid_t pid, uint64_t* exit_code, bool nonblocking = false) {
     if (!g_current_task || !pid || pid == g_current_task->pid) return -1;
     uint64_t flags;
@@ -488,6 +508,9 @@ static int64_t task_wait_child(pid_t pid, uint64_t* exit_code, bool nonblocking 
 
 static void task_complete(Task* exiting, uint64_t code) {
     if (exiting && exiting->state != TaskState::DEAD) {
+#if SMP_SELF_TEST
+        g_test_last_exit_code=code;g_test_last_exit_pid=exiting->pid;
+#endif
         if (g_task_exit_hook) g_task_exit_hook(exiting->pid);
         if (g_stdio_exit_hook) g_stdio_exit_hook(exiting);
         if (g_terminal_foreground_pid == exiting->pid) g_terminal_foreground_pid = 0;
@@ -541,6 +564,10 @@ static void task_complete(Task* exiting, uint64_t code) {
 static void scheduler_tick() {
     if (!g_scheduler_ready) return;
     bool compositor_due=scheduler_wake_compositor_deadline(g_task_list,g_tick_count);
+    if(compositor_due&&g_task_ready_notify){
+        Task* task=g_task_list;
+        if(task)do{if(task->pid==1){g_task_ready_notify(task);break;}task=task->next;}while(task!=g_task_list);
+    }
 #if GPU_FRAME_DIAGNOSTICS
     if(compositor_due)scheduler_trace_compositor_ready();
 #endif

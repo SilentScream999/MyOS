@@ -17,6 +17,8 @@ struct TaskUsage {
     ProcessInfo incoming[capacity]{},previous[capacity]{};
     ProcessTotals incoming_totals{},totals{};
     ProcessMetadata incoming_metadata{};
+    ProcessPlacement incoming_placement{};
+    uint32_t processor[capacity]{};
     uint32_t kinds[capacity]{};
     CpuHistory history;
     uint32_t cpu[capacity]{},total_cpu=0;
@@ -46,6 +48,7 @@ struct TaskUsage {
         }
         for(int i=0;i<next_count;++i) {
             cpu[i]=0;order[i]=i;
+            processor[i]=incoming_placement.cpu[i];
             kinds[i]=incoming_metadata.kinds[i]<PROCESS_KIND_COUNT?incoming_metadata.kinds[i]:PROCESS_BACKGROUND;
             if(sampled)for(int j=0;j<count;++j)if(previous[j].pid==incoming[i].pid) {
                 uint64_t delta=incoming[i].cpu_cycles-previous[j].cpu_cycles;
@@ -63,6 +66,37 @@ struct TaskUsage {
         }
         totals=incoming_totals;initialized=true;
         rebuild_rows();
+    }
+};
+struct LogicalCpuUsage {
+    CpuSnapshot incoming{},snapshot{};
+    CpuHistory history[32];
+    uint32_t cpu[32]{};
+    bool failed=false,sampled=false;
+    void update(int64_t result){
+        failed=result<0||incoming.count==0||incoming.count>32;
+        if(failed)return;
+        // Reject malformed/repeated indices before indexing history storage.
+        uint32_t seen=0;
+        for(unsigned i=0;i<incoming.count;++i){
+            unsigned id=incoming.cpus[i].index;
+            if(id>=32||(seen&(1u<<id))){failed=true;return;}seen|=1u<<id;
+        }
+        sampled=false;
+        for(unsigned i=0;i<incoming.count;++i){
+            const auto& next=incoming.cpus[i];cpu[i]=0;
+            for(unsigned j=0;j<snapshot.count;++j){
+                const auto& previous=snapshot.cpus[j];
+                if(next.index!=previous.index)continue;
+                if(next.sampled_at<=previous.sampled_at||next.idle_cycles<previous.idle_cycles)break;
+                uint64_t elapsed=next.sampled_at-previous.sampled_at;
+                uint64_t idle=next.idle_cycles-previous.idle_cycles;
+                if(idle>elapsed)idle=elapsed;
+                cpu[i]=(uint32_t)((elapsed-idle)*1000/elapsed);
+                history[next.index].add(incoming.tick_ms,cpu[i]);sampled=true;break;
+            }
+        }
+        snapshot=incoming;
     }
 };
 struct KernelUsage {

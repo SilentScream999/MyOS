@@ -32,7 +32,7 @@ def main():
     window=window.replace('pid_t','uint32_t')
     with tempfile.TemporaryDirectory(prefix='wyzar-rainbow-') as temporary:
         work=Path(temporary); code=work/'layout.cpp'; exe=work/'layout'
-        code.write_text('#include <cstdio>\n#include <cstdint>\n#include <cstddef>\n#include "limine.h"\n'
+        code.write_text('#include <cstdio>\n#include <cstdint>\n#include <cstddef>\n#include "limine.h"\n#include "src/gui/window_resize.h"\n#include "src/gui/published_pixels.h"\n'
             '#define WIN_EVENT_QUEUE_SIZE 64\n'+event+window+
             '\nint main(){printf("%zu %zu %zu %zu %zu",sizeof(Window),offsetof(Window,x),offsetof(Window,y),offsetof(Window,w),offsetof(Window,h));}\n')
         subprocess.run(['clang++','-std=c++20','-I',str(ROOT),str(code),'-o',str(exe)],check=True)

@@ -90,9 +90,9 @@ static inline uint64_t rdmsr(uint32_t msr) {
 
 // ── Syscall kernel stack tracking ─────────────────────────────────────────────
 // Every user task has its own private kernel stack allocated in its Task PCB.
-// g_current_kstack_top is maintained by the scheduler so syscall_entry switches
+// CpuLocal::kernel_stack_top is maintained by the scheduler so syscall_entry switches
 // directly to the current task's private kernel stack.
-// g_user_rsp_scratch is a temporary stash used ONLY while interrupts are disabled
+// CpuLocal::user_rsp_scratch is a temporary stash used ONLY while interrupts are disabled
 // before user RSP is pushed onto the task's private stack.
 
 
@@ -128,12 +128,16 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_DOCUMENT_PATH 215u // copy the optional launch document path
 #define SYS_OPEN_WITH 216u // app path, document path, origin (0=desktop,1=shell)
 #define SYS_TEXT_CLIPBOARD 217u // action 0=set bytes, 1=get NUL-terminated text
-#define SYS_PROCESS_INFO 218u // (ProcessInfo*, capacity<=256, ProcessTotals*, optional ProcessMetadata*)
+#define SYS_PROCESS_INFO 218u // (records, capacity|placement flag, totals, metadata?, placement?)
 #define SYS_KERNEL_CPU 219u // (KernelCpuInfo*); renew PID 0 profiling lease
 #define SYS_EJECT 220u // external drive path; 0=done, 1=no explicit flush, -2=busy, -3=flush failed
 #define SYS_STORAGE_STATE 221u // action 0=mount generation; action 1=path supports external-drive eject
 #define SYS_AUDIO 224u // action 0=query,1=test,2=alt DAC,3=firmware status,4=unmute,5=toggle; kind 0=auto,1=speaker,2=headphone,3=line
 #define SYS_FIRMWARE_DIAG 225u // bounded Fn trace and read-only ACPI table export
+#define SYS_CPU_INFO 226u // CpuSnapshot*: per-logical-processor idle/time snapshot
+#define SYS_CPU_TOPOLOGY 227u // CpuTopology*: physical-core grouping of online logical CPUs
+#define SYS_GPU_INFO 228u
+static GpuInfo gpu_info_snapshot();
 #define SYS_CHDIR   80u
 #define SYS_MKDIR   83u
 #define SYS_RMDIR   84u
@@ -145,7 +149,7 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_WIN_CREATE    200u
 #define SYS_WIN_SYNC      201u
 #define SYS_WIN_PUBLISH   222u // (id, top-damage height or 0=full): publish an immutable image.
-#define SYS_WIN_ALPHA     223u // (owned id, 0=opaque, 1=premultiplied source-over)
+#define SYS_WIN_ALPHA     223u // (owned id, 0=opaque, 1=premultiplied source-over, 2=frosted backdrop)
 #define SYS_WIN_DESTROY   202u
 #define SYS_WIN_GET_BUFFER 203u
 #define SYS_WIN_DAMAGE     204u   // (win_id, x, y, w, h): part of the surface changed
@@ -596,12 +600,22 @@ static uint64_t sys_take_launch(uint64_t dest, uint64_t capacity) {
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 extern "C" __attribute__((used))
 uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    kernel_gate_enter();
+    __asm__ volatile("sti":::"memory");
     Task* caller = g_current_task;
+    uint64_t syscall_started=stall_clock();
     if (caller) {
         caller->in_syscall = true;
         if (caller->interrupt_requested) sys_exit(130);
     }
     uint64_t result = syscall_dispatch_body(nr, a1, a2, a3, a4, a5);
+    // Wall time includes preemption/sleep; correlate with separate gate events
+    // before attributing any of this interval to exclusive kernel ownership.
+    if(nr!=SYS_SLEEP&&nr!=SYS_WAITPID&&!(nr==SYS_READ&&a1==0)&&!(nr==SYS_CONSOLE&&a1==7)){
+        TtyIrqGuard guard;
+        kernel_stall_record(STALL_SYSCALL,cpu_local().index,caller?caller->pid:UINT32_MAX,
+            nr,syscall_started,stall_clock());
+    }
     if (caller) {
         if (caller->interrupt_requested) sys_exit(130);
         caller->in_syscall = false;
@@ -679,19 +693,48 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             g_kernel_cpu.tick=g_tick_count;
             copy_string_to_user(a1,(const char*)&g_kernel_cpu,sizeof(g_kernel_cpu));return 0;
         }
+        case SYS_GPU_INFO: {
+            if(!a1||a1>=USERSPACE_END||sizeof(GpuInfo)>USERSPACE_END-a1)return (uint64_t)-1;
+            auto info=gpu_info_snapshot();
+            copy_string_to_user(a1,(const char*)&info,sizeof(info));return 0;
+        }
+        case SYS_CPU_INFO: {
+            if(!a1 || a1>=USERSPACE_END || sizeof(CpuSnapshot)>USERSPACE_END-a1)return (uint64_t)-1;
+            TtyIrqGuard guard;
+            CpuSnapshot snapshot{};snapshot.tick_ms=g_tick_count;
+            for(unsigned i=0;i<32;++i){
+                auto* cpu=__atomic_load_n(&g_cpu_registry[i],__ATOMIC_ACQUIRE);
+                if(cpu)snapshot.cpus[snapshot.count++]=cpu_info_snapshot(*cpu);
+            }
+            copy_string_to_user(a1,(const char*)&snapshot,sizeof(snapshot));return 0;
+        }
+        case SYS_CPU_TOPOLOGY: {
+            if(!a1 || a1>=USERSPACE_END || sizeof(CpuTopology)>USERSPACE_END-a1)return (uint64_t)-1;
+            TtyIrqGuard guard;
+            CpuTopology topology=cpu_topology_snapshot();
+#if SMP_SELF_TEST
+            g_test_cpu_topology=topology;
+#endif
+            copy_string_to_user(a1,(const char*)&topology,sizeof(topology));return 0;
+        }
         case SYS_PROCESS_INFO: {
-            if(a2>256 || (a2 && (!a1 || a1>=USERSPACE_END || a2*sizeof(ProcessInfo)>USERSPACE_END-a1)) ||
+            uint64_t capacity=a2&~PROCESS_INFO_WITH_PLACEMENT;
+            bool placed=(a2&PROCESS_INFO_WITH_PLACEMENT)!=0;
+            if(capacity>256 || (capacity && (!a1 || a1>=USERSPACE_END || capacity*sizeof(ProcessInfo)>USERSPACE_END-a1)) ||
                !a3 || a3>=USERSPACE_END || sizeof(ProcessTotals)>USERSPACE_END-a3 ||
-               (a4 && (a4>=USERSPACE_END || sizeof(ProcessMetadata)>USERSPACE_END-a4))) return (uint64_t)-1;
+               (a4 && (a4>=USERSPACE_END || sizeof(ProcessMetadata)>USERSPACE_END-a4)) ||
+               (placed && (!a5 || a5>=USERSPACE_END || sizeof(ProcessPlacement)>USERSPACE_END-a5))) return (uint64_t)-1;
             TtyIrqGuard guard;
             uint64_t now=scheduler_cycles();scheduler_account_cpu(now);
             ProcessTotals totals{now-g_cpu_started_at,g_idle_tsc_accum};
             copy_string_to_user(a3,(const char*)&totals,sizeof(totals));
             ProcessMetadata metadata{};metadata.tick_ms=g_tick_count;
+            ProcessPlacement placement{};
             uint64_t count=0;Task* t=g_task_list;
             if(t) do {
-                if(count<a2) {
+                if(count<capacity) {
                     ProcessInfo info{};info.pid=t->pid;info.state=(uint32_t)t->state;info.cpu_cycles=t->cpu_cycles;
+                    placement.cpu[count]=t->pinned_cpu;
                     const char* name=t->executable[0]?t->executable:"Kernel worker";
                     unsigned i=0;for(;name[i]&&i<255;++i)info.name[i]=name[i];
                     copy_string_to_user(a1+count*sizeof(info),(const char*)&info,sizeof(info));
@@ -701,6 +744,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
                 ++count;t=t->next;
             } while(t!=g_task_list);
             if(a4)copy_string_to_user(a4,(const char*)&metadata,sizeof(metadata));
+            if(placed)copy_string_to_user(a5,(const char*)&placement,sizeof(placement));
             return count;
         }
         case SYS_DOCUMENT_PATH: {
@@ -747,9 +791,10 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             TtyIrqGuard guard;
             Window* win=wm_find_window((int)a1);
             if(a1>0x7fffffffu||!win||!g_current_task||win->is_system||win->owner_pid!=g_current_task->pid||
-               a2>WIN_ALPHA_PREMULTIPLIED)return (uint64_t)-1;
-            bool alpha=a2==WIN_ALPHA_PREMULTIPLIED;
-            if(win->premultiplied!=alpha){
+               a2>WIN_ALPHA_GLASS)return (uint64_t)-1;
+            bool alpha=a2!=WIN_ALPHA_OPAQUE, glass=a2==WIN_ALPHA_GLASS;
+            if(win->premultiplied!=alpha || win->backdrop_blur!=glass){
+                win->backdrop_blur=glass;
                 win->premultiplied=alpha;wm_damage_window_full(win);g_needs_refresh=true;
             }
             return 0;
@@ -850,21 +895,24 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
 //   CS=0x08, SS=0x10, IF=0
 //
 // We use a global asm block to ensure the compiler cannot clobber RCX/R11
-// before we push them. Addressing of globals is done via rip-relative [rel].
+// before we push them. The first three CpuLocal slots have asserted offsets.
 
 __asm__ (
     ".globl syscall_entry\n"
     "syscall_entry:\n"
+    CPU_ENTRY_TEST_NMI
     // 1. Interrupts are disabled on entry (MSR_SFMASK cleared IF).
     // Stash user RSP in scratch while switching to the task's private kernel stack.
-    "movq %rsp, g_user_rsp_scratch(%rip)\n"
+    "swapgs\n"
+    "lfence\n"
+    "movq %rsp, %gs:16\n"
 
     // 2. Switch to the current task's private kernel stack.
-    "movq g_current_kstack_top(%rip), %rsp\n"
+    "movq %gs:8, %rsp\n"
 
     // 3. Push user RSP onto THIS task's private stack.
     // User RSP is now safely preserved per-task on its own stack frame.
-    "pushq g_user_rsp_scratch(%rip)\n"
+    "pushq %gs:16\n"
 
     // 4. Push user register state for safe keeping.
     "pushq %r11\n"   // user RFLAGS (from SYSCALL)
@@ -892,9 +940,7 @@ __asm__ (
     // x87/SSE state before C++ can use it or interrupts can switch tasks.
     FP_ENTRY_SAVE("%rsp")
 
-    // 6. Re-enable interrupts: we are securely on this task's private kernel stack.
-    "sti\n"
-
+    // 6. Stay masked until the C dispatcher acquires kernel ownership, then STI.
     // 7. Pass arguments to C++ dispatcher (SysV AMD64 ABI).
     // nr:RAX -> RDI
     // a1:RDI -> RSI, a2:RSI -> RDX, a3:RDX -> RCX, a4:R10 -> R8, a5:R8 -> R9
@@ -908,6 +954,11 @@ __asm__ (
 
     // 8. Disable interrupts before restoring user state to prevent stack corruption.
     "cli\n"
+    "pushq %rax\n"
+    "subq $8,%rsp\n"
+    "call kernel_gate_leave\n"
+    "addq $8,%rsp\n"
+    "popq %rax\n"
 
     // 9. Remove 16-byte alignment padding.
     FP_ENTRY_RESTORE("%rsp")
@@ -933,6 +984,8 @@ __asm__ (
     "popq %rsp\n"
 
     // 12. Return to Ring 3.
+    "swapgs\n"
+    CPU_ENTRY_TEST_NMI
     "sysretq\n"
 );
 
@@ -962,10 +1015,10 @@ static void syscall_init() {
     wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
 
     // SFMASK: clear IF on SYSCALL entry so we save registers with interrupts off.
-    wrmsr(MSR_SFMASK, 1u << 9);
+    wrmsr(MSR_SFMASK, (1u << 9)|(1u << 10)); // clear IF and DF in kernel
 
     // TSS.rsp[0]: kernel stack for hardware interrupts arriving in ring 3.
-    g_tss.rsp[0] = g_current_kstack_top;
+    cpu_local().tss->rsp[0] = g_current_kstack_top;
 
     print((char*)"[syscall] SYSCALL/SYSRET armed.");
 }
@@ -981,6 +1034,8 @@ static void syscall_init() {
 //   RIP    entry_va
 
 [[noreturn]] static void enter_usermode(uint64_t entry_va, uint64_t user_stack_va) {
+    __asm__ volatile("cli":::"memory");
+    kernel_gate_leave();
     const uint64_t ucs    = SEG_USER_CODE | 3u;   // 0x23
     const uint64_t uss    = SEG_USER_DATA | 3u;   // 0x1B
     const uint64_t rflags = 0x202ULL;             // IF=1
@@ -1009,6 +1064,8 @@ static void syscall_init() {
         "xor %%r14, %%r14  \n"
         "xor %%r15, %%r15  \n"
 
+        "swapgs            \n"
+        CPU_ENTRY_TEST_NMI
         "iretq             \n"
         :
         : [rip]   "r"(entry_va),

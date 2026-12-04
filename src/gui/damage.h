@@ -39,6 +39,27 @@ static inline uint64_t dmg_area(const DmgRect& a) {
     return ((uint64_t)a.x2 - a.x1 + 1) * ((uint64_t)a.y2 - a.y1 + 1);
 }
 
+// Intersecting damage already repaints the entire blur client. Absorb any
+// other damage fully covered by that repaint before visiting the window stack.
+static inline void damage_coalesce_glass(DamageList& damage,DmgRect pane){
+    if(damage.n<2)return;
+    for(unsigned i=0;i<damage.n;++i){
+        auto& r=damage.r[i];
+        if(r.x2<pane.x1||r.x1>pane.x2||r.y2<pane.y1||r.y1>pane.y2)continue;
+        auto expanded=dmg_union(r,pane);
+        DamageList result{};
+        result.r[result.n++]=expanded;
+        for(unsigned j=0;j<damage.n;++j){
+            auto other=damage.r[j];
+            if(other.x1>=expanded.x1&&other.x2<=expanded.x2&&
+               other.y1>=expanded.y1&&other.y2<=expanded.y2)continue;
+            result.r[result.n++]=other;
+        }
+        if(result.n<damage.n)damage=result;
+        return;
+    }
+}
+
 // Merge only when the union is itself a rectangle. Joining the touching top
 // and side strips around an occluder would otherwise damage its hidden center.
 static inline bool dmg_mergeable(const DmgRect& a,const DmgRect& b) {

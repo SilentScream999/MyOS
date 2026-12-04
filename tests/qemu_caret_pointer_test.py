@@ -15,7 +15,7 @@ event='struct WinEvent {'+wm.split('struct WinEvent {',1)[1].split('\n};',1)[0]+
 window=('struct Window {'+wm.split('struct Window {',1)[1].split('\n};',1)[0]+'\n};').replace('pid_t','uint32_t')
 task=('struct Task {'+ts.split('struct Task {',1)[1].split('\n};',1)[0]+'\n};').replace('pid_t','uint32_t')
 code=smoke.OUT/'caret-pointer-layout.cpp';exe=smoke.OUT/'caret-pointer-layout'
-code.write_text('#include <cstdio>\n#include <cstddef>\n#include <cstdint>\n#include "limine.h"\n#include "src/gui/window_resize.h"\n'
+code.write_text('#include <cstdio>\n#include <cstddef>\n#include <cstdint>\n#include "limine.h"\n#include "src/gui/window_resize.h"\n#include "src/gui/published_pixels.h"\n'
     '#define WIN_EVENT_QUEUE_SIZE 64\n#define MAX_FDS '+re.search(r'#define MAX_FDS (\d+)',ts)[1]+
     '\nstruct file;enum class TaskState:uint8_t;\n'+event+window+task+
     '\nint main(){printf("%zu %zu %zu %zu %zu %zu",offsetof(Window,y),offsetof(limine_framebuffer,pitch),offsetof(Task,next),offsetof(Task,state),offsetof(Window,x),offsetof(Window,w));}\n')

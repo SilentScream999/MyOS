@@ -41,6 +41,16 @@ struct GpuPerfCounters {
     uint64_t rcs_alpha_pixels=0,rcs_alpha_skipped=0;
     uint64_t alpha_tail_windows=0,alpha_tail_ticks=0,alpha_tail_prediction_us=0;
     GpuPerfSleep bcs_sleep{},rcs_sleep{},flip_sleep{};
+    uint64_t alpha_local_rects=0;
+    uint64_t small_opaque_copies=0;
+    uint64_t glass_draws=0,glass_ticks=0;
+    uint64_t gpu_glass_draws=0;
+    uint64_t master_copy_bytes=0,fused_glass_draws=0;
+    uint64_t staged_glass_draws=0,staged_glass_bytes=0;
+    uint64_t streamed_backdrop_bytes=0;
+#if GPU_FRAME_DIAGNOSTICS
+    struct GlassPass { uint64_t draws=0,ticks=0,samples=0,engine_us=0; } glass_pass[3]{};
+#endif
 };
 inline GpuPerfCounters g_gpu_perf{};
 enum class ScanoutCheck {
@@ -179,12 +189,24 @@ struct GpuPerfTimer {
 // CPU observations of one complete frame. Ready means the compositor observed
 // the completion fence, not a timestamp of hardware execution finishing.
 struct GpuFrameTimeline {
+    bool monitor=false;
+    uint32_t gt_actual_mhz=0,gt_requested_mhz=0;
+    bool gt_clock_sampled=false;
+    uint64_t gt_sample_draw_ticks=0;
 #if GPU_FRAME_DIAGNOSTICS
+    struct Glass {
+        uint64_t frame=0,first=0,last=0,present=0,draws=0,pixels=0;
+        uint64_t windows_done=0,shell_done=0,lock_begin=0,lock_acquired=0,driver_entry=0,taskbar_ticks=0;
+        uint64_t bcs_before=0,rcs_before=0,bcs_at_arm=0,rcs_at_arm=0,cpu_at_arm=0;
+        uint64_t pass_ticks[3]{},stage_read=0,stage_filter=0,stage_write=0,upload=0;
+        uint64_t cached=0,staged=0,shader=0;
+    } glass;
     struct Cost {uint64_t wall=0,cpu=0,invalid=0;};
     enum Phase {Prepare,Direct,Merge,Pack,RepairPlan,RepairPaint,Revalidate,MenuBuild,MenuReplay,Fallback,PhaseCount};
     Cost planning[PhaseCount]{};
     uint64_t sleep_to_ready=0,ready_to_resume=0,ready_late_ticks=0,resume_late_ticks=0;
     int sleep_ready_pid=-1;
+    const char* fallback_reason=nullptr;
     struct RcsCompletion {
         uint64_t submitted=0,observed=0,wait_ticks=0;
         uint64_t max_sleep=0,sleep_to_ready=0,ready_to_resume=0;
@@ -210,6 +232,15 @@ inline GpuFrameTimeline g_gpu_execution_slowest{};
 inline uint64_t g_gpu_timeline_last_latch=0;
 #if GPU_FRAME_DIAGNOSTICS
 inline GpuDisplayPhase g_gpu_previous_phase{};
+// Keep one real glass frame from each hardware refresh class. Select by time
+// to arm so a late observation of an already latched surface cannot win alone.
+inline GpuFrameTimeline g_glass_cadence[2]{};
+static inline void gpu_glass_capture(const GpuFrameTimeline& frame){
+    if(!frame.glass.draws||!frame.refreshes||!frame.previous_latch||
+       frame.arm<frame.begin||frame.begin<frame.previous_latch||frame.latch<frame.arm)return;
+    auto& saved=g_glass_cadence[frame.refreshes>1];
+    if(!saved.arm||frame.arm-frame.previous_latch>=saved.arm-saved.previous_latch)saved=frame;
+}
 struct GpuCpuPhaseTimer {
     GpuFrameTimeline::Cost* cost;uint64_t (*cpu_clock)();uint64_t (*wall_clock)();
     uint64_t wall=0,cpu=0;
@@ -239,6 +270,9 @@ static inline void gpu_timeline_finish(uint64_t now,uint64_t cpu,const GpuPerfCo
     trace.bcs_batches=stats.bcs_batches-trace.bcs_batches;
     trace.rcs_draws=stats.rcs_draws-trace.rcs_draws;
     if(trace.latch){
+#if GPU_FRAME_DIAGNOSTICS
+        gpu_glass_capture(trace);
+#endif
         if(trace.measure&&(trace.bcs_gpu.samples||trace.rcs_gpu.samples||trace.bcs_gpu.invalid||trace.rcs_gpu.invalid)&&
            trace.interval()>=g_gpu_execution_slowest.interval())g_gpu_execution_slowest=trace;
         if(trace.interval()>=g_gpu_timeline_slowest.interval())g_gpu_timeline_slowest=trace;

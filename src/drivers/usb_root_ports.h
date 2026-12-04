@@ -1,6 +1,8 @@
 #ifndef WYZAR_USB_ROOT_PORTS_H
 #define WYZAR_USB_ROOT_PORTS_H
 
+#include "../core/frame_gap_trace.h"
+
 // Included after the hub/HID helpers. Root hotplug must not reset xHCI or
 // replace existing block_device objects: only the affected port owns this work.
 static bool usb_root_command(XHCIController* hc, uint32_t control, uint64_t parameter,
@@ -36,6 +38,9 @@ static void usb_root_ack_changes(XHCIController* hc, uint32_t port, uint32_t sc,
 }
 
 static bool usb_root_reset(XHCIController* hc, uint32_t port) {
+#if GPU_FRAME_DIAGNOSTICS
+    GpuGapScope activity(GpuGapActivity::Usb,"root reset");
+#endif
     volatile uint32_t* portsc = usb_root_portsc(hc, port);
     uint32_t sc = *portsc;
     if (!xhci_port_probe_needed(sc)) return false;
@@ -107,6 +112,9 @@ static void usb_root_detach(XHCIController* hc, uint32_t port) {
 }
 
 static void usb_hub_reconcile(USBDevice* hub, uint8_t port) {
+#if GPU_FRAME_DIAGNOSTICS
+    GpuGapScope activity(GpuGapActivity::Usb,"hub enumeration");
+#endif
     USBTransactionGuard guard;
     USBProbeGuard probe(hub->hc);
     char detail[32];
@@ -139,6 +147,9 @@ static void usb_hub_reconcile(USBDevice* hub, uint8_t port) {
 }
 
 static void usb_root_enumerate(XHCIController* hc, uint32_t port, bool reset) {
+#if GPU_FRAME_DIAGNOSTICS
+    GpuGapScope activity(GpuGapActivity::Usb,"root enumeration");
+#endif
     USBTransactionGuard guard;
     USBProbeGuard probe(hc);
     if (usb_probe_expired(hc)) return;

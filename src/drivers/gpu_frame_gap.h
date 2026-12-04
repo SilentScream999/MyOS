@@ -2,7 +2,7 @@
 #define WYZAR_GPU_FRAME_GAP_H
 #include <stdint.h>
 
-enum class GpuGapActivity { Launch, Resources, CatalogPublish, StartOpen, StartClose };
+enum class GpuGapActivity { Launch, Resources, CatalogPublish, StartOpen, StartClose, Usb };
 
 struct GpuGapEvent {
     uint64_t serial=0,begin=0,end=0;
