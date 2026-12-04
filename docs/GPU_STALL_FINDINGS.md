@@ -363,3 +363,17 @@ and presentation times over the sample. Repeat with manually enlarged windows
 and the maximize button. The GPU build's Task Manager samples engine command
 timestamps every frame while its GPU tab is open. Close the tab when comparing
 performance runs that were recorded without the monitor.
+
+### i7-7500U laptop results for build `a38c068`
+
+The CPU-only compositor reported 60 FPS in all 20 sampling windows. Glass
+over Rainbow reached a 1920 × 978 client area by both edge dragging and the
+maximize button. Both sizes held 60 FPS with blur enabled and disabled.
+
+The accelerated compositor recorded zero missed refreshes across 2,505 flip
+intervals in 42.1 seconds of reporting windows. Sampled GPU clocks matched
+requests from 100 to 500 MHz. The two timed taskbar repaints took 377 and
+406 µs. Every sampled Glass finish reported a lock wait of 0 µs at the
+log's resolution. On frames 5170 and 5311, the layers following Glass took
+2.45 and 2.66 ms respectively, and both flips were armed over 4 ms before
+the observed latch.
