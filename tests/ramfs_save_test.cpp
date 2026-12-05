@@ -11,6 +11,7 @@ static void print(char*) {}
 char g_klog_buffer[65536];
 uint64_t g_klog_pos;
 #include "../src/fs/ramfs.h"
+#include "../src/fs/file_operations.h"
 int main() {
     ramfs_init();
     file f{}, reader{};
@@ -59,4 +60,30 @@ int main() {
     assert(vfs_open("/bootlog.txt", 0x201, &f) == -1);
     assert(vfs_replace("/bootlog.txt", "bad", 3) == -1);
     assert(vfs_exchange("/bootlog.txt", "/save.txt") == -1);
+    memcpy(g_klog_buffer,"captured boot log\n",18);g_klog_pos=18;
+    file log{};FileSnapshot log_snapshot{};file_info log_info{};
+    assert(vfs_open("/bootlog.txt",0,&log)==0&&log.vn->size==0);
+    assert(vfs_file_snapshot(&log,"/bootlog.txt",&log_snapshot)==0&&log_snapshot.size==18);
+    assert(log_snapshot.revision&FILE_SNAPSHOT_APPEND_ONLY);
+    memcpy(g_klog_buffer+18,"later output\n",13);g_klog_pos+=13;
+    assert(vfs_snapshot_matches(&log,"/bootlog.txt",log_snapshot));
+    assert(vfs_stat("/bootlog.txt",&log_info)==0&&log_info.size==31);
+    char captured_log[32]={};assert(vfs_read(&log,captured_log,log_snapshot.size)==18&&!memcmp(captured_log,"captured boot log\n",18));
+    assert(vfs_consume_snapshot(&log,"/bootlog.txt",log_snapshot)==-1&&log.vn);vfs_close(&log);
+    assert(vfs_replace("/guarded","AAAA",4)==0);
+    file source{},writer{};FileSnapshot snapshot{};
+    assert(vfs_open("/guarded",0,&source)==0&&vfs_file_snapshot(&source,"/guarded",&snapshot)==0);
+    assert(vfs_open("/guarded",2,&writer)==0&&vfs_write(&writer,"BBBB",4)==4);vfs_close(&writer);
+    assert(!vfs_snapshot_matches(&source,"/guarded",snapshot));
+    assert(vfs_consume_snapshot(&source,"/guarded",snapshot)==-1&&vfs_namei("/guarded"));vfs_close(&source);
+    assert(vfs_open("/guarded",0,&source)==0&&vfs_file_snapshot(&source,"/guarded",&snapshot)==0);
+    assert(vfs_consume_snapshot(&source,"/guarded",snapshot)==0&&!vfs_namei("/guarded"));
+    assert(vfs_replace("/guarded","BBBB",4)==0&&vfs_open("/guarded",0,&source)==0);
+    assert(!vfs_snapshot_matches(&source,"/guarded",snapshot));vfs_close(&source);
+    assert(vfs_mkdir("/volume")==0);auto* root=ramfs_alloc_node("",VnodeType::DIRECTORY);
+    assert(vfs_mount(vfs_namei("/volume"),&root->vn,"/volume")==0);
+    assert(vfs_replace("/volume/file","X",1)==0);char volume[256];
+    assert(vfs_volume_path("/volume/file",volume)==0&&!strcmp(volume,"/volume"));
+    assert(vfs_mount_path(1,volume)==1&&!strcmp(volume,"/volume"));
+    assert(vfs_volume_path("/volume/../guarded",volume)==-1);
 }

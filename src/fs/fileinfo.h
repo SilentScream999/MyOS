@@ -1,6 +1,10 @@
 #ifndef WYZAR_FILEINFO_H
 #define WYZAR_FILEINFO_H
 #include <stdint.h>
+// Runtime-only identity and mutation stamp for guarded copy/move operations.
+struct FileSnapshot { uint64_t identity,revision,size; };
+// The captured prefix of an append-only, read-only stream remains stable.
+#define FILE_SNAPSHOT_APPEND_ONLY (1ULL<<63)
 // Shared syscall ABI. Civil local time, matching the desktop RTC clock.
 // year == 0 means unknown. FAT stores modification seconds in two-second steps.
 typedef struct file_datetime {

@@ -62,6 +62,9 @@ struct vfs_ops {
     int (*exchange)(vnode* dir, const char* name, const char* other);
     // Eject an external physical drive. 1 means explicit device flush unavailable.
     int (*eject)(vnode* vn);
+    // Publish a closed, staged file in this directory with crash recovery.
+    int (*publish)(vnode* dir, const char* staged, const char* target);
+    bool append_only;
 };
 
 // VNODE: A node in the VFS tree (represents a file or directory inode)
@@ -70,6 +73,7 @@ struct vnode {
     vfs_ops*  ops;
     void*     fs_data;  // Private data for the specific filesystem (e.g., RamFS node)
     uint64_t  size;     // Size of the file in bytes
+    uint64_t identity,revision;
 };
 
 // FILE: An open instance of a vnode (owned by a process file descriptor)
@@ -84,7 +88,7 @@ struct file {
 static vnode* vfs_root = nullptr;
 // Called before poweroff/reset; filesystems may commit and close their journal.
 static int (*vfs_shutdown_hook)() = nullptr;
-struct vfs_mount_entry { vnode* point; vnode* root; };
+struct vfs_mount_entry { vnode* point; vnode* root; char path[256]; };
 static vfs_mount_entry vfs_mounts[16];
 static unsigned vfs_mount_count = 0;
 static uint64_t vfs_storage_generation = 0;
@@ -94,11 +98,12 @@ static vnode* vfs_follow_mount(vnode* vn) {
     return vn;
 }
 
-static int vfs_mount(vnode* point, vnode* root) {
+static int vfs_mount(vnode* point, vnode* root,const char* path=nullptr) {
     if (!point || !root || point->type != root->type || vfs_mount_count == 16) return -1;
     for (unsigned i = 0; i < vfs_mount_count; ++i)
         if (vfs_mounts[i].point == point) return -1;
-    vfs_mounts[vfs_mount_count++] = {point, root};
+    auto& mount=vfs_mounts[vfs_mount_count++];mount={point,root,{}};
+    if(path){unsigned i=0;for(;i<255&&path[i];++i)mount.path[i]=path[i];mount.path[i]=0;}
     ++vfs_storage_generation;
     return 0;
 }

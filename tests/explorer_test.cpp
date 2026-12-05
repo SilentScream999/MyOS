@@ -8,6 +8,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <map>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -21,6 +22,12 @@ static fs::path sandbox;
 static bool write_failure=false;
 static bool create_failure=false;
 static bool cross_volume_move=false;
+static bool publish_failure=false,exchange_supported=true,flush_failure=false;
+static int fail_flush_after=-1;
+static std::string unreadable_folder,unremovable_file;
+static std::string replace_on_consume;
+static std::map<uint64_t,uint64_t> host_versions;
+static bool grow_log_at_snapshot=false;
 static int64_t eject_result=0;
 static std::string ejected_path;
 static uint64_t mount_generation=0;
@@ -49,7 +56,8 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
         auto* info=(file_info*)b;*info={};info->size=st.st_size;info->type=S_ISDIR(st.st_mode)?2:1;return 0;}
     case 8:return lseek((int)a,(off_t)b,(int)c);
     case 39:return 42;
-    case 40:{std::error_code error;std::vector<fs::directory_entry> items;
+    case 40:{if(unreadable_folder==(const char*)a)return -1;
+        std::error_code error;std::vector<fs::directory_entry> items;
         for(auto it=fs::directory_iterator(resolve(a),error);!error&&it!=fs::directory_iterator();it.increment(error))items.push_back(*it);
         if(error)return -1;if(b>=items.size())return 0;
         auto& item=items[b];std::strcpy((char*)c,item.path().filename().string().c_str());
@@ -59,20 +67,52 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
     case 217:return a==0?text_clipboard.set((char*)b,c):a==1?text_clipboard.get((char*)b,c):-1;
     case 218:{static uint64_t tick=0;tick+=100;((ProcessMetadata*)d)->tick_ms=tick;return 0;}
     case 220:ejected_path=(const char*)a;return eject_result;
-    case 221:{if(a==0)return mount_generation;const char* path=(const char*)b;
+    case 221:{if(a==0)return mount_generation;
+        if(a==3){std::vector<std::string> mounts={"/"};
+            if(fs::is_directory(sandbox/"mnt"))for(auto& item:fs::directory_iterator(sandbox/"mnt"))if(item.is_directory())mounts.push_back("/mnt/"+item.path().filename().string());
+            if(fs::is_directory(sandbox/"custom-volume"))mounts.push_back("/custom-volume");
+            if(b>=mounts.size())return 0;strcpy((char*)c,mounts[b].c_str());return 1;}
+        if(a==2){const char* path=(const char*)b;if(!fs::exists(resolve(b)))return -1;std::string mount="/";
+            if(strncmp(path,"/mnt/",5)==0){const char* end=strchr(path+5,'/');mount=end?std::string(path,end):std::string(path);}
+            if(strncmp(path,"/custom-volume",14)==0&&(path[14]==0||path[14]=='/'))mount="/custom-volume";
+            strcpy((char*)c,mount.c_str());return 0;}
+        const char* path=(const char*)b;
         return strncmp(path,"/mnt/",5)==0&&fs::is_directory(resolve(b))?1:0;}
+    case 229:{
+        if(a==3){if(publish_failure)return -1;std::error_code ec;fs::rename(resolve(b),resolve(c),ec);return ec?-1:0;}
+        bool live_log=!strcmp((const char*)c,"/bootlog.txt")||!strcmp((const char*)c,"/run/boot.log");
+        if(a==0&&live_log&&grow_log_at_snapshot){grow_log_at_snapshot=false;std::ofstream out(resolve(c),std::ios::app);out<<"before snapshot\n";}
+        if(a==2&&replace_on_consume==(const char*)c){replace_on_consume.clear();fs::rename(resolve(c),resolve(c)+".old");std::ofstream out(resolve(c));out<<"NEW!";}
+        struct stat opened{},named{};
+        if(fstat((int)b,&opened)||stat(resolve(c).c_str(),&named)||opened.st_ino!=named.st_ino)return -1;
+        uint64_t revision=live_log?FILE_SNAPSHOT_APPEND_ONLY:host_versions[(uint64_t)opened.st_ino];
+        FileSnapshot state{(uint64_t)opened.st_ino,revision,(uint64_t)opened.st_size};
+        if(a==0){*(FileSnapshot*)d=state;return 0;}
+        auto expected=*(FileSnapshot*)d;
+        if(state.identity!=expected.identity||state.revision!=expected.revision||
+           (live_log?state.size<expected.size:state.size!=expected.size))return -1;
+        if(a==1)return 0;
+        if(live_log)return -1;
+        close((int)b);if(unremovable_file==(const char*)c)return -2;return unlink(resolve(c).c_str())==0?0:-2;}
     case 74:
+        if(fail_flush_after>0&&!--fail_flush_after){fail_flush_after=-1;return -1;}
+        if(flush_failure)return -1;
 #ifdef _WIN32
         return _commit((int)a);
 #else
         return fsync((int)a);
 #endif
     case 80:return fs::is_directory(resolve(a))?0:-1;
-    case 82:{if(cross_volume_move&&!strstr((const char*)a,".explorer-copy-"))return -1;
+    case 82:{if(publish_failure&&strstr((const char*)a,".explorer-copy-"))return -1;
+        if(!strcmp((const char*)a,"/bootlog.txt")||!strcmp((const char*)a,"/run/boot.log"))return -1;
+        if(cross_volume_move&&!strstr((const char*)a,".explorer-copy-"))return -1;
         if(fs::exists(resolve(b)))return -1;std::error_code ec;fs::rename(resolve(a),resolve(b),ec);return ec?-1:0;}
+    case 211:{if(!exchange_supported||publish_failure)return -1;
+        auto first=resolve(a),second=resolve(b),tmp=first+".exchange";
+        fs::rename(first,tmp);fs::rename(second,first);fs::rename(tmp,second);return 0;}
     case 83:{std::error_code ec;bool made=fs::create_directory(resolve(a),ec);return made&&!ec?0:-1;}
     case 84:return rmdir(resolve(a).c_str());
-    case 87:return unlink(resolve(a).c_str());
+    case 87:if(unremovable_file==(const char*)a)return -1;return unlink(resolve(a).c_str());
     case 138:{std::ofstream out(resolve(a),std::ios::binary);out.write((const char*)b,c);return out?0:-1;}
     case 201:++presents;return 0;
     case 222:
@@ -84,15 +124,19 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
     default:return -1;
     }
 }
-static void put(const char* path,const std::string& text) { std::ofstream out(sandbox.string()+path,std::ios::binary);out<<text; }
+static void put(const char* path,const std::string& text) {
+    std::string full=sandbox.string()+path;{std::ofstream out(full,std::ios::binary);out<<text;}
+    struct stat info{};assert(stat(full.c_str(),&info)==0);++host_versions[(uint64_t)info.st_ino];
+}
 static std::string get(const char* path) { std::ifstream in(sandbox.string()+path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{}); }
 static void choose(const char* name) {
     for(int i=0;i<entry_count;++i)if(!std::strcmp(entries[i].name,name)){select_row(i);return;}
     assert(false&&"missing explorer entry");
 }
 static void complete_transfer() {
-    while(transfer.active)advance_transfer();
-    if(dialog==TRANSFER)cancel_transfer();
+    unsigned steps=0;
+    while(transfer.active||(batch.active&&dialog==TRANSFER)){assert(++steps<10000);advance_transfer();}
+    if(dialog==TRANSFER||dialog==ERROR_ITEM)cancel_transfer();
 }
 int main(int argc,char** argv) {
     assert(argc==3);sandbox=fs::absolute(argv[1]);
@@ -113,8 +157,8 @@ int main(int argc,char** argv) {
     assert(get("/home/renamed.txt")=="do not overwrite"&&!fs::exists(sandbox/"home/note.txt"));
     choose("large.txt");copy_selection(false);navigate("destination");paste_selection();complete_transfer();
     assert(get("/home/destination/large.txt")==std::string(9001,'X'));paste_selection();
-    assert(dialog==TRANSFER&&!transfer.active&&!transfer.success&&strstr(transfer.message,"already exists"));
-    complete_transfer();
+    assert(dialog==CONFLICT&&!transfer.active);
+    handle_event({5,0,0,27,0,0});assert(dialog==NONE&&!batch.active);
     assert(get("/home/destination/large.txt")==std::string(9001,'X'));
     navigate("/home");choose("empty.txt");copy_selection(false);navigate("destination");paste_selection();complete_transfer();
     assert(fs::exists(sandbox/"home/destination/empty.txt"));
@@ -123,10 +167,11 @@ int main(int argc,char** argv) {
     for(auto& item:fs::directory_iterator(sandbox/"home/destination"))assert(item.path().filename().string().find(".explorer-copy-")!=0);
     navigate("/home");choose("renamed.txt");copy_selection(true);navigate("destination");paste_selection();complete_transfer();
     assert(!fs::exists(sandbox/"home/renamed.txt")&&get("/home/destination/renamed.txt")=="do not overwrite");
-    choose("renamed.txt");begin_dialog(DELETE_ITEM);assert(fs::exists(sandbox/"home/destination/renamed.txt"));commit_dialog();
+    choose("renamed.txt");begin_dialog(DELETE_FOREVER);assert(fs::exists(sandbox/"home/destination/renamed.txt"));commit_dialog();
     assert(!fs::exists(sandbox/"home/destination/renamed.txt"));
-    navigate("/home");choose("destination");begin_dialog(DELETE_ITEM);commit_dialog();assert(dialog==DELETE_ITEM);dialog=NONE;
-    choose("New folder");begin_dialog(DELETE_ITEM);commit_dialog();assert(!fs::exists(sandbox/"home/New folder"));
+    navigate("/home");choose("destination");begin_dialog(DELETE_FOREVER);
+    handle_event({5,0,0,27,0,0});assert(dialog==NONE&&fs::exists(sandbox/"home/destination/large.txt"));
+    choose("New folder");begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();assert(!fs::exists(sandbox/"home/New folder"));
     choose("zeta.txt");open_selected();assert(dialog==NONE&&opened_document=="/home/zeta.txt"&&opened_app=="/bin/notepad.wiz");
     choose("alpha.bin");open_selected();assert(dialog==PREVIEW&&std::strstr(dialog_text,"binary content"));dialog=NONE;
     put("/home/demo.wiz","fake executable");load_directory();choose("demo.wiz");open_selected();assert(spawned==2);
@@ -178,7 +223,7 @@ int main(int argc,char** argv) {
     choose_open_with();render();dialog=NONE;
     for(auto size: {std::pair{600,360},std::pair{1200,720},std::pair{860,560}}){
         layout(size.first,size.second);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
-        for(int i=4;i<BUTTON_COUNT;++i)assert(buttons[i].x>=SIDE&&buttons[i].x+buttons[i].w<=WIDTH-16);
+        for(int i=4;i<BUTTON_COUNT;++i)if(button_visible(i))assert(buttons[i].x>=SIDE&&buttons[i].x+buttons[i].w<=WIDTH-16);
         assert(VISIBLE>0&&LIST_TOP+VISIBLE*ROW<=HEIGHT-36);render();
         begin_dialog(NEW_FOLDER);render();dialog=NONE;
     }
@@ -267,7 +312,7 @@ int main(int argc,char** argv) {
     assert(!fs::exists(sandbox/"home/move.bin")&&get("/home/destination/move.bin")==std::string(90000,'M'));
     put("/home/create-fail.txt","source");navigate("/home");choose("create-fail.txt");
     copy_selection(false);navigate("destination");create_failure=true;paste_selection();create_failure=false;
-    assert(dialog==TRANSFER&&!transfer.active&&!transfer.success&&strstr(transfer.message,"Cannot create"));
+    assert(dialog==ERROR_ITEM&&!transfer.active&&!transfer.success&&strstr(transfer.message,"Cannot create"));
     assert(!fs::exists(sandbox/"home/destination/create-fail.txt"));complete_transfer();
     fs::create_directories(sandbox/"mnt/Camera");navigate("/mnt");choose("Camera");
     assert(button_enabled(14));eject_result=-2;button_action(14);
@@ -328,5 +373,407 @@ int main(int argc,char** argv) {
     assert(published_pixels==previous_publication);
     publication_failure=false;render_frame();assert(!dirty);
     assert(published_pixels==pixels);
-    puts("Explorer navigation, sorting, dialogs, copy failure, moves, detached launch, limits and rendering passed");
+    // Multi-selection uses the actual mouse/keyboard path, including right-click
+    // preservation and range extension after scrolling.
+    fs::create_directories(sandbox/"batchsrc");fs::create_directories(sandbox/"batchdest");
+    put("/batchsrc/a.txt","new A");put("/batchsrc/b.txt","new B");put("/batchsrc/c.txt","new C");
+    navigate("/batchsrc");
+    auto click_row=[&](int i,uint32_t mods=0,unsigned button=1){
+        handle_event({1,SIDE+75,LIST_TOP+(i-scroll_row)*ROW+8,button,mods,0});++frame;
+    };
+    click_row(0);click_row(2,WIN_MOD_CTRL);assert(selection_count()==2&&selection[0]&&selection[2]);
+    click_row(2,WIN_MOD_CTRL);assert(selection_count()==1&&selection[0]);
+    click_row(0);click_row(2,WIN_MOD_SHIFT);assert(selection_count()==3);
+    click_row(1,0,2);assert(context_open&&selection_count()==3);
+    handle_event({5,0,0,27,0,0});assert(!context_open);
+    copy_as_path();assert(!strcmp(text_clipboard.data(),"/batchsrc/a.txt\n/batchsrc/b.txt\n/batchsrc/c.txt"));
+    begin_dialog(RENAME);assert(dialog==NONE); // Single-item actions stay explicit.
+    handle_event({5,0,0,'c',WIN_MOD_CTRL,0});assert(clipboard_count==3);
+    navigate("/batchdest");paste_selection();complete_transfer();
+    assert(get("/batchdest/a.txt")=="new A"&&get("/batchdest/b.txt")=="new B"&&get("/batchdest/c.txt")=="new C");
+    // Replace-all only applies to this paste, and the old contents remain until
+    // a complete, flushed replacement is ready.
+    put("/batchdest/a.txt","old A");put("/batchdest/b.txt","old B");
+    paste_selection();assert(dialog==CONFLICT&&!batch.apply_all);
+    for(auto size:{std::pair{600,360},std::pair{860,560}}){
+        layout(size.first,size.second);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};render();
+    }
+    {
+        std::ofstream snapshot(std::string(argv[2])+".conflict.ppm",std::ios::binary);
+        snapshot<<"P6\n"<<WIDTH<<" "<<HEIGHT<<"\n255\n";
+        for(uint32_t pixel:pixels){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};snapshot.write(rgb,3);}
+    }
+    handle_event({5,0,0,' ',0,0});handle_event({5,0,0,'r',0,0});
+    assert(transfer.active&&get("/batchdest/a.txt")=="old A");complete_transfer();
+    assert(get("/batchdest/a.txt")=="new A"&&get("/batchdest/b.txt")=="new B");
+    paste_selection();assert(dialog==CONFLICT&&!batch.apply_all);
+    int conflict_left=(WIDTH-520)/2,conflict_top=(HEIGHT-250)/2;
+    handle_event({1,conflict_left+30,conflict_top+132,1,0,0});assert(batch.apply_all);
+    handle_event({1,conflict_left+200,conflict_top+206,1,0,0});complete_transfer();
+    assert(get("/batchdest/a (1).txt")=="new A"&&get("/batchdest/b (1).txt")=="new B"&&get("/batchdest/c (1).txt")=="new C");
+    paste_selection();handle_event({5,0,0,' ',0,0});handle_event({5,0,0,'n',0,0});complete_transfer();
+    assert(get("/batchdest/a (2).txt")=="new A");
+    // Cancelling a later conflict retains completed work and stops later files.
+    fs::remove(sandbox/"batchdest/a.txt");paste_selection();
+    advance_transfer();advance_transfer();assert(dialog==CONFLICT&&get("/batchdest/a.txt")=="new A");
+    handle_event({5,0,0,27,0,0});assert(!batch.active&&dialog==NONE);
+    // Failed and cancelled replacements preserve both the source and old target.
+    navigate("/batchsrc");choose("a.txt");copy_selection(true);navigate("/batchdest");
+    put("/batchdest/a.txt","keep original");paste_selection();resolve_conflict(1);
+    write_failure=true;complete_transfer();write_failure=false;
+    assert(get("/batchdest/a.txt")=="keep original"&&get("/batchsrc/a.txt")=="new A");
+    paste_selection();resolve_conflict(1);flush_failure=true;complete_transfer();flush_failure=false;
+    assert(get("/batchdest/a.txt")=="keep original"&&get("/batchsrc/a.txt")=="new A");
+    paste_selection();resolve_conflict(1);cancel_transfer();
+    assert(get("/batchdest/a.txt")=="keep original"&&get("/batchsrc/a.txt")=="new A");
+    paste_selection();resolve_conflict(1);publish_failure=true;complete_transfer();publish_failure=false;
+    assert(get("/batchdest/a.txt")=="keep original"&&get("/batchsrc/a.txt")=="new A");
+    // Exercise the backup/restore fallback used by filesystems without exchange.
+    exchange_supported=false;paste_selection();resolve_conflict(1);complete_transfer();exchange_supported=true;
+    assert(get("/batchdest/a.txt")=="new A"&&!fs::exists(sandbox/"batchsrc/a.txt"));
+    navigate("/batchsrc");choose("b.txt");copy_selection(false);navigate("/batchdest");
+    put("/batchdest/b.txt","old B");exchange_supported=false;paste_selection();resolve_conflict(1);
+    publish_failure=true;complete_transfer();publish_failure=false;exchange_supported=true;
+    assert(get("/batchdest/b.txt")=="old B"&&get("/batchsrc/b.txt")=="new B");
+    for(auto& item:fs::directory_iterator(sandbox/"batchdest"))assert(item.path().filename().string()[0]!='.');
+    // Cutting several files removes only completed sources; same-directory copy
+    // can keep both while same-directory replacement is refused.
+    navigate("/batchsrc");handle_event({5,0,0,'a',WIN_MOD_CTRL,0});assert(selection_count()==2);
+    handle_event({5,0,0,'x',WIN_MOD_CTRL,0});navigate("/batchdest");paste_selection();
+    handle_event({5,0,0,' ',0,0});resolve_conflict(2);complete_transfer();
+    assert(!fs::exists(sandbox/"batchsrc/b.txt")&&!fs::exists(sandbox/"batchsrc/c.txt")&&clipboard_count==0);
+    navigate("/batchdest");choose("a.txt");copy_selection(false);paste_selection();resolve_conflict(1);complete_transfer();
+    assert(get("/batchdest/a.txt")=="new A");
+    paste_selection();resolve_conflict(2);complete_transfer();assert(get("/batchdest/a (3).txt")=="new A");
+    navigate("/batchsrc");put("/batchsrc/delete-a","A");put("/batchsrc/delete-b","B");
+    fs::create_directory(sandbox/"batchsrc/empty-folder");load_directory();
+    handle_event({5,0,0,'a',WIN_MOD_CTRL,0});assert(selection_count()==3);
+    handle_event({5,0,0,0x1102,WIN_MOD_SHIFT,0});assert(dialog==DELETE_FOREVER);
+    handle_event({5,0,0,27,0,0});assert(fs::exists(sandbox/"batchsrc/delete-a"));
+    begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();assert(fs::is_empty(sandbox/"batchsrc"));
+    // Trees include empty and hidden folders/files and are independent of the
+    // browser's visible-entry limit. Existing folders merge without deletion.
+    fs::create_directories(sandbox/"trees/album.data/nested/empty");
+    fs::create_directories(sandbox/"trees/album.data/.private");
+    put("/trees/album.data/top.txt","top");put("/trees/album.data/nested/photo.txt","new photo");
+    put("/trees/album.data/.private/.secret","secret");
+    fs::create_directories(sandbox/"tree-dest/album.data/nested");
+    put("/tree-dest/album.data/untouched.txt","keep extra");
+    put("/tree-dest/album.data/nested/photo.txt","old photo");
+    navigate("/trees");choose("album.data");copy_selection(false);navigate("/tree-dest");paste_selection();
+    complete_transfer();assert(dialog==CONFLICT&&tree.depth==2);
+    assert(!strcmp(transfer.destination,"/tree-dest/album.data/nested/photo.txt"));
+    resolve_conflict(1);complete_transfer();
+    assert(dialog==NONE&&get("/tree-dest/album.data/nested/photo.txt")=="new photo");
+    assert(get("/tree-dest/album.data/untouched.txt")=="keep extra");
+    assert(get("/tree-dest/album.data/.private/.secret")=="secret");
+    assert(fs::is_directory(sandbox/"tree-dest/album.data/nested/empty"));
+    assert(get("/trees/album.data/nested/photo.txt")=="new photo");
+    // A fresh paste forgets its policy; rename-all applies to collisions across
+    // multiple nesting levels while keeping the destination folder structure.
+    paste_selection();complete_transfer();assert(dialog==CONFLICT&&!batch.apply_all);
+    batch.apply_all=true;resolve_conflict(2);complete_transfer();
+    assert(get("/tree-dest/album.data/top (1).txt")=="top");
+    assert(get("/tree-dest/album.data/nested/photo (1).txt")=="new photo");
+    assert(get("/tree-dest/album.data/.private/.secret (1)")=="secret");
+    navigate("/trees");paste_selection();complete_transfer();assert(dialog==CONFLICT);resolve_conflict(2);complete_transfer();
+    assert(get("/trees/album.data (1)/nested/photo.txt")=="new photo");
+    assert(!fs::exists(sandbox/"trees/album (1).data"));
+    // Self/descendant destinations fail before creating anything, for both
+    // Copy and Cut. Similar sibling prefixes remain valid destinations.
+    choose("album.data");copy_selection(false);navigate("/trees/album.data/nested");paste_selection();
+    assert(!batch.active&&dialog==TRANSFER&&!fs::exists(sandbox/"trees/album.data/nested/album.data"));cancel_transfer();
+    navigate("/trees");choose("album.data");copy_selection(true);navigate("/trees/album.data");paste_selection();
+    assert(!batch.active&&fs::exists(sandbox/"trees/album.data/top.txt"));cancel_transfer();
+    fs::create_directories(sandbox/"trees/album.data-other");
+    navigate("/trees");choose("album.data");copy_selection(false);navigate("/trees/album.data-other");paste_selection();complete_transfer();
+    assert(get("/trees/album.data-other/album.data/top.txt")=="top");
+    // More than 512 children are streamed rather than silently truncated.
+    fs::create_directories(sandbox/"wide-source/folder");fs::create_directories(sandbox/"wide-dest");
+    for(int i=0;i<520;++i)put(("/wide-source/folder/file"+std::to_string(i)).c_str(),"wide");
+    navigate("/wide-source");choose("folder");copy_selection(false);navigate("/wide-dest");paste_selection();complete_transfer();
+    assert(std::distance(fs::directory_iterator(sandbox/"wide-dest/folder"),fs::directory_iterator())==520);
+    // Cross-filesystem moves walk live directory indexes as children disappear.
+    // Empty folders and several adjacent children must all be moved.
+    fs::create_directories(sandbox/"move-tree/root/sub/empty");fs::create_directories(sandbox/"move-tree-dest/root/sub");
+    put("/move-tree/root/a","A");put("/move-tree/root/b","B");put("/move-tree/root/sub/c","C");
+    put("/move-tree/root/sub/d","D");put("/move-tree-dest/root/sub/c","old C");
+    put("/move-tree-dest/root/extra","extra");
+    navigate("/move-tree");choose("root");copy_selection(true);navigate("/move-tree-dest");cross_volume_move=true;
+    paste_selection();complete_transfer();assert(dialog==CONFLICT);
+    resolve_conflict(1);complete_transfer();cross_volume_move=false;
+    assert(!fs::exists(sandbox/"move-tree/root")&&clipboard_count==0);
+    assert(get("/move-tree-dest/root/a")=="A"&&get("/move-tree-dest/root/b")=="B");
+    assert(get("/move-tree-dest/root/sub/c")=="C"&&get("/move-tree-dest/root/sub/d")=="D");
+    assert(get("/move-tree-dest/root/extra")=="extra"&&fs::is_directory(sandbox/"move-tree-dest/root/sub/empty"));
+    // Cancelling while a nested file is staged retains its source and ancestors.
+    fs::create_directories(sandbox/"cancel-tree/root/sub");fs::create_directories(sandbox/"cancel-tree-dest");
+    put("/cancel-tree/root/sub/big.bin",std::string(200000,'T'));
+    navigate("/cancel-tree");choose("root");copy_selection(true);navigate("/cancel-tree-dest");cross_volume_move=true;
+    paste_selection();for(int i=0;i<10&&!transfer.active;++i)advance_transfer();assert(transfer.active);
+    advance_transfer();assert(transfer.done==65536);cancel_transfer();cross_volume_move=false;
+    assert(get("/cancel-tree/root/sub/big.bin")==std::string(200000,'T'));
+    assert(!fs::exists(sandbox/"cancel-tree-dest/root/sub/big.bin"));
+    for(auto& item:fs::directory_iterator(sandbox/"cancel-tree-dest/root/sub"))assert(item.path().filename().string()[0]!='.');
+    // A failed nested replacement or directory read leaves the remaining source
+    // tree in place. A failed unlink leaves both complete copies available.
+    fs::create_directories(sandbox/"fail-tree/root/sub");fs::create_directories(sandbox/"fail-tree-dest/root/sub");
+    put("/fail-tree/root/sub/file.txt","new nested");put("/fail-tree-dest/root/sub/file.txt","old nested");
+    navigate("/fail-tree");choose("root");copy_selection(true);navigate("/fail-tree-dest");cross_volume_move=true;
+    paste_selection();complete_transfer();assert(dialog==CONFLICT);resolve_conflict(1);
+    write_failure=true;complete_transfer();write_failure=false;cross_volume_move=false;
+    assert(get("/fail-tree/root/sub/file.txt")=="new nested"&&get("/fail-tree-dest/root/sub/file.txt")=="old nested");
+    unreadable_folder="/fail-tree/root/sub";paste_selection();complete_transfer();unreadable_folder.clear();
+    assert(!batch.active&&get("/fail-tree/root/sub/file.txt")=="new nested");
+    paste_selection();complete_transfer();assert(dialog==CONFLICT);resolve_conflict(1);
+    unremovable_file="/fail-tree/root/sub/file.txt";complete_transfer();unremovable_file.clear();
+    assert(!batch.active&&get("/fail-tree/root/sub/file.txt")=="new nested");
+    assert(get("/fail-tree-dest/root/sub/file.txt")=="new nested"&&fs::is_directory(sandbox/"fail-tree/root/sub"));
+    // File/folder type mismatches cannot replace a nonempty destination tree.
+    fs::create_directories(sandbox/"mismatch-source");fs::create_directories(sandbox/"mismatch-dest/item");
+    put("/mismatch-source/item","source");put("/mismatch-dest/item/keep","keep");
+    navigate("/mismatch-source");choose("item");copy_selection(false);navigate("/mismatch-dest");paste_selection();
+    assert(dialog==CONFLICT);resolve_conflict(1);complete_transfer();assert(get("/mismatch-dest/item/keep")=="keep");
+    paste_selection();resolve_conflict(2);complete_transfer();assert(get("/mismatch-dest/item (1)")=="source");
+    // Publication must stop if a source grows while a staged move is in flight.
+    navigate("/cancel-tree");choose("root");copy_selection(true);navigate("/cancel-tree-dest");cross_volume_move=true;
+    paste_selection();for(int i=0;i<10&&!transfer.active;++i)advance_transfer();assert(transfer.active);
+    advance_transfer();put("/cancel-tree/root/sub/big.bin",std::string(210000,'U'));complete_transfer();cross_volume_move=false;
+    assert(get("/cancel-tree/root/sub/big.bin")==std::string(210000,'U'));
+    assert(!fs::exists(sandbox/"cancel-tree-dest/root/sub/big.bin"));
+    // Completing a tree must restore the destination before the next selected
+    // root starts, including a mixture of folders and individual files.
+    fs::create_directories(sandbox/"mixed-source/one/sub");fs::create_directories(sandbox/"mixed-source/two");
+    fs::create_directories(sandbox/"mixed-dest");put("/mixed-source/one/sub/a","A");
+    put("/mixed-source/two/b","B");put("/mixed-source/three.txt","C");
+    navigate("/mixed-source");handle_event({5,0,0,'a',WIN_MOD_CTRL,0});copy_selection(false);
+    navigate("/mixed-dest");paste_selection();complete_transfer();
+    assert(get("/mixed-dest/one/sub/a")=="A"&&get("/mixed-dest/two/b")=="B"&&get("/mixed-dest/three.txt")=="C");
+    // The popup reports the whole tree. Its byte count and percentage must not
+    // reset at a file boundary, including zero-byte files and empty folders.
+    fs::create_directories(sandbox/"overall-source/root/sub/empty");fs::create_directories(sandbox/"overall-dest");
+    put("/overall-source/root/a.bin",std::string(1572864,'A'));
+    put("/overall-source/root/sub/b.bin",std::string(1048576,'B'));put("/overall-source/root/zero","");
+    navigate("/overall-source");choose("root");copy_selection(false);navigate("/overall-dest");paste_selection();
+    assert(batch.scanning&&!fs::exists(sandbox/"overall-dest/root"));
+    cancel_transfer();assert(!fs::exists(sandbox/"overall-dest/root")&&fs::exists(sandbox/"overall-source/root/a.bin"));
+    paste_selection();while(batch.scanning&&batch.active)advance_transfer();
+    assert(progress.total.bytes==2621440&&progress.total.files==3&&progress.total.folders==3);
+    uint64_t previous_bytes=0;unsigned previous_percent=0;bool progress_snapshot=false;
+    auto snapshot=[&](const char* suffix){
+        render();std::ofstream out(std::string(argv[2])+suffix,std::ios::binary);
+        out<<"P6\n"<<WIDTH<<" "<<HEIGHT<<"\n255\n";
+        for(uint32_t pixel:pixels){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};out.write(rgb,3);}
+    };
+    while(batch.active){
+        advance_transfer();assert(operation_bytes()>=previous_bytes&&operation_percent()>=previous_percent);
+        previous_bytes=operation_bytes();previous_percent=operation_percent();
+        if(!progress_snapshot&&transfer.active&&operation_percent()>20){snapshot(".overall.ppm");progress_snapshot=true;}
+    }
+    assert(progress_snapshot&&operation_percent()==100&&operation_bytes()==2621440);
+    assert(progress.done.files==3&&progress.done.folders==3);
+    assert(get("/overall-dest/root/sub/b.bin")==std::string(1048576,'B'));
+    // A same-filesystem folder rename credits all descendants at once.
+    fs::create_directories(sandbox/"overall-move");navigate("/overall-source");choose("root");copy_selection(true);
+    navigate("/overall-move");paste_selection();complete_transfer();
+    assert(progress.done.files==3&&progress.done.folders==3&&progress.done.bytes==2621440);
+    assert(operation_percent()==100&&!fs::exists(sandbox/"overall-source/root"));
+    // A cross-drive move keeps the same aggregate progress after each completed
+    // file, including when its already-published source is removed.
+    fs::create_directories(sandbox/"overall-cross");navigate("/overall-move");choose("root");copy_selection(true);
+    navigate("/overall-cross");cross_volume_move=true;paste_selection();while(batch.scanning&&batch.active)advance_transfer();
+    previous_bytes=0;previous_percent=0;bool move_snapshot=false;
+    while(batch.active){advance_transfer();assert(operation_bytes()>=previous_bytes&&operation_percent()>=previous_percent);
+        previous_bytes=operation_bytes();previous_percent=operation_percent();
+        if(!move_snapshot&&transfer.active&&progress.done.files>0){snapshot(".moving-overall.ppm");move_snapshot=true;}}
+    cross_volume_move=false;assert(move_snapshot&&!fs::exists(sandbox/"overall-move/root"));
+    assert(progress.done.files==3&&progress.done.folders==3&&progress.done.bytes==2621440);
+    // All-empty trees still have useful progress through folder counts.
+    fs::create_directories(sandbox/"empty-source/root/sub/empty");fs::create_directories(sandbox/"empty-dest");
+    navigate("/empty-source");choose("root");copy_selection(false);navigate("/empty-dest");paste_selection();complete_transfer();
+    assert(progress.total.bytes==0&&progress.total.files==0&&progress.done.folders==3&&operation_percent()==100);
+    // Confirmed recursive deletion handles selected trees, hidden files and
+    // individual files together, while cancellation of confirmation is harmless.
+    fs::create_directories(sandbox/"delete-trees/first/sub/empty");fs::create_directories(sandbox/"delete-trees/second");
+    put("/delete-trees/first/sub/.hidden","hidden");put("/delete-trees/first/a","A");
+    put("/delete-trees/second/b","BB");put("/delete-trees/loose","CCC");
+    navigate("/mismatch-source");choose("item");copy_selection(false);std::string preserved_clipboard=clipboard_paths[0];
+    navigate("/delete-trees");handle_event({5,0,0,'a',WIN_MOD_CTRL,0});begin_dialog(DELETE_FOREVER);
+    snapshot(".delete-confirm.ppm");handle_event({5,0,0,27,0,0});
+    assert(get("/delete-trees/first/sub/.hidden")=="hidden"&&fs::exists(sandbox/"delete-trees/loose"));
+    begin_dialog(DELETE_FOREVER);commit_dialog();assert(batch.scanning&&batch.deleting);
+    complete_transfer();assert(fs::is_empty(sandbox/"delete-trees"));
+    assert(progress.done.files==4&&progress.done.folders==4&&progress.done.bytes==12);
+    assert(clipboard_count==1&&preserved_clipboard==clipboard_paths[0]&&!clipboard_cut);
+    // The deletion walk also streams more than 512 children.
+    navigate("/wide-dest");choose("folder");begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();
+    assert(!fs::exists(sandbox/"wide-dest/folder")&&progress.done.files==520&&progress.done.folders==1);
+    // A read error during counting leaves every source intact; cancellation
+    // after deletion starts retains remaining items without claiming rollback.
+    fs::create_directories(sandbox/"delete-stop/root/sub");
+    for(int i=0;i<8;++i)put(("/delete-stop/root/sub/file"+std::to_string(i)).c_str(),"keep");
+    navigate("/delete-stop");choose("root");unreadable_folder="/delete-stop/root/sub";
+    begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();unreadable_folder.clear();
+    assert(std::distance(fs::directory_iterator(sandbox/"delete-stop/root/sub"),fs::directory_iterator())==8);
+    choose("root");begin_dialog(DELETE_FOREVER);commit_dialog();while(batch.scanning&&batch.active)advance_transfer();
+    for(int i=0;i<20&&progress.done.files==0;++i)advance_transfer();assert(progress.done.files==1);
+    snapshot(".deleting.ppm");handle_event({5,0,0,27,0,0});assert(!batch.active&&dialog==NONE);
+    assert(fs::exists(sandbox/"delete-stop/root/sub")&&std::distance(fs::directory_iterator(sandbox/"delete-stop/root/sub"),fs::directory_iterator())==7);
+    // A refused unlink stops the walk; the failed child and its ancestors survive.
+    put("/delete-stop/root/sub/protected","protected");unremovable_file="/delete-stop/root/sub/protected";
+    load_directory();choose("root");begin_dialog(DELETE_FOREVER);commit_dialog();
+    while(batch.active&&dialog==TRANSFER)advance_transfer();assert(dialog==ERROR_ITEM&&!transfer.success);
+    assert(get("/delete-stop/root/sub/protected")=="protected"&&fs::exists(sandbox/"delete-stop/root"));
+    assert(progress.done.files<progress.total.files);cancel_transfer();unremovable_file.clear();
+    choose("root");begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();assert(fs::is_empty(sandbox/"delete-stop"));
+    // Device roots require Eject; recursive deletion must not enter them.
+    fs::create_directories(sandbox/"mnt/GuardDrive");put("/mnt/GuardDrive/keep","drive data");
+    navigate("/mnt");choose("GuardDrive");begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();
+    assert(get("/mnt/GuardDrive/keep")=="drive data"&&progress.done.files==0);
+    navigate("/");choose("mnt");begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();
+    assert(get("/mnt/GuardDrive/keep")=="drive data");
+    // Normal Delete is recoverable and Trash is a persisted, aggregated view.
+    assert(navigate("trash:"));assert(entry_count==0);
+    fs::create_directories(sandbox/"trash-source/nested/empty");
+    put("/trash-source/file.txt","recover me");put("/trash-source/nested/.hidden","hidden data");
+    navigate("/trash-source");choose("file.txt");handle_event({5,0,0,0x1102,0,0});assert(dialog==DELETE_ITEM);
+    snapshot(".trash-confirm.ppm");handle_event({5,0,0,27,0,0});assert(get("/trash-source/file.txt")=="recover me");
+    begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();assert(!fs::exists(sandbox/"trash-source/file.txt"));
+    handle_event({1,60,HEIGHT-56,1,0,0});assert(trash_view()&&entry_count==1);
+    choose("file.txt");std::string stored_box=entries[selected].trash_box;
+    assert(get((stored_box+"/item").c_str())=="recover me"&&!strcmp(entries[selected].original,"/trash-source/file.txt"));
+    snapshot(".trash.ppm");
+    for(auto size:{std::pair{600,360},std::pair{860,560}}){
+        layout(size.first,size.second);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};render();
+        for(int i=4;i<BUTTON_COUNT;++i)if(button_visible(i))assert(buttons[i].x>=SIDE&&buttons[i].x+buttons[i].w<=WIDTH-16);
+        assert(LIST_TOP+VISIBLE*ROW<=HEIGHT-36);
+    }
+    put("/trash-source/file.txt","replacement");button_action(15);complete_transfer();
+    assert(get("/trash-source/file.txt")=="replacement"&&get("/trash-source/file (1).txt")=="recover me");
+    assert(!fs::exists(sandbox/stored_box.substr(1))&&entry_count==0);
+    // Successive deletes of the same name reserve separate durable boxes.
+    navigate("/trash-source");choose("file.txt");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    put("/trash-source/file.txt","newest");load_directory();choose("file.txt");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    navigate("/home");navigate("trash:");assert(entry_count==2);
+    select_row(0);std::string selected_box=entries[0].trash_box;++mount_generation;frame+=31;poll_storage_changes();
+    assert(selection_count()==1&&selected_box==entries[selected].trash_box);
+    handle_event({5,0,0,'a',WIN_MOD_CTRL,0});restore_selection();complete_transfer();
+    assert((get("/trash-source/file.txt")=="replacement"&&get("/trash-source/file (2).txt")=="newest")||
+           (get("/trash-source/file.txt")=="newest"&&get("/trash-source/file (2).txt")=="replacement"));
+    navigate("/trash-source");choose("nested");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    navigate("trash:");choose("nested");navigate("/home");navigate("trash:");choose("nested");
+    handle_event({5,0,0,'\n',0,0});complete_transfer();
+    assert(get("/trash-source/nested/.hidden")=="hidden data"&&fs::is_directory(sandbox/"trash-source/nested/empty"));
+    // A folder Restore keeps an existing destination folder and all its contents.
+    navigate("/trash-source");choose("nested");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    fs::create_directory(sandbox/"trash-source/nested");put("/trash-source/nested/keep","keep destination");
+    navigate("trash:");choose("nested");restore_selection();complete_transfer();
+    assert(get("/trash-source/nested/keep")=="keep destination"&&get("/trash-source/nested (1)/.hidden")=="hidden data");
+    // Cancellation between roots keeps completed moves recoverable in Trash.
+    fs::create_directories(sandbox/"trash-cancel/first");fs::create_directories(sandbox/"trash-cancel/second");
+    put("/trash-cancel/first/a","A");put("/trash-cancel/second/b","B");
+    navigate("/trash-cancel");handle_event({5,0,0,'a',WIN_MOD_CTRL,0});begin_dialog(DELETE_ITEM);commit_dialog();
+    while(batch.scanning&&batch.active)advance_transfer();assert(batch.active&&batch.index==1);
+    cancel_transfer();assert(!fs::exists(sandbox/"trash-cancel/first")&&get("/trash-cancel/second/b")=="B");
+    navigate("trash:");choose("first");restore_selection();complete_transfer();assert(get("/trash-cancel/first/a")=="A");
+    // Restore recreates missing parents and never copies across filesystems.
+    fs::create_directories(sandbox/"missing-parent/container");put("/missing-parent/container/lost","restore parents");
+    navigate("/missing-parent/container");choose("lost");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    fs::remove(sandbox/"missing-parent/container");fs::remove(sandbox/"missing-parent");
+    navigate("trash:");choose("lost");restore_selection();complete_transfer();assert(get("/missing-parent/container/lost")=="restore parents");
+    // Metadata/create/flush/rename errors cannot fall back to permanent deletion.
+    fs::create_directories(sandbox/"trash-fail");put("/trash-fail/item","keep original");
+    auto try_failed_trash=[&](){navigate("/trash-fail");choose("item");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();assert(get("/trash-fail/item")=="keep original");};
+    write_failure=true;try_failed_trash();write_failure=false;
+    create_failure=true;try_failed_trash();create_failure=false;
+    flush_failure=true;try_failed_trash();flush_failure=false;
+    cross_volume_move=true;try_failed_trash();cross_volume_move=false;
+    // A flush error reported after rename still leaves a visible, restorable item.
+    fail_flush_after=2;navigate("/trash-fail");choose("item");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    assert(!fs::exists(sandbox/"trash-fail/item"));navigate("trash:");choose("item");restore_selection();complete_transfer();
+    assert(get("/trash-fail/item")=="keep original");
+    navigate("/trash-fail");choose("item");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    navigate("trash:");choose("item");fail_flush_after=1;restore_selection();
+    assert(batch.error&&dialog==ERROR_ITEM&&strstr(transfer.message,"Item restored"));complete_transfer();
+    assert(get("/trash-fail/item")=="keep original");
+    // Removable volumes keep their own Trash. Disconnected Trash is untouched
+    // by Empty Trash, and Restore follows the same volume after its label changes.
+    fs::create_directories(sandbox/"mnt/TrashDisk");put("/mnt/TrashDisk/usb.txt","USB data");
+    navigate("/mnt/TrashDisk");choose("usb.txt");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    navigate("trash:");choose("usb.txt");assert(strncmp(entries[selected].trash_box,"/mnt/TrashDisk/.wyzar-trash/",28)==0);
+    fs::rename(sandbox/"mnt/TrashDisk",sandbox/"offline-TrashDisk");load_directory();assert(entry_count==0);
+    begin_dialog(EMPTY_TRASH);commit_dialog();complete_transfer();
+    assert(fs::exists(sandbox/"offline-TrashDisk/.wyzar-trash"));
+    fs::rename(sandbox/"offline-TrashDisk",sandbox/"mnt/RenamedDisk");load_directory();choose("usb.txt");restore_selection();complete_transfer();
+    assert(get("/mnt/RenamedDisk/usb.txt")=="USB data"&&!fs::exists(sandbox/"mnt/TrashDisk"));
+    // Corrupt records do not hide or auto-delete their payloads. Explicit
+    // permanent deletion still works after the user confirms it.
+    navigate("/trash-fail");choose("item");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    navigate("trash:");choose("item");stored_box=entries[selected].trash_box;put((stored_box+"/origin").c_str(),"bad metadata");
+    load_directory();assert(entry_count==1&&!entries[0].original[0]);select_row(0);restore_selection();complete_transfer();
+    assert(get((stored_box+"/item").c_str())=="keep original");select_row(0);begin_dialog(DELETE_ITEM);assert(dialog==DELETE_FOREVER);
+    snapshot(".trash-permanent.ppm");commit_dialog();complete_transfer();assert(entry_count==0&&!fs::exists(sandbox/stored_box.substr(1)));
+    // Empty Trash traverses the stores, so it includes items beyond the 512-row
+    // display limit; progress excludes internal records and container folders.
+    fs::create_directories(sandbox/"many-trash");
+    for(int i=0;i<520;++i){std::string path="/many-trash/file"+std::to_string(i);put(path.c_str(),"data");char box[256];assert(trash_put(path.c_str(),box)==1);}
+    load_directory();assert(entry_count==512&&listing_truncated);begin_dialog(EMPTY_TRASH);
+    handle_event({5,0,0,27,0,0});assert(entry_count==512);
+    begin_dialog(EMPTY_TRASH);commit_dialog();complete_transfer();assert(trash_view()&&entry_count==0);
+    assert(progress.done.files==520&&progress.done.bytes==2080&&progress.done.folders==0);
+    assert(get("/mnt/RenamedDisk/usb.txt")=="USB data"&&get("/trash-source/nested (1)/.hidden")=="hidden data");
+    // Filesystem ownership is discovered through the kernel, not /mnt naming.
+    fs::create_directories(sandbox/"custom-volume/folder");put("/custom-volume/folder/item","custom mount");
+    navigate("/custom-volume/folder");choose("item");begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();
+    navigate("trash:");choose("item");assert(strncmp(entries[selected].trash_box,"/custom-volume/.wyzar-trash/",27)==0);
+    restore_selection();complete_transfer();assert(get("/custom-volume/folder/item")=="custom mount");
+    // Retry resumes the failed item. Skip and Skip All keep failed sources and
+    // continue later siblings without attempting to remove a partial parent.
+    fs::create_directories(sandbox/"retry-source/root/sub");fs::create_directories(sandbox/"retry-dest");
+    put("/retry-source/root/sub/a","A");put("/retry-source/root/sub/b","B");
+    navigate("/retry-source");choose("root");copy_selection(false);navigate("/retry-dest");write_failure=true;paste_selection();
+    while(batch.active&&dialog==TRANSFER)advance_transfer();assert(dialog==ERROR_ITEM&&batch.error);
+    snapshot(".error.ppm");write_failure=false;handle_event({5,0,0,'r',0,0});complete_transfer();
+    assert(get("/retry-dest/root/sub/a")=="A"&&get("/retry-dest/root/sub/b")=="B");
+    fs::create_directories(sandbox/"skip-source/root/sub");fs::create_directories(sandbox/"skip-dest");
+    put("/skip-source/root/sub/a","A");put("/skip-source/root/sub/b","B");
+    navigate("/skip-source");choose("root");copy_selection(true);navigate("/skip-dest");cross_volume_move=true;write_failure=true;paste_selection();
+    while(batch.active&&dialog==TRANSFER)advance_transfer();assert(dialog==ERROR_ITEM);
+    std::string skipped_source=clipboard;handle_event({5,0,0,'s',0,0});write_failure=false;complete_transfer();cross_volume_move=false;
+    assert(fs::exists(sandbox/skipped_source.substr(1))&&fs::exists(sandbox/"skip-source/root/sub")&&progress.skipped==1);
+    assert(progress.done.files==1&&fs::is_directory(sandbox/"skip-dest/root/sub"));
+    fs::create_directories(sandbox/"allskip-source");fs::create_directories(sandbox/"allskip-dest");
+    put("/allskip-source/a","A");put("/allskip-source/b","B");
+    navigate("/allskip-source");handle_event({5,0,0,'a',WIN_MOD_CTRL,0});copy_selection(false);navigate("/allskip-dest");write_failure=true;paste_selection();
+    while(batch.active&&dialog==TRANSFER)advance_transfer();handle_event({5,0,0,'a',0,0});complete_transfer();write_failure=false;
+    assert(progress.skipped==2&&fs::is_empty(sandbox/"allskip-dest")&&get("/allskip-source/a")=="A");
+    // Skipping an unreadable root during counting excludes only that root.
+    fs::create_directories(sandbox/"scan-skip/first");fs::create_directories(sandbox/"scan-skip/second");
+    fs::create_directories(sandbox/"scan-skip-dest");put("/scan-skip/first/a","A");put("/scan-skip/second/b","B");
+    navigate("/scan-skip");handle_event({5,0,0,'a',WIN_MOD_CTRL,0});copy_selection(false);navigate("/scan-skip-dest");
+    unreadable_folder="/scan-skip/first";paste_selection();while(batch.active&&dialog==TRANSFER)advance_transfer();
+    assert(batch.scanning&&dialog==ERROR_ITEM);handle_event({5,0,0,'s',0,0});complete_transfer();unreadable_folder.clear();
+    assert(get("/scan-skip-dest/second/b")=="B"&&!fs::exists(sandbox/"scan-skip-dest/first")&&progress.skipped==1);
+    fs::create_directories(sandbox/"guard-source");fs::create_directories(sandbox/"guard-dest");
+    put("/guard-source/changing",std::string(200000,'A'));navigate("/guard-source");choose("changing");copy_selection(true);navigate("/guard-dest");
+    cross_volume_move=true;paste_selection();advance_transfer();put("/guard-source/changing",std::string(200000,'B'));complete_transfer();
+    assert(get("/guard-source/changing")==std::string(200000,'B')&&!fs::exists(sandbox/"guard-dest/changing"));
+    put("/guard-source/identity","OLD!");navigate("/guard-source");choose("identity");copy_selection(true);navigate("/guard-dest");
+    replace_on_consume="/guard-source/identity";paste_selection();complete_transfer();cross_volume_move=false;
+    assert(get("/guard-source/identity")=="NEW!"&&get("/guard-dest/identity")=="OLD!");
+    navigate("/guard-source");choose("changing");copy_selection(false);navigate("/guard-dest");paste_selection();++mount_generation;advance_transfer();
+    assert(!batch.active&&dialog==TRANSFER&&strstr(transfer.message,"Storage changed"));complete_transfer();
+    assert(get("/guard-source/changing")==std::string(200000,'B'));
+    // Capture one prefix of an append-only log, including growth between stat
+    // and snapshot, while ignoring newer output appended after capture.
+    put("/bootlog.txt","boot output\n");navigate("/");choose("bootlog.txt");copy_selection(false);
+    navigate("/home");grow_log_at_snapshot=true;paste_selection();
+    assert(transfer.active&&(transfer.snapshot.revision&FILE_SNAPSHOT_APPEND_ONLY));
+    {std::ofstream out(sandbox/"bootlog.txt",std::ios::app);out<<"after snapshot\n";}
+    complete_transfer();assert(get("/home/bootlog.txt")=="boot output\nbefore snapshot\n");
+    assert(get("/bootlog.txt")=="boot output\nbefore snapshot\nafter snapshot\n");
+    navigate("/");choose("bootlog.txt");copy_selection(true);navigate("/home");paste_selection();
+    assert(dialog==CONFLICT);resolve_conflict(2);complete_transfer();
+    assert(!fs::exists(sandbox/"home/bootlog (1).txt")&&fs::exists(sandbox/"bootlog.txt"));
+    puts("Explorer live-log export, guarded moves, mount discovery, Retry/Skip, Trash, recovery and rendering passed");
 }

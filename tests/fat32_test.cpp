@@ -15,6 +15,7 @@ static void* kmalloc(size_t size) { return calloc(1, size); }
 static void kfree(void* pointer) { free(pointer); }
 static void print(char*) {}
 #include "../src/fs/fat32_vfs.h"
+#include "../src/fs/file_operations.h"
 static file_datetime test_now{2026,11,18,14,32,59,0};
 extern "C" DWORD get_fattime() { return fat_encode_time(test_now); }
 
@@ -200,6 +201,44 @@ int main(int argc,char** argv) {
         if(result==0)assert(recovered_value==new_text);
     }
     printf("Replacement recovery checked at %u sector-write boundaries\n",save_writes);
+    image=before_save;sparse_sectors=before_sparse;remount();
+    assert(vfs_replace("/.explorer-copy-999.tmp",new_text.data(),new_text.size())==0);
+    auto publish_image=image;auto publish_sparse=sparse_sectors;
+    uint64_t publish_start=sector_writes;
+    assert(vfs_publish("/.explorer-copy-999.tmp","/notes.txt")==0);
+    unsigned publish_writes=(unsigned)(sector_writes-publish_start);assert(publish_writes&&publish_writes<1024);
+    for(unsigned failure=0;failure<publish_writes;++failure){
+        image=publish_image;sparse_sectors=publish_sparse;remount();writes_left=failure;
+        int result=vfs_publish("/.explorer-copy-999.tmp","/notes.txt");writes_left=-1;remount();
+        // Browser enumeration also runs abandoned-transfer cleanup. A stage
+        // alias left by a torn rename must not free the recovered target data.
+        char recovered_name[256];uint64_t recovered_size;VnodeType recovered_type;
+        assert(vfs_readdir("/",0,recovered_name,&recovered_size,&recovered_type)>=0);
+        file recovered{};char text[64]={};assert(vfs_open("/notes.txt",0,&recovered)==0);
+        uint64_t count=vfs_read(&recovered,text,sizeof(text));vfs_close(&recovered);
+        std::string value(text,count);assert(value==old_text||value==new_text);if(result==0)assert(value==new_text);
+    }
+    printf("Staged publication recovery checked at %u sector-write boundaries\n",publish_writes);
+    image=before_save;sparse_sectors=before_sparse;remount();
+    assert(vfs_replace("/alias-visible.txt","alias-safe",10)==0);
+    FIL visible{},alias{};
+    assert(f_open(&visible,"0:/alias-visible.txt",FA_READ)==FR_OK);
+    assert(f_open(&alias,"0:/.explorer-copy-777.tmp",FA_WRITE|FA_CREATE_NEW)==FR_OK);
+    alias.obj.sclust=visible.obj.sclust;alias.obj.objsize=visible.obj.objsize;alias.obj.stat=visible.obj.stat;
+    alias.flag|=0x40; // FatFs FA_MODIFIED: emulate a torn rename's directory alias.
+    assert(f_close(&alias)==FR_OK&&f_close(&visible)==FR_OK);
+    fat_save_workspace alias_workspace;assert(alias_workspace.data);
+    auto& alias_paths=*alias_workspace.data;assert(fat_save_locations(&v.root.vn,".wyzar-save-777",&alias_paths));
+    assert(f_mkdir(alias_paths.folder)==FR_OK);
+    fat_publish_record alias_record{};strcpy(alias_record.magic,"WYZARPUB1");
+    strcpy(alias_record.target,"alias-visible.txt");strcpy(alias_record.staged,".explorer-copy-777.tmp");
+    alias_record.checksum=wy_storage_crc(&alias_record,sizeof(alias_record)-4)^0xffffffffu;
+    assert(fat_save_write(alias_paths.record,&alias_record,sizeof(alias_record))&&fat_save_write(alias_paths.ready,nullptr,0));
+    v.root.save_recovery_done=false;v.root.cleanup_done=false;
+    assert(vfs_readdir("/",0,name,&size,&type)>=0&&!v.root.save_recovery_done);
+    FILINFO retained{};assert(f_stat("0:/.explorer-copy-777.tmp",&retained)==FR_OK);
+    file alias_reader{};char alias_text[16]={};assert(vfs_open("/alias-visible.txt",0,&alias_reader)==0);
+    assert(vfs_read(&alias_reader,alias_text,sizeof(alias_text))==10&&!memcmp(alias_text,"alias-safe",10));vfs_close(&alias_reader);
     image=before_save;sparse_sectors=before_sparse;remount();
     assert(vfs_open("/failure.txt", 0xc2, &f) == 0);
     fail_write = true; assert(vfs_write(&f, "test", 4) == 0);

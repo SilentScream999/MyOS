@@ -39,6 +39,10 @@ static int64_t sys_rmdir(const char* p) { return native_call(84,(uint64_t)p); }
 static int64_t sys_unlink(const char* p) { return native_call(87,(uint64_t)p); }
 static int64_t sys_rename(const char* p,const char* q) { return native_call(82,(uint64_t)p,(uint64_t)q); }
 static int64_t sys_exchange(const char* p,const char* q) { return native_call(211,(uint64_t)p,(uint64_t)q); }
+static int64_t sys_snapshot(uint64_t fd,const char* path,FileSnapshot* state){return native_call(229,0,fd,(uint64_t)path,(uint64_t)state);}
+static int64_t sys_validate(uint64_t fd,const char* path,FileSnapshot* state){return native_call(229,1,fd,(uint64_t)path,(uint64_t)state);}
+static int64_t sys_consume(uint64_t fd,const char* path,FileSnapshot* state){return native_call(229,2,fd,(uint64_t)path,(uint64_t)state);}
+static int64_t sys_publish(const char* staged,const char* target){return native_call(229,3,(uint64_t)staged,(uint64_t)target);}
 static int64_t sys_replace(const char* p,const void* b,uint64_t n) { return native_call(138,(uint64_t)p,(uint64_t)b,n); }
 static int64_t sys_readdir(const char* p,uint64_t i,char* n,uint64_t* s,uint64_t* t) {
     return native_call(40,(uint64_t)p,i,(uint64_t)n,(uint64_t)s,(uint64_t)t);
@@ -134,6 +138,40 @@ struct NativeSurface {
         polygon(x,y,size,back,0xffa77332);polygon(x,y,size,tab,0xffdfb362);
         polygon(x,y,size,face,0xffe9bd70);polygon(x,y,size,highlight,0xffffdc99);
         polygon(x,y,size,shade,0xffc79549);
+    }
+    void trash(int x,int y,int size=24,bool full=false) {
+        // Match folder artwork: a few shaded planes in the same 32-unit grid.
+        // Neutral grays keep this independent of the selection/accent color.
+        static const Point outline[]={{6,10},{26,10},{24,28},{21,30},{11,30},{8,28}};
+        static const Point face[]={{8,12},{24,12},{22,27},{20,28},{12,28},{10,27}};
+        static const Point light[]={{8,12},{13,12},{14,28},{12,28},{10,27}};
+        static const Point side[]={{21,12},{24,12},{22,27},{20,28},{18,28}};
+        static const Point foot[]={{10,26},{22,26},{22,28},{20,29},{12,29},{10,28}};
+        static const Point rib_left[]={{13,15},{14,15},{15,25},{14,25}};
+        static const Point rib_right[]={{18,15},{19,15},{18,25},{17,25}};
+        static const Point opening[]={{6,10},{10,8},{22,8},{26,10},{24,13},{8,13}};
+        static const Point paper_back[]={{10,11},{9,5},{15,3},{19,10},{17,13}};
+        static const Point paper_front[]={{16,11},{20,5},{24,7},{23,13},{18,14}};
+        static const Point fold[]={{20,5},{21,9},{24,7}};
+        polygon(x,y,size,outline,0xff626262);
+        polygon(x,y,size,face,0xffb9b9b9);polygon(x,y,size,light,0xffd1d1d1);
+        polygon(x,y,size,side,0xff909090);polygon(x,y,size,foot,0xff7e7e7e);
+        polygon(x,y,size,rib_left,0xff969696);polygon(x,y,size,rib_right,0xff888888);
+        polygon(x,y,size,opening,0xff555555);
+        if(full){
+            polygon(x,y,size,paper_back,0xffc7c7c7);polygon(x,y,size,paper_front,0xffeeeeee);
+            polygon(x,y,size,fold,0xffa9a9a9);
+            const Point rim[]={{6,10},{9,12},{23,12},{26,10},{25,13},{23,14},{9,14},{7,13}};
+            polygon(x,y,size,rim,0xffd1d1d1);
+            return;
+        }
+        // Only the empty bin has a lid; paper distinguishes the open full bin.
+        const Point lid[]={{4,8},{8,6},{24,6},{28,8},{27,11},{5,11}};
+        const Point lid_top[]={{5,8},{9,6},{23,6},{27,8},{24,9},{8,9}};
+        const Point lid_edge[]={{5,9},{27,9},{27,11},{5,11}};
+        const Point handle[]={{11,6},{11,3},{13,2},{19,2},{21,3},{21,6},{19,6},{19,4},{13,4},{13,6}};
+        polygon(x,y,size,lid,0xff777777);polygon(x,y,size,lid_top,0xffdedede);
+        polygon(x,y,size,lid_edge,0xffa7a7a7);polygon(x,y,size,handle,0xffcecece);
     }
     void external_disk(int x,int y,int size=28) {
         static const Point connector[]={{10,2},{22,2},{22,14},{10,14}};

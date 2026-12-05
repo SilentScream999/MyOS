@@ -159,6 +159,7 @@ static uint64_t wy_ext4_read(vnode* vn, void* out, uint64_t len, uint64_t offset
 }
 static uint64_t wy_ext4_write(vnode* vn, const void* in, uint64_t len, uint64_t offset) {
     storage_guard guard;
+    ++vn->revision;
     auto* n = (wy_ext4_node*)vn->fs_data; char path[512];
     if (vn->type != VnodeType::FILE || !in || offset > INT64_MAX || len > INT64_MAX - offset || !wy_ext4_path(n, path)) return 0;
     ext4_file f{}; size_t done = 0;
@@ -258,6 +259,7 @@ static int wy_ext4_statfs(vnode* vn, fs_info* out) {
 }
 static int wy_ext4_truncate(vnode* vn, uint64_t size) {
     storage_guard guard;
+    ++vn->revision;
     auto* n = (wy_ext4_node*)vn->fs_data; char path[512];
     if (vn->type != VnodeType::FILE || size > INT64_MAX || !wy_ext4_path(n, path)) return -1;
     ext4_file f{};
@@ -318,6 +320,7 @@ static int wy_ext4_exchange(vnode* dir, const char* name, const char* other) {
     if (!a || !b || a->type != VnodeType::FILE || b->type != VnodeType::FILE ||
         ((wy_ext4_node*)a->fs_data)->opens || ((wy_ext4_node*)b->fs_data)->opens) return -1;
     if (a == b) return 0;
+    ++a->revision;++b->revision;
     parent->cursor_valid = false;
     if (ext4_fexchange(path, other_path) != EOK || !wy_ext4_flush(parent->volume)) {
         parent->volume->failed = true;

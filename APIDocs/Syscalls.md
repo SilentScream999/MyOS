@@ -1,6 +1,6 @@
 # Native syscall reference
 
-Updated 2026-11-11. Source of truth: `src/core/syscall.h`, `src/fs/fileinfo.h`
+Updated 2026-12-04. Source of truth: `src/core/syscall.h`, `src/fs/fileinfo.h`
 and `user/init.c`. These numbers define WyzarOS's ABI, not Linux compatibility.
 
 Use `syscall`: number in `rax`, up to five dispatched arguments in `rdi`, `rsi`,
@@ -36,12 +36,41 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 219 | `KERNEL_CPU` | ABI 9. `KernelCpuInfo*`; returns 0 or -1. Opts into PID 0 CPU profiling for two seconds; each read renews the lease. Reports cumulative exclusive category cycles, scope-entry counts, snapshot TSC and timer ticks. Nested interrupt/scheduler scopes replace the surrounding input category, and blocked/halted time is excluded. Counters reset after an expired lease; discard the first sample when enabling. Profiling adds overhead; it stops automatically when reads cease |
 | 220 | `EJECT` | Path to an external FAT32/exFAT volume or an item inside it. Flushes and detaches all mounted volumes on the same physical drive. Returns 0 on success, 1 on logical eject without explicit device cache-flush support, -1 for an unsupported/unavailable path, -2 when files are open, or -3 when flushing fails. Old handles retain the retired volume |
 | 221 | `STORAGE_STATE` | Action 0 returns the storage namespace generation. Action 1 takes a path as the second argument and returns 1 if it supports external-drive eject, otherwise 0. Invalid requests return -1. Explorer polls the generation to refresh drives without directory polling |
+| 229 | `FILE_OPERATION` | ABI 17. Guarded file snapshot/validation/consumption and recoverable publication of staged files; details below |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
 | 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and an exclusive PCM stream, described below. Errors: -1 failed/unavailable hardware, stream underflow or DMA failure; -2 busy/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
 | 225 | `FIRMWARE_DIAG` | `(action,arg,buffer,capacity,offset)`. Action 0 arms an owner-scoped Fn trace for arg=1000..45000 ms. Action 1 copies trace bytes starting at arg; zero buffer/capacity returns total trace bytes. Action 2 exports table selector arg: 0=FADT, 1=ECDT, 2=DSDT, 3..34=SSDT occurrences; zero buffer/capacity queries size, otherwise copies from offset. Action 3 marks stage arg=0..15; action 4 disarms. Trace read/mark/stop require the owning PID. Tables are read-only, checksummed, limited to 1 MiB and backed by ACPI memory. Output buffers require user-writable pages and 1..65536-byte capacity. Errors: -1 missing/invalid table or task, -2 capture busy/wrong owner, -4 invalid arguments/buffer |
 | 200–208 | Window operations, including native resizing (206–208, ABI 4) | See [Window API](WindowAPI.md) |
 | 209 | `WIN_ROLE` | Owned window ID, role (0=app, 1=common file dialog); returns 0 or -1. ABI 6; gives common dialogs the Explorer icon without changing ownership |
+
+ABI 17 extends `STORAGE_STATE`: action 2 takes `(path, output, capacity)` and
+copies the owning directory mount's absolute path including NUL (0=success,
+-1=error). Action 3 takes `(index, output, capacity)` and enumerates directory
+mounts, starting with `/` (1=entry, 0=end, -1=error). Capacity must be at least
+256. File-only mounts are not Trash destinations. Volume queries require a
+canonical path; directory mounts are recorded when attached.
+
+`FILE_OPERATION` action 0 takes `(fd, path, FileSnapshot*)` and captures a
+runtime identity, mutation revision and size for the open regular file, after
+verifying its namespace path. Action 1 takes the same arguments and validates
+the snapshot. Both return 0 or -1. Action 2 atomically validates, closes the
+exclusive descriptor, and removes that exact unchanged source under the
+filesystem mutex: 0=removed; -1=not matched/descriptor remains open;
+-2=descriptor closed but removal failed. Consumed descriptors are retired by
+the kernel. Mutations on RAMFS, ext4 and FAT32/exFAT advance the revision even
+when wall-clock timestamps are missing or too coarse.
+Read-only append-only providers mark the revision with
+`FILE_SNAPSHOT_APPEND_ONLY`; their size comes from `stat`, and validation permits
+growth beyond the captured prefix. Action 2 refuses these live sources. Their
+captured prefix can be exported without requiring the live log to stop growing.
+
+Action 3 takes `(staged_path, target_path)`. Both files must be closed regular
+files in one directory; the target can be absent. It publishes via atomic
+exchange/rename on ext4/RAMFS or the recoverable FAT save transaction on
+FAT32/exFAT. It returns 0 or -1; an I/O failure may follow partial transaction
+progress, so retain the original source and allow filesystem recovery. This
+operation accepts an already streamed file without loading it all into memory.
 
 `AUDIO` actions:
 

@@ -10,6 +10,7 @@
 static void* kmalloc(size_t n) { return calloc(1, n); }
 static void kfree(void* p) { free(p); }
 #include "../src/fs/ext4_vfs.h"
+#include "../src/fs/file_operations.h"
 struct disk_image {
     std::vector<uint8_t> bytes;
     int writes = -1;
@@ -63,6 +64,12 @@ int main(int argc, char** argv) {
     file f{}; char out[32]{};
     assert(vfs_open("/etc/root.cfg", 0, &f) == 0);
     assert(vfs_read(&f, out, 11) == 11 && !memcmp(out, "WYZARROOT1\n", 11)); vfs_close(&f);
+    assert(vfs_replace("/home/version-probe","AAAA",4)==0);
+    file version_reader{},version_writer{};FileSnapshot version{};
+    assert(vfs_open("/home/version-probe",0,&version_reader)==0&&vfs_file_snapshot(&version_reader,"/home/version-probe",&version)==0);
+    assert(vfs_open("/home/version-probe",2,&version_writer)==0&&vfs_write(&version_writer,"BBBB",4)==4);vfs_close(&version_writer);
+    assert(!vfs_snapshot_matches(&version_reader,"/home/version-probe",version));vfs_close(&version_reader);
+    assert(vfs_unlink("/home/version-probe")==0);
     if (!strcmp(argv[2], "exchange-fault")) {
         assert(argc == 4);
         assert(vfs_replace("/home/app.wiz", "old-complete", 12) == 0);

@@ -129,6 +129,7 @@ static uint64_t ramfs_read(vnode* vn, void* buf, uint64_t len, uint64_t offset) 
 
 static uint64_t ramfs_write(vnode* vn, const void* buf, uint64_t len, uint64_t offset) {
     storage_guard guard;
+    ++vn->revision;
     if (vn->type != VnodeType::FILE) return 0;
     if (len == 0) return 0;
     
@@ -166,6 +167,7 @@ static uint64_t ramfs_write(vnode* vn, const void* buf, uint64_t len, uint64_t o
 
 static int ramfs_truncate(vnode* vn, uint64_t size) {
     storage_guard guard;
+    ++vn->revision;
     if (vn->type != VnodeType::FILE || size > INT64_MAX) return -1;
     auto* n = (ramfs_node*)vn->fs_data;
     if (n->deleted) return -1;
@@ -310,6 +312,7 @@ static int ramfs_exchange(vnode* dir, const char* name, const char* other) {
     auto* x = (ramfs_node*)a->fs_data;
     auto* y = (ramfs_node*)b->fs_data;
     if (x->opens || y->opens) return -1;
+    ++a->revision;++b->revision;
     auto* data = x->data; x->data = y->data; y->data = data;
     uint64_t size = x->size; x->size = a->size = y->size; y->size = b->size = size;
     uint64_t capacity = x->capacity; x->capacity = y->capacity; y->capacity = capacity;
@@ -329,6 +332,7 @@ static int ramfs_replace(vnode* dir, const char* name, const void* data, uint64_
     auto* n = (ramfs_node*)target->fs_data;
     auto* old = n->data;
     n->data = replacement; n->capacity = n->size = target->size = len;
+    ++target->revision;
     if (old) kfree(old);
     return 0;
 }
@@ -387,6 +391,7 @@ static vfs_ops klog_vfs_ops = {
     .create = nullptr,
     .mkdir  = nullptr,
     .stat   = klog_vfs_stat,
+    .append_only = true,
 };
 
 static void ramfs_mount_klog() {

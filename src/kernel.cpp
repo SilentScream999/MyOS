@@ -1870,9 +1870,9 @@ extern "C" void kmain(void) {
             vnode* tmp_point = vfs_namei("/tmp");
             vnode* run_point = vfs_namei("/run");
             vnode* log_point = vfs_namei("/bootlog.txt");
-            if (valid && vfs_mount(tmp_point, runtime_tmp) == 0 &&
-                vfs_mount(run_point, runtime_run) == 0 && vfs_mount(log_point, live_log) == 0 &&
-                vfs_mount(vfs_namei("/run/boot.log"), live_log) == 0) {
+            if (valid && vfs_mount(tmp_point, runtime_tmp,"/tmp") == 0 &&
+                vfs_mount(run_point, runtime_run,"/run") == 0 && vfs_mount(log_point, live_log,"/bootlog.txt") == 0 &&
+                vfs_mount(vfs_namei("/run/boot.log"), live_log,"/run/boot.log") == 0) {
                 disk_root_active = true;
                 print((char*)"[storage] WYZARDATA mounted as root /.");
                 print((char*)"[storage] ext4 journal active on USB system root.");

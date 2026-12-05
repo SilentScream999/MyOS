@@ -155,6 +155,7 @@ static FRESULT fat_extend(FIL* f, uint64_t size) {
 }
 static uint64_t fat_write(vnode* vn, const void* in, uint64_t len, uint64_t offset) {
     storage_guard guard; char path[512]; FIL f{}; UINT done = 0;
+    ++vn->revision;
     auto* node = (fat_node*)vn->fs_data;
     uint64_t maximum = node->volume->fs.fs_type == FS_EXFAT ? UINT64_MAX : 0xffffffffULL;
     if (offset > maximum || len > maximum - offset || len > 0xffffffff ||
@@ -191,6 +192,9 @@ static bool fat_transfer_name(const char* name) {
 // and files with open VFS handles are protected, including the create/open gap.
 static bool fat_cleanup_transfers(vnode* vn, const char* path) {
     auto* parent = (fat_node*)vn->fs_data;
+    // An unresolved save may retain a stage alias of the visible file. Never
+    // free staged data until every recovery record in this folder is resolved.
+    if(!parent->save_recovery_done)return false;
     if (parent->cleanup_done) return true;
     DIR dir{}; FILINFO info{};
     if (f_opendir(&dir, path) != FR_OK) return false;
@@ -263,6 +267,7 @@ static int fat_statfs(vnode* vn, fs_info* info) {
 }
 static int fat_truncate(vnode* vn, uint64_t size) {
     storage_guard guard; char path[512]; FIL f{};
+    ++vn->revision;
     auto* node = (fat_node*)vn->fs_data;
     if ((node->volume->fs.fs_type != FS_EXFAT && size > 0xffffffff) ||
         !fat_path(node, path) || f_open(&f, path, FA_WRITE) != FR_OK) return -1;
@@ -288,7 +293,7 @@ static int fat_rename(vnode* dir, const char* name, vnode* destination, const ch
     n->parent = parent; strcpy(n->name, new_name); return 0;
 }
 struct fat_save_paths {
-    char folder[512], target[512], fresh[512], backup[512], record[512], ready[512];
+    char folder[512], target[512], fresh[512], backup[512], record[512], ready[512],staged[512];
 };
 // User tasks have 16 KiB kernel stacks. Keep the multi-path save workspace
 // off those stacks, including when recovery is nested inside path lookup.
@@ -298,12 +303,14 @@ struct fat_save_workspace {
     ~fat_save_workspace() { kfree(data); }
 };
 struct fat_save_record { char magic[12], target[256]; uint32_t checksum; };
+struct fat_publish_record { char magic[12],target[256],staged[256];uint32_t checksum; };
 static bool fat_save_child(const char* parent, const char* name, char* out) {
     unsigned length = strlen(parent);
     if (length + strlen(name) + 2 > 512) return false;
     strcpy(out, parent); out[length++] = '/'; strcpy(out + length, name); return true;
 }
 static bool fat_save_locations(vnode* dir, const char* name, fat_save_paths* p) {
+    p->staged[0]=0;
     return fat_child_path(dir, name, p->folder) && fat_save_child(p->folder, "new", p->fresh) &&
         fat_save_child(p->folder, "old", p->backup) && fat_save_child(p->folder, "target", p->record) &&
         fat_save_child(p->folder, "ready", p->ready);
@@ -342,7 +349,15 @@ static bool fat_save_independent(const char* first, const char* second) {
 static bool fat_recover_save(vnode* dir, fat_save_paths* p) {
     FIL f{}; fat_save_record record{}; UINT read = 0;
     if (f_open(&f, p->record, FA_READ) != FR_OK) return false;
-    bool valid = f_size(&f) == sizeof(record) && f_read(&f, &record, sizeof(record), &read) == FR_OK && read == sizeof(record);
+    bool valid=false;
+    if(f_size(&f)==sizeof(fat_publish_record)){
+        fat_publish_record publish{};
+        valid=f_read(&f,&publish,sizeof(publish),&read)==FR_OK&&read==sizeof(publish)&&
+            wy_storage_same(publish.magic,"WYZARPUB1",10)&&!publish.target[255]&&!publish.staged[255]&&
+            publish.checksum==(wy_storage_crc(&publish,sizeof(publish)-4)^0xffffffffu)&&
+            fat_child_path(dir,publish.staged,p->staged);
+        if(valid){strcpy(record.magic,"WYZARSAVE1");strcpy(record.target,publish.target);record.checksum=wy_storage_crc(&record,sizeof(record)-4)^0xffffffffu;}
+    }else valid=f_size(&f)==sizeof(record)&&f_read(&f,&record,sizeof(record),&read)==FR_OK&&read==sizeof(record);
     f_close(&f);
     if (!valid || !wy_storage_same(record.magic, "WYZARSAVE1", 11) || record.target[255] ||
         record.checksum != (wy_storage_crc(&record, sizeof(record) - 4) ^ 0xffffffffu) ||
@@ -358,6 +373,7 @@ static bool fat_recover_save(vnode* dir, fat_save_paths* p) {
         if (f_rename(p->fresh, p->target) != FR_OK) return false;
     }
     if (!fat_save_independent(p->backup, p->target) || !fat_save_independent(p->fresh, p->target)) return false;
+    if(p->staged[0]&&(!fat_save_independent(p->staged,p->target)||!fat_save_independent(p->staged,p->fresh)))return false;
     return fat_save_remove(p->fresh) && fat_save_remove(p->backup) && fat_save_remove(p->ready) &&
         fat_save_remove(p->record) && f_unlink(p->folder) == FR_OK;
 }
@@ -425,6 +441,37 @@ static int fat_replace(vnode* dir, const char* name, const void* data, uint64_t 
     bool recovered = fat_recover_save(dir, &paths);
     return published && recovered ? 0 : -1;
 }
+// Reuse the durable save journal with an already-streamed staged file. No
+// unjournaled target->backup window and no second whole-file memory allocation.
+static int fat_publish(vnode* dir,const char* staged,const char* name){
+    storage_guard guard;auto* parent=(fat_node*)dir->fs_data;
+    fat_save_workspace workspace;if(!workspace.data)return -1;
+    auto& paths=*workspace.data;char source[512];FILINFO original{};
+    vnode* input=fat_lookup(dir,staged);vnode* target=fat_lookup(dir,name);
+    if(!input||input->type!=VnodeType::FILE||((fat_node*)input->fs_data)->opens||
+       (target&&(target->type!=VnodeType::FILE||((fat_node*)target->fs_data)->opens))||
+       !fat_child_path(dir,staged,source)||!fat_child_path(dir,name,paths.target))return -1;
+    FRESULT exists=f_stat(paths.target,&original);
+    if(exists!=FR_OK&&exists!=FR_NO_FILE)return -1;
+    if(exists==FR_OK&&(original.fattrib&(AM_DIR|AM_RDO)))return -1;
+    static uint64_t serial=1000000000;bool reserved=false;
+    for(unsigned i=0;i<64;++i){char number[24],folder[48]=".wyzar-save-";fat_decimal(++serial,number);strcpy(folder+12,number);
+        if(!fat_save_locations(dir,folder,&paths))return -1;
+        FRESULT rc=f_mkdir(paths.folder);if(rc==FR_OK){reserved=true;break;}if(rc!=FR_EXIST)return -1;}
+    if(!reserved)return -1;
+    parent->save_recovery_done=false;
+    fat_publish_record record{};strcpy(record.magic,"WYZARPUB1");strcpy(record.target,exists==FR_OK?original.fname:name);strcpy(record.staged,staged);
+    record.checksum=wy_storage_crc(&record,sizeof(record)-4)^0xffffffffu;
+    if(!fat_save_write(paths.record,&record,sizeof(record))){fat_save_remove(paths.record);f_unlink(paths.folder);return -1;}
+    if(f_rename(source,paths.fresh)!=FR_OK)return -1;
+    ((fat_node*)input->fs_data)->deleted=true;
+    if(!fat_save_write(paths.ready,nullptr,0))return -1;
+    bool moved=exists!=FR_OK||f_rename(paths.target,paths.backup)==FR_OK;
+    bool published=moved&&f_rename(paths.fresh,paths.target)==FR_OK;
+    if(published&&target)((fat_node*)target->fs_data)->deleted=true;
+    bool recovered=fat_recover_save(dir,&paths);
+    return published&&recovered?0:-1;
+}
 static void fat_init_ops() {
     fat_ops.read = fat_read; fat_ops.write = fat_write; fat_ops.open = fat_open; fat_ops.close = fat_close;
     fat_ops.lookup = fat_lookup; fat_ops.create = fat_create; fat_ops.mkdir = fat_mkdir; fat_ops.readdir = fat_readdir;
@@ -432,6 +479,7 @@ static void fat_init_ops() {
     fat_ops.statfs = fat_statfs; fat_ops.truncate = fat_truncate; fat_ops.rename = fat_rename;
     fat_ops.eject = fat_eject;
     fat_ops.replace = fat_replace;
+    fat_ops.publish = fat_publish;
 }
 static void fat_drive_name(fat_volume* volume, const char* label, char* out) {
     while (*label == ' ' || *label == '.') ++label;
@@ -499,7 +547,7 @@ static bool fat_mount_slice(block_device* disk, uint64_t start, uint64_t sectors
     }
     if (!available) { f_mount(nullptr, v.drive, 0); --fat_volume_count; return false; }
     v.root.volume = &v; v.root.vn = {VnodeType::DIRECTORY, &fat_ops, &v.root, 0};
-    if (vfs_mkdir_p(mount) != 0 || vfs_mount(vfs_namei(mount), &v.root.vn) != 0) {
+    if (vfs_mkdir_p(mount) != 0 || vfs_mount(vfs_namei(mount), &v.root.vn,mount) != 0) {
         f_mount(nullptr, v.drive, 0); vfs_rmdir(mount); --fat_volume_count; return false;
     }
     // Fetch the covered vnode directly from the attachment, before following it.

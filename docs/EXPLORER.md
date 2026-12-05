@@ -27,6 +27,10 @@ adds it without requiring `FRESH=1`. Its build output is
 - Use Back, Forward, Up and Refresh; Backspace goes to the parent folder.
 - Click the address bar, or press Ctrl+L, then enter an absolute or relative path.
 - Up/Down selects rows; the mouse wheel scrolls. Hidden toggles dotfiles.
+- Ctrl-click toggles individual items. Shift-click or Shift+Up/Down extends a
+  range; Ctrl+Shift adds a range to the current selection. Ctrl+A selects all
+  listed items and Escape clears the selection. Right-clicking a selected row
+  preserves the group for Copy, Cut, Copy as path and Delete.
 - Folders sort before files, with names sorted without regard to ASCII case.
 
 ## Files and apps
@@ -40,25 +44,70 @@ adds it without requiring `FRESH=1`. Its build output is
 - Common text extensions open in [Notepad](NOTEPAD.md) for editing. Right-click
   a file for Open, Open with..., Copy, Cut, Rename and Delete. Open with offers
   Notepad, including for files without a recognized text extension.
-- Copy as path copies the selected file or folder's full absolute path as text
+- Copy as path copies the selected files or folders' full absolute paths as text
   to the shared clipboard. Ctrl+Shift+C does the same. Paths are unquoted,
   including spaces, and can be pasted into Notepad, file dialogs or Explorer's
-  address field with Ctrl+V. This does not replace Explorer's file-copy selection.
+  address field with Ctrl+V for a single path. Multiple paths are separated by
+  newlines. This does not replace Explorer's file-copy selection.
 - Other files open a read-only text preview of up to 4 KiB. Binary files show a
   message that no viewer is installed; image preview is future work.
 - New folder, New file and Rename use a name dialog. Enter confirms; Escape cancels.
-- Copy/Cut and Paste work across folders. File copies are staged under an
-  exclusive hidden temporary name, synchronized, then renamed without overwrite.
-  A failed copy keeps the original. Existing destination names are never overwritten.
-- File copies show a transfer popup with progress, transferred size, average
-  speed, estimated time remaining and Cancel. Escape cancels an active transfer.
+- Copy/Cut and Paste process all selected items across folders. File copies are
+  staged under an exclusive hidden temporary name and synchronized before publication.
+  A failed copy keeps the source. Rename and app-specific actions use one item.
+- An existing destination opens a conflict dialog: Replace, Rename or Cancel.
+  Replace swaps in the complete staged file, preserving the existing file until
+  publication. Staged replacements commit in the kernel: ext4/RAMFS use atomic
+  exchange; FAT32/exFAT use a durable save record and cold-mount recovery. An
+  interrupted replacement restores a complete old or new file to its expected
+  name. Rename keeps both files, using names such as
+  `report (1).txt`, `report (2).txt`, and so on. Replacing a folder with a file
+  or vice versa is refused; Rename can keep both. Matching folders merge and
+  use this dialog for conflicting files inside them. The destination path is
+  shown so nested conflicts can be identified.
+  The checkbox applies Replace or Rename to all remaining conflicts in that
+  paste only. Cancel stops the remaining batch and keeps completed items.
+  R chooses Replace, N chooses Rename, Space toggles the checkbox, Tab moves
+  between actions, Enter confirms the highlighted action and Escape cancels.
+- Copy, Move and Delete first count the entire selection, including nested
+  files and folders. Counting is cancellable and makes no filesystem changes;
+  unreadable folders and unsupported paths stop the operation before it starts.
+- The popup shows one overall progress bar for the entire operation, completed
+  bytes / total bytes in a shared unit (for example `12.3 / 48.0 MB`), and
+  completed / total file and folder counts. It also shows the current file;
+  the totals and progress bar do not reset between files. Zero-byte trees use
+  item counts for progress. A same-filesystem folder move by rename credits
+  every descendant at once. Counts reflect the initial scan and may adjust if
+  source contents change during the operation.
+- Copies and moves show average speed and estimated remaining time for the
+  whole operation after counting. Escape or Cancel stops an active operation.
   Closing Explorer also cancels and removes its staged file when storage is reachable.
   Successful transfers close the popup automatically. Errors stay visible.
 - Paste errors during initial source/destination checks or file creation also
   open the transfer popup, including failures before copying begins.
-- Cut/Paste moves files and directories within the same filesystem. Files can
-  also move across filesystems, removing the source after the destination is
-  synchronized and published. Recursive folder copying is pending.
+- Folder Copy/Paste includes all descendants, hidden files and empty folders.
+  Traversal streams directory entries independently of the browser's 512-row
+  limit. Dotted folder names receive the suffix after the whole name, such as
+  `photos.backup (1)`. Copying or moving a folder into itself or a descendant is
+  rejected before any selected root is changed. Paths must fit the existing
+  256-byte path buffers; traversal is bounded to 128 folder levels.
+- Cut/Paste moves files and folders within the same filesystem by rename when
+  possible. Across filesystems, or when merging folders, each source file is
+  removed only after its destination is synchronized and published. Source
+  folders are removed only when empty. A directory read, write, publication or
+  source-removal error stops the remaining batch.
+- Tree transfers commit one item at a time. Cancellation keeps completed work
+  and may leave partially filled destination folders; already moved files stay
+  at the destination. It does not roll back the entire tree. Avoid modifying
+  source files during transfer: kernel file identity and mutation versions detect
+  same-size edits even when timestamps are unavailable. Cross-volume moves keep
+  the source descriptor until an atomic validate/close/unlink step; a changed or
+  replaced source is retained. This is not a whole-tree snapshot or protection against
+  every concurrent edit or power failure. Only regular files and folders are
+  supported; device nodes are refused.
+- Copying the read-only live boot log exports the prefix captured when copying
+  starts, even if more output arrives during the operation. This works for
+  `/bootlog.txt` and `/run/boot.log`. Live logs can be copied, not moved.
 - Devices opens `/mnt`. External FAT32 and exFAT volumes use their volume labels,
   with capacity-based names for unlabeled drives. Connected drives also appear
   in the sidebar. Arrival/removal refreshes automatically, preserving selection
@@ -70,8 +119,46 @@ adds it without requiring `FRESH=1`. Its build output is
 - Select an external drive in Devices, or browse inside it, and choose Eject.
   Busy drives are refused. Successful eject returns to Devices with a status
   message, including a warning when the device cannot explicitly flush its cache.
-- Delete asks for confirmation. It removes files and empty folders only; it
-  refuses nonempty directories. There is no trash or undo.
+- Delete (also the Delete key) asks to move the whole selection to Trash.
+  Files and entire folder trees are moved by rename, preserving their contents
+  and metadata. Open Trash at the bottom of the sidebar (or enter `trash:` in
+  the address bar). The view aggregates the system volume and connected external
+  volumes. Selecting an item shows its original path in the status bar.
+- Restore, or double-click/Enter on a Trash item, returns it to its original
+  location. Missing parents are recreated. Existing files and folders are never
+  overwritten: duplicates receive numbered names such as `report (1).txt` or
+  `photos.backup (1)`. Restore follows a removable volume if its mount label has
+  changed. Unavailable locations leave their items in Trash.
+- Trash continues to use space on the original volume. A private `.wyzar-trash`
+  store on that volume contains an exclusively reserved box per item, with an
+  original-location record flushed before moving the payload. Records persist
+  across Explorer sessions. This is MyOS's own format, not a Linux desktop Trash
+  format. If Trash cannot be created, its metadata cannot be written/flushed,
+  or a same-volume rename is unavailable, the original is kept; Delete never
+  falls back to permanent deletion. Kernel mount discovery locates the owning
+  filesystem, including mounts such as `/tmp` outside `/mnt`; Trash never guesses
+  a volume from its directory name.
+- Ejecting a drive keeps its Trash on that drive. Disconnected items disappear
+  from the view until reconnection. Empty Trash only affects currently connected
+  stores and includes items beyond the 512-row display limit. It requires a
+  separate permanent-deletion confirmation. Corrupt origin records keep their
+  payloads visible as recovered items; automatic Restore is refused.
+- Shift+Delete outside Trash, or Delete inside Trash, asks for permanent deletion.
+  It recursively removes hidden files and subfolders, removing each folder only
+  when empty. The progress popup remains cancellable between items. An error
+  stops the remaining operation; already permanently deleted items cannot be
+  restored. A directory-read error during counting leaves every selected item
+  intact. Device roots, `/mnt`, system roots such as `/dev`, and direct mutation
+  of Trash storage are refused; external drive roots use Eject instead. Trash
+  and Restore do not replace the file-copy clipboard.
+- Failed items offer Retry, Skip, Skip All and Cancel (R, S, A, Escape). Retry
+  repeats the failed item; Skip keeps its remaining source contents and continues
+  later siblings. Partial source folders are retained during moves/deletion.
+  During counting, Skip omits the current selected root and continues counting
+  the rest. Skip All applies only to errors in this operation, independently of
+  the name-conflict checkbox. Completion reports skipped items. Storage mount
+  changes stop the operation: verify the drives and start again rather than
+  accidentally continuing against replacement media.
 
 Ctrl+C/Ctrl+X/Ctrl+V copy, cut and paste in Explorer. Ctrl+C in a private console
 interrupts that console's program, and Ctrl+C in the main Terminal affects only
@@ -94,8 +181,9 @@ helpers. Filesystem calls use the existing VFS ABI. Syscall 212 (`TRYWAIT`)
 adds a nonblocking exact-child wait without changing the existing two-argument
 `WAITPID` ABI. Package ABI 3 adds `LAUNCH` (213) and private console channels
 (214). ABI 4 adds native window resizing (206–208 and event 8); Explorer requires
-ABI 7 for document handoff and the shared text clipboard (syscalls 215–217).
-Existing ABI 1 through 6 apps remain supported. Icons are geometric PNGs generated by
+ABI 17 for guarded file operations (229), recoverable staged publication, and
+mount discovery (221 actions 2/3). Older apps continue to work with the new kernel.
+Existing ABI 1 through 16 apps remain supported. Icons are geometric PNGs generated by
 `python3 tools/create_default_icons.py --only explorer`.
 
 Explorer's file rows use small antialiased vector drawings: connected gold
@@ -107,16 +195,35 @@ their text labels.
 
 ```sh
 make test-explorer
+make test-explorer-safety
+make test-explorer-safety-qemu
 make test-console test-resize
 make iso PERSIST_DISK=.storage-test/explorer-seed.img ROOT_MIB=64
 python3 tests/qemu_explorer_test.py
 ```
 
 Host tests run the real Explorer operations and input handling against a sandbox
-with ASan/UBSan, including failed-copy cleanup, existing-name protection, sorting,
-navigation, previews and launch bookkeeping. They also render
+with ASan/UBSan, including Trash/Restore, duplicate names and restore collisions,
+guarded same-size edits and source replacement, non-`/mnt` volume discovery,
+Retry/Skip/Skip All and preservation of partially moved source folders,
+missing parents, removable volumes/relabeling, failed metadata writes and flushes,
+corrupt records, Empty Trash beyond 512 entries, multi-selection, recursive folder deletion,
+monotonic overall byte progress, file/folder counts, cancellable counting,
+protected drive roots, recursive folder copies and moves,
+folder merging, hidden/empty folders, trees with over 512 children, self-copy
+guards, nested failures, batch copies/moves/deletes,
+replace-all/rename-all, cancellation, failed-copy cleanup, replacement rollback,
+sorting, navigation, previews and launch bookkeeping. They also render a conflict
+dialog to `.storage-test/explorer-host.ppm.conflict.ppm` and the main window to
 `.storage-test/explorer-host.png`. The QEMU test boots a disposable seed copy,
 checks the actual nonblocking wait syscall, launches Explorer from Start, uses
 real mouse/keyboard input, resizes Explorer, consoles, all built-in windows and
 a legacy GUI app, launches console and GUI apps, and validates saved
 files with the Linux ext4 checker. Screenshots are in `.storage-test/`.
+
+The focused `qemu_explorer_safety_test.py` boots a disposable seed copy, exercises
+the real snapshot/consume/publication syscalls and GUI Trash/Restore (including
+`/tmp`), recursive permanent deletion, overall cross-volume move progress and
+Retry/Skip. It unplugs/reconnects a separate disposable FAT32 volume during a
+copy, then cold-boots the guest and restores a persisted Trash item. It verifies
+guest file contents and checks the extracted ext4 filesystem with `e2fsck`.

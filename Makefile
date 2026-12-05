@@ -264,6 +264,17 @@ test-fat32: .storage-test/fat32-test
 test-exfat: .storage-test/fat32-test
 	./.storage-test/fat32-test exfat
 
+.storage-test/ext4-test .storage-test/fat32-test: src/fs/file_operations.h src/fs/fileinfo.h
+
+test-explorer-safety: test-explorer test-fat32 test-exfat
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -iquote src/core -iquote src/drivers tests/ramfs_save_test.cpp -o .storage-test/ramfs-guard-test
+	ASAN_OPTIONS=detect_leaks=0 .storage-test/ramfs-guard-test
+
+test-explorer-safety-qemu:
+	$(MAKE) iso PERSIST_DISK=.storage-test/explorer-hardening-seed.img ROOT_MIB=64
+	python3 tests/qemu_explorer_safety_test.py
+.PHONY: test-explorer-safety test-explorer-safety-qemu
+
 .storage-test/autogrow-test: tests/autogrow_test.cpp src/fs/usb_autogrow.h src/fs/storage_policy.h src/fs/ext4_vfs.h src/fs/vfs.h src/drivers/block.h Makefile $(patsubst third_party/lwext4/src/%.c,.storage-test/ext4-host/%.o,$(EXT4_SRC))
 	$(CXX) -O1 -g -std=c++20 -no-pie -fsanitize=address,undefined $(EXT4_CONFIG) $(EXT4_INC) -Isrc/fs -Isrc/drivers $< $(filter %.o,$^) -o $@
 
@@ -428,7 +439,7 @@ user/bundle_demo.o: user/bundle_demo.c user/wizlib.h src/core/wiz.h
 bundle_demo.elf: user/bundle_demo.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-user/explorer.o: user/explorer.cpp user/native_ui.h user/native_audio.h user/native_text.h user/native_controls.h src/gui/window_input.h src/gui/power_icons.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/gui/ui_font.h src/gui/ui_font_data.h
+user/explorer.o: user/explorer.cpp user/explorer_trash.h user/native_ui.h user/native_audio.h user/native_text.h user/native_controls.h src/fs/fileinfo.h src/gui/window_input.h src/gui/power_icons.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
 explorer.elf: user/explorer.o

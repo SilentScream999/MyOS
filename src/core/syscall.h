@@ -68,6 +68,7 @@
 #include "app_console.h"
 #include "drivers/hda.h"
 #include "firmware_diag.h"
+#include "file_operations.h"
 
 // ── MSR addresses ─────────────────────────────────────────────────────────────
 
@@ -131,12 +132,13 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_PROCESS_INFO 218u // (records, capacity|placement flag, totals, metadata?, placement?)
 #define SYS_KERNEL_CPU 219u // (KernelCpuInfo*); renew PID 0 profiling lease
 #define SYS_EJECT 220u // external drive path; 0=done, 1=no explicit flush, -2=busy, -3=flush failed
-#define SYS_STORAGE_STATE 221u // action 0=mount generation; action 1=path supports external-drive eject
+#define SYS_STORAGE_STATE 221u // 0=generation,1=eject support,2=owning mount path,3=directory mount enumeration
 #define SYS_AUDIO 224u // action 0=query,1=test,2=alt DAC,3=firmware status,4=unmute,5=toggle; kind 0=auto,1=speaker,2=headphone,3=line
 #define SYS_FIRMWARE_DIAG 225u // bounded Fn trace and read-only ACPI table export
 #define SYS_CPU_INFO 226u // CpuSnapshot*: per-logical-processor idle/time snapshot
 #define SYS_CPU_TOPOLOGY 227u // CpuTopology*: physical-core grouping of online logical CPUs
 #define SYS_GPU_INFO 228u
+#define SYS_FILE_OPERATION 229u // 0=snapshot,1=validate,2=guarded consume,3=publish staged file
 static GpuInfo gpu_info_snapshot();
 #define SYS_CHDIR   80u
 #define SYS_MKDIR   83u
@@ -630,6 +632,19 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_WRITE:  return sys_write(a1, a2, a3);
         case SYS_OPEN:   return sys_open(a1, a2);
         case SYS_CLOSE:  return sys_close(a1);
+        case SYS_FILE_OPERATION: {
+            char path[256];
+            if(a1==3){char target[256];
+                return get_user_path(a2,path,256)&&get_user_path(a3,target,256)?vfs_publish(path,target):(uint64_t)-1;}
+            if(a1>2||!g_current_task||a2>=MAX_FDS||!a4||a4>=USERSPACE_END||sizeof(FileSnapshot)>USERSPACE_END-a4||
+                !get_user_path(a3,path,256))return (uint64_t)-1;
+            file* f=g_current_task->fd_table[a2];if(!f)return (uint64_t)-1;
+            if(a1==0)return vfs_file_snapshot(f,path,(FileSnapshot*)a4);
+            FileSnapshot expected=*(const FileSnapshot*)a4;
+            if(a1==1)return vfs_snapshot_matches(f,path,expected)?0:(uint64_t)-1;
+            int result=vfs_consume_snapshot(f,path,expected);
+            if(result!=-1){g_current_task->fd_table[a2]=nullptr;kfree(f);}return result;
+        }
         case SYS_FSYNC:
             return g_current_task && a1 < MAX_FDS ? vfs_fsync(g_current_task->fd_table[a1]) : (uint64_t)-1;
         case SYS_FTRUNCATE:
@@ -775,6 +790,12 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         }
         case SYS_STORAGE_STATE: {
             if (a1 == 0) return vfs_storage_generation;
+            if(a1==2||a1==3){
+                if(!a3||a3>=USERSPACE_END||a4<256||256>USERSPACE_END-a3)return (uint64_t)-1;
+                if(a1==3)return vfs_mount_path(a2,(char*)a3);
+                char source[256];if(!get_user_path(a2,source,256))return (uint64_t)-1;
+                return vfs_volume_path(source,(char*)a3);
+            }
             char path[256];
             if (a1 != 1 || !get_user_path(a2, path, sizeof(path))) return (uint64_t)-1;
             vnode* vn = vfs_namei(path);
