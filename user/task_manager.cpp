@@ -15,7 +15,7 @@ static bool kernel_details=false;
 static bool gpu_tab=false,gpu_available=false,gpu_sampled=false;
 static GpuInfo gpu{};
 static CpuHistory render_history,blit_history,gpu_peak_history;
-static int scroll=0;
+static int scroll=0,cpu_scroll[2]{},cpu_drag_offset=-1;
 static bool dirty=true;
 constexpr uint32_t BG=0xff1a1925,PANEL=0xff2b273b,INK=0xffeeebf8,MUTED=0xffa49bb6,LINE=0xff39334b;
 constexpr int TABLE_TOP=60,LIST_TOP=94,ROW_HEIGHT=30;
@@ -102,9 +102,10 @@ static void plot(const CpuHistory& h,int x,int y,int w,int height,uint32_t color
         px=sx;py=sy;previous=true;
     }
 }
+static constexpr int CHART_AXIS_W=35;
 static void chart(const CpuHistory& h,int x,int y,int w,int height,uint32_t stroke,uint32_t fill){
-    int left=x+35;
-    w-=35;
+    int left=x+CHART_AXIS_W;
+    w-=CHART_AXIS_W;
     for(int i=0;i<=4;++i){
         int gy=y+i*(height-1)/4;
         surface.rect(left,gy,w,1,LINE);
@@ -130,28 +131,90 @@ static void side_card(bool is_gpu,int y){
     surface.text(18,y+27,value,MUTED,0,12);
     plot(history,sidebar()-58,y+17,43,28,stroke);
 }
+// Scale the plot at 5:2 and CPU cards at 8:3, limited by both dimensions.
+static constexpr int CPU_GRAPH_Y=118,CPU_TILE_GAP=7,CPU_TILE_GUTTER=20,CPU_FOOTER=16;
+static constexpr int CPU_OVERVIEW_COLS=4;
+static int cpu_graph_height(int panel_w){return (panel_w-CHART_AXIS_W)*2/5;}
+static int cpu_tile_width(int panel_w,int cols){return (panel_w-CPU_TILE_GUTTER+CPU_TILE_GAP)/cols-CPU_TILE_GAP;}
+static int cpu_tile_height(int tile_w){return tile_w*3/8;}
+static int& cpu_scroll_row(){return cpu_scroll[logical_grid?1:0];}
+struct CpuLayout {
+    int x,w,count,cols,rows,graph_h,top,room,visible,limit,tile_w,tile_h;
+    int bar_x,thumb_h,travel;
+    int thumb_y(int row)const{return top+(limit?travel*row/limit:0);}
+};
+static CpuLayout cpu_layout(){
+    CpuLayout l{};
+    l.x=pane_x();
+    l.count=(int)logical.snapshot.count;
+    const int reserve=l.count>CPU_OVERVIEW_COLS?2:1;
+    // Choose the widest panel that still lets the chart and the first rows fit.
+    // Use the same width in both CPU modes so the toggle never jumps sideways.
+    int low=CHART_AXIS_W,high=pane_w();
+    while(low<high){
+        const int width=low+(high-low+1)/2;
+        const int tiles=reserve*cpu_tile_height(cpu_tile_width(width,CPU_OVERVIEW_COLS))+(reserve-1)*CPU_TILE_GAP;
+        if(CPU_GRAPH_Y+cpu_graph_height(width)+72+tiles+CPU_FOOTER<=surface.h)low=width;
+        else high=width-1;
+    }
+    l.w=low;l.graph_h=cpu_graph_height(l.w);
+    l.cols=logical_grid&&l.count>=2&&l.count<=4?2:CPU_OVERVIEW_COLS;
+    l.top=logical_grid?114:CPU_GRAPH_Y+l.graph_h+72;
+    l.room=surface.h-l.top-CPU_FOOTER;
+    l.rows=(l.count+l.cols-1)/l.cols;
+    l.tile_w=cpu_tile_width(l.w,l.cols);
+    l.tile_h=cpu_tile_height(l.tile_w);
+    l.visible=(l.room+CPU_TILE_GAP)/(l.tile_h+CPU_TILE_GAP);
+    l.limit=l.rows>l.visible?l.rows-l.visible:0;
+    l.bar_x=l.x+l.w-12;
+    if(l.limit){
+        l.thumb_h=l.room*l.visible/l.rows;
+        if(l.thumb_h<20)l.thumb_h=20;
+        l.travel=l.room-l.thumb_h;
+    }
+    return l;
+}
+static void set_cpu_scroll(int64_t row,const CpuLayout& l){
+    const int next=row<0?0:row>l.limit?l.limit:(int)row;
+    if(next!=cpu_scroll_row()){cpu_scroll_row()=next;dirty=true;}
+}
+static bool handle_cpu_scroll(const NativeEvent& e,bool click,const CpuLayout& l){
+    if(e.type==2){cpu_drag_offset=-1;return false;}
+    if(!l.limit){cpu_drag_offset=-1;return false;}
+    if(e.type==3&&cpu_drag_offset>=0){
+        int64_t y=(int64_t)e.y-cpu_drag_offset-l.top;
+        if(y<0)y=0;if(y>l.travel)y=l.travel;
+        if(l.travel)set_cpu_scroll((y*l.limit+l.travel/2)/l.travel,l);
+        return true;
+    }
+    if(e.y<l.top||e.y>=l.top+l.room||e.x<l.x||e.x>=l.x+l.w)return false;
+    if(e.type==4){set_cpu_scroll((int64_t)cpu_scroll_row()-e.delta,l);return true;}
+    if(click&&e.x>=l.bar_x-4){
+        const int thumb_y=l.thumb_y(cpu_scroll_row());
+        if(e.y>=thumb_y&&e.y<thumb_y+l.thumb_h)cpu_drag_offset=e.y-thumb_y;
+        else set_cpu_scroll(cpu_scroll_row()+(e.y<thumb_y?-l.visible:l.visible),l);
+        return true;
+    }
+    return false;
+}
 static void render_cpu(){
-    const int x=pane_x(),w=pane_w();
+    const auto l=cpu_layout();
+    const int x=l.x,w=l.w,count=l.count,graph_h=l.graph_h,graph_y=CPU_GRAPH_Y;
+    set_cpu_scroll(cpu_scroll_row(),l);
     surface.text(x,71,"CPU",INK,0,24);
     const int toggle=x+w-186;
     surface.rounded(toggle,70,186,29,5,PANEL);
     surface.rounded(logical_grid?toggle+58:toggle+1,71,logical_grid?127:57,27,4,0xff574678);
     surface.centered_text(toggle,70,58,29,"Total",INK,12);
     surface.centered_text(toggle+58,70,128,29,"Logical processors",INK,12);
-    int count=(int)logical.snapshot.count;
-    bool single=count==1;
-    int graph_y=118,graph_h=surface.h-graph_y-144;
-    if(single){
-        int compact=surface.h*7/20;
-        if(compact>210)compact=210;
-        if(graph_h>compact)graph_h=compact;
-    }
-    char value[32];
+    char value[32]="Total: ";
+    if(!logical.failed&&logical.aggregate_valid)percent(logical.total,value+7);
+    else append_text(value,sizeof(value),"--");
+    surface.text(x+55,77,value,CPU_LINE,toggle-6,16);
     if(!logical_grid){
         chart(logical.aggregate,x,graph_y,w,graph_h,CPU_LINE,CPU_FILL);
-        if(!logical.failed&&logical.aggregate_valid)percent(logical.total,value);
-        else native_copy(value,sizeof(value),logical.failed?"CPU timing unavailable":"Sampling...");
-        surface.text(x+w-9-ui_text_width(ui_font_for_pixels(20),value),graph_y+8,value,CPU_LINE,0,20);
+        if(!logical.aggregate_valid)
+            surface.text(x+44,graph_y+8,logical.failed?"CPU timing unavailable":"Sampling...",MUTED,0,12);
         int y=graph_y+graph_h+23;
         surface.text(x,y,"Physical cores",MUTED,0,12);
         surface.text(x+w/2,y,"Logical processors",MUTED,0,12);
@@ -160,30 +223,59 @@ static void render_cpu(){
         if(logical.failed)native_copy(value,sizeof(value),"Unknown");else native_number((unsigned)count,value);
         surface.text(x+w/2,y+16,value,INK,0,18);
     }
-    int shown=logical_grid?count:(count<4?count:4);
-    // Give a lone processor the same compact tile footprint as the four-CPU
-    // strip rather than stretching one sparkline across the entire pane.
-    int cols=single?4:logical_grid?(count>16?8:count>4?4:count>1?2:1):(shown?shown:1);
-    int rows=(shown+cols-1)/cols;
-    int top=logical_grid?114:single?graph_y+graph_h+72:surface.h-65;
-    int h=logical_grid?(single?76:(surface.h-top-12)/(rows?rows:1)-7):51;
-    int cw=(w+6)/cols-6;
+    const int first=cpu_scroll_row()*l.cols;
+    int end=first+l.visible*l.cols;if(end>count)end=count;
+    const int cw=l.tile_w,h=l.tile_h;
+    const auto* font=ui_font_for_pixels(12);
     bool worker_legend=false;
-    for(int i=0;i<shown;++i){
+    for(int i=first;i<end;++i){
         const auto& cpu=logical.snapshot.cpus[i];
-        int cx=x+(i%cols)*(cw+6),cy=top+(i/cols)*(h+7);
+        const int tile=i-first;
+        int cx=x+(tile%l.cols)*(cw+CPU_TILE_GAP),cy=l.top+(tile/l.cols)*(h+CPU_TILE_GAP);
         bool worker=(cpu.flags&CPU_INFO_COMPOSITOR)!=0;
         surface.rounded(cx,cy,cw,h,4,worker?CPU_FILL:CARD);
-        char label[48]="CPU ";append_number(label,sizeof(label),cpu.index);
-        if(worker&&cw>=122){
-            surface.rounded(cx+cw-73,cy+4,68,17,4,0xff574678);
-            surface.centered_text(cx+cw-73,cy+4,68,17,"Compositor",INK,12);
-        }else if(worker){append_text(label,sizeof(label)," *");worker_legend=true;}
-        surface.text(cx+6,cy+5,label,INK,cx+cw-2,12);
-        plot(logical.history[cpu.index],cx+6,cy+22,cw-12,h-27,CPU_LINE,logical_grid?CPU_FILL:0);
+        char label[24]="CPU ";append_number(label,sizeof(label),cpu.index);
+        const auto& history=logical.history[cpu.index];
+        const auto last=history.count?history.at(history.count-1):CpuHistory::Sample{};
+        if(last.valid&&last.tick==logical.snapshot.tick_ms){
+            native_number((last.cpu+5)/10,value);
+            append_text(value,sizeof(value),"%");
+        }else native_copy(value,sizeof(value),"--");
+        const int value_x=cx+cw-5-ui_text_width(font,value);
+        const int label_x=cx+(cw<80?4:6);
+        if(worker){
+            const int badge_x=value_x-73;
+            if(badge_x>=label_x+ui_text_width(font,label)+7){
+                surface.rounded(badge_x,cy+4,68,17,4,0xff574678);
+                surface.centered_text(badge_x,cy+4,68,17,"Compositor",INK,12);
+            }else{
+                if(label_x+ui_text_width(font,label)+ui_text_width(font,"*")+2<value_x)
+                    append_text(label,sizeof(label),"*");
+                worker_legend=true;
+            }
+        }
+        surface.text(label_x,cy+5,label,INK,value_x-2,12);
+        surface.text(value_x,cy+5,value,CPU_LINE,0,12);
+        // Scale the plot padding inside each card too, keeping a floor for the text.
+        const int pad=cw*6/136>4?cw*6/136:4;
+        const int plot_top=h*22/51>20?h*22/51:20;
+        const int plot_bottom=h*5/51>3?h*5/51:3;
+        plot(history,cx+pad,cy+plot_top,cw-2*pad,h-plot_top-plot_bottom,CPU_LINE,logical_grid?CPU_FILL:0);
     }
-    if(logical_grid&&!shown)surface.text(x,123,"Logical processor data unavailable",MUTED);
-    if(worker_legend)surface.text(x,single?top+h+2:surface.h-14,"* Compositor",MUTED,0,12);
+    if(logical_grid&&!count)surface.text(x,123,"Logical processor data unavailable",MUTED);
+    if(l.limit){
+        surface.rounded(l.bar_x,l.top,10,l.room,4,LINE);
+        surface.rounded(l.bar_x,l.thumb_y(cpu_scroll_row()),10,l.thumb_h,4,0xff8e74af);
+        native_copy(value,sizeof(value),"CPU tiles ");
+        append_number(value,sizeof(value),first+1);append_text(value,sizeof(value),"-");
+        append_number(value,sizeof(value),end);append_text(value,sizeof(value)," of ");
+        append_number(value,sizeof(value),count);
+        surface.text(x,surface.h-14,value,MUTED,0,12);
+    }
+    if(worker_legend){
+        const char* legend="* Compositor";
+        surface.text(x+w-ui_text_width(font,legend),surface.h-14,legend,MUTED,0,12);
+    }
 }
 static void gpu_name(char* name,unsigned n){
     if(gpu.device==0x5916||gpu.device==0x5921)native_copy(name,n,"Intel HD Graphics 620");
@@ -311,6 +403,7 @@ static void render(){
 }
 static void show_performance(bool enabled){
     if(performance==enabled)return;
+    cpu_drag_offset=-1;
     if(enabled){
         logical.snapshot={};
         gpu_available=false;gpu_sampled=false;
@@ -321,9 +414,9 @@ static void show_performance(bool enabled){
 }
 static bool handle_event(const NativeEvent& e){
     if(e.type==7)return true;
-    if(e.type==8&&native_accept_resize(window_id,surface)){clamp_scroll();dirty=true;}
+    if(e.type==8&&native_accept_resize(window_id,surface)){cpu_drag_offset=-1;clamp_scroll();dirty=true;}
     if(e.type==5&&(e.key=='g'||e.key=='G')){
-        gpu_tab=performance?!gpu_tab:true;
+        cpu_drag_offset=-1;gpu_tab=performance?!gpu_tab:true;
         show_performance(true);dirty=true;return false;
     }
     if(e.type==5&&(e.key=='p'||e.key=='P'||e.key=='k'||e.key=='K')){
@@ -338,13 +431,18 @@ static bool handle_event(const NativeEvent& e){
         if(!performance&&e.x>=details_x()&&e.x<details_x()+DETAILS_WIDTH){toggle_details();return false;}
     }
     if(performance){
+        if(!gpu_tab){
+            const auto l=cpu_layout();
+            set_cpu_scroll(cpu_scroll_row(),l);
+            if(handle_cpu_scroll(e,click,l))return false;
+        }
         if(click&&e.x>=9&&e.x<sidebar()-10){
             if(e.y>=69&&e.y<122){gpu_tab=false;dirty=true;}
-            if(e.y>=132&&e.y<185){gpu_tab=true;dirty=true;}
+            if(e.y>=132&&e.y<185){cpu_drag_offset=-1;gpu_tab=true;dirty=true;}
         }
-        int end=pane_x()+pane_w();
+        int end=cpu_layout().x+cpu_layout().w;
         if(click&&!gpu_tab&&e.x>=end-186&&e.x<end&&e.y>=70&&e.y<99){
-            logical_grid=e.x>=end-128;dirty=true;
+            cpu_drag_offset=-1;logical_grid=e.x>=end-128;dirty=true;
         }
         return false;
     }

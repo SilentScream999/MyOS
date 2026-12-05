@@ -17,12 +17,10 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/hid_media_report.h src/drivers/audio_events.h \
   src/drivers/usb_hub_watch.h src/drivers/usb_hub_async.h \
   src/drivers/usb_root_ports.h src/drivers/../core/frame_gap_trace.h \
-  src/core/../drivers/gpu_frame_gap.h \
-  src/core/../drivers/gpu_launch_trace.h src/core/tty.h \
-  src/core/terminal.h src/drivers/usb_device_tree.h src/arch/idt.h \
-  src/arch/fp_context.h src/arch/msr_probe.h src/arch/cpu_power.h \
-  src/arch/cpu_power_policy.h src/arch/../drivers/power_diag.h \
-  src/arch/irq.h src/arch/timer.h src/arch/rtc.h src/arch/acpi.h \
+  src/drivers/usb_device_tree.h src/arch/idt.h src/arch/fp_context.h \
+  src/arch/msr_probe.h src/arch/cpu_power.h src/arch/cpu_power_policy.h \
+  src/arch/../drivers/power_diag.h src/arch/irq.h src/arch/timer.h \
+  src/arch/rtc.h src/core/tty.h src/core/terminal.h src/arch/acpi.h \
   src/core/syscall.h src/core/app.h src/gui/wm.h src/gui/graphics.h \
   src/drivers/mouse.h src/gui/surface.h src/gui/visibility.h \
   src/gui/gpu_compositor.h src/drivers/gpu_perf.h \
@@ -52,9 +50,9 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/fn_probe.h src/drivers/fn_trace.h \
   src/drivers/audio_volume.h src/drivers/hda_pcm_ring.h \
   src/drivers/hda_pcm.h src/core/firmware_diag.h \
-  src/drivers/power_diag.h src/fs/ramfs.h src/fs/recovery.h \
-  src/arch/boot_module.h src/arch/../../limine.h src/fs/ext4_vfs.h \
-  third_party/lwext4/include/ext4.h \
+  src/drivers/power_diag.h src/fs/file_operations.h src/fs/ramfs.h \
+  src/fs/recovery.h src/arch/boot_module.h src/arch/../../limine.h \
+  src/fs/ext4_vfs.h third_party/lwext4/include/ext4.h \
   third_party/lwext4/include/ext4_config.h \
   third_party/lwext4/include/ext4_types.h \
   third_party/lwext4/include/ext4_blockdev.h \
@@ -70,8 +68,9 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   third_party/lwext4/include/ext4_fs.h \
   third_party/lwext4/include/ext4_misc.h src/fs/fat32_vfs.h \
   src/fs/fat_time.h third_party/fatfs/ff.h third_party/fatfs/ffconf.h \
-  third_party/fatfs/diskio.h src/fs/tar.h src/core/exec.h src/core/elf.h \
-  src/core/wiz.h src/core/frame_gap_trace.h src/drivers/intel_gpu.h \
+  third_party/fatfs/diskio.h src/fs/tar.h src/core/exec.h \
+  src/core/../drivers/gpu_launch_trace.h src/core/elf.h src/core/wiz.h \
+  src/core/frame_gap_trace.h src/drivers/intel_gpu.h \
   src/drivers/gpu_cmds.h src/drivers/gpu_scene_commands.h \
   src/drivers/gpu_address_space.h src/drivers/gpu_mapping_cache.h \
   src/drivers/gpu_display.h src/drivers/gpu_kbl_clock.h \
@@ -173,14 +172,6 @@ src/drivers/usb_root_ports.h:
 
 src/drivers/../core/frame_gap_trace.h:
 
-src/core/../drivers/gpu_frame_gap.h:
-
-src/core/../drivers/gpu_launch_trace.h:
-
-src/core/tty.h:
-
-src/core/terminal.h:
-
 src/drivers/usb_device_tree.h:
 
 src/arch/idt.h:
@@ -200,6 +191,10 @@ src/arch/irq.h:
 src/arch/timer.h:
 
 src/arch/rtc.h:
+
+src/core/tty.h:
+
+src/core/terminal.h:
 
 src/arch/acpi.h:
 
@@ -339,6 +334,8 @@ src/core/firmware_diag.h:
 
 src/drivers/power_diag.h:
 
+src/fs/file_operations.h:
+
 src/fs/ramfs.h:
 
 src/fs/recovery.h:
@@ -396,6 +393,8 @@ third_party/fatfs/diskio.h:
 src/fs/tar.h:
 
 src/core/exec.h:
+
+src/core/../drivers/gpu_launch_trace.h:
 
 src/core/elf.h:
 

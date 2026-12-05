@@ -17,7 +17,7 @@ static uint64_t native_call(uint64_t n,uint64_t arg,uint64_t,uint64_t,uint64_t,u
     if(n==228){++gpu_reads;if(gpu_read_failed)return (uint64_t)-1;*reinterpret_cast<GpuInfo*>(arg)=mock_gpu;}
     return 0;
 }
-static uint32_t pixels[760*600];
+static uint32_t pixels[1920*1080];
 static void process(int i,uint32_t pid,uint64_t cycles,const char* name,uint32_t kind=PROCESS_PROGRAM) {
     usage.incoming[i]={};usage.incoming[i].pid=pid;usage.incoming[i].cpu_cycles=cycles;
     native_copy(usage.incoming[i].name,256,name);
@@ -65,7 +65,7 @@ int main(int argc,char** argv) {
     render();assert(syncs==2);
     assert(pixels[TABLE_TOP*760]==PANEL&&pixels[(TABLE_TOP+32)*760]==LINE);
     if(argc>1){FILE* f=fopen(argv[1],"wb");assert(f);fprintf(f,"P6\n760 600\n255\n");
-        for(auto p:pixels){unsigned char rgb[]={(unsigned char)(p>>16),(unsigned char)(p>>8),(unsigned char)p};fwrite(rgb,1,3,f);}fclose(f);}
+        for(int i=0;i<760*600;++i){auto p=pixels[i];unsigned char rgb[]={(unsigned char)(p>>16),(unsigned char)(p>>8),(unsigned char)p};fwrite(rgb,1,3,f);}fclose(f);}
     usage.update(-1);assert(usage.failed&&usage.count==3&&usage.total_cpu==800);
     // Exit, then an idle interval: disappeared processes do not retain rows.
     process(0,1,150,"Compositor",PROCESS_KERNEL);usage.incoming_metadata.tick_ms=3000;
@@ -142,6 +142,11 @@ int main(int argc,char** argv) {
     for(int w:widths){
         surface={pixels,w,w==760?600:440};
         gpu_tab=false;render();snapshot(w==760?"cpu-760":"cpu-620");
+        // The four-CPU overview uses the same height and tile position as one CPU.
+        const auto layout=cpu_layout();
+        const int x=layout.x,top=layout.top,cw=layout.tile_w;
+        assert(pixels[(CPU_GRAPH_Y+layout.graph_h+1)*w+x+layout.w/2]==BG);
+        for(int i=0;i<4;++i)assert(pixels[(top+8)*w+x+i*(cw+CPU_TILE_GAP)+5]==(i==2?CPU_FILL:CARD));
         handle_event({1,pane_x()+pane_w()-10,83,1,0,0});assert(logical_grid);
         render();snapshot(w==760?"logical-760":"logical-620");
         handle_event({1,pane_x()+pane_w()-170,83,1,0,0});assert(!logical_grid);
@@ -161,16 +166,66 @@ int main(int argc,char** argv) {
     for(int w:widths){
         int h=w==760?600:440;
         surface={pixels,w,h};render();
-        int x=pane_x(),y=118+h*7/20+72;
+        const auto layout=cpu_layout();
+        const int x=layout.x,y=layout.top;
         assert(pixels[(y+8)*w+x+5]==CARD);
         assert(pixels[(y+8)*w+x+pane_w()/2]==BG);
-        assert(pixels[(118+h*7/20+1)*w+x+pane_w()/2]==BG);
+        assert(pixels[(CPU_GRAPH_Y+layout.graph_h+1)*w+x+layout.w/2]==BG);
         snapshot(w==760?"single-cpu-760":"single-cpu-620");
         handle_event({1,x+pane_w()-10,83,1,0,0});assert(logical_grid);
         render();
         assert(pixels[123*w+x+5]==CARD&&pixels[123*w+x+pane_w()/2]==BG);
         handle_event({1,x+pane_w()-170,83,1,0,0});assert(!logical_grid);
     }
+    // At minimum size, eight tiles fit at once; wheel, track, and thumb reach the rest.
+    logical={};mock_cpu.count=32;mock_topology={32,16,1,0,{}};
+    for(unsigned i=0;i<32;++i)mock_cpu.cpus[i]={i,i==31?CPU_INFO_COMPOSITOR:0,10000,1000};
+    mock_cpu.tick_ms+=1000;refresh();
+    for(unsigned i=0;i<32;++i){mock_cpu.cpus[i].sampled_at+=1000;mock_cpu.cpus[i].idle_cycles+=i==31?0:1000;}
+    mock_cpu.tick_ms+=1000;refresh();
+    assert(logical.aggregate_valid&&logical.total==31&&logical.cpu[31]==1000);
+    surface={pixels,620,440};render();
+    const auto narrow=cpu_layout();
+    const int x=narrow.x,w=surface.w,cw=narrow.tile_w,second=narrow.top+narrow.tile_h+CPU_TILE_GAP;
+    assert(narrow.limit==6&&narrow.visible==2);
+    assert(pixels[(second+8)*w+x+3*(cw+CPU_TILE_GAP)+5]==CARD);
+    assert(pixels[(narrow.top+8)*w+narrow.bar_x+5]==0xff8e74af);
+    handle_event({4,x+10,second+8,0,0,-1});assert(cpu_scroll_row()==1);
+    handle_event({1,narrow.bar_x+5,narrow.top+narrow.room-2,1,0,0});assert(cpu_scroll_row()==3);
+    handle_event({1,narrow.bar_x+5,narrow.thumb_y(cpu_scroll_row())+5,1,0,0});
+    handle_event({3,x,narrow.top+narrow.room+10,0,0,0});assert(cpu_scroll_row()==6);
+    handle_event({2,x,narrow.top,1,0,0});
+    handle_event({3,x,narrow.top,0,0,0});assert(cpu_scroll_row()==6&&cpu_drag_offset<0);
+    render();assert(pixels[(second+8)*w+x+3*(cw+CPU_TILE_GAP)+5]==CPU_FILL);
+    handle_event({1,x+narrow.w-10,83,1,0,0});assert(logical_grid);
+    render();
+    const auto grid=cpu_layout();
+    handle_event({4,x+10,grid.top+8,0,0,-100});
+    render();
+    assert(cpu_scroll_row()==grid.limit);
+    const int last_row=grid.rows-1-grid.limit;
+    assert(pixels[(grid.top+last_row*(grid.tile_h+CPU_TILE_GAP)+8)*w+x+3*(grid.tile_w+CPU_TILE_GAP)+5]==CPU_FILL);
+    handle_event({1,x+narrow.w-170,83,1,0,0});assert(!logical_grid&&cpu_scroll_row()==6);
+    const int wide_widths[]={1280,1920};
+    auto prior=narrow;
+    for(int width:wide_widths){
+        surface={pixels,width,width==1280?720:1080};render();
+        const auto wide=cpu_layout();
+        assert(wide.w>prior.w&&wide.graph_h>prior.graph_h&&wide.tile_h>prior.tile_h&&wide.tile_w>prior.tile_w);
+        assert(wide.graph_h*5<=(wide.w-CHART_AXIS_W)*2&&wide.graph_h*5>(wide.w-CHART_AXIS_W)*2-5);
+        assert(wide.tile_h*8<=wide.tile_w*3&&wide.tile_h*8>wide.tile_w*3-8);
+        assert(cpu_scroll_row()<=wide.limit&&wide.visible>=2);
+        assert(pixels[CPU_GRAPH_Y*width+wide.x+wide.w-1]==LINE);
+        assert(wide.w==pane_w()||pixels[CPU_GRAPH_Y*width+wide.x+wide.w]==BG);
+        handle_event({1,wide.x+wide.w-10,83,1,0,0});assert(logical_grid);
+        const auto wide_grid=cpu_layout();
+        assert(wide_grid.w==wide.w&&wide_grid.tile_h>grid.tile_h&&wide_grid.tile_h==wide_grid.tile_w*3/8);
+        handle_event({1,wide.x+wide.w-170,83,1,0,0});assert(!logical_grid);
+        prior=wide;
+    }
+    // A very wide but shallow client is constrained by height, not stretched.
+    surface={pixels,1920,440};render();
+    assert(cpu_layout().w==narrow.w&&cpu_layout().graph_h==narrow.graph_h);
     auto prior_gpu_reads=gpu_reads, prior_cpu_reads=cpu_reads, prior_kernel_reads=kernel_reads;
     handle_event({5,0,0,'k',0,0});assert(!performance&&kernel_details);
     assert(gpu_reads==prior_gpu_reads&&cpu_reads==prior_cpu_reads&&kernel_reads>prior_kernel_reads);
