@@ -4,9 +4,21 @@ Archive Manager remains a native, resizable ZIP contents browser at
 `/bin/archive_manager.wiz`. Open it from Start or double-click a `.zip` in Explorer.
 Opening a ZIP lists its contents; it does not start extraction or open the
 extraction dialog. Open ZIP / Ctrl+O uses the common file browser. Ctrl+L focuses
-the thin-bordered archive-path field. The contents list shows paths and unpacked
-byte counts; wheel/arrow navigation scrolls/selects. Opening individual members
-in another app remains future work.
+the thin-bordered archive-path field. The contents list browses one archive
+folder at a time, synthesizing folders
+when only their descendants have ZIP records. Double-click/Enter opens a folder;
+Up, Backspace or Escape returns to its parent. Folders sort first. Wheel/arrow
+navigation scrolls/selects. Opening individual files in another app remains
+future work; Extract selected saves them outside the ZIP.
+
+Ctrl-click toggles selections, Shift-click/Shift+arrows selects a range, and
+Ctrl+A selects the current folder's listed items. Extract selected opens a compact
+540 by 280 confirmation window owned by Archive Manager. It uses the same
+streaming extractor and open-folder option as Extract all. Selected folders
+include every descendant, including empty folders, while preserving paths from
+the archive root. Unselected members are skipped, and progress counts selected
+bytes only. Cancelling/closing this dialog keeps Archive Manager open. Closing
+the browser cancels its selected extraction.
 
 ## Compact extraction
 
@@ -73,7 +85,7 @@ license are in `third_party/miniz/`. Installed images include
 
 Indexing validates end/central/local records, ranges, names, flags and sizes. It
 rejects duplicate paths and file/folder conflicts before extraction starts. Final
-path lengths are checked before creating the root folder.
+selected path lengths are checked before creating the root folder.
 
 Each member streams into an exclusive private temporary while its CRC32 and exact
 unpacked size are checked. Only after successful completion/checksum, source

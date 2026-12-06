@@ -75,6 +75,14 @@ extern "C" void _start(){
             native_call(200,(uint64_t)"Explorer extraction verified",20,420,340,80);break;}
         native_call(35,10);
     }
+    for(unsigned i=0;success&&i<12000;++i){file_info info{},other{};
+        if(sys_stat("/home/demo/selection (1)/nested/notes.txt",&info)==0&&info.size==35){
+            bool only_selected=sys_stat("/home/demo/selection (1)/large.bin",&other)!=0&&
+                sys_stat("/home/demo/selection (1)/hello.txt",&other)!=0;
+            native_call(200,(uint64_t)(only_selected?"Selected extraction verified":"Selected extraction FAILED"),20,520,340,80);break;
+        }
+        native_call(35,10);
+    }
     for(;;)native_call(35,100);
 }
 """)
@@ -88,7 +96,8 @@ extern "C" void _start(){
         archive.writestr('nested/notes.txt','alpha beta alpha\nsecond line\nthird\n',compress_type=zipfile.ZIP_DEFLATED)
         archive.writestr('large.bin',b'L'*(20*1024*1024),compress_type=zipfile.ZIP_DEFLATED)
     with tarfile.open(stage/'boot/initrd.tar','a',format=tarfile.USTAR_FORMAT) as archive:
-        home=tarfile.TarInfo('home');home.type=tarfile.DIRTYPE;home.mode=0o755;archive.addfile(home)
+        for directory in ('home','mnt'):
+            folder=tarfile.TarInfo(directory);folder.type=tarfile.DIRTYPE;folder.mode=0o755;archive.addfile(folder)
         for name,content in [('home/demo.zip',data.getvalue()),('tools-launch.elf',binary.read_bytes())]:
             info=tarfile.TarInfo(name);info.size=len(content);info.mode=0o644;archive.addfile(info,io.BytesIO(content))
     shutil.copy2(ROOT/'limine.conf',stage/'limine.conf');shutil.copy2(ROOT/'limine/limine-uefi-cd.bin',stage/'limine-uefi-cd.bin')
@@ -184,9 +193,26 @@ def main():
         wait(lambda:'Explorer extraction verified' in windows(),'Explorer extraction did not produce large-file contents')
         wait(lambda:'Extract ZIP' not in windows(),'Compact dialog did not close after extraction')
 
+        # Archive navigation and selected extraction use an owned compact window.
+        _,(ax,ay,aw,ah)=windows()['Archive Manager'];click(ax+20,ay+ah-4)
+        click(ax+110,ay+148);click(ax+110,ay+148);capture('archive-manager-qemu-folder')
+        key('backspace');key('down');click(ax+300,ay+26)
+        wait(lambda:'Extract selected ZIP items' in windows(),'Selected extraction did not open a compact dialog')
+        _,(dx,dy,dw,dh)=windows()['Extract selected ZIP items'];assert (dw,dh)==(540,280)
+        click(dx+24,dy+116);capture('archive-manager-qemu-extract-selected')
+        click(dx+dw-173,dy+dh-31)
+        wait(lambda:'Selected extraction verified' in windows(),'Selected extraction did not preserve paths or included unselected files')
+        wait(lambda:'Extract selected ZIP items' not in windows(),'Owned selected-extraction dialog did not close')
+        assert 'Archive Manager' in windows(),'Selected extraction closed its browser'
+        focus_explorer();key('alt-ret');capture('explorer-qemu-properties');key('esc')
+        _,(x,y,w,h)=windows()['File Explorer'];click(x+w-60,y+118);capture('explorer-qemu-sorted')
+        click(x+w-32,y+76);capture('explorer-qemu-more-icons');key('esc')
+        key('ctrl-l');q.type('/mnt\n',pause=.4);capture('explorer-qemu-eject-toolbar')
+
+        assert 'Selected extraction FAILED' not in windows()
         assert 'ZIP verification FAILED' not in windows()
         assert 'Extraction FAILED' not in windows()
         assert q.command('query-status')['running']
-        print('PASS: large streamed ZIP extraction, compact dialogs/open-folder option, browse-on-double-click, overflow toolbar, Explorer search and ZIP creation')
+        print('PASS: large streamed ZIP extraction, compact dialogs/open-folder option, archive folder navigation/selected extraction, sorting/Properties, menu icons, Eject placement, search and ZIP creation')
     finally:q.close()
 if __name__=='__main__':main()

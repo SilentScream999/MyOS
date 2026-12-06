@@ -2,6 +2,7 @@
 #define WYZAR_EXT4_VFS_H
 #include "vfs.h"
 #include "block.h"
+#include "file_time.h"
 #include <ext4.h>
 #include <ext4_blockdev.h>
 #include <ext4_types.h>
@@ -240,9 +241,15 @@ static int wy_ext4_remove(vnode* dir, const char* name, bool directory) {
 static int wy_ext4_unlink(vnode* dir, const char* name) { return wy_ext4_remove(dir, name, false); }
 static int wy_ext4_rmdir(vnode* dir, const char* name) { return wy_ext4_remove(dir, name, true); }
 static int wy_ext4_stat(vnode* vn, file_info* info) {
+    storage_guard guard;
     auto* n = (wy_ext4_node*)vn->fs_data;
     if (n->deleted || !wy_ext4_ready(n->volume)) return -1;
-    info->size = vn->size; return 0; // Unknown civil timestamps stay zero.
+    char path[512];uint64_t created=0,modified=0;
+    if (!info || !wy_ext4_path(n,path) || ext4_inode_times_get(path,&created,&modified)!=EOK) return -1;
+    info->size = vn->size;
+    info->created = file_time_decode(created);
+    info->modified = file_time_decode(modified);
+    return 0;
 }
 static int wy_ext4_statfs(vnode* vn, fs_info* out) {
     storage_guard guard;
@@ -413,6 +420,7 @@ static vnode* wy_ext4_mount(wy_ext4_volume* v) {
     if (!wy_ext4_supported_profile(sb, v->sectors)) return nullptr;
     wy_ext4_bind(v);
     if (ext4_device_register(&v->bdev, "system") != EOK) return nullptr;
+    ext4_set_timestamp_source(file_time_now);
     if (ext4_mount("system", "/", false) != EOK) { ext4_device_unregister("system"); return nullptr; }
     if (ext4_recover("/") != EOK || ext4_journal_start("/") != EOK || !wy_ext4_flush(v)) {
         v->failed = true; return nullptr;

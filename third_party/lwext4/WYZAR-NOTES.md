@@ -35,3 +35,15 @@ Formatter fixes in `ext4_mkfs.c`: compute free blocks from the actual final
 group length rather than a full group; correct duplicated first-data-block
 offset; update total inode count if a tiny final group is discarded. Geometry
 is checked with e2fsck, including multi-block group descriptors at 32 GiB.
+
+Timestamp integration: `ext4_set_timestamp_source` registers an optional UTC
+seconds source. Creation, write (including same-size overwrite), truncate,
+link/unlink/rename and exchange stamp already loaded inode references inside
+their existing transactions. Rename leaves member mtime/birth unchanged and
+updates both parents; ctime is metadata change, never exposed as creation time.
+`ext4_inode_times_get/set` read/restore actual birth/mtime fields with signed
+seconds and two epoch bits, checking optional field bounds against inode and
+extra sizes. New stamps have one-second precision; no read-time atime updates.
+The setter is used to restore dates on unpublished first-boot targets. The
+kernel source is `src/fs/file_time.h`; host image installation uses `time(NULL)`.
+An unset/failed clock does not invent a date or overwrite a known timestamp.

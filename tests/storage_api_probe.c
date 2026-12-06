@@ -6,6 +6,36 @@ static long call(u64 nr, u64 a, u64 b, u64 c) {
     return result;
 }
 static unsigned stage;
+static u64 date_key(file_datetime t) {
+    return (((((u64)t.year*13+t.month)*32+t.day)*24+t.hour)*60+t.minute)*60+t.second;
+}
+static int timestamp_check(const char* left,const char* right,const char* source,const char* moved,unsigned base) {
+    file_info a,b,original,current;
+    stage=base;
+    if(call(83,(u64)left,0,0)||call(83,(u64)right,0,0)||
+       call(4,(u64)left,(u64)&a,0)||!a.created.year||!a.modified.year)return 0;
+    call(35,1200,0,0);
+    stage=base+1;
+    if(call(138,(u64)source,(u64)"first",5)||call(4,(u64)left,(u64)&b,0)||
+       date_key(b.modified)<=date_key(a.modified)||call(4,(u64)source,(u64)&original,0)||!original.created.year)return 0;
+    call(35,1200,0,0);
+    stage=base+2;
+    long fd=call(2,(u64)source,2,0);if(fd<0)return 0;
+    int ok=call(1,fd,(u64)"other",5)==5;call(3,fd,0,0);
+    if(!ok||call(4,(u64)source,(u64)&current,0)||date_key(current.modified)<=date_key(original.modified)||
+       date_key(current.created)!=date_key(original.created)||call(4,(u64)left,(u64)&a,0)||date_key(a.modified)!=date_key(b.modified))return 0;
+    original=current;
+    if(call(4,(u64)right,(u64)&b,0))return 0;
+    call(35,1200,0,0);
+    stage=base+3;
+    if(call(82,(u64)source,(u64)moved,0)||call(4,(u64)left,(u64)&current,0)||date_key(current.modified)<=date_key(a.modified)||
+       call(4,(u64)right,(u64)&current,0)||date_key(current.modified)<=date_key(b.modified))return 0;
+    b=current;
+    if(call(4,(u64)moved,(u64)&current,0)||date_key(current.modified)!=date_key(original.modified))return 0;
+    call(35,1200,0,0);
+    stage=base+4;
+    return call(87,(u64)moved,0,0)==0&&call(4,(u64)right,(u64)&current,0)==0&&date_key(current.modified)>date_key(b.modified);
+}
 static int check(const char* path, const char* renamed, unsigned base) {
     stage = base;
     if (call(138, (u64)path, (u64)"old-long-content", 16) ||
@@ -45,6 +75,8 @@ void _start(void) {
     int ok = call(137, (u64)"/", (u64)&info, 0) == 0 && info.total_bytes >= 1024UL * 1024 * 1024;
     ok = ok && check("/home/api.txt", "/home/api-renamed.txt", 10);
     ok = ok && check("/tmp/api.txt", "/tmp/api-renamed.txt", 40);
+    ok = ok && timestamp_check("/home/ts-left","/home/ts-right","/home/ts-left/source","/home/ts-right/moved",80);
+    ok = ok && timestamp_check("/tmp/ts-left","/tmp/ts-right","/tmp/ts-left/source","/tmp/ts-right/moved",90);
     if (ok) {
         stage = 70;
         long first = call(59, (u64)"/bin/apiworker.elf", 0, 0);

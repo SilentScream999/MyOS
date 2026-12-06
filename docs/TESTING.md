@@ -1243,3 +1243,40 @@ ZIP content and Notepad saves. New previews include `extract-dialog-host.png`,
 The ext4 and persistent-boot checks include all internal helpers in
 `assets/apps/helpers.txt`; these are placed under `/share/system`, outside Start
 app discovery. The miniz license is shipped in both recovery and persistent roots.
+
+### Archive navigation and Explorer details (2026-12-05)
+
+`make test-explorer test-desktop-tools` covers folder-first Name/Type/Size/Modified
+sorting, selected identity preservation, exact file/selection Properties values,
+unknown timestamps, external-context Eject placement and overflow-menu bounds at
+600x360 and 860x560. The ZIP suite covers implicit directories, nested navigation,
+Ctrl/Shift selection, member masks, whole-folder descendants without matching
+similarly named siblings, selected-byte progress, explicit compact confirmation,
+empty-selection rejection and keeping the browser open after extraction.
+
+The diskless `tests/qemu_desktop_tools_test.py` additionally exercises owned
+selected-extraction windows, verifies selected contents and absent unselected
+files, and captures sorting, Properties, menu icons and the Eject toolbar in
+Devices. Tests use disposable images; physical drive behavior is not inferred.
+
+### Ext4 and RAMFS timestamps (2026-12-05)
+
+`python3 tests/run_ext4_tests.py` runs the same timestamp contract against RAMFS
+and the real journaled ext4 adapter: creation, writes, reads without timestamp
+changes, truncation, file/folder rename, both move parents, removal, publication,
+clock failure and 2038/2107 rollover. Independent Linux `debugfs` checks validate
+the on-disk birth/mtime epoch bits after normal unmount and cold recovery.
+The suite retains write/flush/offline and interrupted-exchange checks. Pure clock
+tests cover leap-year/date rejection and multiple RTC/display offset combinations.
+
+`python3 tests/ext4_image_test.py` verifies new system-file timestamps and
+untouched user timestamps across updates. `python3 tests/run_autogrow_tests.py`
+compares source/destination root, folder and file dates through provisioning,
+retry and interrupted setup, with Linux filesystem checks.
+
+`python3 tests/qemu_storage_api_test.py` exercises timestamp syscalls on both the
+persistent ext4 root and `/tmp` RAMFS, including second-separated writes and
+parent-directory updates. It waits for the actual probe task, since private
+console programs do not occupy the main terminal's foreground PID. This remains
+a disposable-image check; physical RTC timezone and USB power-loss behavior need
+hardware verification.

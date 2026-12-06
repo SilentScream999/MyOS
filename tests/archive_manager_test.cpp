@@ -47,6 +47,30 @@ int main(int argc,char** argv){
     assert(index_zip(good));std::vector<uint32_t> pixels;
     for(auto [w,h]:{std::pair{560,400},std::pair{820,560},std::pair{1200,720}}){pixels.assign(w*h,0);surface={pixels.data(),w,h};render();}
     pixels.assign(820*560,0);surface={pixels.data(),820,560};render();if(argc>2)capture(argv[2],surface);
+    // Folder browsing synthesizes missing directory records, and selection is
+    // translated into whole-member paths without selecting similarly named peers.
+    open_archive("/home/test.zip");while(archive.indexing)archive.step();
+    assert(index_zip(host_file(dir+"/implicit.zip")));archive_folder[0]=0;rebuild_rows();
+    assert(row_count==4&&rows[0].directory&&tool_equal(rows[0].name,"deep"));
+    select_archive_row(0,0);choose_members();assert(extract_members[0]&&extract_members[1]&&!extract_members[2]&&!extract_members[3]);
+    assert(extraction.begin(archive,"/home",extract_members));root=extraction.root;finish_extract();
+    assert(extraction.success&&extraction.completed==2&&extraction.total==2&&extraction.done==2);
+    assert(files.count(root+"/deep/inner/a.txt")&&files.count(root+"/deep/b.txt")&&!files.count(root+"/deep-other/c.txt"));
+    enter_archive_row();assert(tool_equal(archive_folder,"deep/")&&row_count==2);
+    select_archive_row(0,0);enter_archive_row();assert(tool_equal(archive_folder,"deep/inner/")&&row_count==1);
+    select_archive_row(0,0);choose_members();assert(extract_members[0]&&!extract_members[1]);
+    archive_up();archive_up();assert(!archive_folder[0]&&row_count==4);
+    select_archive_row(0,0);select_archive_row(3,1);assert(chosen_rows()==2);
+    select_archive_row(2,2);assert(chosen_rows()==2); // shift range replaces selection
+    select_archive_row(0,0);begin_selected_extract();assert(extraction_window&&!extraction.active());
+    auto browser_surface=surface;surface=extraction_surface;popup_dispatch=true;
+    begin_extract();assert(extraction.active()&&extraction.member_count==2);
+    surface=browser_surface;popup_dispatch=false;open_when_done=false;
+    while(extraction.active())advance_extraction();assert(extraction.success&&close_extract_prompt&&!exiting);
+    native_call(202,extraction_window);extraction_window=0;prompt_selection=false;open_when_done=true;
+    // Empty selections must not create a destination folder.
+    for(bool& chosen:extract_members)chosen=false;
+    auto folder_count=folders.size();assert(!extraction.begin(archive,"/home",extract_members)&&folders.size()==folder_count);
     archive.close();assert(descriptors.empty());
-    puts("PASS: ZIP stored/Deflate/descriptor extraction, nesting, CRC, cancellation, failures, mutation, traversal rejection and limits");
+    puts("PASS: ZIP stored/Deflate/descriptor extraction, folder navigation, selective extraction, CRC, cancellation, failures, mutation and limits");
 }

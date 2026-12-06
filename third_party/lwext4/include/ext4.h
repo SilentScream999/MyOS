@@ -398,6 +398,14 @@ uint64_t ext4_fsize(ext4_file *file);
 int ext4_raw_inode_fill(const char *path, uint32_t *ret_ino,
 			struct ext4_inode *inode);
 
+/* Wyzar: optional UTC wall clock (seconds since 1970; zero means unavailable).
+ * Mutations stamp their already loaded inodes inside the existing transaction.
+ * Register before mounting; host image tools may leave the source unset. */
+void ext4_set_timestamp_source(uint64_t (*source)(void));
+int ext4_inode_times_get(const char *path, uint64_t *created, uint64_t *modified);
+/* Restore known (or zero/unknown) dates when migrating an unpublished root. */
+int ext4_inode_times_set(const char *path, uint64_t created, uint64_t modified);
+
 /**@brief Check if inode exists.
  *
  * @param path    Parh to file/dir/link.

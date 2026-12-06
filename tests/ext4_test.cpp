@@ -11,6 +11,7 @@ static void* kmalloc(size_t n) { return calloc(1, n); }
 static void kfree(void* p) { free(p); }
 #include "../src/fs/ext4_vfs.h"
 #include "../src/fs/file_operations.h"
+#include "file_timestamp_checks.h"
 struct disk_image {
     std::vector<uint8_t> bytes;
     int writes = -1;
@@ -43,6 +44,7 @@ static bool flush(block_device* d) {
 }
 int main(int argc, char** argv) {
     assert(argc >= 3);
+    file_time_source=timestamp_read_clock;
     disk_image m; std::ifstream in(argv[1], std::ios::binary | std::ios::ate); assert(in.good());
     m.bytes.resize(in.tellg()); in.seekg(0); in.read((char*)m.bytes.data(), m.bytes.size()); assert(in.good()); in.close();
     block_device disk{&m, m.bytes.size()/512, true, read_sector, write_sector, flush, nullptr, write_sectors};
@@ -104,12 +106,15 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!strcmp(argv[2], "recover")) {
+        assert(timestamp_info("/time-b/future").modified.year==2107);
+        timestamp_modified("/time-renamed",18);
         assert(vfs_open("/home/persistent-document.txt", 0, &f) == 0);
         assert(vfs_read(&f, out, 9) == 9 && !memcmp(out, "persisted", 9)); vfs_close(&f);
     } else {
         assert(vfs_open("/home/persistent-document.txt", 0x42, &f) == 0);
         assert(vfs_write(&f, "persisted", 9) == 9); vfs_close(&f);
         if (!strcmp(argv[2], "normal")) {
+            run_timestamp_checks();
             assert(vfs_replace("/home/atomic.txt", "old-complete", 12) == 0);
             assert(vfs_replace("/home/atomic.txt", "new", 3) == 0);
             assert(vfs_open("/home/atomic.txt", 0, &f) == 0);

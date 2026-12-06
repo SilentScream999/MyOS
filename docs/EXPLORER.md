@@ -35,13 +35,29 @@ Explorer through the document-path interface.
   range; Ctrl+Shift adds a range to the current selection. Ctrl+A selects all
   listed items and Escape clears the selection. Right-clicking a selected row
   preserves the group for Copy, Cut, Copy as path and Delete.
-- Folders sort before files, with names sorted without regard to ASCII case.
+- Folders stay before files. Click Name, Type (filename extension) or Size to sort; click again to
+  reverse direction. Modified is a fourth column at widths of at least 1,000
+  pixels, with Sort by date also available in More. Unknown timestamps display
+  Unknown. Ext4 and RAMFS now track file/folder dates; old missing dates and
+  special streams can remain unknown. Refresh reloads the listing metadata;
+  Properties reads current metadata. See [timestamp semantics](EXT4.md). Sorting preserves selected items and lasts for the window; ongoing
+  search must finish before sorting results.
+- Properties is in More and the item context menu, or press Alt+Enter. It shows
+  the full path, type, exact file bytes, modification time and filesystem/free
+  space where available. Multiple selection reports direct file bytes and item
+  counts; folder contents are explicitly not counted. Without a selection it
+  shows the current folder and volume information.
 
 ## Toolbar overflow
 
 The action toolbar stays on one row. Its primary actions remain visible when
 they fit; secondary actions and any overflow move into the three-dot menu at the
-right. New file, Install, Pin, Hidden and Eject are available there. Alt+M opens
+right. Menu rows retain their action icons. New file, Hidden, Properties and Sort by
+date are available there; Install/Pin appear for app packages and Extract all
+appears for ZIP files. Eject is reserved outside the menu when browsing external
+storage or Devices. It remains dimmed in Devices until a drive is selected.
+Common temporarily unavailable commands remain dimmed; actions that do not
+apply to the view/file type are omitted from the toolbar and overflow menu. Alt+M opens
 the menu; arrows/Enter select an action and Escape dismisses it. Unavailable
 actions are dimmed. Resizing recomputes which actions fit without adding rows.
 
@@ -232,7 +248,7 @@ The first version uses the built-in Selawik atlas and printable ASCII. Names
 are stored intact, but unsupported glyphs render as `?`. Listings are bounded
 to 512 visible items and report when truncated. The window starts at 860 by 560
 pixels and can be resized from any edge or corner, down to 600 by 360 pixels.
-Text and icons keep their size, toolbar buttons wrap, and larger windows show
+Text and icons keep their size, toolbar actions overflow into More, and larger windows show
 more rows. Dialogs and the empty-folder message follow the new client bounds.
 The shared title bar provides minimize, maximize/restore and close. Minimized
 windows stay on the taskbar; click their taskbar button to restore them.

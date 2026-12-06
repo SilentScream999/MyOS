@@ -51,8 +51,9 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/audio_volume.h src/drivers/hda_pcm_ring.h \
   src/drivers/hda_pcm.h src/core/firmware_diag.h \
   src/drivers/power_diag.h src/fs/file_operations.h src/fs/ramfs.h \
-  src/fs/recovery.h src/arch/boot_module.h src/arch/../../limine.h \
-  src/fs/ext4_vfs.h third_party/lwext4/include/ext4.h \
+  src/fs/file_time.h src/fs/../arch/rtc.h src/fs/recovery.h \
+  src/arch/boot_module.h src/arch/../../limine.h src/fs/ext4_vfs.h \
+  third_party/lwext4/include/ext4.h \
   third_party/lwext4/include/ext4_config.h \
   third_party/lwext4/include/ext4_types.h \
   third_party/lwext4/include/ext4_blockdev.h \
@@ -337,6 +338,10 @@ src/drivers/power_diag.h:
 src/fs/file_operations.h:
 
 src/fs/ramfs.h:
+
+src/fs/file_time.h:
+
+src/fs/../arch/rtc.h:
 
 src/fs/recovery.h:
 

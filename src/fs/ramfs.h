@@ -14,6 +14,7 @@
 #include "heap.h"
 #include "helpers.h"
 #include "block.h"
+#include "file_time.h"
 
 struct ramfs_node {
     char name[256];
@@ -30,6 +31,7 @@ struct ramfs_node {
     uint8_t* data;
     uint64_t size;
     uint64_t capacity;
+    uint64_t created, modified;
     
     // Abstract interface
     vnode vn;
@@ -45,6 +47,7 @@ static int ramfs_readdir(vnode* dir, uint64_t index, char* name_out, uint64_t* s
 static int ramfs_unlink(vnode* dir, const char* name);
 static int ramfs_rmdir(vnode* dir, const char* name);
 static int ramfs_statfs(vnode* vn, fs_info* out);
+static int ramfs_stat(vnode* vn, file_info* out);
 static int ramfs_truncate(vnode* vn, uint64_t size);
 static int ramfs_sync(vnode*) { return 0; }
 static int ramfs_open(vnode* vn, file*) {
@@ -68,7 +71,7 @@ static vfs_ops ramfs_ops = {
     .mkdir   = ramfs_mkdir,
     .readdir = ramfs_readdir,
     .unlink  = ramfs_unlink,
-    .stat    = nullptr,
+    .stat    = ramfs_stat,
     .rmdir   = ramfs_rmdir,
     .statfs  = ramfs_statfs,
     .truncate = ramfs_truncate,
@@ -80,6 +83,19 @@ static vfs_ops ramfs_ops = {
 
 // ── RAMFS IMPLEMENTATION ──────────────────────────────────────────────────
 
+static void ramfs_touch(ramfs_node* node) {
+    uint64_t now = file_time_now();
+    if (now) node->modified = now; // Preserve the last known date on RTC failure.
+}
+static int ramfs_stat(vnode* vn, file_info* out) {
+    storage_guard guard;
+    auto* node = (ramfs_node*)vn->fs_data;
+    if (!out || node->deleted) return -1;
+    out->size = vn->size;
+    out->created = file_time_decode(node->created);
+    out->modified = file_time_decode(node->modified);
+    return 0;
+}
 // Helper: allocate a new RamFS node
 static ramfs_node* ramfs_alloc_node(const char* name, VnodeType type) {
     ramfs_node* node = (ramfs_node*)kmalloc(sizeof(ramfs_node));
@@ -93,6 +109,7 @@ static ramfs_node* ramfs_alloc_node(const char* name, VnodeType type) {
     node->data     = nullptr;
     node->size     = 0;
     node->capacity = 0;
+    node->created = node->modified = file_time_now();
     
     // Setup VFS vnode mapping
     node->vn.type    = type;
@@ -162,6 +179,7 @@ static uint64_t ramfs_write(vnode* vn, const void* buf, uint64_t len, uint64_t o
         vn->size   = node->size; // Update generic vnode view
     }
     
+    ramfs_touch(node);
     return len;
 }
 
@@ -179,6 +197,7 @@ static int ramfs_truncate(vnode* vn, uint64_t size) {
         n->data = data; n->capacity = size;
     }
     if (size > n->size) memset(n->data + n->size, 0, size - n->size);
+    if (n->size != size) ramfs_touch(n);
     n->size = vn->size = size;
     return 0;
 }
@@ -216,6 +235,7 @@ static vnode* ramfs_create(vnode* dir, const char* name) {
     new_file->sibling = d_node->children;
     new_file->parent = d_node;
     d_node->children  = new_file;
+    if (new_file->modified) d_node->modified = new_file->modified;
     
     return &new_file->vn;
 }
@@ -234,6 +254,7 @@ static vnode* ramfs_mkdir(vnode* dir, const char* name) {
     new_dir->sibling = d_node->children;
     new_dir->parent = d_node;
     d_node->children = new_dir;
+    if (new_dir->modified) d_node->modified = new_dir->modified;
     
     return &new_dir->vn;
 }
@@ -276,6 +297,7 @@ static int ramfs_unlink(vnode* dir, const char* name) {
             else d_node->children = curr->sibling;
             if (curr->data) kfree(curr->data);
             curr->deleted = true; curr->data = nullptr; curr->size = curr->capacity = curr->vn.size = 0;
+            ramfs_touch(d_node);
             return 0;
         }
         prev = curr;
@@ -301,6 +323,8 @@ static int ramfs_rename(vnode* dir, const char* name, vnode* dest, const char* n
     if (!*link) return -1;
     *link = n->sibling; n->sibling = destination->children;
     destination->children = n; n->parent = destination; strcpy(n->name, new_name);
+    uint64_t now = file_time_now();
+    if (now) parent->modified = destination->modified = now;
     return 0;
 }
 static int ramfs_exchange(vnode* dir, const char* name, const char* other) {
@@ -312,10 +336,14 @@ static int ramfs_exchange(vnode* dir, const char* name, const char* other) {
     auto* x = (ramfs_node*)a->fs_data;
     auto* y = (ramfs_node*)b->fs_data;
     if (x->opens || y->opens) return -1;
+    if (x == y) return 0;
     ++a->revision;++b->revision;
     auto* data = x->data; x->data = y->data; y->data = data;
     uint64_t size = x->size; x->size = a->size = y->size; y->size = b->size = size;
     uint64_t capacity = x->capacity; x->capacity = y->capacity; y->capacity = capacity;
+    uint64_t created = x->created; x->created = y->created; y->created = created;
+    uint64_t modified = x->modified; x->modified = y->modified; y->modified = modified;
+    ramfs_touch((ramfs_node*)dir->fs_data);
     return 0;
 }
 static int ramfs_replace(vnode* dir, const char* name, const void* data, uint64_t len) {
@@ -333,6 +361,8 @@ static int ramfs_replace(vnode* dir, const char* name, const void* data, uint64_
     auto* old = n->data;
     n->data = replacement; n->capacity = n->size = target->size = len;
     ++target->revision;
+    uint64_t now = file_time_now();
+    if (now) n->modified = ((ramfs_node*)dir->fs_data)->modified = now;
     if (old) kfree(old);
     return 0;
 }
@@ -349,6 +379,7 @@ static int ramfs_rmdir(vnode* dir, const char* name) {
             if (prev) prev->sibling = curr->sibling;
             else d_node->children = curr->sibling;
             curr->deleted = true;
+            ramfs_touch(d_node);
             return 0;
         }
         prev = curr;

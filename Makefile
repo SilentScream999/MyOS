@@ -70,6 +70,9 @@ endif
 # Windows-installed test machines. If the clock is off by whole hours, set minutes to ADD to the RTC value,
 # e.g. UTC-7:  make clean && make iso CLOCK_UTC_OFFSET_MIN=-420
 CLOCK_UTC_OFFSET_MIN ?= 0
+# Raw RTC -> UTC correction for persistent filesystem timestamps. UTC RTC: 0;
+# hardware clock set to UTC-7 local time: +420. Does not change the tray clock.
+RTC_UTC_OFFSET_MIN ?= 0
 # 1 = show seconds in the tray (handy to see at a glance that the clock is ticking).
 CLOCK_SHOW_SECONDS ?= 0
 # Extra boot performance counters are opt-in; normal logs retain errors/status.
@@ -100,7 +103,7 @@ CXXFLAGS = $(CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -mno-red-zone -DGPU_BR
            -DGPU_FRAME_DIAGNOSTICS=$(GPU_FRAME_DIAGNOSTICS) \
            -DSMP_GPU_WAIT_US=$(SMP_GPU_WAIT_US) \
            -DGPU_SCANOUT_COPY_AUTO=$(GPU_SCANOUT_COPY_AUTO) \
-           -DCLOCK_UTC_OFFSET_MIN=$(CLOCK_UTC_OFFSET_MIN) -DCLOCK_SHOW_SECONDS=$(CLOCK_SHOW_SECONDS) \
+           -DCLOCK_UTC_OFFSET_MIN=$(CLOCK_UTC_OFFSET_MIN) -DCLOCK_SHOW_SECONDS=$(CLOCK_SHOW_SECONDS) -DRTC_UTC_OFFSET_MIN=$(RTC_UTC_OFFSET_MIN) \
            -DBOOT_DIAGNOSTICS=$(BOOT_DIAGNOSTICS)
 
 LDFLAGS=-nostdlib -z max-page-size=0x1000
@@ -246,7 +249,7 @@ test-window-shadow:
 	mkdir -p .storage-test/ext4-host
 	$(CC) -O1 -g -fsanitize=address,undefined $(EXT4_CONFIG) $(EXT4_INC) -c $< -o $@
 
-.storage-test/ext4-test: tests/ext4_test.cpp src/fs/ext4_vfs.h src/fs/vfs.h src/drivers/block.h Makefile $(patsubst third_party/lwext4/src/%.c,.storage-test/ext4-host/%.o,$(EXT4_SRC))
+.storage-test/ext4-test: tests/ext4_test.cpp tests/file_timestamp_checks.h src/fs/ext4_vfs.h src/fs/vfs.h src/drivers/block.h Makefile $(patsubst third_party/lwext4/src/%.c,.storage-test/ext4-host/%.o,$(EXT4_SRC))
 	$(CXX) -O1 -g -std=c++20 -no-pie -fsanitize=address,undefined $(EXT4_CONFIG) $(EXT4_INC) -Isrc/fs -Isrc/drivers $< $(filter %.o,$^) -o $@
 
 .storage-test/fatfs-host/%.o: third_party/fatfs/%.c third_party/fatfs/ff.h third_party/fatfs/ffconf.h Makefile
@@ -265,6 +268,7 @@ test-exfat: .storage-test/fat32-test
 	./.storage-test/fat32-test exfat
 
 .storage-test/ext4-test .storage-test/fat32-test: src/fs/file_operations.h src/fs/fileinfo.h
+.storage-test/ext4-test .storage-test/autogrow-test .storage-test/journal-reformat-test: src/fs/file_time.h src/arch/rtc.h
 
 test-explorer-safety: test-explorer test-fat32 test-exfat
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -iquote src/core -iquote src/drivers tests/ramfs_save_test.cpp -o .storage-test/ramfs-guard-test

@@ -156,7 +156,9 @@ an existing destination. Open/mounted destinations are protected. Descriptor
 truncate and sync APIs exist; direct `O_TRUNC` writes are not atomic saves.
 Names are case-sensitive, up to 255 bytes per component; there is no FAT 8.3
 restriction on the ext4 root. Current userspace paths are limited to 255 bytes.
-Permissions, links and UTC file timestamps remain unfinished.
+Permissions, links and runtime timezone/DST settings remain unfinished.
+Ext4 and RAMFS timestamp tracking is implemented; see [EXT4](EXT4.md) for mutation
+rules, RTC-to-UTC configuration, unavailable dates and expansion preservation.
 
 ## Diagnosing startup/storage failures
 

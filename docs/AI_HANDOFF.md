@@ -38,10 +38,10 @@ filtering is pending owner hardware testing; do not mark it physically verified.
 | Processes | Private kernel stacks/address spaces, spawn, exact-child wait, foreground cancellation | [Apps](APP_LOADING.md) |
 | Desktop | Surface-backed windows, damage tracking, taskbar, Start, CPU presentation | [Display roadmap](GPU_DESKTOP_ROADMAP.md) |
 | App resources | Portable `.wiz` packages, verified install/pin/remove, metadata/icons, `/apps` and `/bin` discovery | [Packages](APP_PACKAGES.md) |
-| File Explorer | Native browser, batch selection, recursive transfers, cross-volume moves, conflict handling, recoverable Trash, integrated search, overflow toolbar, ZIP creation and compact extraction | [Explorer](EXPLORER.md) |
+| File Explorer | Native browser, batch selection, recursive transfers, cross-volume moves, conflict handling, recoverable Trash, integrated search, sorting/Properties, icon overflow with reserved Eject, ZIP creation and compact extraction | [Explorer](EXPLORER.md) |
 | Notepad | Atomic text saves, unsaved prompts, find/replace, logical line numbers and go-to-line | [Notepad](NOTEPAD.md) |
 | File Search | Cancellable recursive filename search and result/document handoff | [Search](FILE_SEARCH.md) |
-| Archive Manager | ZIP32 browsing, streaming extraction and an internal compact extraction helper | [Archives](ARCHIVE_MANAGER.md) |
+| Archive Manager | ZIP32 folder browsing, multi-selection, streaming selected/all extraction and compact confirmation | [Archives](ARCHIVE_MANAGER.md) |
 | Task Manager | Logical CPU history/topology, responsive performance layouts, GPU telemetry and grouped process views; GPU tab requires ABI 16 | [Syscalls](../APIDocs/Syscalls.md) |
 | Images | PNG/JPEG wallpapers; lazy PNG icons, alpha, themes and bounded caching | [Images](IMAGES.md) |
 | Image Viewer | Native PNG/JPEG app, Explorer association, fit/zoom/pan, bounded userspace arena | [Viewer](IMAGE_VIEWER.md) |
@@ -52,6 +52,34 @@ filtering is pending owner hardware testing; do not mark it physically verified.
 | Input | xHCI HID, USB hubs, descriptor-based pointers, PS/2 keyboard/Synaptics | [USB/input](USB_INPUT.md) |
 | Audio | E470 music and volume popup work; Fn volume delivery and FnLock swap confirmed after initialization. Automatic startup probe added; fresh-boot timing awaits hardware check | [Audio](AUDIO.md) |
 | GPU | Intel Gen9 composition, page flips and RCS scaling enabled by runtime validation; CPU fallback | [Display roadmap](GPU_DESKTOP_ROADMAP.md) |
+
+## Desktop file tools
+
+Archive Manager now browses folders (including implicit directories), supports
+Ctrl/Shift multi-selection and opens an owned compact selected-extraction dialog.
+The shared streaming extractor copies a member mask and uses selected-byte
+progress. Explorer supports Name/Type/Size/Modified sorting, preserves selection
+across sorts, and has read-only Properties (Alt+Enter / More / context menu).
+Modified is displayed at widths >= 1,000; More also offers Sort by date.
+Overflow menu rows retain native icons. Eject has reserved toolbar space in
+Devices/external folders; package/ZIP/view-specific actions are hidden where
+irrelevant, while common temporarily unavailable commands stay dimmed.
+See NEXT_STEPS's desktop-app backlog for all deferred work, especially ZIP64,
+Unicode, temporary member opening, folder picking, recursive Properties totals,
+large listings, thumbnails/tabs/drag-and-drop, search filters and Notepad undo.
+
+
+Ext4 and RAMFS now record creation/modification dates and return them to Explorer.
+Parent-directory mtime changes on entry creation/removal/rename/publication;
+cross-folder moves update both parents and retain the moved item's mtime. Ext4
+updates use existing journal transactions, including same-size file writes.
+The inode getter handles optional birth fields and signed seconds/epoch bits.
+Clock failures preserve existing dates; old missing timestamps remain unknown.
+Host image installation stamps new/updated system files using UTC, while first-boot
+expansion restores/verifies source dates. RAMFS dates are in-memory, and special
+streams can remain unknown. `RTC_UTC_OFFSET_MIN` is raw RTC -> UTC, separate from
+`CLOCK_UTC_OFFSET_MIN` (raw RTC -> tray display); both default to zero. Runtime
+zones/DST remain pending. See [EXT4](EXT4.md) for clock assumptions and boundaries.
 
 ## Historical implementation and hardware notes
 
@@ -374,7 +402,7 @@ the disk later offlines storage until reboot; saves never switch silently to RAM
   and has laptop validation recorded in GPU_STALL_FINDINGS.md.
   PNG/font alpha works on the CPU already.
 - Stable boot-volume identity, GPT, internal-drive drivers
-  and installation remain pending. Permissions, links and UTC file timestamps
+  and installation remain pending. Permissions, links and runtime clock/timezone settings
   also need defined semantics.
 - External FAT32/exFAT file transfers, progress/cancel, timestamps and eject are
   implemented. Runtime timezone/DST configuration is pending. Icon

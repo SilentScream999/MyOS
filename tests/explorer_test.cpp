@@ -54,6 +54,7 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
     case 3:return close((int)a);
     case 4:{struct stat st{};if(stat(resolve(a).c_str(),&st))return -1;
         auto* info=(file_info*)b;*info={};info->size=st.st_size;info->type=S_ISDIR(st.st_mode)?2:1;return 0;}
+    case 137:{auto* info=(fs_info*)b;*info={};info->total_bytes=1024ull*1024*1024;info->free_bytes=512ull*1024*1024;strcpy(info->fs_type,"ext4");return 0;}
     case 8:return lseek((int)a,(off_t)b,(int)c);
     case 39:return 42;
     case 40:{if(unreadable_folder==(const char*)a)return -1;
@@ -788,6 +789,37 @@ int main(int argc,char** argv) {
     navigate("/home");put("/home/test-browse.zip","ZIP fixture");load_directory();choose("test-browse.zip");
     open_selected();assert(opened_app=="/bin/archive_manager.wiz");
     extract_selected();assert(opened_app=="/share/system/extract.wiz");
+    // Sorting preserves selected identities and folders stay first in either direction.
+    navigate("/home");put("/home/sort-small.txt","x");put("/home/sort-large.bin",std::string(8192,'Z'));load_directory();
+    choose("sort-small.txt");choose_sort(SORT_SIZE);
+    assert(selection_count()==1&&!strcmp(entries[selected].name,"sort-small.txt"));
+    for(int i=1;i<entry_count;++i)assert(entry_compare(entries[i-1],entries[i])<=0);
+    choose_sort(SORT_SIZE);assert(sort_descending);
+    for(int i=1;i<entry_count;++i)assert(entry_compare(entries[i-1],entries[i])<=0);
+    show_properties();assert(dialog==PROPERTIES&&strstr(dialog_text,"1 bytes")&&strstr(dialog_text,"ext4")&&strstr(dialog_text,"512 MB"));
+    commit_dialog();assert(dialog==NONE);
+    choose("sort-large.bin");show_properties();assert(strstr(dialog_text,"8192 bytes"));dialog=NONE;
+    // Date and extension sorting are independent of names; unknown dates stay explicit.
+    for(int i=0;i<entry_count;++i){entries[i].modified={};if(!strcmp(entries[i].name,"sort-small.txt"))entries[i].modified.year=2026;}
+    choose_sort(SORT_MODIFIED);assert(!sort_descending);
+    for(int i=1;i<entry_count;++i)assert(entry_compare(entries[i-1],entries[i])<=0);
+    choose_sort(SORT_TYPE);for(int i=1;i<entry_count;++i)assert(entry_compare(entries[i-1],entries[i])<=0);
+    choose("sort-small.txt");for(int i=0;i<entry_count;++i)if(!strcmp(entries[i].name,"sort-large.bin"))select_row(i,WIN_MOD_CTRL);
+    show_properties();assert(dialog==PROPERTIES&&strstr(dialog_text,"2 files")&&strstr(dialog_text,"8193"));dialog=NONE;
+    clear_selection();show_properties();assert(strstr(dialog_text,"/home")&&strstr(dialog_text,"Volume free"));dialog=NONE;
+    sort_column=SORT_NAME;sort_descending=false;load_directory();
+    // Header clicks toggle sorting; Alt+Enter provides a keyboard Properties action.
+    handle_event({1,WIDTH-60,LIST_TOP-20,1,0,0});assert(sort_column==SORT_SIZE);
+    choose("sort-small.txt");handle_event({5,0,0,'\n',4,0});assert(dialog==PROPERTIES);dialog=NONE;
+    sort_column=SORT_NAME;sort_descending=false;load_directory();
+    assert(!button_available(11)&&!button_available(12)&&!button_available(18)&&!button_available(14));
+    // Eject remains inline at every supported size, and the menu fits vertically.
+    for(auto size:{std::pair{600,360},std::pair{860,560}}){
+        navigate("/mnt");layout(size.first,size.second);assert(button_visible(14)&&!button_enabled(14));
+        for(int row=0;row<overflow_count();++row)assert(overflow_id(row)!=14);
+        assert(more_menu_y()>=0&&more_menu_y()+overflow_count()*30+12<=HEIGHT-36);
+    }
+    layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};navigate("/home");choose("test-browse.zip");
     // Secondary toolbar actions work through the overflow menu.
     layout(WIDTH,HEIGHT);handle_event({1,more_x()+16,76,1,0,0});assert(toolbar_more);
     int new_file_row=-1;for(int row=0;row<overflow_count();++row)if(overflow_id(row)==5)new_file_row=row;

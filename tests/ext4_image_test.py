@@ -1,6 +1,7 @@
 """ext4 creation, update preservation and failed-update atomicity (WSL/Linux)."""
 from pathlib import Path
 import hashlib
+import re
 import struct
 import subprocess
 import sys
@@ -60,6 +61,18 @@ def main():
         def read(path):
             return subprocess.check_output(['debugfs', '-R', 'cat ' + path, str(partition)], stderr=subprocess.DEVNULL)
 
+        def timestamps(path):
+            details=subprocess.check_output(['debugfs','-R','stat '+path,str(partition)],stderr=subprocess.DEVNULL,text=True)
+            result=[]
+            for field in ('mtime','crtime'):
+                match=re.search(r'\b'+field+r':\s+0x([0-9a-f]+):([0-9a-f]+)',details)
+                assert match,details
+                low,extra=(int(value,16) for value in match.groups())
+                result.append((low if low<0x80000000 else low-0x100000000)+(extra&3)*0x100000000)
+            return result
+        personal_times=timestamps('/home/saved.txt')
+        assert all(value>0 for value in personal_times)
+        assert all(value>0 for value in timestamps('/bin/explorer.wiz'))
         for name in bundled_packages():
             assert read('/bin/' + name) == b'first-' + name.encode(), name
             assert read('/share/samples/' + name) == b'first-' + name.encode(), name
@@ -76,6 +89,7 @@ def main():
             (packages / name).write_bytes(b'updated-' + name.encode())
 
         partition.write_bytes(install_ext4(data, root))
+        assert timestamps('/home/saved.txt')==personal_times
         assert read('/bin/init.elf') == b'new shell'
         for name in helper_packages():
             assert read('/share/system/' + name) == b'updated-' + name.encode(), name
@@ -123,6 +137,7 @@ def main():
         with ext4_disk.open('rb') as source:
             source.seek((START + BOOT_SECTORS) * 512)
             partition.write_bytes(source.read())
+        assert timestamps('/home/saved.txt')==personal_times
         assert read('/bin/init.elf') == b'latest shell'
         assert read('/home/saved.txt') == b'personal document'
         assert read('/etc/desktop.cfg') == b'/home/custom.raw\n'

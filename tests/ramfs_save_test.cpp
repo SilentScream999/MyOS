@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -12,8 +13,10 @@ char g_klog_buffer[65536];
 uint64_t g_klog_pos;
 #include "../src/fs/ramfs.h"
 #include "../src/fs/file_operations.h"
+#include "file_timestamp_checks.h"
 int main() {
     ramfs_init();
+    run_timestamp_checks();
     file f{}, reader{};
     assert(vfs_open("/save.txt", 0x242, &f) == 0);
     assert(vfs_write(&f, "long-value", 10) == 10);

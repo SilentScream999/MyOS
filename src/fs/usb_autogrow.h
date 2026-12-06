@@ -9,7 +9,7 @@
 // retried from the seed; normal boots only check policy/layout and mount root.
 struct wy_seed_entry {
     wy_seed_entry* next;
-    uint64_t size;
+    uint64_t size,created,modified;
     uint32_t crc;
     bool directory;
     char relative[512];
@@ -32,6 +32,7 @@ static bool wy_seed_inventory(wy_seed_entry*& head) {
     head = (wy_seed_entry*)kmalloc(sizeof(wy_seed_entry));
     if (!head) return false;
     memset(head, 0, sizeof(*head)); head->directory = true;
+    if (ext4_inode_times_get("/seed/",&head->created,&head->modified)!=EOK) return false;
     wy_seed_entry* tail = head; unsigned count = 1;
     for (auto* current = head; current; current = current->next) {
         if (!current->directory) continue;
@@ -54,6 +55,7 @@ static bool wy_seed_inventory(wy_seed_entry*& head) {
             memcpy(entry->relative + base, e->name, e->name_length);
             tail->next = entry; tail = entry; ++count;
             wy_seed_path(path, "/seed/", entry->relative);
+            if (ext4_inode_times_get(path,&entry->created,&entry->modified)!=EOK) { ok=false;break; }
             uint32_t mode;
             if (ext4_mode_get(path, &mode) != EOK) { ok = false; break; }
             entry->directory = (mode & 0170000) == 0040000;
@@ -98,6 +100,18 @@ static bool wy_seed_copy(wy_seed_entry* entries, uint8_t* buffer, bool verify) {
         if (!ok || (verify && crc != entry->crc)) return false;
         if (!verify) entry->crc = crc;
     }
+    // Restore dates after all namespace/data writes, otherwise later children
+    // would overwrite their parent's original modification date. This root is
+    // still unpublished; verify metadata along with content before activating it.
+    for (auto* entry=entries;entry;entry=entry->next) {
+        char path[640];wy_seed_path(path,"/target/",entry->relative);
+        if (!verify) {
+            if (ext4_inode_times_set(path,entry->created,entry->modified)!=EOK) return false;
+        } else {
+            uint64_t created=0,modified=0;
+            if (ext4_inode_times_get(path,&created,&modified)!=EOK||created!=entry->created||modified!=entry->modified) return false;
+        }
+    }
     return true;
 }
 
@@ -133,6 +147,7 @@ static int wy_usb_autogrow(wy_ext4_volume* seed, void (*progress)(const char*) =
     memset(target, 0, sizeof(*target)); memset(fs, 0, sizeof(*fs));
     target->disk = disk; target->start = start; target->sectors = sectors; target->unpublished = true;
     wy_ext4_bind(seed); wy_ext4_bind(target);
+    ext4_set_timestamp_source(file_time_now);
     do {
         if (progress) progress("Preparing USB storage (one time)...");
         if (ext4_device_register(&seed->bdev, "seed") != EOK) break; sr = true;

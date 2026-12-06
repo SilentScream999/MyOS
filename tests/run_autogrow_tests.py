@@ -2,6 +2,7 @@
 """Native first-boot setup, fixed debug policy, retry and Linux validation."""
 from pathlib import Path
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -25,6 +26,11 @@ def main():
         data = work / 'asset'; data.write_bytes(b'seed-user-data!!')
         manifest = work / 'manifest'; manifest.write_text(f'put /home/preserved.txt {data}\n')
         subprocess.run([str(ROOT / '.storage-test/ext4-image-tool'), str(volume), str(manifest)], check=True)
+        def dates(path):
+            text=subprocess.check_output(['debugfs','-R','stat '+path,str(volume)],stderr=subprocess.DEVNULL,text=True)
+            return tuple(re.search(r'\b'+field+r':\s+(0x[0-9a-f]+:[0-9a-f]+)',text).group(1) for field in ('mtime','crtime'))
+        preserved_dates={path:dates(path) for path in ('/home/preserved.txt','/home','/')}
+        assert all(int(value.split(':')[0],16)>0 for value in preserved_dates['/home/preserved.txt'])
         with volume.open('rb') as source, seed.open('r+b') as destination:
             destination.seek(start * 512); copy_sparse(source, destination, volume.stat().st_size)
         with seed.open('rb') as source:
@@ -48,6 +54,7 @@ def main():
             subprocess.run(['e2fsck', '-fn', str(volume)], check=True, capture_output=True)
             result = subprocess.check_output(['debugfs', '-R', 'cat /home/preserved.txt', str(volume)], stderr=subprocess.DEVNULL)
             assert result == b'seed-user-data!!'
+            for path,expected in preserved_dates.items():assert dates(path)==expected,(path,dates(path),expected)
 
         reset(); run('grow')
         with disk.open('rb') as source:
@@ -82,7 +89,7 @@ def main():
             with volume.open('wb') as destination: destination.truncate(size)
             subprocess.run([str(ROOT / '.storage-test/autogrow-test'), str(volume), 'format'], env=env, check=True, timeout=120)
             subprocess.run(['e2fsck', '-fn', str(volume)], check=True, capture_output=True)
-    print('Autogrow: native provisioning, preserved seed, fixed debug, small media, interrupted retries and invalid policy passed')
+    print('Autogrow: native provisioning, preserved seed timestamps, fixed debug, small media, interrupted retries and invalid policy passed')
 
 
 if __name__ == '__main__':

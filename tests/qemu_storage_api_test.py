@@ -2,6 +2,7 @@
 """Actual file syscalls on a grown root, plus RAMFS saves and clean poweroff."""
 from pathlib import Path
 import subprocess
+import re
 import sys
 import tempfile
 import time
@@ -45,6 +46,18 @@ def main():
         subprocess.run([str(out / 'ext4-image-tool'), str(volume), str(manifest)], check=True)
         with image.open('r+b') as destination, volume.open('rb') as source:
             destination.seek(offset); copy_sparse(source, destination, volume.stat().st_size)
+        # Console programs have their own host; the main terminal foreground
+        # PID can be zero while this probe is still running its timed checks.
+        declaration=(ROOT/'src/core/task.h').read_text()
+        task='struct Task {'+declaration.split('struct Task {',1)[1].split('\n};',1)[0]+'\n};'
+        task=task.replace('pid_t','uint32_t').replace('file*','void*')
+        layout=work/'layout.cpp';layout_binary=work/'layout'
+        max_fds=re.search(r'#define MAX_FDS (\d+)',declaration)[1]
+        layout.write_text('#include <cstdint>\n#include <cstddef>\n#include <cstdio>\n'
+            +'#define MAX_FDS '+max_fds+'\nenum class TaskState:uint8_t;\n'+task+
+            '\nint main(){printf("%zu %zu %zu %zu",sizeof(Task),offsetof(Task,next),offsetof(Task,state),offsetof(Task,executable));}\n')
+        subprocess.run(['clang++','-std=c++20',str(layout),'-o',str(layout_binary)],check=True)
+        task_size,next_offset,state_offset,executable_offset=map(int,subprocess.check_output([str(layout_binary)]).split())
         smoke.BOOT_ISO = True; smoke.IMAGE = image
         q = smoke.Qemu(hub_depth=2)
         powered_off = False
@@ -63,14 +76,30 @@ def main():
             assert '[storage] ext4 journal active on USB system root.' in log
             q.type('run /bin/apiprobe.elf\n', pause=.5)
             symbols = subprocess.check_output(['nm', '-C', str(ROOT / 'wyzar')], text=True).splitlines()
-            foreground = next(int(line.split()[0], 16) for line in symbols if line.split()[-1] == 'g_terminal_foreground_pid')
-            state = out / 'storage-api-foreground.bin'
-            for _ in range(150):
-                assert not q.monitor(f'memsave 0x{foreground:x} 4 "{state}"')
-                if int.from_bytes(state.read_bytes(), 'little') == 0: break
+            task_list=next(int(line.split()[0],16) for line in symbols if line.split()[-1]=='g_task_list')
+            state=out/'storage-api-task.bin'
+            def probe_running():
+                q.command('stop')
+                def read(address,size):
+                    assert not q.monitor(f'memsave 0x{address:x} {size} "{state}"')
+                    return state.read_bytes()
+                try:
+                    head=int.from_bytes(read(task_list,8),'little');pointer=head
+                    for _ in range(256):
+                        if not pointer:break
+                        data=read(pointer,task_size)
+                        name=data[executable_offset:executable_offset+256].split(b'\0')[0]
+                        if name==b'/bin/apiprobe.elf':return data[state_offset]!=3
+                        pointer=int.from_bytes(data[next_offset:next_offset+8],'little')
+                        if pointer==head:break
+                    return False
+                finally:q.command('cont')
+            seen=False
+            for _ in range(300):
+                running=probe_running();seen=seen or running
+                if seen and not running:break
                 time.sleep(.2)
-            else:
-                raise AssertionError('Concurrent file workers did not finish')
+            else:raise AssertionError('Timed filesystem probe did not finish')
             q.type('append /home/api-result.txt -shell\n', pause=1)
             q.type('mv /home/api-result.txt /home/api-final.txt\n', pause=1)
             q.type('shutdown\n', pause=.1)
@@ -89,7 +118,7 @@ def main():
         for name, byte in (('even', b'E'), ('odd', b'O')):
             data = subprocess.check_output(['debugfs', '-R', f'cat /home/concurrent-{name}.bin', str(volume)], stderr=subprocess.DEVNULL)
             assert data == byte * 16385, (name, len(data))
-    print('1 GiB root: actual file syscalls, RAMFS, concurrent atomic writers/exit cleanup, shell commands and clean shutdown passed')
+    print('1 GiB root: file syscalls, ext4/RAMFS file and folder timestamps, concurrent atomic writers, shell commands and clean shutdown passed')
 
 
 if __name__ == '__main__':

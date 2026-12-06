@@ -1,6 +1,6 @@
 # ext4 implementation
 
-Updated 2026-11-11. This is the filesystem/capacity implementation reference.
+Updated 2026-12-05. This is the filesystem/capacity implementation reference.
 Build, flashing, runtime paths and diagnostics are in
 [PERSISTENT_STORAGE](PERSISTENT_STORAGE.md); commands are in [TESTING](TESTING.md).
 
@@ -11,7 +11,7 @@ independent and is not mounted by the kernel. Legacy FAT-root images are rejecte
 by ordinary updates; conversion/migration tooling has been removed.
 
 lwext4 is pinned to `58bcf89a121b72d4fb66334f1693d3b30e4cb9c5`, with local
-atomic-exchange/error-propagation changes recorded in
+atomic-exchange, transaction timestamp and error-propagation changes recorded in
 [WYZAR-NOTES](../third_party/lwext4/WYZAR-NOTES.md). Licensing notices are retained.
 
 The accepted profile uses 4 KiB blocks, 256-byte inodes, internal journal,
@@ -106,7 +106,32 @@ and use the recovered copy, run `make iso PERSIST_DISK=wyzar-usb.recovered.img`
 or `make run PERSIST_DISK=wyzar-usb.recovered.img`. Keep the original until you
 have checked your files. `FRESH=1` creates a new filesystem and erases saved data.
 
-Remaining semantics: permissions/user identity, links, UTC timestamps, safe
-eject/reconnect, stable boot-volume identity and broader ext4 features. The
-adapter leaves civil timestamps unknown while RTC interpretation is undefined.
+Creation and modification dates are returned through the existing `file_info`
+ABI. Regular file writes/truncation update modification time; create, remove,
+rename and atomic publication update the affected parent directories. Cross-folder
+rename updates both parents while preserving the moved item's modification date.
+The updates participate in the existing journal transactions; reads do not write
+timestamps. Extended inode epoch bits support dates beyond 2038, with one-second
+precision. Birth time is distinct from inode-change time. Existing zero/missing
+dates stay unknown until a relevant mutation records a date.
+
+Stored ext4 dates are UTC seconds. The desktop's `CLOCK_UTC_OFFSET_MIN` remains a
+display adjustment. `RTC_UTC_OFFSET_MIN` (default 0) independently specifies the
+minutes added to the raw RTC to obtain UTC: use 0 for a UTC RTC, or +420 for an
+RTC set to UTC-7 local time. This preserves the existing tray display while making
+the stored UTC basis explicit. Named zones, DST and runtime clock settings remain
+future work. Invalid/unavailable RTC readings leave existing dates intact and new
+dates unknown. A clock correction can move timestamps backwards; snapshots still
+use independent identity/revision guards.
+
+The host image updater uses its UTC wall clock when creating/writing system
+files, and retains untouched user-file dates. First-boot expansion inventories,
+restores and verifies file/folder birth and modification dates before publishing
+the new root. RAMFS has the same mutation rules with in-memory dates; its imported
+boot files are dated when loaded rather than restoring tar metadata. Special
+streams such as the live boot log may still report unknown dates.
+
+Remaining semantics: permissions/user identity, links, runtime timezone/DST
+configuration, safe eject/reconnect, stable boot-volume identity and broader
+ext4 features.
 Testing scope and remaining installation work are in [NEXT_STEPS](NEXT_STEPS.md).

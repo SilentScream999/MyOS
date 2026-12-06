@@ -56,6 +56,65 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
+
+static uint64_t (*ext4_timestamp_source)(void);
+void ext4_set_timestamp_source(uint64_t (*source)(void))
+{
+	ext4_timestamp_source = source;
+}
+
+/* Extended seconds use signed low bits plus the low two bits of *_extra.
+ * Never access optional fields outside the inode's declared extra size. */
+static bool ext4_time_field(const struct ext4_inode_ref *ref, size_t offset)
+{
+	return ext4_get16(&ref->fs->sb, inode_size) >= offset + 4 &&
+		(offset < 128 || ext4_inode_get_extra_isize(&ref->fs->sb,
+			ref->inode) >= offset + 4 - 128);
+}
+static uint64_t ext4_time_read(struct ext4_inode_ref *ref, size_t low, size_t extra)
+{
+	uint32_t value, epoch = 0;
+	int64_t seconds;
+	if (!ext4_time_field(ref, low)) return 0;
+	memcpy(&value, (char *)ref->inode + low, 4);
+	if (ext4_time_field(ref, extra)) {
+		memcpy(&epoch, (char *)ref->inode + extra, 4);
+		epoch = to_le32(epoch) & 3;
+	}
+	seconds = (int64_t)(int32_t)to_le32(value) + ((int64_t)epoch << 32);
+	return seconds > 0 ? (uint64_t)seconds : 0;
+}
+static void ext4_time_write(struct ext4_inode_ref *ref, size_t low, size_t extra,
+			    uint64_t seconds)
+{
+	uint32_t value, epoch;
+	if (!ext4_time_field(ref, low) ||
+	    (!ext4_time_field(ref, extra) && seconds > 0x7fffffffULL)) return;
+	value = to_le32((uint32_t)seconds);
+	memcpy((char *)ref->inode + low, &value, 4);
+	if (ext4_time_field(ref, extra)) {
+		epoch = to_le32((uint32_t)(((int64_t)seconds -
+			(int64_t)(int32_t)(uint32_t)seconds) >> 32));
+		memcpy((char *)ref->inode + extra, &epoch, 4);
+	}
+	ref->dirty = true;
+}
+static void ext4_stamp(struct ext4_inode_ref *ref, bool modified, bool created)
+{
+	uint64_t now = ext4_timestamp_source ? ext4_timestamp_source() : 0;
+	if (!now || now > 0x37fffffffULL) return;
+	ext4_time_write(ref, offsetof(struct ext4_inode, change_inode_time),
+		offsetof(struct ext4_inode, ctime_extra), now);
+	if (modified) ext4_time_write(ref, offsetof(struct ext4_inode, modification_time),
+		offsetof(struct ext4_inode, mtime_extra), now);
+	if (created) {
+		ext4_time_write(ref, offsetof(struct ext4_inode, access_time),
+			offsetof(struct ext4_inode, atime_extra), now);
+		ext4_time_write(ref, offsetof(struct ext4_inode, crtime),
+			offsetof(struct ext4_inode, crtime_extra), now);
+	}
+}
 
 /**@brief   Mount point OS dependent lock*/
 #define EXT4_MP_LOCK(_m)                                                       \
@@ -266,6 +325,7 @@ static int ext4_link(struct ext4_mountpoint *mp, struct ext4_inode_ref *parent,
 		ext4_fs_inode_links_count_inc(parent);
 		ch->dirty = true;
 		parent->dirty = true;
+		ext4_stamp(parent, true, false);
 		return r;
 	}
 	/*
@@ -304,6 +364,8 @@ static int ext4_link(struct ext4_mountpoint *mp, struct ext4_inode_ref *parent,
 		ch->dirty = true;
 	}
 
+	ext4_stamp(parent, true, false);
+	ext4_stamp(ch, false, false);
 	return r;
 }
 
@@ -335,21 +397,8 @@ static int ext4_unlink(struct ext4_mountpoint *mp,
 		parent->dirty = true;
 	}
 
-	/*
-	 * TODO: Update timestamps of the parent
-	 * (when we have wall-clock time).
-	 *
-	 * ext4_inode_set_change_inode_time(parent->inode, (uint32_t) now);
-	 * ext4_inode_set_modification_time(parent->inode, (uint32_t) now);
-	 * parent->dirty = true;
-	 */
-
-	/*
-	 * TODO: Update timestamp for inode.
-	 *
-	 * ext4_inode_set_change_inode_time(child->inode,
-	 *     (uint32_t) now);
-	 */
+	ext4_stamp(parent, true, false);
+	ext4_stamp(child, false, false);
 	if (ext4_inode_get_links_cnt(child->inode)) {
 		ext4_fs_inode_links_count_dec(child);
 		child->dirty = true;
@@ -844,6 +893,7 @@ static int ext4_trunc_inode(struct ext4_mountpoint *mp,
 			break;
 		}
 		r = ext4_fs_truncate_inode(&inode_ref, inode_size);
+		if (r == EOK) ext4_stamp(&inode_ref, true, false);
 		if (r != EOK)
 			ext4_fs_put_inode_ref(&inode_ref);
 		else
@@ -867,6 +917,7 @@ static int ext4_trunc_inode(struct ext4_mountpoint *mp,
 			goto Finish;
 		}
 		r = ext4_fs_truncate_inode(&inode_ref, inode_size);
+		if (r == EOK) ext4_stamp(&inode_ref, true, false);
 		if (r != EOK)
 			ext4_fs_put_inode_ref(&inode_ref);
 		else
@@ -999,6 +1050,7 @@ static int ext4_generic_open2(ext4_file *f, const char *path, int flags,
 				break;
 
 			ext4_fs_inode_blocks_init(fs, &child_ref);
+			ext4_stamp(&child_ref, true, true);
 
 			/*Link with root dir.*/
 			r = ext4_link(mp, &ref, &child_ref, path, len, false);
@@ -1260,6 +1312,8 @@ static int ext4_remove_orig_reference(const char *path, uint32_t name_off,
 		ext4_fs_inode_links_count_dec(parent_ref);
 		parent_ref->dirty = true;
 	}
+	ext4_stamp(parent_ref, true, false);
+	ext4_stamp(child_ref, false, false);
 Finish:
 	return r;
 }
@@ -1442,6 +1496,8 @@ int ext4_fexchange(const char *path, const char *other_path)
 	ext4_dir_set_csum(&br, (struct ext4_dir_en *)bd.block.data);
 	ext4_trans_set_block_dirty(ad.block.buf);
 	ext4_trans_set_block_dirty(bd.block.buf);
+	ext4_stamp(&ar, true, false);
+	ext4_stamp(&br, true, false);
 Finish:
 	if (bf) { rc = ext4_dir_destroy_result(&br, &bd); if (r == EOK) r = rc; }
 	if (af) { rc = ext4_dir_destroy_result(&ar, &ad); if (r == EOK) r = rc; }
@@ -1900,6 +1956,7 @@ int ext4_fwrite(ext4_file *file, const void *buf, size_t size, size_t *wcnt)
 	struct ext4_inode_ref ref;
 	const uint8_t *u8_buf = buf;
 	int r, rr = EOK;
+	uint64_t original_position = file->fpos;
 
 	ext4_assert(file && file->mp);
 
@@ -2063,6 +2120,7 @@ out_fsize:
 	}
 
 Finish:
+	if (file->fpos != original_position) ext4_stamp(&ref, true, false);
 	r = ext4_fs_put_inode_ref(&ref);
 
 	if (r != EOK)
@@ -2183,6 +2241,60 @@ int ext4_raw_inode_fill(const char *path, uint32_t *ret_ino,
 	EXT4_MP_UNLOCK(mp);
 
 	return r;
+}
+
+int ext4_inode_times_get(const char *path, uint64_t *created, uint64_t *modified)
+{
+    struct ext4_mountpoint *mp = ext4_get_mount(path);
+    struct ext4_inode_ref ref;
+    ext4_file f;
+    int r;
+    if (!mp || !created || !modified) return EINVAL;
+    EXT4_MP_LOCK(mp);
+    r = ext4_generic_open2(&f, path, O_RDONLY, EXT4_DE_UNKNOWN, NULL, NULL);
+    if (r != EOK) goto Unlock;
+    r = ext4_fs_get_inode_ref(&mp->fs, f.inode, &ref);
+    ext4_fclose(&f);
+    if (r != EOK) goto Unlock;
+    *created = ext4_time_read(&ref, offsetof(struct ext4_inode, crtime),
+        offsetof(struct ext4_inode, crtime_extra));
+    *modified = ext4_time_read(&ref, offsetof(struct ext4_inode, modification_time),
+        offsetof(struct ext4_inode, mtime_extra));
+    r = ext4_fs_put_inode_ref(&ref);
+Unlock:
+    EXT4_MP_UNLOCK(mp);
+    return r;
+}
+
+int ext4_inode_times_set(const char *path, uint64_t created, uint64_t modified)
+{
+    struct ext4_mountpoint *mp = ext4_get_mount(path);
+    struct ext4_inode_ref ref;
+    ext4_file f;
+    int r;
+    uint32_t index;
+    if (!mp || created > 0x37fffffffULL || modified > 0x37fffffffULL) return EINVAL;
+    if (mp->fs.read_only) return EROFS;
+    EXT4_MP_LOCK(mp);
+    r = ext4_generic_open2(&f, path, O_RDONLY, EXT4_DE_UNKNOWN, NULL, NULL);
+    if (r != EOK) goto Unlock;
+    index = f.inode;
+    ext4_fclose(&f);
+    r = ext4_trans_start(mp);
+    if (r != EOK) goto Unlock;
+    r = ext4_fs_get_inode_ref(&mp->fs, index, &ref);
+    if (r != EOK) { ext4_trans_abort(mp); goto Unlock; }
+    ext4_stamp(&ref, false, false);
+    ext4_time_write(&ref, offsetof(struct ext4_inode, crtime),
+        offsetof(struct ext4_inode, crtime_extra), created);
+    ext4_time_write(&ref, offsetof(struct ext4_inode, modification_time),
+        offsetof(struct ext4_inode, mtime_extra), modified);
+    r = ext4_fs_put_inode_ref(&ref);
+    if (r == EOK) r = ext4_trans_stop(mp);
+    else ext4_trans_abort(mp);
+Unlock:
+    EXT4_MP_UNLOCK(mp);
+    return r;
 }
 
 int ext4_inode_exist(const char *path, int type)

@@ -8,9 +8,14 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <ext4.h>
 #include <ext4_blockdev.h>
 static FILE *image;
+static uint64_t image_utc_time(void) {
+    time_t now = time(NULL);
+    return now > 0 ? (uint64_t)now : 0;
+}
 static int io_open(struct ext4_blockdev *bd) { (void)bd; return EOK; }
 static int io_read(struct ext4_blockdev *bd, void *buf, uint64_t lba, uint32_t n) {
     if (!n || lba >= bd->bdif->ph_bcnt || n > bd->bdif->ph_bcnt - lba) return EIO;
@@ -48,6 +53,7 @@ int main(int argc, char **argv) {
     struct ext4_blockdev_iface iface = {.open=io_open, .bread=io_read, .bwrite=io_write,
         .close=io_close, .ph_bsize=512, .ph_bcnt=st.st_size/512, .ph_bbuf=scratch};
     struct ext4_blockdev bd = {.bdif=&iface, .part_size=st.st_size};
+    ext4_set_timestamp_source(image_utc_time);
     int rc = ext4_device_register(&bd, "image");
     if (!rc) rc = ext4_mount("image", "/", false);
     if (!rc) rc = ext4_recover("/");

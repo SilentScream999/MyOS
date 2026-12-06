@@ -22,6 +22,7 @@ def fixtures(folder):
         z.writestr('empty/',b'')
         z.writestr('empty.txt',b'',compress_type=zipfile.ZIP_DEFLATED)
     write('good',good.getvalue());write('empty',make([]))
+    write('implicit',make([('deep/inner/a.txt','A'),('deep/b.txt','B'),('deep-other/c.txt','C'),('root.txt','R'),('empty/',b'')]))
     valid=make([('notes.txt','some content')]);central=valid.index(b'PK\x01\x02');end=valid.index(b'PK\x05\x06')
     for name,path in [('traversal','../outside'),('absolute','/outside'),('backslash','a\\b'),('unicode','caf\u00e9.txt')]:write(name,make([(path,'x')]))
     for name,entries in [('duplicate',[('same','x'),('same','y')]),('conflict',[('a','x'),('a/b','y')])]:write(name,make(entries))
