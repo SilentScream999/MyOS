@@ -21,6 +21,9 @@ def save_png(ppm, output):
 
 def main():
     OUT.mkdir(exist_ok=True)
+    exchange=OUT/'file-exchange-test'
+    subprocess.run(['clang++','-std=c++20','-O1','-g','-no-pie','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I.','tests/file_exchange_test.cpp','-o',str(exchange)],cwd=ROOT,check=True)
+    subprocess.run([str(exchange)],cwd=ROOT,check=True)
     binary=OUT/'explorer-test'
     subprocess.run(['clang++','-std=c++20','-O1','-g','-no-pie','-fsanitize=address,undefined',
                     '-fno-omit-frame-pointer','-I.','tests/explorer_test.cpp','-o',str(binary)],cwd=ROOT,check=True)

@@ -17,6 +17,8 @@
 #define NATIVE_HOST_TEST
 #include "../user/explorer.cpp"
 #include "../src/core/text_clipboard.h"
+#include "../src/core/file_exchange.h"
+static FileExchange test_file_exchange{malloc,free};
 static TextClipboard text_clipboard;
 
 namespace fs=std::filesystem;
@@ -45,6 +47,7 @@ static int virtual_read_error=-1;
 static std::string resolve(uint64_t value) { return sandbox.string()+(const char*)value; }
 static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e) {
     switch(n){
+    case FILE_EXCHANGE_SYSCALL:return test_file_exchange.call((int)a,(unsigned)b,*(FileExchangeRequest*)c);
     case 0:return read((int)a,(void*)b,c);
     case 1:return write_failure?(uint64_t)-1:write((int)a,(void*)b,c);
     case 2:{if(create_failure&&(b&0x40))return -1;int flags=(int)b;
@@ -163,7 +166,7 @@ static void choose(const char* name) {
 }
 static void complete_transfer() {
     unsigned steps=0;
-    while(selection_job.active||transfer.active||(batch.active&&dialog==TRANSFER)){assert(++steps<100000);advance_selection_job();advance_transfer();}
+    while(file_import.active||selection_job.active||transfer.active||(batch.active&&dialog==TRANSFER)){assert(++steps<100000);advance_file_import();advance_selection_job();advance_transfer();}
     if(dialog==TRANSFER||dialog==ERROR_ITEM)cancel_transfer();
     settle_listing();
 }
@@ -228,7 +231,7 @@ int main(int argc,char** argv) {
 
     // Path text is shared independently of file-copy state, including spaces.
     choose("zeta.txt");copy_selection(false);std::string file_copy=clipboard;
-    handle_event({1,250,LIST_TOP+selected*ROW+8,2,0,0});assert(context_open);
+    handle_event({1,WIDTH-50,LIST_TOP+selected*ROW+8,2,0,0});assert(context_open);
     handle_event({1,context_x+25,context_y+6+4*31+12,1,0,0});assert(!context_open&&!strcmp(text_clipboard.data(),"/home/zeta.txt"));
     assert(file_copy==clipboard&&!clipboard_cut);
     choose("destination");handle_event({5,0,0,'C',3,0});assert(!strcmp(text_clipboard.data(),"/home/destination"));
@@ -253,7 +256,7 @@ int main(int argc,char** argv) {
     std::ofstream image(argv[2],std::ios::binary);image<<"P6\n"<<WIDTH<<" "<<HEIGHT<<"\n255\n";
     for(uint32_t p:pixels){char rgb[]={(char)(p>>16),(char)(p>>8),(char)p};image.write(rgb,3);}
     choose("alpha.bin");handle_event({1,WIDTH-15,HEIGHT-48,2,0,0});assert(!context_open);
-    handle_event({1,250,LIST_TOP+selected*ROW+8,2,0,0});assert(context_open);render();
+    handle_event({1,WIDTH-50,LIST_TOP+selected*ROW+8,2,0,0});assert(context_open);render();
     handle_event({5,0,0,27,0,0});assert(!context_open);
     choose_open_with();render();dialog=NONE;
     for(auto size: {std::pair{600,360},std::pair{1200,720},std::pair{860,560}}){
@@ -420,7 +423,7 @@ int main(int argc,char** argv) {
     put("/batchsrc/a.txt","new A");put("/batchsrc/b.txt","new B");put("/batchsrc/c.txt","new C");
     navigate("/batchsrc");
     auto click_row=[&](int i,uint32_t mods=0,unsigned button=1){
-        handle_event({1,SIDE+75,LIST_TOP+(i-scroll_row)*ROW+8,button,mods,0});++frame;
+        handle_event({1,SIDE+75,LIST_TOP+(i-scroll_row)*ROW+8,button,mods,0});if(button==1)handle_event({2,SIDE+75,LIST_TOP+(i-scroll_row)*ROW+8,button,mods,0});++frame;
     };
     click_row(0);click_row(2,WIN_MOD_CTRL);assert(selection_count()==2&&selection[0]&&selection[2]);
     click_row(2,WIN_MOD_CTRL);assert(selection_count()==1&&selection[0]);
@@ -994,7 +997,7 @@ static void enhancement_checks(const char* output){
     begin_zip();settle_job();assert(dialog==ZIP_NAME&&zip_count==598);native_copy(edit_text,sizeof(edit_text),"bulk.zip");commit_dialog();
     for(unsigned i=0;zip_writer.active()&&i<100000;++i)advance_zip();assert(zip_writer.success);
     fs::copy_file(sandbox/"paged-ops/bulk.zip",std::string(output)+".bulk.zip",fs::copy_options::overwrite_existing);
-    fs::create_directory(sandbox/"bulk-dest");navigate("/bulk-dest",true);settle_listing();paste_selection();assert(selection_job.active&&!batch.active);complete_transfer();
+    fs::create_directory(sandbox/"bulk-dest");navigate("/bulk-dest",true);settle_listing();paste_selection();assert(file_import.active&&!batch.active);complete_transfer();
     assert(std::distance(fs::directory_iterator(sandbox/"bulk-dest"),fs::directory_iterator())==598);
     begin_select_all();settle_listing();begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();assert(fs::is_empty(sandbox/"bulk-dest"));
     navigate("trash:",true);settle_listing();begin_select_all();settle_listing();assert(chosen_count>=598);restore_selection();complete_transfer();
@@ -1016,12 +1019,19 @@ static void enhancement_checks(const char* output){
     assert(save_favourites(pins,0));sidebar_scroll=0;layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
     // Rubber-band selection, Ctrl toggle, Shift union and edge scrolling.
     navigate("/bulk-dest",true);settle_listing();clear_selection();last_click=-1;
-    handle_event({1,250,LIST_TOP+5,1,0,0});handle_event({3,450,LIST_TOP+ROW*3+10,0,0,0});assert(drag.active&&selection_count()==4);
-    handle_event({2,450,LIST_TOP+ROW*3+10,1,0,0});assert(!drag.armed);
-    handle_event({1,250,LIST_TOP+ROW+5,1,WIN_MOD_CTRL,0});handle_event({3,450,LIST_TOP+ROW*2+10,0,WIN_MOD_CTRL,0});assert(selection_count()==2&&selection[0]&&selection[3]);
-    handle_event({2,450,LIST_TOP+ROW*2+10,1,0,0});
-    handle_event({1,250,LIST_TOP+ROW*5+5,1,WIN_MOD_SHIFT,0});handle_event({3,450,LIST_TOP+ROW*6+10,0,WIN_MOD_SHIFT,0});assert(selection[0]&&selection[3]&&selection[5]&&selection[6]);
+    handle_event({1,WIDTH-50,LIST_TOP+5,1,0,0});handle_event({3,WIDTH-150,LIST_TOP+ROW*3+10,0,0,0});assert(drag.active&&selection_count()==4);
+    handle_event({2,WIDTH-150,LIST_TOP+ROW*3+10,1,0,0});assert(!drag.armed);
+    handle_event({1,WIDTH-50,LIST_TOP+ROW+5,1,WIN_MOD_CTRL,0});handle_event({3,WIDTH-150,LIST_TOP+ROW*2+10,0,WIN_MOD_CTRL,0});assert(selection_count()==2&&selection[0]&&selection[3]);
+    handle_event({2,WIDTH-150,LIST_TOP+ROW*2+10,1,0,0});
+    handle_event({1,WIDTH-50,LIST_TOP+ROW*5+5,1,WIN_MOD_SHIFT,0});handle_event({3,WIDTH-150,LIST_TOP+ROW*6+10,0,WIN_MOD_SHIFT,0});assert(selection[0]&&selection[3]&&selection[5]&&selection[6]);
     drag.py=LIST_TOP+VISIBLE*ROW;frame+=3-frame%3;int old_scroll=scroll_row;advance_drag();assert(scroll_row>old_scroll);handle_event({5,0,0,27,0,0});assert(!drag.armed);
+    // Default drag action follows mounted volumes; modifiers explicitly override it.
+    fs::create_directories(sandbox/"mnt/drop-other");put("/mnt/drop-other/source.txt","other volume");
+    assert(file_drop_moves("/bulk-dest/file-0001","/home",0));
+    assert(!file_drop_moves("/mnt/drop-other/source.txt","/home",0));
+    assert(!file_drop_moves("/bulk-dest/file-0001","/home",WIN_MOD_CTRL));
+    assert(file_drop_moves("/mnt/drop-other/source.txt","/home",WIN_MOD_SHIFT));
+    assert(!file_drop_moves("/mnt/drop-other/source.txt","/home",WIN_MOD_CTRL|WIN_MOD_SHIFT));
     // Keep one useful pin for a screenshot, with the updated toolbar artwork.
     clear_selection();toggle_favourite();toolbar_more=true;render();
     {std::ofstream out(std::string(output)+".enhancements.ppm",std::ios::binary);out<<"P6\n"<<WIDTH<<' '<<HEIGHT<<"\n255\n";

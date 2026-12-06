@@ -100,11 +100,11 @@ def main():
         focus();key('ctrl-f');q.type('file-\n',pause=2);key('ctrl-pgdn');time.sleep(2);key('ctrl-shift-a');key('ctrl-shift-c');wait('Search paging verified');capture('explorer-paged-search-qemu')
         focus();key('ctrl-a');time.sleep(2);key('ctrl-shift-c');wait('All results verified')
         x,y,w,h=focus();key('esc');time.sleep(2)
-        move(x+250,y+138+34+5);q.monitor('mouse_button 1');time.sleep(.1)
-        move(x+450,y+138+3*34+10);time.sleep(.2);assert scalar('g_mouse_capture_win_id')!=0xffffffff;capture('explorer-drag-selection-qemu');q.monitor('mouse_button 0');time.sleep(.2)
+        move(x+w-50,y+138+34+5);q.monitor('mouse_button 1');time.sleep(.1)
+        move(x+w-150,y+138+3*34+10);time.sleep(.2);assert scalar('g_mouse_capture_win_id')!=0xffffffff;capture('explorer-drag-selection-qemu');q.monitor('mouse_button 0');time.sleep(.2)
         key('ctrl-shift-c');wait('Drag selection verified')
         focus();key('alt-m');key('up');key('up');key('ret');wait('Favourites saved');capture('explorer-favourites-qemu')
-        x,y,w,h=focus();move(x+250,y+138+34+5);q.monitor('mouse_button 1');time.sleep(.1)
+        x,y,w,h=focus();move(x+w-50,y+138+34+5);q.monitor('mouse_button 1');time.sleep(.1)
         move(x+w+20,y+138+3*34+10);time.sleep(.2);assert scalar('g_mouse_capture_win_id')!=0xffffffff
         q.monitor('mouse_button 0');time.sleep(.3);assert scalar('g_mouse_capture_win_id')==0xffffffff
         assert q.command('query-status')['running']

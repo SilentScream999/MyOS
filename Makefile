@@ -450,7 +450,7 @@ bundle_demo.elf: user/bundle_demo.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/explorer.o user/archive_manager.o user/extract.o: user/native_dialog.h
-user/explorer.o: user/explorer_listing.h user/native_list.h
+user/explorer.o: user/explorer_listing.h user/native_list.h src/core/file_exchange_protocol.h
 user/archive_manager.o user/extract.o: user/native_list.h
 user/explorer.o user/notepad.o user/archive_manager.o user/extract.o: src/gui/window_input.h
 

@@ -1391,3 +1391,37 @@ mouse release), `.storage-test/explorer-enhancements-desktop-qemu.log` (full app
 workflow), and `.storage-test/explorer-enhancements-packages.log` (package parity,
 persistent ext4 launches and unchanged source USB image). The refreshed
 `wyzar-usb.zip` passed ZIP CRC verification and contains the 403,701,760-byte image.
+
+
+## Explorer clipboard and drops between processes
+
+`make test-explorer test-wiz test-notepad test-desktop-tools` includes ASan/UBSan
+coverage for shared file snapshots, exclusive cut leases, partial consumption,
+publication/allocation failures, malformed paths, one-shot drops, source/receiver
+closure and aggregate offer memory. Explorer continues to exercise 12,000-item
+selection and 598-file copy/ZIP/Properties/Trash/Restore through the shared file
+clipboard. The native package and packer now advertise ABI 18; older apps remain
+supported.
+
+After `make iso`, `python3 tests/qemu_explorer_exchange_test.py` launches two real
+Explorer processes side by side and verifies file contents in the guest. It
+covers copy/cut/paste, Ctrl-drag copy, folder-row drop/default same-volume move,
+Shift-drag move, Escape cancellation and clipboard survival after closing its
+source, including conflict Rename. Screenshots stay under
+`.storage-test/explorer-exchange-*.png`. The paging test's marquee gestures start
+in empty row space; name/icon gestures now initiate transfers.
+
+Run `python3 tests/qemu_explorer_paging_test.py` and
+`python3 tests/qemu_desktop_tools_test.py` for input and app workflow regressions.
+Cross-volume default/modifier decisions are checked on host fixtures; emulator
+checks do not replace physical USB and mouse validation.
+
+Recorded passing logs: `.storage-test/explorer-exchange-verified-host.log`
+(final Explorer checks, including volume/modifier decisions),
+`.storage-test/explorer-exchange-final-host.log` (Explorer/package/Notepad/desktop
+host regressions), `.storage-test/explorer-exchange-qemu.log` (two real processes),
+`.storage-test/explorer-exchange-paging-qemu.log`,
+`.storage-test/explorer-exchange-desktop-qemu.log`, and
+`.storage-test/explorer-exchange-packages.log` (initrd/ext4 package parity,
+persistent launches and unchanged original USB image). The refreshed USB ZIP
+passed CRC verification. Physical USB/mouse checks remain owner validation.

@@ -525,3 +525,16 @@ Update feature guides when behavior changes, this snapshot when architecture or
 constraints change, and the pending-work list when work completes. Investigation
 chronology belongs in version-control history. Preserve unresolved limitations
 and test evidence instead of appending superseded status entries.
+
+
+Explorer cross-window transfers use ABI 18 / syscall 230. `file_exchange.h` owns
+bounded, reference-counted offers with per-window staging/read/drop state. File
+clipboard snapshots survive source closure; cut readers claim exclusively and
+consume only successfully moved roots. A new clipboard cannot replace a paste's
+active snapshot. Native mouse release routes a file drag into a one-shot receiver
+slot independent of the event queue. Destination-side code picks copy/move from
+mounted volume and modifiers, imports 32 paths/update, then reuses the batch
+transfer engine. Names/icons initiate file drags; empty row space retains marquee
+selection. Completed operations notify other Explorer windows to refresh while
+idle. Text clipboard history remains separate. Current bounds: 32,768 paths per
+offer, 32 MiB aggregate kernel offer memory, Explorer's 24 MiB local workspace.

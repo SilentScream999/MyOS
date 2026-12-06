@@ -38,6 +38,10 @@
 #include "../drivers/audio_volume.h"
 #include "clipboard_icons.h"
 #include "text_clipboard.h"
+#include "../core/file_exchange.h"
+static FileExchange g_file_exchange{kmalloc,kfree};
+static bool wm_file_drag_can_begin(int id);
+static void wm_file_drag_route(bool released);
 
 void* image_allocate(uint64_t size) { return kmalloc(size); }
 void image_deallocate(void* pointer) { kfree(pointer); }
@@ -2048,6 +2052,7 @@ static inline void wm_test_render(Window* win) {
 
 static inline void wm_destroy_window(int id) {
     TtyIrqGuard guard;
+    g_file_exchange.close(id);
     if (g_focused_win_id == id) {
         g_focused_win_id = -1;
         for (int s = g_window_count - 1; s >= 0; s--) {

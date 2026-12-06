@@ -646,6 +646,16 @@ uint8_t g_mouse_buttons = 0;
 // Native client gestures retain motion/release delivery outside their window.
 // Keep an id rather than a pointer: the client may close while a button is held.
 static int g_mouse_capture_win_id=-1;
+static bool wm_file_drag_can_begin(int id){return (g_mouse_buttons&1)&&g_mouse_capture_win_id==id;}
+static void wm_file_drag_route(bool released){
+    if(!g_file_exchange.drag)return;
+    int index=wm_find_top_window(g_mouse_x,g_mouse_y);Window* win=index>=0?g_window_list[index]:nullptr;
+    WinEvent point{};int target=-1;
+    if(win&&!win->is_system&&win->visible&&!win->minimized&&g_mouse_y>=win->y&&g_mouse_y<win->y+win->h&&
+       g_mouse_x>=win->x&&g_mouse_x<win->x+win->w){wm_event_coordinates(win,g_mouse_x,g_mouse_y,&point);target=win->id;}
+    g_file_exchange.pointer(target,point.x,point.y,g_kbd_modifiers,released);
+}
+
 uint8_t g_mouse_prev_buttons = 0;
 uint64_t tsc_hz = 3000000000ULL; // Calibrated at boot
 volatile uint64_t g_tick_count = 0;
@@ -958,6 +968,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
 
     if(mouse_release&&clipboard_press)clipboard_press=false;
     else if (mouse_release) {
+        wm_file_drag_route(true);
         bool dragged = false;
         for (int i = 0; i < g_window_count; i++) {
             Window* win = g_window_list[i];
@@ -989,6 +1000,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
         }
         g_mouse_capture_win_id=-1;
     }
+    wm_file_drag_route(false);
     if((dx||dy)&&!g_clipboard_open&&!g_taskbar_popup){
         Window* captured=btn_held?wm_find_window(g_mouse_capture_win_id):nullptr;
         int idx=wm_find_top_window(g_mouse_x,g_mouse_y);

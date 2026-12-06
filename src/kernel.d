@@ -40,11 +40,12 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/gui/window_decorations.h src/gui/overlay_renderer.h \
   src/gui/power_icons.h src/gui/volume_popup.h \
   src/gui/../drivers/audio_volume.h src/gui/clipboard_icons.h \
-  src/core/text_clipboard.h src/gui/wallpaper.h src/gui/popup_cache.h \
-  src/gui/taskbar.h src/gui/taskbar_layout.h src/core/app_console.h \
-  src/drivers/hda.h src/drivers/hda_topology.h src/drivers/hda_command.h \
-  src/drivers/hda_link.h src/drivers/thinkpad_audio.h \
-  src/drivers/thinkpad_ec_protocol.h \
+  src/core/text_clipboard.h src/gui/../core/file_exchange.h \
+  src/core/file_exchange_protocol.h src/gui/wallpaper.h \
+  src/gui/popup_cache.h src/gui/taskbar.h src/gui/taskbar_layout.h \
+  src/core/app_console.h src/drivers/hda.h src/drivers/hda_topology.h \
+  src/drivers/hda_command.h src/drivers/hda_link.h \
+  src/drivers/thinkpad_audio.h src/drivers/thinkpad_ec_protocol.h \
   src/drivers/thinkpad_hotkey_profile.h src/drivers/thinkpad_smi.h \
   src/drivers/acpi_mode.h src/drivers/audio_hotkeys.h \
   src/drivers/fn_probe.h src/drivers/fn_trace.h \
@@ -290,6 +291,10 @@ src/gui/../drivers/audio_volume.h:
 src/gui/clipboard_icons.h:
 
 src/core/text_clipboard.h:
+
+src/gui/../core/file_exchange.h:
+
+src/core/file_exchange_protocol.h:
 
 src/gui/wallpaper.h:
 
