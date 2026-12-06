@@ -191,6 +191,10 @@ int main(int argc,char** argv) {
     assert(dialog==NONE&&opened_document=="/home/track.MP3"&&opened_app=="/bin/music_player.wiz");
     choose_open_with();launch_failure=true;handle_event({5,0,0,'\n',0,0});assert(dialog==OPEN_WITH);launch_failure=false;
     handle_event({5,0,0,'m',0,0});assert(dialog==NONE&&opened_app=="/bin/music_player.wiz");
+    put("/home/bundle.ZIP","fixture");load_directory();choose("bundle.ZIP");open_selected();
+    assert(dialog==NONE&&opened_document=="/home/bundle.ZIP"&&opened_app=="/bin/archive_manager.wiz");
+    launch_failure=true;open_selected();assert(strstr(status_line,"Archive Manager"));launch_failure=false;
+
     // Path text is shared independently of file-copy state, including spaces.
     choose("zeta.txt");copy_selection(false);std::string file_copy=clipboard;
     handle_event({1,250,LIST_TOP+selected*ROW+8,2,0,0});assert(context_open);
@@ -224,7 +228,13 @@ int main(int argc,char** argv) {
     for(auto size: {std::pair{600,360},std::pair{1200,720},std::pair{860,560}}){
         layout(size.first,size.second);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
         for(int i=4;i<BUTTON_COUNT;++i)if(button_visible(i))assert(buttons[i].x>=SIDE&&buttons[i].x+buttons[i].w<=WIDTH-16);
-        assert(VISIBLE>0&&LIST_TOP+VISIBLE*ROW<=HEIGHT-36);render();
+        assert(VISIBLE>0&&LIST_TOP==138&&LIST_TOP+VISIBLE*ROW<=HEIGHT-36);render();
+        for(int id=4;id<BUTTON_COUNT;++id)if(button_available(id)){
+            if(button_visible(id))assert(buttons[id].y==62&&buttons[id].x+buttons[id].w<more_x());
+            else {bool found=false;for(int row=0;row<overflow_count();++row)if(overflow_id(row)==id)found=true;assert(found);}}
+        handle_event({1,more_x()+16,76,1,0,0});assert(toolbar_more);render();
+        handle_event({5,0,0,27,0,0});assert(!toolbar_more);
+
         begin_dialog(NEW_FOLDER);render();dialog=NONE;
     }
     address_edit=true;edit_replace=true;native_copy(address,sizeof(address),"abcd");
@@ -247,13 +257,13 @@ int main(int argc,char** argv) {
         for(unsigned i=0;i<pixels.size();++i)
             if(i%WIDTH<x||i%WIDTH>=x+w||i/WIDTH<y||i/WIDTH>=y+h)assert(pixels[i]==before[i]);
     };
-    uint64_t address_w=WIDTH-18-ADDRESS_X;
+    uint64_t address_w=address_right()-ADDRESS_X;
     uint64_t text_h=ui_font_for_pixels(14)->height;
     repaint({1,ADDRESS_TEXT_X+first_glyph,24,1,0,0},ADDRESS_X,ADDRESS_Y,address_w,ADDRESS_H);
     assert(address_edit&&address_input.position==1&&address_input.anchor==1);
     handle_event({5,0,0,'X',0,0});render_frame();assert(!strcmp(address,"aXbcd"));
-    repaint({1,ADDRESS_TEXT_X,24,1,0,0},ADDRESS_TEXT_X,18,WIDTH-30-ADDRESS_TEXT_X,text_h);
-    frame=100;repaint({1,220,24,1,0,0},ADDRESS_TEXT_X,18,WIDTH-30-ADDRESS_TEXT_X,text_h);
+    repaint({1,ADDRESS_TEXT_X,24,1,0,0},ADDRESS_TEXT_X,18,address_right()-12-ADDRESS_TEXT_X,text_h);
+    frame=100;repaint({1,220,24,1,0,0},ADDRESS_TEXT_X,18,address_right()-12-ADDRESS_TEXT_X,text_h);
     assert(address_input.position==5);
     unsigned full_before=presents,partial_before=partial_presents;auto visible_pixels=pixels;
     for(frame=101;frame<=160;++frame)render_frame();
@@ -263,10 +273,10 @@ int main(int argc,char** argv) {
     auto edit_frame=[&](uint32_t key,uint32_t mods,uint64_t x,uint64_t y,uint64_t w){
         repaint({5,0,0,key,mods,0},x,y,w,text_h);
     };
-    edit_frame('q',0,168,18,WIDTH-30-168);assert(!strcmp(address,"aXbcdq"));
-    edit_frame(0x1044,2,168,18,WIDTH-30-168);
+    edit_frame('q',0,168,18,address_right()-12-168);assert(!strcmp(address,"aXbcdq"));
+    edit_frame(0x1044,2,168,18,address_right()-12-168);
     handle_event({5,0,0,'c',1,0});assert(!strcmp(text_clipboard.data(),"q"));
-    edit_frame('x',1,168,18,WIDTH-30-168);assert(!strcmp(address,"aXbcd"));
+    edit_frame('x',1,168,18,address_right()-12-168);assert(!strcmp(address,"aXbcd"));
     full_before=presents;partial_before=partial_presents;
     handle_event({5,0,0,0x203a,0,0});render_frame();
     assert(presents==full_before&&partial_presents==partial_before);
@@ -775,5 +785,34 @@ int main(int argc,char** argv) {
     navigate("/");choose("bootlog.txt");copy_selection(true);navigate("/home");paste_selection();
     assert(dialog==CONFLICT);resolve_conflict(2);complete_transfer();
     assert(!fs::exists(sandbox/"home/bootlog (1).txt")&&fs::exists(sandbox/"bootlog.txt"));
+    navigate("/home");put("/home/test-browse.zip","ZIP fixture");load_directory();choose("test-browse.zip");
+    open_selected();assert(opened_app=="/bin/archive_manager.wiz");
+    extract_selected();assert(opened_app=="/share/system/extract.wiz");
+    // Secondary toolbar actions work through the overflow menu.
+    layout(WIDTH,HEIGHT);handle_event({1,more_x()+16,76,1,0,0});assert(toolbar_more);
+    int new_file_row=-1;for(int row=0;row<overflow_count();++row)if(overflow_id(row)==5)new_file_row=row;
+    assert(new_file_row>=0);handle_event({1,more_menu_x()+60,more_menu_y()+6+new_file_row*30+12,1,0,0});
+    assert(!toolbar_more&&dialog==NEW_FILE);handle_event({5,0,0,27,0,0});
+    // Explorer's search bar scans recursively within the displayed folder.
+    navigate("/home");put("/home/destination/search-target.txt","nested search result");
+    handle_event({5,0,0,'f',1,0});assert(search_edit);
+    for(char c:std::string("search-target"))handle_event({5,0,0,(uint32_t)c,0,0});
+    handle_event({5,0,0,'\n',0,0});assert(search_view&&!search_edit);
+    for(unsigned i=0;explorer_search.active&&i<10000;++i)advance_search();
+    assert(!explorer_search.active&&entry_count==1&&!strcmp(entries[0].name,"/home/destination/search-target.txt"));
+    select_row(0);open_selected();assert(opened_document=="/home/destination/search-target.txt");
+    copy_selection(false);handle_event({5,0,0,'v',1,0});
+    assert(!batch.active&&dialog==NONE&&strstr(status_line,"Clear search"));
+
+    open_containing_folder();assert(!search_view&&!strcmp(current_dir,"/home/destination"));
+    navigate("/home");native_copy(search_query,sizeof(search_query),"search-target");begin_search();
+    while(explorer_search.active)advance_search();clear_search();assert(!search_view&&!search_query[0]);
+    // A cancelled archive must leave no published or private output.
+    put("/home/zip-input.txt","ZIP input");load_directory();choose("zip-input.txt");begin_zip();assert(dialog==ZIP_NAME);native_copy(edit_text,sizeof(edit_text),"cancelled.zip");commit_dialog();
+    assert(dialog==ZIP_PROGRESS&&zip_writer.active());advance_zip();
+    handle_event({5,0,0,27,0,0});assert(!zip_writer.active()&&dialog==NONE&&!fs::exists(sandbox/"home/cancelled.zip"));
+    choose("zip-input.txt");begin_zip();native_copy(edit_text,sizeof(edit_text),"selected.zip");commit_dialog();
+    for(unsigned i=0;zip_writer.active()&&i<10000;++i)advance_zip();
+    assert(zip_writer.success&&fs::exists(sandbox/"home/selected.zip")&&fs::exists(sandbox/"home/zip-input.txt"));
     puts("Explorer live-log export, guarded moves, mount discovery, Retry/Skip, Trash, recovery and rendering passed");
 }

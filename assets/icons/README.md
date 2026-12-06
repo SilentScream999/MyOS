@@ -11,5 +11,9 @@ of sitting inside a padded colored tile. Regenerate these families with
 `python3 tools/create_default_icons.py --only explorer`, `--only notepad`, or
 `--only task_manager`, or `--only music_player`.
 
+File Search uses a folder with a magnifying glass; Archive Manager uses a box
+with a zipper. Regenerate their seven theme sizes with `--only file_search` or
+`--only archive_manager` using the same script.
+
 An application can ship its own PNG and refer to it by path in its manifest.
 See `docs/IMAGES.md` for icon names, themes, runtime updates and image limits.

@@ -39,6 +39,30 @@ def inside(x, y, points):
 def desktop_symbol(name, x, y):
     """Full-size desktop silhouettes, without a padded background tile."""
     color = None
+    if name == 'file_search':
+        color = desktop_symbol('explorer', x, y)
+        radius = math.hypot(x-39, y-35)
+        if distance(x, y, (48, 44, 59, 56)) < 4:
+            color = (109, 82, 155)
+        if radius <= 15:
+            color = (232, 239, 255) if radius > 11 else (64, 108, 155)
+        if radius < 9 and x < 38 and y < 34:
+            color = (119, 171, 206)
+        return color
+    if name == 'archive_manager':
+        if inside(x, y, [(8, 17), (32, 7), (56, 17), (56, 50), (32, 59), (8, 50)]):
+            color = (172, 125, 74)
+        if inside(x, y, [(8, 17), (32, 27), (56, 17), (32, 7)]):
+            color = (239, 194, 125)
+        if inside(x, y, [(32, 27), (56, 17), (56, 50), (32, 59)]):
+            color = (200, 150, 91)
+        if 28 <= x <= 36 and 27 <= y <= 55:
+            color = (64, 58, 76)
+            if (int((y-27)/4) % 2 == 0 and x < 32) or (int((y-27)/4) % 2 == 1 and x >= 32):
+                color = (231, 226, 237)
+        if 28 <= x <= 36 and 38 <= y <= 45:
+            color = (239, 205, 113) if x < 30 or x > 34 or y < 40 or y > 43 else (64, 58, 76)
+        return color
     if name == 'settings':
         for row, knob in ((16, 23), (32, 42), (48, 28)):
             if 6 <= x <= 58 and abs(y-row) <= 2:
@@ -167,7 +191,7 @@ def icon(name, size):
             for sy in range(4):
                 for sx in range(4):
                     x, y = (px+(sx+.5)/4)*64/size, (py+(sy+.5)/4)*64/size
-                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings'):
+                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings', 'file_search', 'archive_manager'):
                         color = desktop_symbol(name, x, y)
                         if color is not None:
                             for i in range(3): sums[i] += color[i]
@@ -209,7 +233,7 @@ def icon(name, size):
 
 
 def main():
-    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings')
+    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings', 'file_search', 'archive_manager')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=names, help='Regenerate one icon family')
     args = parser.parse_args()

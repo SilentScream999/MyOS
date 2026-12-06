@@ -19,6 +19,15 @@ static VolumePopupLayout volume_popup_layout(int width,int height,int taskbar,in
     int x=anchor+w>width-6?width-w-6:anchor;if(x<6)x=6;
     return {x,height-taskbar-h-4,w,h};
 }
+// Preserve the compact 22px artwork at a 60px taskbar, scaling with the bar
+// on larger displays. Keep enough room inside the inset tray button.
+static int volume_tray_icon_size(int taskbar) {
+    int size=(taskbar*22+30)/60;
+    if(size<12)size=12;
+    int available=taskbar-14;
+    if(size>available)size=available;
+    return size>0?size:0;
+}
 // Square 24px design: a tall speaker and separate, round-ended 90-degree arcs.
 // Geometry uses eighths of a logical pixel, with 4x4 coverage per output pixel.
 static unsigned volume_icon_coverage(unsigned percent,bool muted,int x,int y,int size) {

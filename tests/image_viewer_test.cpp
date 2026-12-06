@@ -52,6 +52,37 @@ int main(int argc,char** argv){
     handle_event({3,180,190,0,0,0});handle_event({2,180,190,1,0,0});assert(!dragging);
     fit=true;pan_x=pan_y=0;render();
     capture(argv[3]);
+    image_free(&picture);
+    // A screenshot can have single-pixel strokes between original samples.
+    // At Fit, average every covered source pixel instead of dropping the stroke.
+    picture={1200,600,(uint32_t*)image_allocate(1200*600*4)};
+    assert(picture.pixels);
+    for(unsigned y=0;y<picture.height;++y)for(unsigned x=0;x<picture.width;++x)
+        picture.pixels[y*picture.width+x]=(x&1)?0xffffffff:0xff000000;
+    surface={pixels.data(),624,404};fit=true;pan_x=pan_y=0;
+    r=view_rect();assert(r.w==600&&r.h==300);
+    render();
+    assert(surface.pixels[r.y*surface.w+r.x]==0xff808080);
+    assert(surface.pixels[(r.y+299)*surface.w+r.x+599]==0xff808080);
+    handle_event({5,0,0,'1',0,0});r=view_rect();render();
+    const int center=surface.w/2,y=surface.h/2;
+    assert(surface.pixels[y*surface.w+center]==0xff000000);
+    assert(surface.pixels[y*surface.w+center+1]==0xffffffff);
+    image_deallocate(picture.pixels);picture={};
+    // Bilinear enlargement blends premultiplied RGBA, including the edges.
+    picture={2,1,(uint32_t*)image_allocate(8)};
+    assert(picture.pixels);
+    picture.pixels[0]=0xffff0000;picture.pixels[1]=0;
+    fit=false;zoom=200;pan_x=pan_y=0;
+    r=view_rect();render();
+    assert(surface.pixels[r.y*surface.w+r.x]==0xffff0000);
+    assert(surface.pixels[r.y*surface.w+r.x+1]==image_over(0xff8a8b93,0xbfbf0000));
+    assert(surface.pixels[r.y*surface.w+r.x+2]==image_over(0xff8a8b93,0x40400000));
+    assert(surface.pixels[r.y*surface.w+r.x+3]==0xff8a8b93);
+    // Non-integer reduction uses fractional coverage on both edge pixels.
+    const auto area=sample_axis(1,5,3);
+    assert(area.first==1&&area.last==3&&area.weight(1)==1&&area.weight(2)==3&&area.weight(3)==1);
+    image_deallocate(picture.pixels);picture={};
     // Repeated replacement and failed decodes must return scratch to the arena.
     for(int i=0;i<100;++i){assert(load("/home/alpha.png"));assert(!load("/home/bad.png"));assert(load("/home/photo.jpg"));}
     image_free(&picture);

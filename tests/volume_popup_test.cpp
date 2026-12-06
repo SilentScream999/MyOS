@@ -17,10 +17,31 @@ int main(){
         assert(a<=16&&b<=16&&c<=16);loud+=a;muted+=b;quiet+=c;
     }
     assert(loud&&muted&&quiet&&loud!=muted&&loud>quiet);
-    for(int size:{12,16,18,20,22}){
+    // Match the desktop's height-based taskbar policy, including minimum size.
+    // The icon must grow at high resolutions and stay centered inside the tray.
+    int previous=0;
+    for(int height:{480,600,720,768,800,1080,1440,2160,4320}){
+        int bar=height*60/1080;if(bar<30)bar=30;
+        int size=volume_tray_icon_size(bar);
+        assert(size>=previous&&size>=12&&size<=bar-14);
+        if(bar>=40)assert(size*100>=bar*35&&size*100<=bar*39);
+        int inset=(bar-10-size)/2;
+        assert(inset>=2&&inset+size<=bar-12);
+        previous=size;
+    }
+    assert(volume_tray_icon_size(60)==22);
+    assert(volume_tray_icon_size(120)==44);
+    for(int size:{12,16,18,20,22,29,44,88}){
         unsigned ink=0;
-        for(int y=0;y<size;++y)for(int x=0;x<size;++x){auto a=volume_icon_coverage(80,false,x,y,size);assert(a<=16);ink+=a;}
+        unsigned quiet_ink=0,mute_ink=0;
+        for(int y=0;y<size;++y)for(int x=0;x<size;++x){
+            auto a=volume_icon_coverage(80,false,x,y,size);
+            auto b=volume_icon_coverage(10,false,x,y,size);
+            auto c=volume_icon_coverage(80,true,x,y,size);
+            assert(a<=16&&b<=16&&c<=16);ink+=a;quiet_ink+=b;mute_ink+=c;
+        }
         assert(ink>0);
+        assert(ink>quiet_ink&&quiet_ink>0&&mute_ink>0);
     }
     AudioMixer mixer{};
     mixer.percent(200);assert(mixer.value.percent==100&&mixer.revision==2);

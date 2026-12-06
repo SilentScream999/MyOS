@@ -30,7 +30,9 @@ immutable WIN_PUBLISH snapshots and the desktop compositor's normal CPU/GPU
 paths. Only dirty frames publish. The icon extends the existing geometric PNG
 authoring system with a shaded navy record and warm play badge at all seven
 theme sizes. The Open glyph aligns with its label; taskbar and popup speaker
-icons use smaller artwork while retaining their existing click targets.
+icons use compact artwork while retaining their existing click targets.
+The tray speaker scales with taskbar height (22 pixels at a 60-pixel taskbar,
+44 at 120) with a 12-pixel minimum; the fixed-size popup keeps its 22-pixel icon.
 
 The app owns the regular SYS_AUDIO PCM stream. ABI 12 adds partial nonblocking
 writes, pause/resume preserving DMA position, queued-byte queries/start and

@@ -1,0 +1,7 @@
+id=archive_manager
+name=Archive Manager
+version=1.0.0
+abi=17
+type=gui
+icon=archive_manager
+description=Browse ZIP archives and extract stored or Deflate files into a new folder.

@@ -304,7 +304,7 @@ FORCE_USER_CONFIG:
 	@printf '%s\n' '$(CC) $(CXX) $(USER_CFLAGS)' > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(addprefix user/,init.o counter.o win_test.o gpu_test.o glass_test.o mp3_player.o music_player.o fn_diag.o bundle_demo.o explorer.o settings.o notepad.o task_manager.o image_viewer.o image_codec.o console.o): .storage-test/user-config
+$(addprefix user/,init.o counter.o win_test.o gpu_test.o glass_test.o mp3_player.o music_player.o fn_diag.o bundle_demo.o explorer.o settings.o notepad.o task_manager.o image_viewer.o image_codec.o console.o file_search.o archive_manager.o archive_inflate.o): .storage-test/user-config
 
 user/init.o: user/init.c user/shell_line.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/fs/fileinfo.h
 	$(CC) $(USER_CFLAGS) -I. -c $< -o $@
@@ -348,16 +348,22 @@ init.elf: user/init.o
 WIZ_ASSETS = tools/wiz_pack.py $(wildcard assets/apps/*/app.manifest) $(wildcard assets/apps/*/data/*) \
              $(wildcard assets/icons/hicolor/*/apps/*.png)
 PACKAGE_DIR := build/packages
-PACKAGES := $(addprefix $(PACKAGE_DIR)/,glass_test.wiz counter.wiz win_test.wiz bundle_demo.wiz explorer.wiz settings.wiz notepad.wiz task_manager.wiz image_viewer.wiz music_player.wiz)
+# Shared with the persistent ext4 installer; adding a bundled app must update
+# recovery and disk installations together.
+BUNDLED_APPS := $(shell cat assets/apps/bundled.txt)
+HELPER_APPS := $(shell cat assets/apps/helpers.txt)
+HELPER_PACKAGES := $(addprefix $(PACKAGE_DIR)/,$(addsuffix .wiz,$(HELPER_APPS)))
+BUNDLED_PACKAGES := $(addprefix $(PACKAGE_DIR)/,$(addsuffix .wiz,$(BUNDLED_APPS)))
+PACKAGES := $(addprefix $(PACKAGE_DIR)/,counter.wiz win_test.wiz bundle_demo.wiz) $(BUNDLED_PACKAGES)
 $(PACKAGE_DIR)/%.wiz: %.elf $(WIZ_ASSETS)
 	mkdir -p $(@D)
 	$(if $(wildcard assets/apps/$*/app.manifest),python3 tools/wiz_pack.py pack --elf $< --manifest assets/apps/$*/app.manifest --icons assets/icons/hicolor $(if $(wildcard assets/apps/$*/data),--data assets/apps/$*/data,) -o $@,cp $< $@)
 
-packages: $(PACKAGES)
+packages: $(PACKAGES) $(HELPER_PACKAGES)
 # Keep the existing sample shortcuts without creating files at the repo root.
-$(notdir $(PACKAGES)): %.wiz: $(PACKAGE_DIR)/%.wiz
+$(notdir $(PACKAGES) $(HELPER_PACKAGES)): %.wiz: $(PACKAGE_DIR)/%.wiz
 	@:
-.PHONY: packages $(notdir $(PACKAGES))
+.PHONY: packages $(notdir $(PACKAGES) $(HELPER_PACKAGES))
 
 # Host tests for the .wiz format, desktop integration, shell command and app library.
 test-wiz:
@@ -439,7 +445,7 @@ user/bundle_demo.o: user/bundle_demo.c user/wizlib.h src/core/wiz.h
 bundle_demo.elf: user/bundle_demo.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-user/explorer.o: user/explorer.cpp user/explorer_trash.h user/native_ui.h user/native_audio.h user/native_text.h user/native_controls.h src/fs/fileinfo.h src/gui/window_input.h src/gui/power_icons.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/gui/ui_font.h src/gui/ui_font_data.h
+user/explorer.o: user/explorer.cpp user/file_search_engine.h user/zip_create.h user/zip_deflate.h user/zip_archive.h user/native_file_dialog.h user/native_tools.h user/explorer_trash.h user/native_ui.h user/native_audio.h user/native_text.h user/native_controls.h src/fs/fileinfo.h src/gui/window_input.h src/gui/power_icons.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
 explorer.elf: user/explorer.o
@@ -450,6 +456,28 @@ user/settings.o: user/settings.cpp user/native_audio.h user/native_controls.h us
 
 settings.elf: user/settings.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
+
+user/file_search.o user/archive_manager.o: user/%.o: user/%.cpp user/file_search_engine.h user/native_tools.h user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_audio.h user/zip_archive.h user/archive_stream.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
+	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
+
+user/archive_inflate.o: user/archive_inflate.cpp user/archive_stream.h $(wildcard third_party/miniz/*) user/codec_libc/string.h user/codec_libc/stdlib.h
+	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -Iuser/codec_libc -c $< -o $@
+
+user/extract.o: user/archive_manager.cpp user/archive_stream.h user/zip_archive.h user/native_tools.h user/native_file_dialog.h user/native_ui.h user/native_text.h .storage-test/user-config
+	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -DARCHIVE_EXTRACT_DIALOG -I. -c $< -o $@
+
+extract.elf: user/extract.o user/archive_inflate.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
+
+file_search.elf: user/file_search.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
+
+archive_manager.elf: user/archive_manager.o user/archive_inflate.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
+
+test-desktop-tools:
+	python3 tests/run_desktop_tools_tests.py
+.PHONY: test-desktop-tools
 
 user/notepad.o: user/notepad.cpp user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_controls.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
@@ -499,7 +527,7 @@ build/console.elf: user/console.o
 win_test.elf: user/win_test.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-initrd.tar: init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE Makefile
+initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE Makefile
 	rm -rf initrd_root
 	mkdir -p initrd_root/bin
 	cp init.elf initrd_root/bin/
@@ -508,14 +536,9 @@ initrd.tar: init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_t
 	cp gpu_test.elf initrd_root/bin/
 	mkdir -p initrd_root/share/samples
 	cp $(PACKAGES) initrd_root/share/samples/
-	cp $(PACKAGE_DIR)/glass_test.wiz initrd_root/bin/
-	cp $(PACKAGE_DIR)/explorer.wiz initrd_root/bin/
-	cp $(PACKAGE_DIR)/settings.wiz initrd_root/bin/
-	cp $(PACKAGE_DIR)/notepad.wiz initrd_root/bin/
-	cp $(PACKAGE_DIR)/task_manager.wiz initrd_root/bin/
-	cp $(PACKAGE_DIR)/image_viewer.wiz initrd_root/bin/
-	cp $(PACKAGE_DIR)/music_player.wiz initrd_root/bin/
+	cp $(BUNDLED_PACKAGES) initrd_root/bin/
 	mkdir -p initrd_root/share/system
+	cp $(HELPER_PACKAGES) initrd_root/share/system/
 	cp mp3_player.elf initrd_root/share/system/
 	cp fn_diag.elf initrd_root/share/system/
 	cp power_diag.elf initrd_root/share/system/
@@ -525,6 +548,7 @@ initrd.tar: init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_t
 	cp assets/fonts/selawik/selawk.ttf initrd_root/share/fonts/selawk.ttf
 	mkdir -p initrd_root/share/icons
 	cp -r assets/icons/hicolor initrd_root/share/icons/
+	cp third_party/miniz/LICENSE initrd_root/share/miniz-license.txt
 	cp third_party/stb/LICENSE initrd_root/share/stb-image-license.txt
 	cp third_party/minimp3/LICENSE initrd_root/share/minimp3-license.txt
 	tar -cf initrd.tar --format=ustar -C initrd_root .
@@ -623,6 +647,8 @@ test-audio:
 
 
 clean:
+	rm -f user/extract.o extract.elf
+	rm -f user/file_search.o user/archive_manager.o user/archive_inflate.o file_search.elf archive_manager.elf
 	rm -f user/fn_diag.o fn_diag.elf
 	rm -f user/power_diag.o power_diag.elf
 	rm -f user/mp3_player.o mp3_player.elf

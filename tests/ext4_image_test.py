@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from make_usb_image import (Fat16Image, START, BOOT_SECTORS,
                             write_image, validate_existing)
-from ext4_volume import install_ext4, check
+from ext4_volume import install_ext4, check, bundled_packages, helper_packages
 from types import SimpleNamespace
 
 
@@ -29,6 +29,11 @@ def main():
         for name in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf', 'mp3_player.elf', 'fn_diag.elf', 'power_diag.elf'):
             (root / name).write_bytes(b'first-' + name.encode())
         (root / 'wallpaper.raw').write_bytes(b'original wallpaper')
+        packages = root / 'build/packages'
+        packages.mkdir(parents=True)
+        for name in bundled_packages() + helper_packages():
+            (packages / name).write_bytes(b'first-' + name.encode())
+
         partition = work / 'partition.img'
         partition.write_bytes(install_ext4(None, root))
         manifest = work / 'manifest'
@@ -55,12 +60,29 @@ def main():
         def read(path):
             return subprocess.check_output(['debugfs', '-R', 'cat ' + path, str(partition)], stderr=subprocess.DEVNULL)
 
+        for name in bundled_packages():
+            assert read('/bin/' + name) == b'first-' + name.encode(), name
+            assert read('/share/samples/' + name) == b'first-' + name.encode(), name
         for path, content in (('/home/saved.txt', b'personal document'), ('/bin/user.elf', b'personal application'),
                               ('/etc/desktop.cfg', b'/home/custom.raw\n'), ('/home/custom.raw', b'personal wallpaper')):
             assert read(path) == content, path
         (root / 'init.elf').write_bytes(b'new shell')
+        # Simulate newly introduced apps missing from an existing installation.
+        remove_new = work / 'remove-new-apps'
+        remove_new.write_text('rm /bin/archive_manager.wiz\nrm /bin/file_search.wiz\n')
+        subprocess.run(['debugfs', '-w', '-f', str(remove_new), str(partition)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        data = partition.read_bytes()
+        for name in bundled_packages() + helper_packages():
+            (packages / name).write_bytes(b'updated-' + name.encode())
+
         partition.write_bytes(install_ext4(data, root))
         assert read('/bin/init.elf') == b'new shell'
+        for name in helper_packages():
+            assert read('/share/system/' + name) == b'updated-' + name.encode(), name
+        for name in bundled_packages():
+            assert read('/bin/' + name) == b'updated-' + name.encode(), name
+            assert read('/share/samples/' + name) == b'updated-' + name.encode(), name
+
         assert read('/share/system/mp3_player.elf') == b'first-mp3_player.elf'
         assert read('/share/system/fn_diag.elf') == b'first-fn_diag.elf'
         assert read('/share/system/power_diag.elf') == b'first-power_diag.elf'
@@ -85,6 +107,17 @@ def main():
         write_image(ext4_disk, boot, image_data, mbr)
         with ext4_disk.open('rb') as source:
             assert validate_existing(source) == len(data) // 512
+        before_missing_package = digest(ext4_disk)
+        missing_package = packages / 'archive_manager.wiz'
+        content = missing_package.read_bytes();missing_package.unlink()
+        try:
+            write_image(ext4_disk, boot, None, mbr, update_boot=True, system_root=root)
+            raise AssertionError('Missing required bundled package accepted')
+        except FileNotFoundError:
+            pass
+        finally:
+            missing_package.write_bytes(content)
+        assert digest(ext4_disk) == before_missing_package
         (root / 'init.elf').write_bytes(b'latest shell')
         write_image(ext4_disk, boot, None, mbr, update_boot=True, system_root=root)
         with ext4_disk.open('rb') as source:

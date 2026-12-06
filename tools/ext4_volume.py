@@ -15,6 +15,25 @@ FEATURES = 'none,has_journal,extent,filetype,dir_index,sparse_super,large_file,e
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _package_catalog(filename):
+    names = (ROOT / 'assets/apps' / filename).read_text(encoding='utf-8').split()
+    if not names or len(set(names)) != len(names) or any(
+            not name.isascii() or not name.isidentifier() for name in names):
+        raise ValueError('Invalid bundled application catalog')
+    return tuple(name + '.wiz' for name in names)
+
+
+def bundled_packages():
+    """Use the same required application catalog as Makefile's initrd build."""
+    return _package_catalog('bundled.txt')
+
+
+def helper_packages():
+    """Internal GUI helpers live outside /bin and Start discovery."""
+    return _package_catalog('helpers.txt')
+
+
+
 def run(*args):
     subprocess.run([str(a) for a in args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
@@ -98,13 +117,18 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
         put('share/system/mp3_player.elf', (root / 'mp3_player.elf').read_bytes())
         put('share/system/fn_diag.elf', (root / 'fn_diag.elf').read_bytes())
         put('share/system/power_diag.elf', (root / 'power_diag.elf').read_bytes())
-        # Sample packages: run them in place or `wiz install` them (docs/APP_PACKAGES.md).
-        for package in ('counter.wiz', 'win_test.wiz', 'bundle_demo.wiz', 'explorer.wiz', 'notepad.wiz', 'settings.wiz', 'task_manager.wiz', 'image_viewer.wiz', 'music_player.wiz', 'glass_test.wiz'):
+        # Required apps must exist. Silently skipping an unbuilt app creates
+        # a successful-looking image whose /bin differs from recovery/initrd.
+        required = bundled_packages()
+        for package in ('counter.wiz', 'win_test.wiz', 'bundle_demo.wiz') + required:
             source = root / 'build' / 'packages' / package
-            if source.exists():
-                put('share/samples/' + package, source.read_bytes())
-                if package in ('explorer.wiz', 'notepad.wiz', 'settings.wiz', 'task_manager.wiz', 'image_viewer.wiz', 'music_player.wiz', 'glass_test.wiz'):
-                    put('bin/' + package, source.read_bytes())
+            if package in required or source.exists():
+                content = source.read_bytes()
+                put('share/samples/' + package, content)
+                if package in required:
+                    put('bin/' + package, content)
+        for package in helper_packages():
+            put('share/system/' + package, (root / 'build/packages' / package).read_bytes())
         put('etc/root.cfg', b'WYZARROOT1\n')
         put('etc/desktop.cfg', b'/share/wall.raw\n', True)
         put('etc/font.cfg', b'/share/fonts/selawk.ttf\n', True)
@@ -121,6 +145,7 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
         # Ship the dependency license alongside installed OS files.
         put('share/lwext4-license.txt', (ROOT / 'third_party/lwext4/LICENSE').read_bytes())
         put('share/stb-image-license.txt', (ROOT / 'third_party/stb/LICENSE').read_bytes())
+        put('share/miniz-license.txt', (ROOT / 'third_party/miniz/LICENSE').read_bytes())
         put('share/minimp3-license.txt', (ROOT / 'third_party/minimp3/LICENSE').read_bytes())
         # Seed replaceable default artwork without overwriting installed themes.
         for asset in sorted((ROOT / 'assets/icons/hicolor').rglob('*.png')):

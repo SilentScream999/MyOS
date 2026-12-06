@@ -1,8 +1,33 @@
 # GPU and display roadmap
 
-Updated 2026-11-24. Supported Intel composition, page flips and RCS scaling
+Updated 2026-12-05. Supported Intel composition, page flips and RCS scaling
 probe by default after owner validation. GPU_RENDER=0 selects blitter composition.
 General platform priorities are in [NEXT_STEPS](NEXT_STEPS.md).
+
+## Current checkpoint and next options
+
+The latest recorded i7-7500U run for build `a38c068` had zero missed refreshes
+across 2,505 flip intervals in 42.1 seconds of reporting windows. CPU mode held
+60 FPS in all 20 samples, including manually enlarged and maximized Glass over
+Rainbow. GPU clocks followed requests from 100 to 500 MHz. See
+[GPU_STALL_FINDINGS](GPU_STALL_FINDINGS.md) for the measured scope.
+
+Possible next projects are a hardware cursor, completion/display interrupts,
+general GPU buffer management, client present acknowledgments and Mesa/OpenGL
+integration. Mesa needs a userspace runtime plus buffer/context/submission and
+synchronization interfaces; the existing compositor is a foundation, not a
+complete Mesa backend. Start with one offscreen accelerated scene copied into a
+native window. A software Mesa port is an alternative experiment. Neither Mesa
+nor hardware decoding is required for a first software-decoded MP4 player or
+software-rendered Doom port. Scope and other candidates are in
+[NEXT_STEPS](NEXT_STEPS.md); no delivery schedule is committed.
+
+## Earlier milestones and investigation record
+
+The measurements and pending checks below belong to their respective revisions.
+Consult the latest build-specific findings above before treating an older
+performance problem as current. Preserve protocol/lifetime constraints even
+when a later run improves performance.
 
 The Kaby Lake hardware run recorded 58–59 FPS with the grouped app picker
 open over fullscreen translucency and 58–60 FPS with tall half-screen

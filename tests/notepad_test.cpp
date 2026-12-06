@@ -272,5 +272,29 @@ int main(int argc,char** argv){
     if(argc>1){image(argv[1],surface);menu=0;render();image(std::string(argv[1])+"-file-menu.ppm",surface);menu=-1;
         assert(browser.show(false,"/home/projects/"));browser.render();image(std::string(argv[1])+"-open.ppm",browser.canvas);browser.hide();
         assert(browser.show(true,"/home/Untitled.txt"));browser.render();image(std::string(argv[1])+"-save-as.ppm",browser.canvas);browser.hide();}
+    // Search wraps, ignores case by default, and can search backwards.
+    modal=NORMAL;menu=-1;modified=false;request(NEW_DOCUMENT);insert("One two ONE\nsecond line\nthird",native_length("One two ONE\nsecond line\nthird"));
+    caret=anchor=0;native_copy(find_text,sizeof(find_text),"one");match_case=false;
+    assert(find_next()&&low()==0&&high()==3);assert(find_next()&&low()==8);
+    assert(find_next()&&low()==0);assert(find_next(true)&&low()==8);
+    match_case=true;caret=anchor=0;assert(!find_next());match_case=false;
+    native_copy(replace_text,sizeof(replace_text),"1");replace_all();assert(!strcmp(text,"1 two 1\nsecond line\nthird"));
+    key_event('z',1);assert(!strcmp(text,"One two ONE\nsecond line\nthird"));
+    caret=anchor=0;assert(find_next());replace_once();assert(!strncmp(text,"1 two ONE",9));
+    native_copy(line_field,sizeof(line_field),"3");modal=GOTO_LINE;go_to_line();assert(modal==NORMAL&&caret==length-5);
+    unsigned old=caret;native_copy(line_field,sizeof(line_field),"99");modal=GOTO_LINE;go_to_line();assert(caret==old&&modal==GOTO_LINE);
+    native_copy(line_field,sizeof(line_field),"0");go_to_line();assert(caret==old);key_event(27,0);
+    key_event('f',1);assert(modal==FIND_TEXT);key_event(27,0);key_event('h',1);assert(modal==REPLACE_TEXT);
+    key_event('\t',0);assert(search_focus==1);key_event(27,0);key_event('g',1);assert(modal==GOTO_LINE);key_event(27,0);
+    // Expanding replace-all must fail atomically, preserving bytes and undo state.
+    modified=false;request(NEW_DOCUMENT);std::string almost(CAP-1,'a');insert(almost.data(),almost.size());
+    native_copy(find_text,sizeof(find_text),"a");native_copy(replace_text,sizeof(replace_text),"aa");
+    replace_all();assert(std::string(text,length)==almost);key_event('z',1);assert(length==0);
+    // Replacements containing the query are not repeatedly searched during Replace All.
+    insert("aaa",3);replace_all();assert(!strcmp(text,"aaaaaa"));key_event('z',1);assert(!strcmp(text,"aaa"));
+    modified=false;request(NEW_DOCUMENT);insert("first\nA long wrapped line that keeps its logical line number across visual rows.\nlast",native_length("first\nA long wrapped line that keeps its logical line number across visual rows.\nlast"));
+    show_line_numbers=true;paint_valid=false;reveal();render();assert(row_at(0).number==1&&row_at(1).number==2);
+    if(argc>1){image(std::string(argv[1])+"-line-numbers.ppm",surface);open_search(REPLACE_TEXT);render();image(std::string(argv[1])+"-replace.ppm",surface);cancel();}
+    show_line_numbers=false;
     puts("Notepad editing, selection, undo, read rejection, atomic-save failure, prompts, limits and rendering passed");
 }

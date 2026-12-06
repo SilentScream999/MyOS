@@ -80,17 +80,61 @@ static void zoom_by(int direction){
     if(zoom<10)zoom=10;if(zoom>800)zoom=800;dirty=true;
 }
 static void open_picker(){dragging=false;hovered_button=-1;dirty=true;if(!picker.show(false,path[0]?path:"/home/"))note("Could not open file browser.");}
+// One axis of an output pixel's sampling footprint. Use exact source
+// coverage when shrinking and two pixel-center samples when enlarging.
+struct ViewerSampleAxis {
+    unsigned first,last,leading,trailing,inner,total;
+    unsigned weight(unsigned i)const{return i==first?leading:i==last?trailing:inner;}
+};
+static ViewerSampleAxis sample_axis(unsigned p,unsigned source,unsigned dest){
+    if(source==dest)return {p,p,1,1,1,1};
+    if(source>dest){
+        const uint64_t start=(uint64_t)p*source,end=(uint64_t)(p+1)*source;
+        const unsigned first=start/dest,last=(end-1)/dest;
+        return {first,last,(unsigned)((uint64_t)(first+1)*dest-start),
+            (unsigned)(end-(uint64_t)last*dest),dest,source};
+    }
+    const int64_t center=(int64_t)((2ull*p+1)*source*128/dest)-128;
+    if(center<=0)return {0,0,1,1,1,1};
+    const unsigned first=center>>8,frac=center&255;
+    if(first+1>=source||!frac)return {first,first,1,1,1,1};
+    return {first,first+1,256-frac,frac,0,256};
+}
+static uint32_t sample_picture(const ViewerSampleAxis& xs,const ViewerSampleAxis& ys){
+    if(xs.first==xs.last&&ys.first==ys.last)return picture.pixels[ys.first*picture.width+xs.first];
+    // Filter premultiplied RGB and alpha together so transparent edges stay clean.
+    uint64_t a=0,r=0,g=0,b=0;
+    for(unsigned y=ys.first;y<=ys.last;++y){
+        const auto* row=picture.pixels+y*picture.width;
+        const uint64_t yw=ys.weight(y);
+        for(unsigned x=xs.first;x<=xs.last;++x){
+            const uint32_t p=row[x];
+            const uint64_t w=yw*xs.weight(x);
+            a+=(p>>24)*w;r+=((p>>16)&255)*w;g+=((p>>8)&255)*w;b+=(p&255)*w;
+        }
+    }
+    const uint64_t total=(uint64_t)xs.total*ys.total,half=total/2;
+    return (uint32_t)((a+half)/total)<<24|(uint32_t)((r+half)/total)<<16|
+           (uint32_t)((g+half)/total)<<8|(uint32_t)((b+half)/total);
+}
 static void render(){
     surface.rect(0,0,surface.w,surface.h,0xff171923);
     if(picture.pixels){auto r=view_rect();
         int left=r.x>0?r.x:0,top=r.y>52?r.y:52,right=r.x+r.w,bottom=r.y+r.h;
         if(right>surface.w)right=surface.w;if(bottom>surface.h-28)bottom=surface.h-28;
-        // Sample directly into the visible viewport: zoom never allocates an
-        // enlarged bitmap. Premultiplied alpha is shown over a checkerboard.
-        for(int y=top;y<bottom;++y)for(int x=left;x<right;++x){
-            unsigned sx=(uint64_t)(x-r.x)*picture.width/r.w,sy=(uint64_t)(y-r.y)*picture.height/r.h;
-            uint32_t bg=(((x-r.x)/12+(y-r.y)/12)&1)?0xff6a6b73:0xff8a8b93;
-            surface.pixels[y*surface.w+x]=image_over(bg,picture.pixels[sy*picture.width+sx]);
+        // Filter only the visible viewport. At 100%, copy the original
+        // samples without filtering or allocating a resized bitmap.
+        const bool original=r.w==(int)picture.width&&r.h==(int)picture.height;
+        for(int y=top;y<bottom;++y){
+            const unsigned sy=y-r.y;
+            const auto ys=sample_axis(sy,picture.height,r.h);
+            for(int x=left;x<right;++x){
+                const unsigned sx=x-r.x;
+                const uint32_t fg=original?picture.pixels[sy*picture.width+sx]:
+                    sample_picture(sample_axis(sx,picture.width,r.w),ys);
+                const uint32_t bg=((sx/12+sy/12)&1)?0xff6a6b73:0xff8a8b93;
+                surface.pixels[y*surface.w+x]=image_over(bg,fg);
+            }
         }
     }else {
         int title_h=ui_font_for_pixels(24)->height,body_h=ui_font_for_pixels(14)->height,hint_h=ui_font_for_pixels(12)->height;

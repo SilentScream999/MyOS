@@ -6,7 +6,7 @@
 enum class NativeIcon {
     Up, Refresh, Open, Minus, Plus, Fit, ActualSize, Back, Forward,
     NewFolder, NewFile, Rename, Copy, Cut, Paste, Delete, Install, Pin, ShowHidden, Eject, DisclosureDown,
-    Play, Pause, Stop, Music
+    Play, Pause, Stop, Music, Archive
 };
 
 // Use the Start menu's restart artwork for refresh. Other toolbar symbols use
@@ -28,6 +28,9 @@ static unsigned native_icon_coverage(NativeIcon icon,int x,int y,int size){
         else if(icon==NativeIcon::Stop)ink=px>=-48&&px<=48&&py>=-48&&py<=48;
         else if(icon==NativeIcon::Music)ink=stroke(-24,40,-24,-48)||stroke(-24,-48,56,-64)||
             stroke(56,-64,56,24)||ring(-44,44,20)||ring(36,28,20);
+        else if(icon==NativeIcon::Archive)ink=stroke(-56,-48,56,-48)||stroke(56,-48,56,56)||
+            stroke(56,56,-56,56)||stroke(-56,56,-56,-48)||stroke(-56,-16,56,-16)||
+            stroke(0,-48,0,56)||(py>-12&&py<52&&((py+12)/16)%2==0&&px>=-16&&px<=16);
         else if(icon==NativeIcon::Up)ink=stroke(0,56,0,-48)||stroke(-40,-8,0,-48)||stroke(0,-48,40,-8);
         else if(icon==NativeIcon::Back)ink=stroke(32,-48,-16,0)||stroke(-16,0,32,48);
         else if(icon==NativeIcon::Forward)ink=stroke(-32,-48,16,0)||stroke(16,0,-32,48);

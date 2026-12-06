@@ -1,6 +1,6 @@
 # Verification guide
 
-Updated 2026-11-17. Run commands from the repository root in WSL/Linux.
+Updated 2026-12-05. Run commands from the repository root in WSL/Linux.
 Use current build artifacts, clang sanitizers, QEMU, OVMF and e2fsprogs as needed.
 Build/setup instructions are in [README](../README.md).
 
@@ -984,6 +984,17 @@ The production CPU interaction test is `python3 tests/qemu_volume_popup_test.py`
 capture, shared key/mute state, hold-repeat/release and popup dismissal.
 `make test-audio` also checks repeat deadlines, geometry, icon coverage and HID
 media descriptors (bitmaps/arrays/IDs, malformed input and per-keyboard state).
+Tray sizing coverage includes screen heights from 480 through 4320 pixels,
+proportional icon growth, tray insets and quiet/loud/muted rasterization.
+On 2026-12-05, the audio sanitizer suite, normal kernel/image build and QEMU
+volume-popup interaction test passed. Diskless QEMU desktop captures at
+800x600, 1920x1080 and 3840x2160 confirmed the corresponding 33/60/120-pixel
+taskbars; visual inspection confirmed centered, proportionally sized icons.
+The 4K QEMU VGA device needs `vgamem_mb=64` (or
+`-global VGA.vgamem_mb=64`); its default 16 MiB caused firmware to select
+800x600 instead. Check the actual framebuffer mode before claiming a 4K pass.
+These checks cover software tray drawing, not physical Intel presentation.
+Owner visual verification of the icon and Image Viewer filtering remains pending.
 `python3 tests/qemu_usb_audio_test.py` verifies real xHCI media-key transfers,
 ordinary F1–F3 preservation, two keyboards, direct/hub hotplug and held-key
 disconnect. Consumer-report formats are covered by host fixtures; QEMU's virtual
@@ -1143,3 +1154,92 @@ Run `python3 tests/qemu_boot_splash_test.py --diagnostics` after a diagnostic IS
 build to check readable stage text, an advancing displayed timer counter and
 desktop/shell handoff. After rebuilding with `BOOT_DIAGNOSTICS=0`, run the same
 test without `--diagnostics` to verify that the normal splash stays clear.
+
+## Notepad, File Search and Archive Manager
+
+```sh
+make test-notepad test-desktop-tools test-explorer
+make all
+python3 tests/qemu_desktop_tools_test.py
+```
+
+The editor suite includes find wrap/case behavior, backwards search, single/all
+replacement, undo, overflow rejection, go-to-line and line-number rendering.
+Its existing incremental-versus-full repaint and large-document damage budgets
+remain enforced. `test-desktop-tools` runs ASan/UBSan on the actual search and ZIP
+state machines, including malformed ZIP records, traversal/link rejection, output
+limits, partial I/O, CRC errors, cancellation, mutation and flush/write failures.
+Host previews are `.storage-test/file-search-host.png`, `archive-manager-host.png`
+and the Notepad dialog/line-number captures.
+
+The QEMU suite builds its own diskless ISO with a stored/Deflate fixture and a
+small verification helper. It verifies extracted bytes through real syscalls,
+opens the new folder in File Search and opens a result in Notepad, then exercises
+find/replace/navigation and verifies the saved replacement bytes through real
+syscalls. No saved disk is attached. Captures use
+`archive-manager-qemu-browse`, `file-search-qemu-results` and
+`notepad-qemu-improvements` under `.storage-test/`.
+
+On 2026-12-05 the sanitizer editor/search/archive/Explorer suites, normal image
+build and diskless integration flow passed. The QEMU run verified both extracted
+content and the saved `alpha` to `omega` replacement. Host preview and guest
+screens were visually inspected. Physical hardware verification remains pending.
+
+Explorer search/ZIP follow-up: the host suite exercises the integrated Ctrl+F
+field, recursive results, document opening, containing-folder navigation and
+ZIP creation/cancellation through the actual Explorer actions. The shared writer
+is checked for single/multi-file/folder selections, overlap deduplication, hidden
+and empty entries, the 8 MiB file boundary, source mutation, occupied destinations,
+write/flush failures and cancellation. Python's ZIP reader verifies names, CRCs
+and contents; zlib independently decodes 40 generated binary/repetitive/multi-block
+Deflate streams. These run in `make test-desktop-tools test-explorer`.
+
+The diskless integration test now uses Explorer's own search bar, creates a ZIP
+from a search result, and creates another from files plus a folder. An existing
+native ZIP reader and Deflate decoder verify both outputs through real syscalls.
+Guest captures include `explorer-qemu-search-results.png` and
+`explorer-qemu-created-zip.png`. On 2026-12-05 this flow and the host suites passed;
+physical storage/performance testing remains pending.
+
+## Bundled applications on persistent storage
+
+```sh
+python3 tests/ext4_image_test.py
+make iso
+python3 tests/qemu_bundled_apps_test.py
+```
+
+The ext4 regression verifies every app in `assets/apps/bundled.txt` on fresh and
+updated roots, including adding Archive Manager/File Search to an installation
+where they were absent. User files, personal apps, settings and wallpaper remain
+unchanged. A required package missing from the build must fail the update while
+preserving the original image.
+
+The persistent QEMU check compares all required `/bin` and `/share/samples`
+packages byte-for-byte with the build in both initrd and ext4. It asserts the guest
+mounted WYZARDATA as root, then launches Archive Manager and File Search. QEMU
+uses a private qcow2 overlay and the backing image hash must remain unchanged.
+Diskless/recovery app tests alone do not establish persistent installation.
+
+## Compact extraction, large ZIPs and overflow toolbar
+
+Current ZIP limits are 4,096 entries, 2 GiB minus one byte per member and below
+4 GiB archive/total output. Earlier 8/16 MiB limits above describe older revisions.
+`make test-desktop-tools` now covers streamed 20 MiB stored/32 MiB Deflate members,
+16 MiB creation, thin fields, compact-dialog confirmation/cancellation and both
+Open folder when finished settings. `test-explorer` checks one-row toolbar layout
+at narrow/wide sizes, every hidden action's overflow access, keyboard dismissal,
+browse-on-open and explicit extraction.
+
+`qemu_desktop_tools_test.py` confirms the 540 by 280 dialog, a 20 MiB member,
+automatic folder opening, ZIP browsing without extraction, a separate Explorer
+Extract all action and the three-dot menu. Its window inspector snapshots the
+window list and objects while the guest is stopped, since successful extraction
+can retire a dialog between individual debugger reads. It also verifies generated
+ZIP content and Notepad saves. New previews include `extract-dialog-host.png`,
+`extract-dialog-qemu.png`, `extract-dialog-qemu-unchecked.png` and
+`explorer-qemu-more-options.png` under `.storage-test/`.
+
+The ext4 and persistent-boot checks include all internal helpers in
+`assets/apps/helpers.txt`; these are placed under `/share/system`, outside Start
+app discovery. The miniz license is shipped in both recovery and persistent roots.

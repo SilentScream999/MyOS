@@ -10,13 +10,17 @@ static char path[256], field[256], message[192]="Ready";
 static NativeSurface surface{};
 static uint64_t window_id;
 static int top_line=0;
-enum Modal { NORMAL, OPEN_PATH, SAVE_PATH, UNSAVED, OVERWRITE, ABOUT };
+enum Modal { NORMAL, OPEN_PATH, SAVE_PATH, UNSAVED, OVERWRITE, ABOUT, FIND_TEXT, REPLACE_TEXT, GOTO_LINE };
 enum Action { NO_ACTION, NEW_DOCUMENT, OPEN_DOCUMENT, CLOSE_DOCUMENT };
 static Modal modal=NORMAL;
 static Action pending=NO_ACTION;
 static NativeFileDialog picker;
 static int menu=-1,menu_item=0;
-static bool show_status=true;
+static bool show_status=true,show_line_numbers=false;
+static char find_text[256],replace_text[256],line_field[16];
+static NativeTextInput find_input,replace_input,line_input;
+static bool dialog_replace=true,match_case=false;
+static int search_focus=0;
 static unsigned frame=0;
 static NativeTextCursor text_cursor;
 constexpr int EDIT_TOP=44;
@@ -27,7 +31,8 @@ static unsigned high(){return caret>anchor?caret:anchor;}
 static unsigned line_start(unsigned at){while(at&&text[at-1]!='\n')--at;return at;}
 static unsigned line_end(unsigned at){while(at<length&&text[at]!='\n')++at;return at;}
 static int rows(){int n=(surface.h-EDIT_TOP-(show_status?28:0))/LINE_HEIGHT;return n>0?n:1;}
-static int text_width(){int n=surface.w-2*EDIT_LEFT-2;return n>0?n:1;}
+static int edit_left(){return show_line_numbers?76:EDIT_LEFT;}
+static int text_width(){int n=surface.w-EDIT_LEFT-edit_left()-2;return n>0?n:1;}
 static int advance(unsigned at,int x){
     const UiFont* font=ui_font_for_pixels(EDIT_SIZE);
     if(text[at]=='\t'){int tab=4*ui_font_glyph(font,' ')->advance;return tab-x%tab;}
@@ -35,7 +40,7 @@ static int advance(unsigned at,int x){
     return ui_font_glyph(font,(uint8_t)text[at])->advance;
 }
 // Visual rows only affect layout. Wrapping never inserts or removes file bytes.
-struct TextRow {unsigned start,end,next;};
+struct TextRow {unsigned start,end,next,number;};
 static TextRow text_row(unsigned start){
     unsigned end=start;int x=0;
     while(end<length&&text[end]!='\n'){
@@ -58,7 +63,9 @@ static void ensure_layout(){
     if(layout_width!=text_width()){layout_count=0;layout_complete=false;layout_width=text_width();}
     if(layout_complete)return;
     unsigned start=layout_count?layout[layout_count-1].next:0;
-    do{TextRow line=text_row(start);layout[layout_count++]=line;start=line.next;
+    do{TextRow line=text_row(start);
+        line.number=layout_count?layout[layout_count-1].number+(start&&text[start-1]=='\n'):1;
+        layout[layout_count++]=line;start=line.next;
         if(line.end==length){layout_complete=true;break;}}while(layout_count<=CAP);
 }
 static TextRow row_at(int row){
@@ -93,6 +100,60 @@ static void insert(const char* value,unsigned count){
     else {for(unsigned i=last;i<=length;++i)text[first+count+i-last]=text[i];}
     for(unsigned i=0;i<count;++i)text[first+i]=value[i];
     length=length-(last-first)+count;caret=anchor=first+count;modified=true;reveal();
+}
+static bool search_modal(){return modal==FIND_TEXT||modal==REPLACE_TEXT||modal==GOTO_LINE;}
+static unsigned folded(unsigned char c){return !match_case&&c>='A'&&c<='Z'?c+32:c;}
+static bool match_at(unsigned at){
+    unsigned n=native_length(find_text);if(!n||at>length||n>length-at)return false;
+    for(unsigned i=0;i<n;++i)if(folded(text[at+i])!=folded(find_text[i]))return false;return true;
+}
+static bool find_next(bool backwards=false){
+    unsigned n=native_length(find_text);if(!n){note("Enter text to find.");return false;}
+    unsigned start=backwards?low():high();
+    for(unsigned step=0;step<=length;++step){
+        unsigned at=backwards?(start+length-step)%(length+1):(start+step)%(length+1);
+        if(match_at(at)){anchor=at;caret=at+n;reveal();note("Match selected.");return true;}
+    }
+    note("Text not found.");return false;
+}
+static void replace_once(){
+    if(high()-low()==native_length(find_text)&&match_at(low())){
+        unsigned old_length=length,first=low(),last=high(),n=native_length(replace_text);
+        if(old_length-(last-first)+n>CAP){note("Replacement exceeds the 64 KiB limit.");return;}
+        insert(replace_text,n);
+    }
+    find_next();
+}
+static void replace_all(){
+    unsigned n=native_length(find_text),replacement=native_length(replace_text),out=0,count=0;
+    if(!n){note("Enter text to find.");return;}
+    for(unsigned at=0;at<length;){bool matches=match_at(at);unsigned bytes=matches?replacement:1;
+        if(bytes>CAP-out){note("Replacement exceeds the 64 KiB limit. Document kept.");return;}
+        if(matches){memcpy(staging+out,replace_text,bytes);at+=n;++count;}
+        else staging[out]=text[at++];out+=bytes;
+    }
+    if(!count){note("Text not found.");return;}
+    snapshot();invalidate_layout();staging[out]=0;memcpy(text,staging,out+1);length=out;
+    caret=anchor=0;modified=true;reveal();char number[24],summary[80]="Replaced ";native_number(count,number);
+    unsigned at=native_length(summary);native_copy(summary+at,sizeof(summary)-at,number);
+    at=native_length(summary);native_copy(summary+at,sizeof(summary)-at," occurrence(s).");note(summary);
+}
+static void go_to_line(){
+    unsigned target=0;
+    for(const char* p=line_field;*p;++p){if(*p<'0'||*p>'9'||target>CAP){note("Enter a valid line number.");return;}target=target*10+*p-'0';}
+    if(!target){note("Line numbers start at 1.");return;}
+    unsigned at=0,line=1;while(at<length&&line<target)if(text[at++]=='\n')++line;
+    if(line!=target){note("That line does not exist.");return;}
+    caret=anchor=at;modal=NORMAL;reveal();note("Moved to line.");
+}
+static void open_search(Modal kind){
+    menu=-1;modal=kind;search_focus=0;dialog_replace=true;
+    if(kind==GOTO_LINE){native_number(row_at(caret_row()).number,line_field);line_input={};}
+    else if(high()>low()&&high()-low()<sizeof(find_text)){
+        bool single=true;for(unsigned i=low();i<high();++i)if(text[i]=='\n'||text[i]=='\r')single=false;
+        if(single){memcpy(find_text,text+low(),high()-low());find_text[high()-low()]=0;}
+    }
+    find_input={};replace_input={};dirty=true;
 }
 static bool load(const char* candidate){
     if(candidate[0]!='/'){note("Enter an absolute file path, such as /home/notes.txt.");return false;}
@@ -143,22 +204,24 @@ struct MenuItem {const char* label;const char* shortcut;uint32_t key;};
 static const MenuItem file_menu[]={{"New","Ctrl+N",'n'},{"Open...","Ctrl+O",'o'},{"Save","Ctrl+S",'s'},
     {"Save As...","Ctrl+Shift+S",'S'},{"Exit","",0}};
 static const MenuItem edit_menu[]={{"Undo","Ctrl+Z",'z'},{"Cut","Ctrl+X",'x'},{"Copy","Ctrl+C",'c'},
-    {"Paste","Ctrl+V",'v'},{"Delete","Del",0x1102},{"Select All","Ctrl+A",'a'}};
-static const MenuItem view_menu[]={{"Status Bar","",0}};
+    {"Paste","Ctrl+V",'v'},{"Delete","Del",0x1102},{"Select All","Ctrl+A",'a'},
+    {"Find...","Ctrl+F",'f'},{"Find Next","F3",0x203d},{"Replace...","Ctrl+H",'h'},{"Go to Line...","Ctrl+G",'g'}};
+static const MenuItem view_menu[]={{"Status Bar","",0},{"Line Numbers","",1}};
 static const MenuItem help_menu[]={{"About Notepad","",0}};
-static int menu_count(){return menu==0?5:menu==1?6:1;}
+static int menu_count(){return menu==0?5:menu==1?10:menu==2?2:1;}
+static int menu_row_height(){int h=(surface.h-48)/menu_count();return h<18?18:h>30?30:h;}
 static const MenuItem* menu_entries(){return menu==0?file_menu:menu==1?edit_menu:menu==2?view_menu:help_menu;}
 static bool menu_enabled(int item){
     if(menu!=1)return true;if(item==0)return undo_ready;
     if(item==1||item==2)return caret!=anchor;if(item==3)return native_clipboard_get(clip,sizeof(clip))>0;
-    if(item==4)return caret!=anchor||caret<length;return length>0;
+    if(item==4)return caret!=anchor||caret<length;if(item==5)return length>0;return true;
 }
 static void key_event(uint32_t key,uint32_t mods);
 static void menu_execute(){
     if(menu<0||!menu_enabled(menu_item))return;
     int current=menu;MenuItem command=menu_entries()[menu_item];menu=-1;dirty=true;
     if(current==0&&command.key==0)request(CLOSE_DOCUMENT);
-    else if(current==2){show_status=!show_status;reveal();}
+    else if(current==2){if(command.key==1)show_line_numbers=!show_line_numbers;else show_status=!show_status;reveal();}
     else if(current==3){modal=ABOUT;dirty=true;}
     else if(command.key==0x1102)key_event(command.key,0);
     else key_event(command.key,command.key=='S'?3:1);
@@ -167,16 +230,16 @@ static void render_menu(){
     const char* labels[]={"File","Edit","View","Help"};
     for(int i=0;i<4;++i){if(menu==i)surface.rect(4+i*56,2,56,28,0xff443454);surface.centered_text(4+i*56,2,56,28,labels[i],0xffeeebf8,14);}
     if(menu<0)return;
-    int x=4+menu*56,h=menu_count()*30+12;
+    int step=menu_row_height(),x=4+menu*56,h=menu_count()*step+12;
     surface.rounded(x+3,35,270,h,5,0xff0d0b14);surface.rounded(x,32,270,h,5,0xff332a42);
     for(int i=0;i<menu_count();++i){bool enabled=menu_enabled(i);
-        if(i==menu_item&&enabled)surface.rounded(x+4,38+i*30,262,30,4,0xff514063);
+        if(i==menu_item&&enabled)surface.rounded(x+4,38+i*step,262,step,4,0xff514063);
         uint32_t ink=enabled?0xffeeebf8:0xff82788f;
         const auto& item=menu_entries()[i];
-        surface.text(x+24,45+i*30,item.label,ink,x+164,12);
+        surface.text(x+24,38+i*step+(step-12)/2,item.label,ink,x+164,12);
         int shortcut=ui_text_width(ui_font_for_pixels(12),item.shortcut);
-        surface.text(x+256-shortcut,45+i*30,item.shortcut,ink,x+262,12);
-        if(menu==2&&show_status)surface.text(x+8,45+i*30,"*",0xffc9b5ff,x+23,12);
+        surface.text(x+256-shortcut,38+i*step+(step-12)/2,item.shortcut,ink,x+262,12);
+        if(menu==2&&(i==0?show_status:show_line_numbers))surface.text(x+8,38+i*step+(step-12)/2,"*",0xffc9b5ff,x+23,12);
     }
 }
 static void fit_tail(const char* value,char* output,int width){
@@ -188,20 +251,31 @@ static void fit_tail(const char* value,char* output,int width){
 // Retain visible bytes and selection bounds so moving the caret only repaints
 // its old/new rows. Compare bytes directly, without relying on text hashes.
 constexpr unsigned PAINT_ROWS=256;
-struct PaintedRow {unsigned offset,count,selection_start,selection_end,cursor;};
+struct PaintedRow {unsigned offset,count,selection_start,selection_end,cursor,number;};
 static PaintedRow painted_rows[PAINT_ROWS];
 static char painted_text[CAP+1],painted_path[256],painted_message[192];
 static unsigned painted_count=0;
 static uint32_t* painted_pixels=nullptr;
 static int painted_width=0,painted_height=0;
-static bool paint_valid=false,painted_status=false,painted_modified=false;
+static bool paint_valid=false,painted_status=false,painted_modified=false,painted_numbers=false;
+static unsigned painted_caret=CAP+1,painted_line=0,painted_column=0;
 static bool same_text(const char* a,const char* b){while(*a&&*a==*b){++a;++b;}return *a==*b;}
 static unsigned row_selection(unsigned position,TextRow line){
     if(position<line.start)return 0;if(position>line.next)return line.next-line.start;return position-line.start;
 }
+static void render_position(int cursor_row){
+    painted_line=row_at(cursor_row).number;painted_column=caret-line_start(caret)+1;
+        char position[80]="Ln ",number[24];native_number(row_at(cursor_row).number,number);
+        unsigned at=native_length(position);native_copy(position+at,sizeof(position)-at,number);
+        at=native_length(position);native_copy(position+at,sizeof(position)-at,", Col ");
+        native_number(caret-line_start(caret)+1,number);at=native_length(position);native_copy(position+at,sizeof(position)-at,number);
+        int width=ui_text_width(ui_font_for_pixels(12),position);
+        surface.rect(surface.w-180,surface.h-28,180,28,0xff222131);
+        surface.text(surface.w-width-12,surface.h-22,position,0xffc9b5ff,surface.w-12,12);
+}
 static void render(){
     bool full=!paint_valid||painted_pixels!=surface.pixels||painted_width!=surface.w||painted_height!=surface.h||
-        painted_status!=show_status||modal!=NORMAL||menu>=0||(unsigned)rows()>PAINT_ROWS;
+        painted_status!=show_status||painted_numbers!=show_line_numbers||modal!=NORMAL||menu>=0||(unsigned)rows()>PAINT_ROWS;
     bool chrome=full||painted_modified!=modified||!same_text(painted_path,path)||!same_text(painted_message,message);
     if(full)surface.rect(0,0,surface.w,surface.h,0xff1a1925);
     if(chrome){surface.rect(0,0,surface.w,34,0xff222131);
@@ -217,10 +291,10 @@ static void render(){
         bool exists=(unsigned)(top_line+r)<layout_count;
         PaintedRow next={line.start-visible_start,exists?line.next-line.start:0,
             row_selection(low(),line),row_selection(high(),line),
-            exists&&cursor_row==top_line+r&&modal==NORMAL&&menu<0?caret-line.start:CAP+1};
+            exists&&cursor_row==top_line+r&&modal==NORMAL&&menu<0?caret-line.start:CAP+1,line.number};
         bool changed=full||(unsigned)r>=painted_count;
         if(!changed){const PaintedRow& old=painted_rows[r];
-            changed=old.count!=next.count||old.selection_start!=next.selection_start||old.selection_end!=next.selection_end||
+            changed=old.number!=next.number||old.count!=next.count||old.selection_start!=next.selection_start||old.selection_end!=next.selection_end||
                 old.cursor!=next.cursor||next.cursor!=CAP+1;
             for(unsigned i=0;!changed&&i<next.count;++i)changed=painted_text[old.offset+i]!=text[line.start+i];
         }
@@ -229,29 +303,31 @@ static void render(){
         if(changed){
             surface.rect(0,y,surface.w,LINE_HEIGHT,0xff1a1925);
             if(exists){
+                if(show_line_numbers){surface.rect(0,y,64,LINE_HEIGHT,0xff222131);
+                    if(line.start==0||text[line.start-1]=='\n'){char number[24];native_number(line.number,number);
+                        surface.text(60-ui_text_width(ui_font_for_pixels(12),number),y+5,number,0xff968ba8,62,12);}}
                 for(unsigned i=line.start;i<=line.end;++i){int width=i<line.end?advance(i,x):4;
-                    if(i>=low()&&i<high()&&(i<line.end||line.next>line.end))surface.rect(EDIT_LEFT+x,y,width,LINE_HEIGHT,0xff574274);
+                    if(i>=low()&&i<high()&&(i<line.end||line.next>line.end))surface.rect(edit_left()+x,y,width,LINE_HEIGHT,0xff574274);
                     if(i<line.end&&text[i]!='\t'&&text[i]!='\r'){char glyph[2]={text[i],0};
-                        surface.text(EDIT_LEFT+x,y+2,glyph,0xffeeebf8,surface.w-EDIT_LEFT,EDIT_SIZE);}
+                        surface.text(edit_left()+x,y+2,glyph,0xffeeebf8,surface.w-EDIT_LEFT,EDIT_SIZE);}
                     x+=width;
                 }
                 if(cursor_row==top_line+r&&modal==NORMAL&&menu<0)
-                    text_cursor.draw(surface,EDIT_LEFT+row_x(line,caret),y,LINE_HEIGHT-1);
+                    text_cursor.draw(surface,edit_left()+row_x(line,caret),y,LINE_HEIGHT-1);
             }
             if(!full)native_call(204,window_id,0,y,surface.w,LINE_HEIGHT);
         }
         if(line.end<length)line=row_at(top_line+r+1);else line={length,length,length};
     }
     if(chrome){if(show_status){surface.rect(0,surface.h-28,surface.w,28,0xff222131);
-        surface.text(12,surface.h-22,message,0xffb9aecb,surface.w-12,12);
-        int start=ui_text_width(ui_font_for_pixels(12),message)+36,available=surface.w-start-16;
-        if(path[0]&&available>160){char location[260];fit_tail(path,location,available);
-            int width=ui_text_width(ui_font_for_pixels(12),location);
-            surface.text(surface.w-16-width,surface.h-22,location,0xff968ba8,surface.w-16,12);}}
+        surface.text(12,surface.h-22,message,0xffb9aecb,surface.w-184,12);
+        render_position(cursor_row);}
         render_menu();
         if(!full){native_call(204,window_id,0,0,surface.w,34);
             if(show_status)native_call(204,window_id,0,surface.h-28,surface.w,28);}
     }
+    if(!chrome&&show_status&&(painted_line!=row_at(cursor_row).number||painted_column!=caret-line_start(caret)+1)){render_position(cursor_row);
+        native_call(204,window_id,surface.w-180,surface.h-28,180,28);}
     if(modal==UNSAVED||modal==OVERWRITE||modal==ABOUT){int x=(surface.w-440)/2,y=(surface.h-174)/2;
         surface.rounded(x,y,440,174,8,0xff393047);
         const char* title=modal==UNSAVED?"Save changes?":modal==ABOUT?"About Notepad":"Replace this existing file?";
@@ -262,11 +338,28 @@ static void render(){
         if(modal==UNSAVED){button(x+222,y+126,96,"Discard");button(x+328,y+126,94,"Save");}
         else button(x+328,y+126,94,modal==ABOUT?"OK":"Replace");
     }
+    if(search_modal()){
+        int x=(surface.w-440)/2,y=(surface.h-224)/2;
+        surface.rounded(x,y,440,224,8,0xff393047);
+        surface.text(x+18,y+14,modal==GOTO_LINE?"Go to line":modal==REPLACE_TEXT?"Find and replace":"Find",0xffeeebf8,x+420,18);
+        surface.text(x+18,y+52,modal==GOTO_LINE?"Line":"Find",0xffb9aecb,x+85,12);
+        surface.rect(x+90,y+48,332,26,0xff14121e);
+        if(modal==GOTO_LINE)line_input.draw(surface,x+96,y+52,x+416,line_field,dialog_replace,12);
+        else {find_input.cursor.visible=search_focus==0;replace_input.cursor.visible=search_focus==1;find_input.draw(surface,x+96,y+52,x+416,find_text,dialog_replace&&search_focus==0,12);}
+        if(modal==REPLACE_TEXT){surface.text(x+18,y+92,"Replace",0xffb9aecb,x+85,12);
+            surface.rect(x+90,y+88,332,26,0xff14121e);
+            replace_input.draw(surface,x+96,y+92,x+416,replace_text,dialog_replace&&search_focus==1,12);}
+        if(modal!=GOTO_LINE)surface.text(x+18,y+128,match_case?"[x] Match case (Alt+C)":"[ ] Match case (Alt+C)",0xffc9b5ff,x+420,12);
+        surface.text(x+18,y+153,message,0xffb9aecb,x+420,12);
+        button(x+18,y+182,76,"Close");
+        if(modal==REPLACE_TEXT){button(x+104,y+182,96,"Replace");button(x+210,y+182,100,"Replace all");}
+        button(x+320,y+182,102,modal==GOTO_LINE?"Go":"Find next");
+    }
     if(full)native_call(201,window_id);
     painted_count=new_count;memcpy(painted_text,text+visible_start,visible_end-visible_start);
     native_copy(painted_path,sizeof(painted_path),path);native_copy(painted_message,sizeof(painted_message),message);
     painted_pixels=surface.pixels;painted_width=surface.w;painted_height=surface.h;
-    painted_status=show_status;painted_modified=modified;
+    painted_status=show_status;painted_modified=modified;painted_numbers=show_line_numbers;painted_caret=caret;
     paint_valid=modal==NORMAL&&menu<0&&(unsigned)rows()<=PAINT_ROWS;dirty=false;
 }
 static void cancel(){
@@ -294,10 +387,31 @@ static void key_event(uint32_t key,uint32_t mods){
         else if(ctrl){menu=-1;key_event(key,mods);}dirty=true;return;
     }
     if(modal==OPEN_PATH||modal==SAVE_PATH){picker_event({5,0,0,key,mods,0});return;}
+    if(search_modal()){
+        if(key==27){cancel();return;}
+        if(modal!=GOTO_LINE&&(mods&4)&&(key=='c'||key=='C')){match_case=!match_case;return;}
+        if(key=='\t'&&modal==REPLACE_TEXT){search_focus^=1;dialog_replace=true;return;}
+        if(key=='\r'||key=='\n'){if(modal==GOTO_LINE)go_to_line();else find_next(shift);return;}
+        if(ctrl&&(key=='v'||key=='V')){int64_t n=native_clipboard_get(clip,sizeof(clip));
+            if(n>0&&n<256){bool valid=true;for(int64_t i=0;i<n;++i)if((unsigned char)clip[i]<32||(unsigned char)clip[i]>126)valid=false;
+                if(valid){if(modal==GOTO_LINE)line_input.insert(line_field,sizeof(line_field),clip,n,dialog_replace,frame);
+                    else if(search_focus)replace_input.insert(replace_text,sizeof(replace_text),clip,n,dialog_replace,frame);
+                    else find_input.insert(find_text,sizeof(find_text),clip,n,dialog_replace,frame);}}return;}
+        if(modal==GOTO_LINE)line_input.key(line_field,sizeof(line_field),key,dialog_replace,frame,mods);
+        else if(search_focus)replace_input.key(replace_text,sizeof(replace_text),key,dialog_replace,frame,mods);
+        else find_input.key(find_text,sizeof(find_text),key,dialog_replace,frame,mods);
+        return;
+    }
     if(modal!=NORMAL){if(key==27){cancel();return;}
         if(modal==ABOUT){if(key=='\n'||key=='\r')cancel();return;}
         if(key=='\n'||key=='\r'){if(modal==UNSAVED)save();else if(modal==OVERWRITE)save_to(field);else submit_path();return;}
         return;}
+    if(key==0x203d){if(find_text[0])find_next(shift);else open_search(FIND_TEXT);return;}
+    if(ctrl&&(key=='f'||key=='F')){open_search(FIND_TEXT);return;}
+    if(ctrl&&(key=='h'||key=='H')){open_search(REPLACE_TEXT);return;}
+    if(ctrl&&(key=='g'||key=='G')){open_search(GOTO_LINE);return;}
+    if(key==0x2049||key==0x2051){int row=caret_row(),x=row_x(row_at(row),caret);
+        int target=row+(key==0x2049?-rows():rows());caret=row_position(row_at(target),x);if(!shift)anchor=caret;reveal();return;}
     if(ctrl&&key==0x1100){caret=0;if(!shift)anchor=caret;reveal();return;}
     if(ctrl&&key==0x1101){caret=length;if(!shift)anchor=caret;reveal();return;}
     if(ctrl&&(key==0x1043||key==0x1044)){
@@ -339,21 +453,35 @@ static void handle_event(const NativeEvent& e){
     if(e.type==5){key_event(e.key,e.mods);return;}
     if(e.type==3&&modal==NORMAL&&menu>=0){
         if(e.y>=2&&e.y<30&&e.x>=4&&e.x<228){int next=(e.x-4)/56;if(menu!=next){menu=next;menu_item=0;dirty=true;}}
-        else if(hit(e.x,e.y,4+menu*56,38,270,menu_count()*30)){int next=(e.y-38)/30;if(next!=menu_item){menu_item=next;dirty=true;}}return;}
+        else if(hit(e.x,e.y,4+menu*56,38,270,menu_count()*menu_row_height())){int next=(e.y-38)/menu_row_height();if(next!=menu_item){menu_item=next;dirty=true;}}return;}
     if(e.type==4&&modal==NORMAL){top_line-=e.delta*3;if(top_line<0)top_line=0;
         ensure_layout();int lines=(int)layout_count-1;
         if(top_line>lines)top_line=lines;dirty=true;return;}
     if(e.type!=1||e.key!=1)return;
     if(modal==OPEN_PATH||modal==SAVE_PATH)return;
+    if(search_modal()){
+        int x=(surface.w-440)/2,y=(surface.h-224)/2;
+        if(hit(e.x,e.y,x+18,y+182,76,30))cancel();
+        else if(hit(e.x,e.y,x+320,y+182,102,30)){if(modal==GOTO_LINE)go_to_line();else find_next();}
+        else if(modal==REPLACE_TEXT&&hit(e.x,e.y,x+104,y+182,96,30))replace_once();
+        else if(modal==REPLACE_TEXT&&hit(e.x,e.y,x+210,y+182,100,30))replace_all();
+        else if(modal!=GOTO_LINE&&hit(e.x,e.y,x+18,y+122,280,24))match_case=!match_case;
+        else if(hit(e.x,e.y,x+90,y+48,332,26)){
+            if(modal==GOTO_LINE)line_input.click(line_field,dialog_replace,e.x-x-96,12,frame,true,e.mods);
+            else {bool focused=search_focus==0;search_focus=0;find_input.click(find_text,dialog_replace,e.x-x-96,12,frame,focused,e.mods);}}
+        else if(modal==REPLACE_TEXT&&hit(e.x,e.y,x+90,y+88,332,26)){bool focused=search_focus==1;search_focus=1;
+            replace_input.click(replace_text,dialog_replace,e.x-x-96,12,frame,focused,e.mods);}
+        dirty=true;return;
+    }
     if(modal!=NORMAL){int x=(surface.w-440)/2,y=(surface.h-174)/2;
         if(hit(e.x,e.y,x+18,y+126,86,30))cancel();
         else if(modal==UNSAVED&&hit(e.x,e.y,x+222,y+126,96,30))perform_pending();
         else if(hit(e.x,e.y,x+328,y+126,94,30)){if(modal==UNSAVED)save();else if(modal==OVERWRITE)save_to(field);else cancel();}return;}
     if(e.y>=2&&e.y<30&&e.x>=4&&e.x<228){int next=(e.x-4)/56;menu=menu==next?-1:next;menu_item=0;dirty=true;return;}
-    if(menu>=0){int x=4+menu*56;if(hit(e.x,e.y,x,38,270,menu_count()*30)){menu_item=(e.y-38)/30;menu_execute();}
+    if(menu>=0){int x=4+menu*56;if(hit(e.x,e.y,x,38,270,menu_count()*menu_row_height())){menu_item=(e.y-38)/menu_row_height();menu_execute();}
         else {menu=-1;dirty=true;}return;}
     if(e.y>=EDIT_TOP&&e.y<EDIT_TOP+rows()*LINE_HEIGHT){int row=top_line+(e.y-EDIT_TOP)/LINE_HEIGHT;
-        caret=row_position(row_at(row),e.x-EDIT_LEFT);if(!(e.mods&2))anchor=caret;text_cursor.reset(frame);reveal();}
+        caret=row_position(row_at(row),e.x-edit_left());if(!(e.mods&2))anchor=caret;text_cursor.reset(frame);reveal();}
 }
 #ifndef NATIVE_HOST_TEST
 extern "C" void _start(){

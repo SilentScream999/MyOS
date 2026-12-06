@@ -19,6 +19,9 @@ static uint64_t native_call(uint64_t n,uint64_t,uint64_t,uint64_t,uint64_t w,uin
 static void verify_paint(){
     render();std::vector<uint32_t> incremental(surface.pixels,surface.pixels+surface.w*surface.h);
     paint_valid=false;render();
+    if(incremental!=std::vector<uint32_t>(surface.pixels,surface.pixels+surface.w*surface.h)){
+        for(unsigned i=0;i<incremental.size();++i)if(incremental[i]!=surface.pixels[i]){
+            fprintf(stderr,"Paint mismatch at %u,%u, caret %u, top %d, modal %d: %08x vs %08x\n",i%surface.w,i/surface.w,caret,top_line,modal,incremental[i],surface.pixels[i]);break;}}
     assert(incremental==std::vector<uint32_t>(surface.pixels,surface.pixels+surface.w*surface.h));
 }
 int main(){
@@ -32,6 +35,8 @@ int main(){
     menu=1;verify_paint();menu=-1;verify_paint();
     modal=ABOUT;verify_paint();modal=NORMAL;verify_paint();
     show_status=false;verify_paint();show_status=true;verify_paint();
+    show_line_numbers=true;verify_paint();key_event(0x1041,0);verify_paint();
+    show_line_numbers=false;verify_paint();
     for(auto size: {std::pair{480,300},std::pair{1200,720},std::pair{760,520}}){
         pixels.assign(size.first*size.second,0);surface={pixels.data(),size.first,size.second};reveal();verify_paint();}
     key_event('a',1);key_event('Q',0);verify_paint();key_event('z',1);verify_paint();

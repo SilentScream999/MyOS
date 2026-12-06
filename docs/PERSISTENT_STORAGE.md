@@ -1,6 +1,6 @@
 # Persistent storage and recovery
 
-Updated 2026-11-11. The normal root filesystem is journaled ext4 on USB.
+Updated 2026-12-05. The normal root filesystem is journaled ext4 on USB.
 FAT16 is used only for the firmware boot partition. See [EXT4](EXT4.md) for
 the supported filesystem profile and write-ordering details.
 
@@ -49,6 +49,16 @@ make iso             # also refresh USB boot/system files; build recovery/live I
 alone. `FRESH=1` deliberately resets saved files, apps, settings and wallpaper;
 `DEBUG=1` fixes the root at 256 MiB. Repeat flags for each make invocation.
 [BUILD_CONFIGS](../BUILD_CONFIGS.txt) has complete command examples.
+
+Bundled GUI applications are listed in `assets/apps/bundled.txt`, shared by the
+initrd build and persistent ext4 installer. Required packages are installed into
+both `/bin` and `/share/samples`; a missing build output fails installation rather
+than silently omitting the application. Adding a new bundled app must update this
+catalog. Internal helpers listed in `assets/apps/helpers.txt` are installed into
+`/share/system` in both layouts; the compact extraction dialog is `extract.wiz`.
+The installer refreshes these files while preserving user documents and
+settings. In particular, Archive Manager and File Search require their packages
+in the persistent root, even when the ISO's recovery initrd already contains them.
 
 Close QEMU before refreshing an image. The updater works on private copies,
 checks the filesystem and publishes a completed replacement atomically. Failed

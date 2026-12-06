@@ -1,0 +1,7 @@
+id=extract
+name=Extract ZIP
+version=1.0.0
+abi=17
+type=gui
+icon=archive_manager
+description=Compact ZIP extraction dialog launched by File Explorer.

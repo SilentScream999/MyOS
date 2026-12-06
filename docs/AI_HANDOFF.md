@@ -1,23 +1,36 @@
 # Project handoff
 
-Updated 2026-11-24. Start with the current status below.
+Updated 2026-12-05. Start with the current status below.
 Start with [README](../README.md), then the guide for the area being changed.
 Pending work is in [NEXT_STEPS](NEXT_STEPS.md); commands are in [TESTING](TESTING.md).
 
 ## Current system
 
-WyzarOS is a single-core x86-64 OS with a C++ kernel, C/C++ userspace, Limine boot,
-preemptive tasks, static ELF loading and a framebuffer desktop. The long-term
-target is a GPU-composited desktop with installable applications.
+WyzarOS is an x86-64 OS with a C++ kernel, C/C++ userspace, Limine boot,
+preemptive tasks, static ELF loading and a GPU-composited desktop. Up to 32 logical
+CPUs can come online. Application code runs on the BSP; the compositor normally
+runs on an AP, preferring another physical core. Shared kernel operations use a
+FIFO gate, and kernel mapping changes use acknowledged TLB shootdowns. This is
+not yet a general scheduler for applications across cores. See
+[MULTICORE_PLAN](MULTICORE_PLAN.md) for synchronization and fallbacks.
 
-The retained Rainbow checkpoint reached 58–60 FPS in steady tall
-half-screen translucency samples and 58–59 FPS with the grouped app picker
-open on Kaby Lake. Brief drops remain during layout changes. The standard
-build enables this path after Intel hardware checks. `GPU_RCS_ALPHA=0` selects
-CPU SIMD translucency, and `GPU=0` selects CPU-only rendering.
-USB discovery now lets the timer and compositor run during synchronous
-probes. See [build configurations](../BUILD_CONFIGS.txt) and the
-[GPU roadmap](GPU_DESKTOP_ROADMAP.md) for the current paths.
+The latest recorded i7-7500U run for build `a38c068` had zero missed refreshes
+across 2,505 accelerated flip intervals in 42.1 seconds of reporting windows.
+CPU mode held 60 FPS in all 20 samples, including enlarged/maximized Glass over
+Rainbow. Adaptive GPU clocks, retained composition and taskbar repair changes
+are implemented; this evidence covers that run, not every system or workload.
+See [GPU_STALL_FINDINGS](GPU_STALL_FINDINGS.md) for the current results and
+[GPU_DESKTOP_ROADMAP](GPU_DESKTOP_ROADMAP.md) for dependencies and older findings.
+`GPU=0` selects CPU mode; `GPU_RENDER=0` retains blitter composition;
+`GPU_RCS_ALPHA=0` selects CPU SIMD translucency. GPU paths retain runtime
+readback gates and bounded fallback. Build recipes are in
+[BUILD_CONFIGS](../BUILD_CONFIGS.txt).
+
+Candidate work now includes Doom, software-decoded H.264/AAC MP4 playback,
+networking, Bluetooth, Mesa feasibility work, a hardware cursor and completion interrupts. These are
+proposals, not implemented features or delivery commitments. See
+[NEXT_STEPS](NEXT_STEPS.md) for scope and other platform priorities. Image Viewer
+filtering is pending owner hardware testing; do not mark it physically verified.
 
 | Area | Implemented | Details |
 |---|---|---|
@@ -25,17 +38,28 @@ probes. See [build configurations](../BUILD_CONFIGS.txt) and the
 | Processes | Private kernel stacks/address spaces, spawn, exact-child wait, foreground cancellation | [Apps](APP_LOADING.md) |
 | Desktop | Surface-backed windows, damage tracking, taskbar, Start, CPU presentation | [Display roadmap](GPU_DESKTOP_ROADMAP.md) |
 | App resources | Portable `.wiz` packages, verified install/pin/remove, metadata/icons, `/apps` and `/bin` discovery | [Packages](APP_PACKAGES.md) |
-| File Explorer | Native userspace browser, file operations, text previews and app launching | [Explorer](EXPLORER.md) |
-| Notepad | Native text editing, atomic saving, unsaved prompts and Explorer Open with | [Notepad](NOTEPAD.md) |
-| Task Manager | Core 0 CPU history, grouped programs/background/kernel tasks and opt-in Kernel / Input breakdown (ABI 10) | [Syscalls](../APIDocs/Syscalls.md) |
+| File Explorer | Native browser, batch selection, recursive transfers, cross-volume moves, conflict handling, recoverable Trash, integrated search, overflow toolbar, ZIP creation and compact extraction | [Explorer](EXPLORER.md) |
+| Notepad | Atomic text saves, unsaved prompts, find/replace, logical line numbers and go-to-line | [Notepad](NOTEPAD.md) |
+| File Search | Cancellable recursive filename search and result/document handoff | [Search](FILE_SEARCH.md) |
+| Archive Manager | ZIP32 browsing, streaming extraction and an internal compact extraction helper | [Archives](ARCHIVE_MANAGER.md) |
+| Task Manager | Logical CPU history/topology, responsive performance layouts, GPU telemetry and grouped process views; GPU tab requires ABI 16 | [Syscalls](../APIDocs/Syscalls.md) |
 | Images | PNG/JPEG wallpapers; lazy PNG icons, alpha, themes and bounded caching | [Images](IMAGES.md) |
 | Image Viewer | Native PNG/JPEG app, Explorer association, fit/zoom/pan, bounded userspace arena | [Viewer](IMAGE_VIEWER.md) |
-| Music Player | Native MP3 app, Explorer association, common picker, play/pause/stop and draggable app volume; ABI 13 owner-scoped gain | [Music Player](MUSIC_PLAYER.md) |
+| Music Player | Native MP3 app, Explorer association, common picker, play/pause/stop, seeking, repeat-one and app volume; ABI 13 owner-scoped gain | [Music Player](MUSIC_PLAYER.md) |
+| Settings | Native system volume/mute controls; persistent power/time profiles remain future work | [Next steps](NEXT_STEPS.md) |
 | Fonts | Runtime TTF selection with built-in fallback; printable ASCII UI | [Fonts](FONTS.md) |
 | Storage | Journaled ext4 USB root, persistent apps/settings/files, atomic saves, automatic capacity setup | [ext4](EXT4.md) |
 | Input | xHCI HID, USB hubs, descriptor-based pointers, PS/2 keyboard/Synaptics | [USB/input](USB_INPUT.md) |
 | Audio | E470 music and volume popup work; Fn volume delivery and FnLock swap confirmed after initialization. Automatic startup probe added; fresh-boot timing awaits hardware check | [Audio](AUDIO.md) |
 | GPU | Intel Gen9 composition, page flips and RCS scaling enabled by runtime validation; CPU fallback | [Display roadmap](GPU_DESKTOP_ROADMAP.md) |
+
+## Historical implementation and hardware notes
+
+The following captures and intermediate measurements describe earlier revisions.
+They are retained for debugging context; use the current snapshot above and the
+linked feature guides for current status. Earlier unresolved performance reports
+do not override later measured results, and later GPU results do not establish
+that unrelated audio/input verification has completed.
 
 ThinkPad E470 headphones work through codec `14f1:5111`, pin `0x16`, DAC
 `0x10`, after SKL/KBL controller reset/link setup. Speaker pin `0x17` was
@@ -346,7 +370,8 @@ the disk later offlines storage until reboot; saves never switch silently to RAM
 - One foreground application per console channel; no process groups, general
   signals, argument/environment passing or dynamic linking.
 - No client present acknowledgments, hardware cursor plane, general modesetting or
-  GPU client API. Experimental RCS support requires physical readback validation.
+  GPU client API or Mesa/OpenGL integration. RCS support uses runtime readback gates
+  and has laptop validation recorded in GPU_STALL_FINDINGS.md.
   PNG/font alpha works on the CPU already.
 - Stable boot-volume identity, GPT, internal-drive drivers
   and installation remain pending. Permissions, links and UTC file timestamps
@@ -361,6 +386,11 @@ the disk later offlines storage until reboot; saves never switch silently to RAM
   Keep line-ending normalization separate from functional edits.
 
 ## Verification boundary
+
+The latest GPU/CPU laptop baseline is summarized above and recorded per build in
+[GPU_STALL_FINDINGS](GPU_STALL_FINDINGS.md). Earlier evidence below remains
+specific to its revision. Image Viewer filtering and the tray icon scaling fix
+still require owner visual checks on hardware.
 
 On 2026-11-19, CPU, `GPU_COMPOSE=1 GPU_PRESENT=0` and `GPU_PRESENT=1`
 production kernels built in WSL. The production page-flip image contains no

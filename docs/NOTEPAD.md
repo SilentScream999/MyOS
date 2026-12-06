@@ -6,12 +6,13 @@ include it; no fresh image is needed. Its source is `user/notepad.cpp`.
 
 The menu bar provides File, Edit, View and Help dropdowns. File contains New,
 Open, Save, Save As and Exit; Edit contains Undo, Cut, Copy, Paste, Delete and
-Select All. Unavailable editing actions are dimmed. View toggles the status bar;
+Select All, Find, Find Next, Replace and Go to Line. Unavailable editing actions
+are dimmed. View toggles the status bar and logical line numbers;
 Help shows About. Click a menu or use Alt+F/E/V/H, arrows, Enter and Escape.
 Ctrl+N, Ctrl+O, Ctrl+S and Ctrl+Shift+S remain available.
-The filename and unsaved indicator share the menu row; the full path appears
-in the existing status bar when space allows. Long paths shorten from the left
-to keep the filename visible. The document starts directly below the menus.
+The filename and unsaved indicator share the menu row. The status bar shows
+messages and the caret's logical line/column. The document starts directly below
+the menus. Line numbers are off initially; View > Line Numbers enables them.
 
 Open and Save As open a separate Explorer-style file browser. Use the Home,
 Applications, System and Devices sidebar, double-click folders or select one
@@ -32,22 +33,44 @@ on subsequent lookup if a save is interrupted.
 Click to place the caret. Arrow keys move it; Shift+arrows and Shift+click
 select text. Ctrl+A selects all. Ctrl+C/X/V use the shared desktop text clipboard,
 including paths copied in Explorer. Ctrl+Z undoes the last edit. The mouse wheel scrolls lines;
-moving the caret scrolls horizontally or vertically to keep it visible.
+long lines wrap without modifying file bytes, and moving the caret scrolls to
+keep it visible. Page Up/Down move by a viewport of visual rows.
 Home/End move to line boundaries, Ctrl+Home/End to document boundaries, and
 Delete removes the selection or next character.
 
 This version supports ASCII text up to 64 KiB. Binary, non-ASCII and oversized
 files are refused without changing them. Existing CR, LF and tab bytes survive
-opening and saving; tabs and CR render as a single blank cell. New lines use LF.
-Unicode, soft wrapping, search and multi-level undo are future work.
+opening and saving. Tabs use four-space tab stops; CR has no painted width.
+New lines use LF. Unicode and multi-level undo remain future work.
+
+## Find, replace and navigation
+
+- Ctrl+F opens Find; Enter selects the next match, wrapping around the document.
+  F3 repeats Find Next from the editor; Shift+F3 searches backwards. Shift+Enter
+  searches backwards while the Find/Replace dialog is open.
+- Matching ignores ASCII case by default. Click Match case or press Alt+C in the
+  dialog to toggle it. A short, single-line editor selection initializes Find.
+- Ctrl+H opens Replace. Tab switches between Find and Replace fields. Replace
+  changes a matching selection and finds the next match; otherwise it finds a
+  match first. Replace all processes non-overlapping matches once, without
+  searching text it has just inserted. Both edits use the existing undo mechanism.
+- A replacement that would exceed 64 KiB preserves the document and its undo
+  state. Find and Replace fields accept up to 255 printable ASCII bytes and
+  support text selection and clipboard paste; empty replacement deletes matches.
+- Ctrl+G opens Go to Line. Enter a one-based logical line number and press Enter.
+  Invalid/out-of-range input keeps the caret in place. Soft wraps do not create
+  additional logical line numbers; a trailing newline starts an empty final line.
+- Escape or Close dismisses these panels. The document selection remains visible
+  behind them. The status indicator reports logical lines and byte columns;
+  columns count a tab as one byte rather than its expanded display width.
 
 Explorer opens common text extensions (`.txt`, `.md`, `.log`, `.cfg`, `.ini`,
 `.json`, `.csv`, `.c`, `.cpp`, `.h`) in Notepad on double-click. Right-click any
 file and select **Open with...**, then **Notepad** to explicitly edit it.
 The same menu offers Open, Copy, Cut, Rename and Delete. Directories have no
 Open with handler. Other file types retain Explorer's read-only preview.
-Notepad is currently the only document handler; this is not yet a persisted
-association registry or an arbitrary application picker.
+Image Viewer, Music Player and Archive Manager handle their own file types.
+There is not yet a persisted association registry or arbitrary application picker.
 
 ABI 5 adds `OPEN_WITH` (216), taking an app path and document path, and
 `DOCUMENT_PATH` (215), which copies that task's launch document into a caller
@@ -61,9 +84,10 @@ as button values 2/4, alongside the existing left button value 1.
 Run `make test-notepad test-explorer` in the documented WSL/Linux environment.
 The tests exercise real editor/input code with mocked syscalls and Explorer
 operations against a sandbox, including save/read failures, unsaved prompts,
-selection, overlapping edits, limits, document handoff and resize rendering.
+selection, overlapping edits, limits, document handoff, find/replace wrap and case
+behavior, atomic replacement-limit rejection, go-to-line and resize rendering.
 The editor runner writes `.storage-test/notepad-host.png` plus File menu, Open
-and Save As captures for visual inspection. The common picker implementation
+Save As, line-number and replacement-dialog captures for visual inspection. The common picker implementation
 is in `user/native_file_dialog.h` for reuse by other native apps.
 These [common dialogs](FILE_DIALOGS.md) use the Explorer icon, independent of
 the app that opens them. Notepad requires ABI 7 for the shared text clipboard.

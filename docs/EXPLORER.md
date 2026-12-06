@@ -20,6 +20,10 @@ It ships in the normal initrd and ext4 system image. Updating an existing image
 adds it without requiring `FRESH=1`. Its build output is
 `build/packages/explorer.wiz`; source is `user/explorer.cpp`.
 
+ZIP files open in [Archive Manager](ARCHIVE_MANAGER.md) on double-click.
+[File Search](FILE_SEARCH.md) can open results or their containing folders in
+Explorer through the document-path interface.
+
 ## Browsing
 
 - Home, Applications, App samples, Installed apps, System and Devices are in the sidebar.
@@ -32,6 +36,66 @@ adds it without requiring `FRESH=1`. Its build output is
   listed items and Escape clears the selection. Right-clicking a selected row
   preserves the group for Copy, Cut, Copy as path and Delete.
 - Folders sort before files, with names sorted without regard to ASCII case.
+
+## Toolbar overflow
+
+The action toolbar stays on one row. Its primary actions remain visible when
+they fit; secondary actions and any overflow move into the three-dot menu at the
+right. New file, Install, Pin, Hidden and Eject are available there. Alt+M opens
+the menu; arrows/Enter select an action and Escape dismisses it. Unavailable
+actions are dimmed. Resizing recomputes which actions fit without adding rows.
+
+## Open and extract ZIPs
+
+Double-click/Open browses a ZIP in Archive Manager. Extract all is a separate
+ZIP-only toolbar/context action. It opens a compact 540 by 280 extraction dialog
+with a destination field and Open folder when finished checkbox. Extraction starts
+only after choosing Extract; success closes the dialog and optionally opens the
+new folder. See [Archive Manager](ARCHIVE_MANAGER.md) for limits and cleanup.
+
+## Search in Explorer
+
+The search bar sits beside the address bar. Click it or press Ctrl+F, enter part
+of a name and press Enter. Results appear in the same Explorer window and cover
+the current folder and its descendants, including hidden items. Matching ignores
+ASCII case. Rows show the filename and containing folder; opening/copying a result
+uses its full path. Right-click > Open folder location returns to that folder
+and selects the item.
+
+Search scans up to 32 entries per update. Escape cancels an active scan and keeps
+partial results; Escape again, the search bar's x control or an empty search
+returns to the normal folder list. Refresh reruns the active query. Result, path
+and nesting limits are 512, 255 bytes and 128 levels, with skipped/truncated work
+reported. Renaming, deleting, moving and pasting require opening the containing
+folder first. Copy, Copy as path and Compress to ZIP work on selected results.
+The standalone [File Search](FILE_SEARCH.md) app remains available with its own
+1,024-result limit.
+
+## Create ZIP archives
+
+Select one file, several files, a folder or a mixture of files and folders. Use
+the zipper toolbar button (hover label: Compress to ZIP), right-click > Compress
+to ZIP, or Ctrl+Shift+Z. Enter a new ZIP filename and choose Create ZIP. The output
+is placed in the folder being browsed; an existing destination is refused. Sources
+are kept. Folder contents include hidden files and empty directories. A selected
+folder and its selected descendants are archived once. Paths are relative to the
+folder being browsed, including for search results.
+
+Creation scans the selection before writing, then streams compression in 32 KiB
+blocks with progress and Cancel/Escape. It writes a private temporary, flushes it
+and renames it to the chosen filename only after completing and validating the
+archive. A changed source, write/flush error or cancellation removes the unfinished
+temporary when storage is reachable and leaves any existing destination intact.
+The completed ZIP is selected in Explorer. Closing Explorer cancels active ZIP work.
+
+The writer supports up to 4,096 file/folder entries, 2 GiB minus one byte per
+file, and total source/archive bytes below 4 GiB (ZIP32), with printable ASCII paths up to 255 bytes. It uses Deflate with
+fixed Huffman coding and LZ77 matches; incompressible blocks are stored. Files
+within 4 KiB of the per-file input limit use ZIP's stored method so their compressed
+size remains within the reader's limit. Known modification times are stored in
+ZIP's DOS timestamp format; unavailable times use January 1, 1980. ZIP creation
+is a live traversal with per-file identity/revision checks, not a filesystem-wide
+snapshot. See [Archive Manager](ARCHIVE_MANAGER.md) for reading/extraction limits.
 
 ## Files and apps
 

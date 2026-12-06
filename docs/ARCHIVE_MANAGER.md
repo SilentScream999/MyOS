@@ -1,0 +1,111 @@
+# Archive Manager and ZIP extraction
+
+Archive Manager remains a native, resizable ZIP contents browser at
+`/bin/archive_manager.wiz`. Open it from Start or double-click a `.zip` in Explorer.
+Opening a ZIP lists its contents; it does not start extraction or open the
+extraction dialog. Open ZIP / Ctrl+O uses the common file browser. Ctrl+L focuses
+the thin-bordered archive-path field. The contents list shows paths and unpacked
+byte counts; wheel/arrow navigation scrolls/selects. Opening individual members
+in another app remains future work.
+
+## Compact extraction
+
+Choose Extract all in Explorer's toolbar/context menu or in Archive Manager.
+This launches the internal `/share/system/extract.wiz` helper, a 540 by 280 client
+area with a destination field, progress, Extract/Cancel and an **Open folder when
+finished** checkbox. The helper shares the same reader/extractor as the standalone
+browser and is installed outside Start discovery.
+
+The initial destination is the ZIP's containing folder. Enter an existing absolute
+parent folder and choose Extract. A new folder named after the ZIP is created,
+with a numbered suffix if that name already exists. Extraction never merges into
+an existing tree or deliberately replaces files. No file writes start before the
+user chooses Extract.
+
+The open-folder checkbox is checked initially. Successful extraction opens the
+result in Explorer if selected, then closes the compact dialog. Unchecking it
+keeps the folder from opening. Failure stays visible and never opens the folder.
+Cancel, Escape or closing the dialog stops between bounded work steps. Completed
+entries and created folders remain; the unfinished private file is closed and
+removed when storage is reachable. Cancellation is not whole-tree rollback.
+Cleanup can fail after a drive is disconnected.
+
+## Create ZIP archives
+
+Explorer's Compress to ZIP accepts a single file, multiple files, folders or mixed
+selections. It preserves relative paths, hidden entries and empty folders, and
+streams Deflate compression with progress/cancellation. Sources stay in place,
+existing outputs are refused, and a completed ZIP is published from a flushed
+private temporary. Known modification times are retained in DOS timestamp format.
+See [Explorer](EXPLORER.md#create-zip-archives).
+
+The encoder follows [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951). Python's
+ZIP reader and zlib independently check generated archives/blocks; the native
+reader also verifies created archives in QEMU.
+
+## Supported ZIP subset and larger files
+
+- Single-disk ZIP32, stored (method 0) or Deflate (method 8), including data
+  descriptors, empty files, nested folders and archive comments.
+- Up to 4,096 entries. Each compressed/unpacked member is limited to 2 GiB minus
+  one byte. Archive bytes and total unpacked/source bytes must each stay below
+  4 GiB. ZIP output overhead can cause a selection near the total limit to fail
+  safely before publication. ZIP64 and multi-disk archives are not supported.
+- Printable ASCII paths up to 255 bytes. Absolute paths, backslashes, drive
+  prefixes, empty/dot/parent components, embedded nulls and component names ending
+  in a space or dot are rejected. The last rule prevents FAT path aliases.
+- Encrypted members, symlinks, devices, other Unix special files and non-ASCII
+  names are refused explicitly.
+
+These are ZIP32 implementation limits, not general ZIP compatibility. Both
+creation and extraction stream data instead of allocating whole members. A 32 KiB
+input buffer, 32 KiB output/history ring and bounded inflater state replace the
+old 8/16 MiB scratch arenas. This supports large files without increasing memory
+in proportion to their size; actual completion also depends on destination space.
+
+Record interpretation follows the [PKWARE ZIP specification](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT).
+Extraction uses miniz 3.1.2's low-level coroutine, with no allocation, stdio or
+library archive API. The pinned source, hashes, local integration changes and MIT
+license are in `third_party/miniz/`. Installed images include
+`/share/miniz-license.txt`.
+
+## Validation and publication
+
+Indexing validates end/central/local records, ranges, names, flags and sizes. It
+rejects duplicate paths and file/folder conflicts before extraction starts. Final
+path lengths are checked before creating the root folder.
+
+Each member streams into an exclusive private temporary while its CRC32 and exact
+unpacked size are checked. Only after successful completion/checksum, source
+revalidation and flush is the closed temporary renamed to its final path. An
+occupied destination, changed archive, corrupt/truncated stream or I/O failure
+stops extraction and cleans up the unfinished temporary when possible. Previously
+completed files remain. This is not a whole-archive atomic transaction.
+
+Reads, decoding, checksum updates and output writes have bounded work steps, so
+cancellation can be handled throughout a large member. A ring buffer preserves
+Deflate back-references without retaining all output. CRC/size failures cannot
+publish the damaged member. Per-file identity/revision checks guard creation and
+extraction; neither operation is a filesystem-wide snapshot.
+
+## Build and verification
+
+```sh
+make test-desktop-tools test-explorer
+python3 tests/ext4_image_test.py
+make iso
+python3 tests/qemu_desktop_tools_test.py
+python3 tests/qemu_bundled_apps_test.py
+```
+
+Host sanitizer tests include 20 MiB stored and 32 MiB Deflate extraction, 16 MiB
+creation, ring wrapping, partial I/O, malformed streams/records, CRC failures,
+mutation, cancellation, occupied outputs and path/entry/size bounds. UI tests cover
+one-pixel field outlines, the compact dialog and both checkbox settings. Explorer
+tests check overflow access and separate browse/extract actions.
+
+The diskless guest exercises a 20 MiB member, compact confirmation/automatic folder
+opening, browse-on-double-click, explicit extraction, toolbar overflow, search,
+Notepad and ZIP creation. Persistent-image checks compare all packages and the
+internal extraction helper against their build outputs. Physical USB failure and
+performance behavior still require hardware testing.

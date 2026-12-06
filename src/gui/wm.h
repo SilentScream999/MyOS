@@ -3048,7 +3048,7 @@ static void wm_draw_taskbar_tray(VisibleRect clip,bool background=true){
         uint32_t clock_scale = wm_clock_scale();
         int32_t fps_width=wm_fps_width();
         int32_t clock_x=tray_x+fps_width+g_taskbar_h,clock_width=wm_clock_width();
-        int size=g_taskbar_h-20;if(size>22)size=22;if(size<12)size=12;
+        int size=volume_tray_icon_size((int)g_taskbar_h);
         int icon_x=wm_volume_tray_x()+(g_taskbar_h-size)/2;
         wm_draw_volume_icon(icon_x,tray_y+(tray_h-size)/2,size,g_audio_mixer.value.percent,g_audio_mixer.value.muted,min_y,max_y);
         char fps[16];to_str(g_desktop_fps,fps);

@@ -1,0 +1,7 @@
+id=file_search
+name=File Search
+version=1.0.0
+abi=17
+type=gui
+icon=file_search
+description=Find files and folders by name with cancellable recursive search.

@@ -127,10 +127,20 @@ options; header dependencies are tracked automatically.
   or use the overflow menu for applications beyond the available taskbar space.
 - Start uses the taskbar's navy gradients and bordered controls, with an All apps
   header and Restart / Shut down buttons that flush storage before the power action.
-- Native File Explorer: folder navigation, file management, text previews and
+- Native File Explorer: folder navigation, batch/recursive transfers, cross-volume
+  moves, recoverable Trash, recursive search, ZIP creation, text previews and
   double-click app launching. Open it from Start or `run /bin/explorer.wiz`.
-- Native Notepad: text editing, Save/Save As and unsaved-change prompts. Explorer
+- Native Notepad: text editing, find/replace, logical line numbers, go-to-line,
+  Save/Save As and unsaved-change prompts. Explorer
   opens text documents in it and offers a right-click Open with menu.
+- Native File Search: cancellable recursive filename search, including hidden
+  items, with result opening and containing-folder navigation.
+- Native Archive Manager: browse stored/Deflate ZIP32 files and extract into a
+  new folder with progress/cancel, bounded output and CRC validation. Explorer
+  opens ZIP contents in it, offers a separate compact extraction dialog, and
+  creates ZIPs from selected files and folders. ZIP32 supports files up to
+  2 GiB minus one byte, with bounded streaming buffers. See [search](docs/FILE_SEARCH.md) and
+  [archives](docs/ARCHIVE_MANAGER.md).
 - Native Image Viewer: PNG/JPEG, checkerboard transparency, fit/actual size,
   zoom and pan. Open from Start or double-click an image in Explorer.
 - Native Music Player: MP3 streaming, play/pause/stop, elapsed time and app
@@ -173,13 +183,15 @@ console app; `run /bin/win_test.elf` demonstrates mapped GUI surfaces.
 | Guide | Purpose |
 |---|---|
 | [Project handoff](docs/AI_HANDOFF.md) | Current architecture, constraints, known gaps and verification boundary |
-| [Pending work](docs/NEXT_STEPS.md) | Remaining platform/app/display priorities |
+| [Possible next moves](docs/NEXT_STEPS.md) | Doom, MP4, Mesa and remaining platform/app/display options |
 | [Storage](docs/PERSISTENT_STORAGE.md) | Boot layout, persistence, updates, recovery and diagnostics |
 | [ext4 internals](docs/EXT4.md) | Supported profile, capacity setup and write/recovery semantics |
 | [Applications](docs/APP_LOADING.md) | `.wiz`/`.elf`, manifests, launch and process lifecycle |
 | [App packages](docs/APP_PACKAGES.md) | Self-contained `.wiz` apps: icons, metadata, portable vs installed, `wiz` command |
 | [File Explorer](docs/EXPLORER.md) | Native file browser, file operations, previews and app launching |
 | [Notepad](docs/NOTEPAD.md) | Text editor, saving, shortcuts and Open with |
+| [File Search](docs/FILE_SEARCH.md) | Recursive filename search, limits and result opening |
+| [Archive Manager](docs/ARCHIVE_MANAGER.md) | ZIP browsing, extraction, limits and failure behavior |
 | [Image Viewer](docs/IMAGE_VIEWER.md) | PNG/JPEG viewing, zoom, pan and memory limits |
 | [Common file dialogs](docs/FILE_DIALOGS.md) | Reusable Open/Save As browser for native apps |
 | [Images/icons](docs/IMAGES.md) | Runtime resources, formats, themes, caching and memory lifetime |

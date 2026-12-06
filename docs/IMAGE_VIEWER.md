@@ -26,8 +26,12 @@ within the viewing area and follow window resizing.
 
 The window is resizable. Fit follows its size; other views retain their zoom.
 Drawing samples only the visible viewport, so zoom never allocates a large
-scaled bitmap. Sampling is nearest-neighbor; the original decoded image remains
-unchanged. The app has no editing, saving, EXIF rotation or color management.
+scaled bitmap. The pending filtering revision averages source-pixel coverage
+when shrinking and uses bilinear sampling when enlarging, filtering premultiplied
+color and alpha together. At 100%, it preserves original decoded pixels.
+Owner hardware testing is planned: check fine screenshot strokes in Fit,
+transparent edges, zoom/pan and large-image responsiveness. The app has no
+editing, saving, EXIF rotation or color management.
 
 Encoded files are limited to 8 MiB and decoded images to 4,194,304 pixels and
 8192 per dimension. A reusable, coalescing 48 MiB userspace arena contains input,
