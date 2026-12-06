@@ -1247,6 +1247,32 @@ and malformed end records, locators, extras, sizes, disk fields and entry counts
 The diskless desktop QEMU fixture uses ZIP64 with a 20 MiB member. Multi-gigabyte
 guest workloads and physical USB performance/failure behavior remain unverified.
 
+### Archive details/testing and Notepad history (2026-12-06)
+
+Shared-panel checks in `make test-explorer test-desktop-tools` cover short
+Properties sizing, a legal 240-character folder name, minimum-window wrapping,
+wheel/keyboard scrolling, resize reflow and footer hit targets. Archive checks
+cover long member names, scrolling, shorter completed-test panels and Close at
+the calculated coordinates. Host captures include short/long/scrolled Properties,
+long archive details and the extraction form; QEMU exercises the actual apps.
+
+`make test-desktop-tools test-notepad` checks selection/whole-archive packed and
+unpacked totals, directory descendants, ZIP DOS dates (including leap days and
+invalid dates), bounded panel layouts, shortcuts and read-only archive testing.
+The discard sink verifies stored/Deflate data including directory streams, CRC
+failures, malformed data, cancellation, source changes, empty ZIPs and ZIP64.
+Tests assert that no writes, folders or viewer launches occur. `make test-zip64`
+also exercises a discard-sink test beyond 4 GiB without filesystem mutations.
+
+Notepad checks cover the shared 32-step budget, ring eviction, branching after
+undo, typing/deletion grouping and pauses, both redo shortcuts, selection
+direction, full-size edits, saved-version tracking, failed saves and atomic
+Replace all. Large-document repaint tests compare undo/redo rendering with a
+fresh paint. The diskless desktop QEMU flow captures archive details, cancelled
+and passed tests, Undo/Redo and the Edit menu, then verifies saved text through
+the guest filesystem. Persistent-image tests compare installed packages and
+launch Archive Manager and File Search from ext4.
+
 `qemu_desktop_tools_test.py` confirms the 540 by 280 dialog, a 20 MiB member,
 automatic folder opening, ZIP browsing without extraction, a separate Explorer
 Extract all action and the three-dot menu. Its window inspector snapshots the

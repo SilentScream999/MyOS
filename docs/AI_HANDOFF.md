@@ -39,9 +39,9 @@ filtering is pending owner hardware testing; do not mark it physically verified.
 | Desktop | Surface-backed windows, damage tracking, taskbar, Start, CPU presentation | [Display roadmap](GPU_DESKTOP_ROADMAP.md) |
 | App resources | Portable `.wiz` packages, verified install/pin/remove, metadata/icons, `/apps` and `/bin` discovery | [Packages](APP_PACKAGES.md) |
 | File Explorer | Native browser, batch selection, recursive transfers, cross-volume moves, conflict handling, recoverable Trash, integrated search, sorting/Properties, icon overflow with reserved Eject, ZIP creation and compact extraction | [Explorer](EXPLORER.md) |
-| Notepad | Atomic text saves, unsaved prompts, find/replace, logical line numbers and go-to-line | [Notepad](NOTEPAD.md) |
+| Notepad | Atomic text saves, unsaved prompts, 32-step grouped undo/redo, find/replace, logical line numbers and go-to-line | [Notepad](NOTEPAD.md) |
 | File Search | Cancellable recursive filename search and result/document handoff | [Search](FILE_SEARCH.md) |
-| Archive Manager | ZIP32/ZIP64 folder browsing and creation, multi-selection, streaming selected/all extraction and compact confirmation | [Archives](ARCHIVE_MANAGER.md) |
+| Archive Manager | ZIP32/ZIP64 folder browsing and creation, details, cancellable read-only testing, multi-selection, streaming selected/all extraction and compact confirmation | [Archives](ARCHIVE_MANAGER.md) |
 | Task Manager | Logical CPU history/topology, responsive performance layouts, GPU telemetry and grouped process views; GPU tab requires ABI 16 | [Syscalls](../APIDocs/Syscalls.md) |
 | Images | PNG/JPEG wallpapers; lazy PNG icons, alpha, themes and bounded caching | [Images](IMAGES.md) |
 | Image Viewer | Native PNG/JPEG app, Explorer association, fit/zoom/pan, bounded userspace arena | [Viewer](IMAGE_VIEWER.md) |
@@ -69,7 +69,7 @@ Overflow menu rows retain native icons. Eject has reserved toolbar space in
 Devices/external folders; package/ZIP/view-specific actions are hidden where
 irrelevant, while common temporarily unavailable commands stay dimmed.
 See NEXT_STEPS's desktop-app backlog for deferred work, especially Unicode,
-large listings, thumbnails/tabs/drag-and-drop, search filters and Notepad undo.
+large listings, thumbnails/tabs/drag-and-drop, search filters and larger Notepad documents.
 
 
 Ext4 and RAMFS now record creation/modification dates and return them to Explorer.
@@ -93,8 +93,23 @@ Explorer Properties uses `native_file_totals.h` to count recursively beyond the
 listing cap in 32-step batches, deduplicate overlapping selected paths and report
 partial/cancelled/storage-change/overflow results. Folder totals are logical
 file sizes, not allocated disk usage. See the app guides and NEXT_STEPS for the
-remaining features; Unicode, archive details/test mode, view modes/tabs,
-search filters and Notepad multi-level undo are still pending.
+remaining features; Unicode, archive sorting/filtering, view modes/tabs,
+search filters and larger Notepad documents are still pending.
+
+Archive Manager's `...` menu now offers Details (Alt+Enter) and Test archive
+(Ctrl+T). Details covers the selection or whole archive; testing always verifies
+all member data/CRCs through a discard sink with progress, cancellation and source
+checks, including directory streams. No output or settings are written by tests.
+Notepad uses a shared 32-state (~2 MiB) undo/redo ring, groups continuous typing
+and deletion, restores selection direction and tracks the saved revision across
+undo/redo. Ctrl+Y and Ctrl+Shift+Z redo; new edits discard redo. The 64 KiB/ASCII
+document limits remain.
+
+Explorer Properties and Archive Manager Details/Test now use `native_dialog.h`
+for shared styling, measured label/value rows, wrapped paths, content-sized
+heights and bounded scrolling. The same frame geometry drives rendering and
+footer hit tests; extraction uses the shared palette/buttons/progress within its
+compact form. No storage-performance tuning was included.
 
 ZIP64 reading and automatic creation now handle 64-bit sizes, offsets, end records,
 locators, extras and data descriptors with bounded streaming buffers. ZIP32 remains

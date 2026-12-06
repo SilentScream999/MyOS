@@ -193,6 +193,10 @@ def main():
         boot(q,'desktop-tools-boot');q.type('run /tools-launch.elf\n',pause=.5)
         wait(lambda:'Archive Manager' in windows(),'Archive Manager did not launch')
         time.sleep(.5);capture('archive-manager-qemu-browse')
+        # Archive inspection and read-only verification keep the browser open.
+        key('alt-ret');capture('archive-details-qemu');key('esc')
+        key('ctrl-t');key('esc');capture('archive-test-cancelled-qemu');key('esc')
+        key('ctrl-t');time.sleep(12);capture('archive-test-passed-qemu');key('esc')
         _,(x,y,w,h)=windows()['Archive Manager'];click(x+170,y+26)
         wait(lambda:'Extract ZIP' in windows(),'Extract all did not open the compact dialog')
         _,(dx,dy,dw,dh)=windows()['Extract ZIP'];assert (dw,dh)==(540,280)
@@ -213,6 +217,9 @@ def main():
         key('ctrl-h');key('tab');q.type('omega',pause=0)
         _,(x,y,w,h)=windows()['Notepad'];left=x+(w-440)//2;top=y+(h-224)//2
         click(left+260,top+197);key('esc')
+        key('ctrl-z');capture('notepad-undo-qemu')
+        key('alt-e');capture('notepad-redo-menu-qemu');key('esc')
+        key('ctrl-shift-z');capture('notepad-redo-qemu')
         key('ctrl-g');q.type('3\n',pause=.3)
         # Toggle line numbers through the View menu.
         key('alt-v');key('down');key('ret');capture('notepad-qemu-improvements')

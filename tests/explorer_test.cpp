@@ -846,8 +846,8 @@ int main(int argc,char** argv) {
     for(int i=0;i<700;++i)put(("/properties-count/file-"+std::to_string(i)).c_str(),"XX");
     put("/properties-count/.hidden","hidden");put("/properties-count/sub/note","note");
     navigate("/properties-count");show_properties();assert(dialog==PROPERTIES&&properties_totals.active&&properties_totals.files<702);
-    {int h=380,left=(WIDTH-480)/2,top=(HEIGHT-h)/2;
-        handle_event({1,left+250,top+h-30,1,0,0});assert(!properties_totals.active&&properties_totals.cancelled&&strstr(dialog_text,"partial"));}
+    {auto button=properties_layout().button(134,100);
+        handle_event({1,button.x+button.w/2,button.y+15,1,0,0});assert(!properties_totals.active&&properties_totals.cancelled&&strstr(dialog_text,"partial"));}
     auto counted=properties_totals.bytes;advance_properties();assert(properties_totals.bytes==counted);commit_dialog();
     show_properties();for(unsigned i=0;properties_totals.active&&i<10000;++i){++frame;advance_properties();}
     assert(!properties_totals.active&&properties_totals.files==702&&properties_totals.bytes==1410&&properties_totals.folders==2&&strstr(dialog_text,"Complete"));
@@ -856,6 +856,22 @@ int main(int argc,char** argv) {
     commit_dialog();unreadable_folder.clear();show_properties();++mount_generation;advance_properties();
     assert(properties_totals.storage_changed&&strstr(dialog_text,"Storage changed"));commit_dialog();
     show_properties();handle_event({5,0,0,27,0,0});assert(dialog==NONE&&!properties_totals.active);
+    // A short summary fits its contents; long legal paths wrap, scroll and
+    // reflow after resize without moving the footer into the content viewport.
+    navigate("/home");choose("sort-small.txt");show_properties();
+    auto short_panel=properties_layout();assert(short_panel.h<380&&short_panel.max_scroll()==0);
+    snapshot(".properties-short.ppm");auto close=short_panel.button();
+    handle_event({1,close.x+45,close.y+15,1,0,0});assert(dialog==NONE);
+    std::string long_path="/"+std::string(240,'W');fs::create_directory(sandbox/long_path.substr(1));navigate(long_path.c_str());
+    layout(600,360);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};show_properties();
+    auto long_panel=properties_layout();assert(long_panel.max_scroll()>0&&long_panel.x>=16&&long_panel.y>=16&&long_panel.y+long_panel.h<=HEIGHT-16);
+    snapshot(".properties-long.ppm");handle_event({5,0,0,0x1101,0,0});assert(properties_scroll==properties_max_scroll);
+    auto footer=properties_layout().button();snapshot(".properties-scrolled.ppm");
+    assert(properties_layout().button().y==footer.y);handle_event({4,0,0,0,0,100});assert(properties_scroll==0);
+    handle_event({5,0,0,0x2051,0,0});assert(properties_scroll>0);
+    layout(1000,720);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};render();assert(properties_scroll==0&&properties_max_scroll==0);
+    close=properties_layout().button();handle_event({1,close.x+45,close.y+15,1,0,0});assert(dialog==NONE);
+    layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
     navigate("/home");
     // A cancelled archive must leave no published or private output.
     put("/home/zip-input.txt","ZIP input");load_directory();choose("zip-input.txt");begin_zip();assert(dialog==ZIP_NAME);native_copy(edit_text,sizeof(edit_text),"cancelled.zip");commit_dialog();

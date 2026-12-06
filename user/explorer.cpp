@@ -3,6 +3,7 @@
 #include "user/native_ui.h"
 #include "user/native_audio.h"
 #include "user/native_tools.h"
+#include "user/native_dialog.h"
 #include "user/file_search_engine.h"
 #include "user/native_file_totals.h"
 #include "user/zip_create.h"
@@ -67,6 +68,7 @@ enum Dialog { NONE, NEW_FOLDER, RENAME, DELETE_ITEM, PREVIEW, PACKAGE_RESULT, NE
 static Dialog dialog=NONE;
 static NativeFileTotals properties_totals;
 static char properties_base[4097];
+static NativeDialogRows properties_rows;
 static bool properties_recursive=false;
 static int properties_scroll=0,properties_max_scroll=0;
 static bool address_edit=false, edit_replace=false;
@@ -976,7 +978,7 @@ static void file_size(uint64_t n,char* out) {
 }
 static void update_properties_text(){
     native_copy(dialog_text,sizeof(dialog_text),properties_base);
-    if(!properties_recursive)return;
+    if(properties_recursive){
     char number[32];
     wz_append(dialog_text,sizeof(dialog_text),"\nFile bytes: ");native_number(properties_totals.bytes,number);wz_append(dialog_text,sizeof(dialog_text),number);
     wz_append(dialog_text,sizeof(dialog_text),"\n");native_number(properties_totals.files,number);wz_append(dialog_text,sizeof(dialog_text),number);
@@ -987,7 +989,26 @@ static void update_properties_text(){
         properties_totals.skipped?"Partial totals: some items were skipped":"Complete (live count)";
     wz_append(dialog_text,sizeof(dialog_text),state);
     if(properties_totals.skipped){native_number(properties_totals.skipped,number);wz_append(dialog_text,sizeof(dialog_text)," (");wz_append(dialog_text,sizeof(dialog_text),number);wz_append(dialog_text,sizeof(dialog_text)," skipped)");}
+    }
+    properties_rows.clear();unsigned lines=1;for(const char* p=dialog_text;*p;++p)if(*p=='\n')++lines;
+    unsigned row=0;const char* p=dialog_text;
+    do{char value[512],label[48]{};unsigned n=0;while(*p&&*p!='\n'){if(n+1<sizeof(value))value[n++]=*p;++p;}value[n]=0;
+        if(properties_recursive&&row+2==lines)native_copy(label,sizeof(label),"Contains");
+        else if(properties_recursive&&row+1==lines)native_copy(label,sizeof(label),"Status");
+        else if(value[0]!='/'){
+            unsigned split=0;while(value[split]&&value[split]!=':')++split;
+            if(value[split]&&split<sizeof(label)){memcpy(label,value,split);label[split]=0;unsigned start=split+1;if(value[start]==' ')++start;
+                unsigned i=0;do{value[i]=value[start+i];}while(value[i++]);}
+        }
+        properties_rows.add(label,value,row==0&&!label[0]?NativeDialogStyle::accent:NativeDialogStyle::ink);++row;
+    }while(*p&&*p++=='\n');
     dirty=true;
+}
+static NativeDialogLayout properties_layout(){
+    int width=NativeDialogLayout::width(WIDTH)-NativeDialogStyle::padding*2;
+    auto panel=NativeDialogLayout::fit(WIDTH,HEIGHT,properties_rows.lines(width));
+    properties_max_scroll=panel.max_scroll();if(properties_scroll>properties_max_scroll)properties_scroll=properties_max_scroll;
+    return panel;
 }
 static void advance_properties(){
     if(dialog!=PROPERTIES||!properties_totals.active)return;
@@ -1379,24 +1400,23 @@ static void render() {
         draw_button({left+22,top+128,436,28,"Image Viewer - PNG / JPEG (press I)"},true);
         draw_button({left+22,top+162,436,28,"Music Player - MP3 (press M)"},true);
         draw_button({left+366,top+202,92,30,"Cancel"});
+    } else if(dialog==PROPERTIES){
+        auto panel=properties_layout();panel.draw(surface,"Properties");properties_rows.draw(surface,panel,properties_scroll);
+        native_dialog_button(surface,panel.button(),"Close");
+        if(properties_totals.active)native_dialog_button(surface,panel.button(134,100),"Stop counting");
     } else if(dialog!=NONE) {
-        bool reading=dialog==PREVIEW||dialog==PACKAGE_RESULT||dialog==PROPERTIES;int height=reading?380:202;if(height>HEIGHT-40)height=HEIGHT-40;
+        bool reading=dialog==PREVIEW||dialog==PACKAGE_RESULT;int height=reading?380:202;if(height>HEIGHT-40)height=HEIGHT-40;
         int top=(HEIGHT-height)/2,left=(WIDTH-480)/2;
         surface.rect(left+5,top+5,480,height,0xff0c1019);surface.rect(left,top,480,height,0xff283449);
         const char* title=dialog==NEW_FOLDER?"Create folder":dialog==NEW_FILE?"Create file":dialog==RENAME?"Rename item":
-            dialog==ZIP_NAME?"Create ZIP archive":dialog==DELETE_ITEM?"Move selected items to Trash?":dialog==DELETE_FOREVER?"Delete permanently?":dialog==EMPTY_TRASH?"Empty Trash?":dialog==PREVIEW?dialog_target:dialog==PROPERTIES?"Properties":"Package manager";
+            dialog==ZIP_NAME?"Create ZIP archive":dialog==DELETE_ITEM?"Move selected items to Trash?":dialog==DELETE_FOREVER?"Delete permanently?":dialog==EMPTY_TRASH?"Empty Trash?":dialog==PREVIEW?dialog_target:"Package manager";
         surface.text(left+22,top+16,title,INK,left+458,18);
-        if(reading){
-            if(dialog==PROPERTIES){properties_max_scroll=multiline(dialog_text,0,0,434,0)-(height-110)/20;
-                if(properties_max_scroll<0)properties_max_scroll=0;if(properties_scroll>properties_max_scroll)properties_scroll=properties_max_scroll;}
-            multiline(dialog_text,left+22,top+55,434,(height-110)/20,dialog==PROPERTIES?properties_scroll:0);
-        }
+        if(reading)multiline(dialog_text,left+22,top+55,434,(height-110)/20);
         else if(dialog==DELETE_ITEM||dialog==DELETE_FOREVER||dialog==EMPTY_TRASH){multiline(dialog_target,left+22,top+54,434,2);
             surface.text(left+22,top+100,dialog==DELETE_ITEM?"You can Restore these items from Trash.":"Includes every file and subfolder. This cannot be undone.",MUTED,left+458,12);}
         else {surface.rect(left+20,top+57,438,34,0xff111925);draw_dialog_field();}
         int bottom=top+height-44;
         draw_button({left+(reading?372:266),bottom,90,30,reading?"Close":"Cancel"});
-        if(dialog==PROPERTIES&&properties_totals.active)draw_button({left+228,bottom,134,30,"Stop counting"});
         if(!reading)draw_button({left+366,bottom,92,30,dialog==DELETE_ITEM?"Move to Trash":dialog==DELETE_FOREVER?"Delete":dialog==EMPTY_TRASH?"Empty":dialog==ZIP_NAME?"Create ZIP":"Save"},true);
         if(!reading&&dialog!=DELETE_ITEM&&dialog!=DELETE_FOREVER&&dialog!=EMPTY_TRASH)surface.text(left+22,top+height-74,status_line,MUTED,left+457,12);
     }
@@ -1426,11 +1446,10 @@ static void paste_text(char* buffer,unsigned capacity){
 static void handle_event(const NativeEvent& event) {
     if(event.type==8){context_open=toolbar_more=false;if(native_accept_resize(window_id,surface))layout(surface.w,surface.h);return;}
     if(dialog==PROPERTIES){
-        int h=380;if(h>HEIGHT-40)h=HEIGHT-40;int left=(WIDTH-480)/2,top=(HEIGHT-h)/2;
-        if(event.type==4){properties_scroll-=event.delta*3;if(properties_scroll<0)properties_scroll=0;if(properties_scroll>properties_max_scroll)properties_scroll=properties_max_scroll;dirty=true;}
+        auto panel=properties_layout();if(native_dialog_scroll(event,panel,properties_scroll))dirty=true;
         if((event.type==5&&(event.key==27||event.key=='\n'||event.key=='\r'))||
-           (event.type==1&&event.key==1&&hit(event.x,event.y,left+372,top+h-44,90,30))){properties_totals.cancel();dialog=NONE;dirty=true;}
-        else if(event.type==1&&event.key==1&&properties_totals.active&&hit(event.x,event.y,left+228,top+h-44,134,30)){
+           (event.type==1&&event.key==1&&panel.button().contains(event.x,event.y))){properties_totals.cancel();dialog=NONE;dirty=true;}
+        else if(event.type==1&&event.key==1&&properties_totals.active&&panel.button(134,100).contains(event.x,event.y)){
             properties_totals.cancel();update_properties_text();
         }
         return;
@@ -1560,7 +1579,7 @@ static void handle_event(const NativeEvent& event) {
             else if(hit(x,y,left+22,top+128,436,28))open_with_viewer();
             else if(hit(x,y,left+22,top+162,436,28))open_with_music();
             else if(hit(x,y,left+366,top+202,92,30)){dialog=NONE;dirty=true;}return;}
-        if(dialog!=NONE){bool reading=dialog==PREVIEW||dialog==PACKAGE_RESULT||dialog==PROPERTIES;int h=reading?380:202;if(h>HEIGHT-40)h=HEIGHT-40;
+        if(dialog!=NONE){bool reading=dialog==PREVIEW||dialog==PACKAGE_RESULT;int h=reading?380:202;if(h>HEIGHT-40)h=HEIGHT-40;
             int top=(HEIGHT-h)/2,left=(WIDTH-480)/2;
             if(editing_dialog()&&hit(x,y,left+20,top+57,438,34)){
                 int offset=(x<left+450?x:left+449)-left-DIALOG_TEXT_INSET;

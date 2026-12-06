@@ -31,7 +31,7 @@ static bool zip_path(const char* value,bool directory){
 }
 struct ZipEntry {
     char name[256];uint64_t compressed,size,offset,data_offset;uint32_t crc;
-    uint16_t method,flags;bool directory;
+    uint16_t method,flags,time,date;bool directory;
 };
 struct ZipArchive {
     static constexpr unsigned max_entries=4096;
@@ -140,6 +140,7 @@ struct ZipArchive {
             uint64_t record=46ull+names+extra+comment;
             if(!names||names>=256||record>central_end-cursor){fail("Invalid ZIP name or directory range.");return;}
             ZipEntry entry{};entry.flags=zip16(header+8);entry.method=zip16(header+10);entry.crc=zip32(header+16);
+            entry.time=zip16(header+12);entry.date=zip16(header+14);
             Extended fields{zip32(header+24),zip32(header+20),zip32(header+42),zip16(header+34)};
             bool size64=fields.size==0xffffffffu,compressed64=fields.compressed==0xffffffffu,offset64=fields.offset==0xffffffffu,disk64=fields.disk==65535;
             if(!extra_fields(cursor+46+names,extra,false,size64,compressed64,offset64,disk64,fields)||

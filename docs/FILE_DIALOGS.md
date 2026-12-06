@@ -1,5 +1,23 @@
 # Common file dialogs
 
+## Information and progress panels
+
+`user/native_dialog.h` supplies the shared panel style used by Explorer Properties
+and Archive Manager Details/Test archive: colours, rounded frame and shadow,
+18px titles, 12px label/value rows, wrapping, footer buttons and progress bars.
+`NativeDialogRows` stores bounded rows; `NativeDialogLayout` measures the rendered
+lines, chooses a content-sized height and caps it to the parent viewport. Long
+paths and values wrap rather than disappearing past the right edge. Overflow
+scrolls with the wheel, arrows, Page Up/Down or Home/End, with a scrollbar and a
+footer outside the scrolling content. Rendering and pointer hit tests share the
+same calculated geometry, including after resize or status changes.
+
+Archive extraction uses the same colours, buttons and progress styling in its
+compact 540 by 280 form window. Its destination field keeps a one-pixel border;
+idle/error status text can wrap over two lines above the progress bar.
+
+## Open and Save As browsers
+
 `user/native_file_dialog.h` provides a reusable Open/Save As browser for any
 native C++ app. It depends only on `native_ui.h` and the filesystem/window ABI;
 it does not depend on Notepad or a running/installed Explorer process. Include

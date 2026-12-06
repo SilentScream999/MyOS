@@ -81,13 +81,13 @@ and Task Manager. They are optional projects, not requirements for the next rele
 |---|---|---|
 | Calculator | Keyboard-friendly arithmetic, parentheses, history and copy/paste | Small standalone app; define numeric precision and error behavior. |
 | Screenshot tool | Save the desktop or a selected region as PNG, with a save dialog | Add a bounded desktop capture API and PNG encoding; define whether capture includes the pointer. |
-| Archive Manager expansion | Archive details/Test archive, then UTF-8 and larger entry counts | Folder navigation, selected extraction, verified member opening/export, destination folder selection and streaming ZIP64 reading/creation are implemented. Temporary previews retain smaller RAM bounds. See the desktop-app backlog below. |
+| Archive Manager expansion | Sorting/filtering, UTF-8 and larger entry counts | Details, cancellable Test archive, folder navigation, selected extraction, verified member opening/export, destination folder selection and streaming ZIP64 reading/creation are implemented. Temporary previews retain smaller RAM bounds. See the desktop-app backlog below. |
 | File Search expansion | Search file contents or add optional wildcard matching | Cancellable recursive filename search, Explorer integration, paths and result opening are implemented. |
 | System information / diagnostics | Read-only hardware, driver and storage summary with exportable diagnostics | Extend existing telemetry; show unavailable values explicitly. Complements Task Manager's live performance views. |
 | Settings expansion | Wallpaper, clock, input preferences, file associations and saved audio settings | Add features incrementally with persistent settings and explicit runtime apply behavior. |
 | PDF reader | Open local PDFs, navigate pages and zoom | Larger renderer/runtime port; bound document memory and keep parsing outside the compositor. |
 | Paint | Pencil, shapes, color selection and PNG save with basic undo | Reuse image decoding and native surfaces; add encoding, an editable canvas and bounded undo history. |
-| Notepad expansion | Multi-level undo and Unicode text | Find/replace, logical line numbers, go-to-line and Page Up/Down are implemented. The existing 64 KiB/ASCII bounds remain. |
+| Notepad expansion | Larger documents, line-ending controls and Unicode text | Find/replace, logical line numbers, go-to-line, Page Up/Down and 32-step grouped undo/redo are implemented. The existing 64 KiB/ASCII bounds remain. |
 | Disk usage viewer | Folder sizes, sortable results and a simple space-usage chart | Cancellable traversal with partial/error reporting; begin read-only. |
 | Network utility / downloader | Connection status, ping and downloading a file with progress | Requires networking; HTTPS adds TLS, certificate validation and a reliable civil clock. |
 | Browser | Explore a deliberately scoped web viewer or an existing engine port | Major separate project: networking, TLS, fonts/text, runtime compatibility and possibly JavaScript. Mesa alone does not provide a browser. |
@@ -117,7 +117,7 @@ Remaining work, in suggested order rather than a delivery promise:
 
 | Area | Next milestone | Boundaries / dependencies |
 |---|---|---|
-| Archive details and verification | Packed/unpacked sizes, ratio and dates; Test archive without writing | Reuse streaming decode/CRC with a discard sink, bounded work and cancellation; add sort/filter within archive folders. |
+| Archive presentation | Sort/filter within archive folders and richer list columns | Details now shows sizes, ratio and member dates. Test archive verifies every member through a cancellable discard sink without writing files. |
 | UTF-8 across apps | Unicode filenames, ZIP names and Notepad text | Font coverage, codepoint-safe caret/selection and matching, filesystem name rules and Unicode ZIP metadata. Current ASCII bounds remain. |
 | More archive entries | Raise the current 4,096-entry application limit without scaling all memory with it | Bounded/paged indexing and efficient duplicate/path-conflict validation. ZIP64 alone does not remove our own entry limit. |
 | Archive creation/editing options | Compression level/method, user-friendly estimates and explicit add/remove/rename operations | Preserve cancellation and safe publication; adding/removing/renaming members requires staged rewriting of the archive. |
@@ -127,7 +127,7 @@ Remaining work, in suggested order rather than a delivery promise:
 | Explorer browsing | Thumbnails, icon/list views, tabs and drag-and-drop | Bound thumbnail decoding/cache, define cross-window moves and conflict/cancel behavior. Keep keyboard access. |
 | Explorer preferences | Saved favourites, remembered view/sort settings, configurable file associations | Persistent settings, missing-drive handling and an app picker. Current sort settings last for the window; Modified column appears in wide windows and Sort by date is always in More. |
 | Search filters | File type, wildcards, size/date and optional content matching | Both Explorer and standalone File Search should share matching semantics; content scanning needs encoding/binary limits and cancellation. |
-| Notepad editing | Multi-level undo/redo, larger documents, selectable line endings and word wrap | Current 64 KiB/ASCII and single-undo limits remain; preserve atomic saves and incremental paint budgets. Unicode is shared work above. |
+| Notepad editing | Larger documents, selectable line endings and a configurable wrap mode | Bounded 32-step grouped undo/redo, saved-version tracking and visual wrapping are implemented. Current 64 KiB/ASCII limits remain; preserve atomic saves and incremental paint budgets. Unicode is shared work above. |
 
 ## GPU follow-up and validation
 

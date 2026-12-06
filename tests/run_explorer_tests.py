@@ -26,6 +26,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='wyzar-explorer-') as tmp:
         subprocess.run([str(binary),tmp,str(OUT/'explorer-host.ppm')],cwd=ROOT,check=True)
     save_png(OUT/'explorer-host.ppm',OUT/'explorer-host.png')
+    for ppm in OUT.glob('explorer-host.ppm.properties-*.ppm'):save_png(ppm,ppm.with_suffix('.png'))
 
 if __name__=='__main__':
     main()

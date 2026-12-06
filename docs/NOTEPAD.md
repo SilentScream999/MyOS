@@ -5,7 +5,7 @@ Notepad is a native, resizable GUI package available in Start or through
 include it; no fresh image is needed. Its source is `user/notepad.cpp`.
 
 The menu bar provides File, Edit, View and Help dropdowns. File contains New,
-Open, Save, Save As and Exit; Edit contains Undo, Cut, Copy, Paste, Delete and
+Open, Save, Save As and Exit; Edit contains Undo, Redo, Cut, Copy, Paste, Delete and
 Select All, Find, Find Next, Replace and Go to Line. Unavailable editing actions
 are dimmed. View toggles the status bar and logical line numbers;
 Help shows About. Click a menu or use Alt+F/E/V/H, arrows, Enter and Escape.
@@ -32,7 +32,8 @@ on subsequent lookup if a save is interrupted.
 
 Click to place the caret. Arrow keys move it; Shift+arrows and Shift+click
 select text. Ctrl+A selects all. Ctrl+C/X/V use the shared desktop text clipboard,
-including paths copied in Explorer. Ctrl+Z undoes the last edit. The mouse wheel scrolls lines;
+including paths copied in Explorer. Ctrl+Z undoes an edit; Ctrl+Y or Ctrl+Shift+Z
+redoes it. The mouse wheel scrolls lines;
 long lines wrap without modifying file bytes, and moving the caret scrolls to
 keep it visible. Page Up/Down move by a viewport of visual rows.
 Home/End move to line boundaries, Ctrl+Home/End to document boundaries, and
@@ -41,7 +42,23 @@ Delete removes the selection or next character.
 This version supports ASCII text up to 64 KiB. Binary, non-ASCII and oversized
 files are refused without changing them. Existing CR, LF and tab bytes survive
 opening and saving. Tabs use four-space tab stops; CR has no painted width.
-New lines use LF. Unicode and multi-level undo remain future work.
+New lines use LF. Unicode and larger documents remain future work.
+
+## Undo and redo
+
+History retains up to 32 edit steps in a shared, fixed-size ring (about 2 MiB).
+Continuous typing, backspacing or forward deletion groups into a step until a
+short pause, caret/selection movement or another command. Newlines, tabs, paste,
+cut, selection replacements and Replace all are separate steps. Undo and redo
+restore text and caret/selection; layout is reflowed for the current window size.
+The oldest steps are discarded when the history budget is full.
+
+A new edit after undo discards redo. Rejected edits and replacements that change
+no bytes preserve history. Saving keeps history and marks the current version as
+saved: undoing away from it marks the document unsaved, and returning through
+undo/redo clears that marker. A failed save preserves the previous saved version.
+Successful Open and New clear history; a failed Open leaves it intact. History
+is held in memory for the current document and is not retained after closing.
 
 ## Editing archive copies
 
@@ -97,6 +114,9 @@ The tests exercise real editor/input code with mocked syscalls and Explorer
 operations against a sandbox, including save/read failures, unsaved prompts,
 selection, overlapping edits, limits, document handoff, find/replace wrap and case
 behavior, atomic replacement-limit rejection, go-to-line and resize rendering.
+History checks cover grouping and pauses, both redo shortcuts, selection
+direction, branching, ring eviction, full-size documents, save checkpoints and
+failed saves. Incremental repaint checks include undo/redo on large documents.
 The editor runner writes `.storage-test/notepad-host.png` plus File menu, Open
 Save As, line-number and replacement-dialog captures for visual inspection. The common picker implementation
 is in `user/native_file_dialog.h` for reuse by other native apps.

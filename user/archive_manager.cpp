@@ -3,6 +3,7 @@
 #include "zip_archive.h"
 #include "archive_stream.h"
 #include "native_document.h"
+#include "native_dialog.h"
 #include "src/core/process_info.h"
 struct ZipExtraction {
     enum Stage { IDLE, ENTRY, READ, DECODE, CHECK, WRITE } stage=IDLE;
@@ -16,7 +17,7 @@ struct ZipExtraction {
     unsigned index=0,completed=0,nonce=0,checked=0;
     uint64_t read_bytes=0,written=0,consumed=0,decoded=0;
     uint32_t checksum=~0u;
-    uint64_t done=0;int64_t fd=-1;bool cancelled=false,success=false;
+    uint64_t done=0;int64_t fd=-1;bool cancelled=false,success=false,testing=false;
     bool members[ZipArchive::max_entries]{};
     uint64_t total=0;
     unsigned member_count=0;
@@ -27,7 +28,16 @@ struct ZipExtraction {
         if(temporary[0])sys_unlink(temporary);temporary[0]=0;
         stage=IDLE;message=reason;
     }
-    void cancel(){if(active()){cancelled=true;finish("Cancelled. Completed files remain in the new folder.");}}
+    void cancel(){if(active()){cancelled=true;finish(testing?"Archive test cancelled. No files were written.":"Cancelled. Completed files remain in the new folder.");}}
+    bool begin_test(ZipArchive& zip){
+        if(active()||!zip.ready)return false;
+        if(!zip.unchanged()){message="Archive changed or became unavailable. Reopen it before testing.";return false;}
+        archive=&zip;testing=true;total=zip.total;member_count=zip.count;
+        for(unsigned i=0;i<zip.count;++i)members[i]=true;
+        index=completed=0;read_bytes=written=consumed=decoded=done=0;
+        root[0]=target[0]=temporary[0]=0;fd=-1;cancelled=success=false;stage=ENTRY;
+        message="Testing every member's data and CRC. No files will be written.";return true;
+    }
     bool directories(const char* value){
         char parent[256];tool_parent(value,parent);unsigned length=native_length(parent),base=native_length(root);
         for(unsigned i=base+1;i<=length;++i)if(parent[i]=='/'||!parent[i]){
@@ -39,6 +49,7 @@ struct ZipExtraction {
     }
     bool begin(ZipArchive& zip,const char* destination,const bool* chosen=nullptr){
         if(active()||!zip.ready||!zip.unchanged())return false;
+        testing=false;
         total=0;member_count=0;
         for(unsigned i=0;i<zip.count;++i){members[i]=!chosen||chosen[i];if(members[i]){total+=zip.entries[i].size;++member_count;}}
         if(chosen&&!member_count){message="Select archive items to extract first.";return false;}
@@ -84,18 +95,18 @@ struct ZipExtraction {
     void step(){
         if(!active())return;
         if(!archive->unchanged()){finish("Archive changed or storage was removed. Completed files remain.");return;}
-        if(index==archive->count){success=true;finish("Extraction complete.");return;}
+        if(index==archive->count){success=true;finish(testing?"Archive test passed. All member sizes and CRCs verified.":"Extraction complete.");return;}
         if(!members[index]){++index;return;}
         auto& entry=archive->entries[index];
         if(stage==ENTRY){
-            if(!tool_join(root,entry.name,target)||!directories(target)){finish("Cannot create an extracted parent folder.");return;}
-            if(entry.directory){unsigned n=native_length(target);if(n&&target[n-1]=='/')target[n-1]=0;
+            if(!testing&&(!tool_join(root,entry.name,target)||!directories(target))){finish("Cannot create an extracted parent folder.");return;}
+            if(entry.directory&&!testing){unsigned n=native_length(target);if(n&&target[n-1]=='/')target[n-1]=0;
                 file_info info{};if(sys_stat(target,&info)==0){if(info.type!=2){finish("Destination conflicts with a file.");return;}}
                 else if(sys_mkdir(target,0)!=0){finish("Could not create an extracted folder.");return;}
                 ++index;++completed;return;}
             read_bytes=written=input_at=input_count=consumed=decoded=pending_bytes=pending_written=0;
             checksum=~0u;stream_done=false;inflater.reset();
-            if(create_temporary())stage=READ;return;
+            if(testing||create_temporary())stage=READ;return;
         }
         if(stage==READ){
             uint64_t remaining=entry.compressed-read_bytes;unsigned bytes=remaining>sizeof(compressed)?sizeof(compressed):(unsigned)remaining;
@@ -124,7 +135,7 @@ struct ZipExtraction {
         }
         if(stage==WRITE){
             unsigned bytes=pending_bytes-pending_written;
-            uint64_t n=sys_write(fd,(const char*)pending+pending_written,bytes);
+            uint64_t n=testing?bytes:sys_write(fd,(const char*)pending+pending_written,bytes);
             if(!n||n>bytes){finish("Write failed. Completed files remain; unfinished file removed.");return;}
             pending_written+=(unsigned)n;written+=n;done+=n;
             if(pending_written==pending_bytes)stage=stream_done?CHECK:entry.method==0?READ:
@@ -132,7 +143,8 @@ struct ZipExtraction {
             return;
         }
         if(stage==CHECK){
-            if(written!=entry.size||~checksum!=entry.crc){finish("Checksum failed. The damaged file was not extracted.");return;}
+            if(written!=entry.size||~checksum!=entry.crc){finish(testing?"Archive test failed: member size or CRC mismatch.":"Checksum failed. The damaged file was not extracted.");return;}
+            if(testing){++index;++completed;stage=ENTRY;return;}
             if(native_call(74,fd)!=0){finish("Could not flush extracted file. Unfinished file removed.");return;}
             sys_close(fd);fd=-1;file_info existing{};
             if(!archive->unchanged()||sys_stat(target,&existing)==0||sys_rename(temporary,target)!=0){finish("Could not publish the extracted file. Completed files remain.");return;}
@@ -167,6 +179,11 @@ static uint64_t extraction_window=0;
 static NativeSurface extraction_surface;
 static bool popup_dispatch=false,close_extract_prompt=false,prompt_selection=false;
 static bool picking_destination=false;
+static bool more_options=false,details_panel=false,test_panel=false;
+static NativeDialogRows archive_panel_rows;
+static int panel_scroll=0;
+struct ArchiveDetails {uint64_t packed=0,unpacked=0;unsigned files=0,folders=0;bool overflow=false;int member=-1;};
+static ArchiveDetails details;
 static char remembered_destination[256];
 struct ArchivePreview {
     char base[256],file[256];FileSnapshot snapshot;
@@ -307,9 +324,71 @@ static void begin_selected_extract(){
 static int visible(){int n=(surface.h-180)/28;return n>0?n:1;}
 static void note(const char* text){native_copy(message,sizeof(message),text);dirty=true;}
 static void bound(){int max=(int)row_count-visible();if(max<0)max=0;if(scroll<0)scroll=0;if(scroll>max)scroll=max;}
+static void show_details(){
+    if(!archive.ready||extraction.active()||extraction_window)return;
+    details={};more_options=false;details_panel=true;destination_focus=false;panel_scroll=0;
+    bool selected_items=chosen_rows()!=0;if(selected_items)choose_members();
+    unsigned count=0;
+    for(unsigned i=0;i<archive.count;++i)if(!selected_items||extract_members[i]){const auto& entry=archive.entries[i];
+        if(entry.directory)++details.folders;else ++details.files;
+        if(entry.compressed>UINT64_MAX-details.packed)details.overflow=true;else details.packed+=entry.compressed;
+        details.unpacked+=entry.size;details.member=(int)i;++count;
+    }
+    if(count!=1)details.member=-1;dirty=true;
+}
+static void begin_archive_test(){
+    if(extraction_window||extraction.active()||!archive.ready)return;
+    more_options=details_panel=false;destination_focus=false;
+    if(!extraction.begin_test(archive)){note(extraction.message);return;}
+    test_panel=true;panel_scroll=0;note(extraction.message);
+}
+static void archive_date(uint16_t date,uint16_t time,char* out){
+    unsigned year=1980+(date>>9),month=(date>>5)&15,day=date&31,hour=time>>11,minute=(time>>5)&63,second=(time&31)*2;
+    unsigned days[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    if(year%4==0&&(year%100!=0||year%400==0))days[1]=29;
+    if(!month||month>12||!day||day>days[month-1]||hour>23||minute>59||second>59){native_copy(out,64,"Unknown");return;}
+    native_number(year,out);out[4]='-';out[5]='0'+month/10;out[6]='0'+month%10;out[7]='-';out[8]='0'+day/10;out[9]='0'+day%10;
+    out[10]=' ';out[11]='0'+hour/10;out[12]='0'+hour%10;out[13]=':';out[14]='0'+minute/10;out[15]='0'+minute%10;out[16]=':';out[17]='0'+second/10;out[18]='0'+second%10;out[19]=0;
+}
+static void archive_ratio(uint64_t packed,uint64_t unpacked,bool overflow,char* out){
+    if(!unpacked||overflow){native_copy(out,80,"N/A");return;}
+    uint64_t whole=packed/unpacked;if(whole>99){native_copy(out,80,">9999%");return;}
+    unsigned value=(unsigned)(whole*10000+tool_progress(packed%unpacked,unpacked,10000));
+    native_number(value/100,out);unsigned n=native_length(out);out[n++]='.';out[n++]='0'+value/10%10;out[n++]='0'+value%10;
+    native_copy(out+n,80-n,"% of original");
+}
+static NativeDialogLayout archive_panel_layout(){
+    char value[80];archive_panel_rows.clear();
+    archive_panel_rows.add("",details_panel&&details.member>=0?archive.entries[details.member].name:archive.path,NativeDialogStyle::accent);
+    if(test_panel){
+        archive_panel_rows.add("",extraction.message);
+        if(extraction.index<archive.count)archive_panel_rows.add("Member",archive.entries[extraction.index].name);
+        native_number(extraction.completed,value);unsigned n=native_length(value);native_copy(value+n,sizeof(value)-n," / ");n+=3;native_number(archive.count,value+n);
+        archive_panel_rows.add("Verified entries",value);
+        native_number(extraction.done,value);archive_panel_rows.add("Bytes checked",value);
+    }else{
+        native_number(details.files,value);archive_panel_rows.add("Files",value);
+        native_number(details.folders,value);archive_panel_rows.add("Folder records",value);
+        native_number(details.packed,value);archive_panel_rows.add("Packed bytes",details.overflow?"Overflow":value);
+        native_number(details.unpacked,value);archive_panel_rows.add("Unpacked bytes",value);
+        archive_ratio(details.packed,details.unpacked,details.overflow,value);
+        archive_panel_rows.add("Packed ratio",value);
+        if(details.member>=0){archive_date(archive.entries[details.member].date,archive.entries[details.member].time,value);
+            archive_panel_rows.add("Modified (ZIP local)",value);archive_panel_rows.add("Method",archive.entries[details.member].method==8?"Deflate":"Stored");}
+        else archive_panel_rows.add("Format",archive.is_zip64?"ZIP64":"ZIP32");
+    }
+    int width=NativeDialogLayout::width(surface.w)-NativeDialogStyle::padding*2;
+    return NativeDialogLayout::fit(surface.w,surface.h,archive_panel_rows.lines(width),test_panel?26:0);
+}
+static void render_archive_panel(){
+    auto panel=archive_panel_layout();panel.draw(surface,test_panel?"Test archive":"Archive details");archive_panel_rows.draw(surface,panel,panel_scroll);
+    if(test_panel)native_dialog_progress(surface,panel.content_x(),panel.content_y()+panel.visible*NativeDialogStyle::line+4,panel.content_width(),
+        extraction.success?panel.content_width():tool_progress(extraction.done,extraction.total,panel.content_width()));
+    native_dialog_button(surface,panel.button(),test_panel&&extraction.active()?"Cancel":"Close");
+}
 static void open_archive(const char* path){
     if(extraction.active()||extraction_window)return;rows_ready=false;archive_folder[0]=0;row_count=0;selected=-1;scroll=0;extraction.root[0]=0;extraction.done=0;extraction.success=false;
-    archive.open(path);native_copy(archive_path_field,256,path);tool_parent(path,destination);
+    more_options=details_panel=test_panel=false;archive.open(path);native_copy(archive_path_field,256,path);tool_parent(path,destination);
     file_info info{};if(remembered_destination[0]&&sys_stat(remembered_destination,&info)==0&&info.type==2)native_copy(destination,256,remembered_destination);
     note(archive.error);
 }
@@ -354,6 +433,7 @@ static void begin_extract(){
 }
 static void completed_extraction(){
     note(extraction.message);
+    if(extraction.testing)return;
     if(opening_preview>=0){
         int index=opening_preview;opening_preview=-1;auto& preview=previews[index];
         if(extraction.success){
@@ -373,27 +453,27 @@ static void completed_extraction(){
 }
 static void advance_extraction(){
     if(!extraction.active())return;
-    extraction.step();if(!extraction.active())completed_extraction();else if(frame%12==0)dirty=true;
+    unsigned previous=extraction.index;
+    extraction.step();if(!extraction.active())completed_extraction();else if(frame%12==0||(test_panel&&previous!=extraction.index))dirty=true;
 }
 static void draw_open_option(int y){
-    surface.rect(17,y+1,16,16,0xff655774);surface.rect(18,y+2,14,14,0xff15131e);
+    surface.rect(17,y+1,16,16,NativeDialogStyle::edge);surface.rect(18,y+2,14,14,NativeDialogStyle::track);
     if(open_when_done)surface.centered_text(17,y+1,16,16,"x",0xffeeebf8,12);
     surface.text(43,y+2,"Open folder when finished",0xffc9b5ff,surface.w-16,12);
 }
 static void render_extract_dialog(){
-    surface.rect(0,0,surface.w,surface.h,0xff1a1925);
-    surface.text(16,14,archive.path[0]?archive.path:"Choose Extract all on a ZIP in Explorer",0xffc9b5ff,surface.w-16,12);
-    surface.text(16,44,"Extract to a new folder inside:",0xffb9aecb,surface.w-16,12);
+    surface.rect(0,0,surface.w,surface.h,NativeDialogStyle::fill);
+    surface.text(16,14,archive.path[0]?archive.path:"Choose Extract all on a ZIP in Explorer",NativeDialogStyle::accent,surface.w-16,12);
+    surface.text(16,44,"Extract to a new folder inside:",NativeDialogStyle::muted,surface.w-16,12);
     tool_field(surface,destination_input,destination,64,destination_focus,replace_field,100);
-    tool_button(surface,surface.w-106,64,90,"Browse...",!extraction.active());
+    native_dialog_button(surface,{surface.w-106,64,90,30},"Browse...",!extraction.active());
     draw_open_option(108);
-    surface.text(16,140,message,0xffb9aecb,surface.w-16,12);
+    native_dialog_wrap(message,surface.w-32,&surface,16,140,0,extraction.active()?1:2,NativeDialogStyle::muted);
     if(extraction.active()&&extraction.index<archive.count)surface.text(16,163,archive.entries[extraction.index].name,0xffeeebf8,surface.w-16,12);
-    surface.rect(16,190,surface.w-32,6,0xff2b273b);
     uint64_t total=extraction.total?extraction.total:1;int width=(int)tool_progress(extraction.done,total,(unsigned)(surface.w-32));
-    if(width>surface.w-32)width=surface.w-32;surface.rect(16,190,width,6,0xffb69ddd);
-    tool_button(surface,surface.w-220,surface.h-46,94,"Extract",archive.ready&&!extraction.active());
-    tool_button(surface,surface.w-116,surface.h-46,100,extraction.active()?"Cancel":"Close");
+    native_dialog_progress(surface,16,190,surface.w-32,width);surface.rect(16,surface.h-60,surface.w-32,1,NativeDialogStyle::edge);
+    native_dialog_button(surface,{surface.w-220,surface.h-46,94,30},"Extract",archive.ready&&!extraction.active());
+    native_dialog_button(surface,{surface.w-116,surface.h-46,100,30},extraction.active()?"Cancel":"Close");
     dirty=(int64_t)native_call(222,window_id,0)<0;
 }
 static void render(){
@@ -405,6 +485,7 @@ static void render(){
     tool_button(surface,236,12,132,"Extract selected",archive.ready&&chosen_rows());
     tool_button(surface,378,12,64,"Up",archive_folder[0]);
     if(archive.indexing||opening_preview>=0)tool_button(surface,452,12,90,"Cancel");
+    else tool_button(surface,452,12,90,"...",archive.ready&&!extraction_window);
     surface.text(16,44,"Archive path:",0xffb9aecb,0,12);
     tool_field(surface,destination_input,archive_path_field,64,destination_focus,replace_field);
     surface.rect(16,112,surface.w-32,24,0xff222131);
@@ -418,6 +499,10 @@ static void render(){
     if(opening_preview>=0){surface.rect(16,surface.h-36,surface.w-32,5,0xff2b273b);
         uint64_t total=extraction.total?extraction.total:1;surface.rect(16,surface.h-36,(int)tool_progress(extraction.done,total,(unsigned)(surface.w-32)),5,0xffb69ddd);}
     surface.rect(0,surface.h-28,surface.w,28,0xff222131);surface.text(16,surface.h-21,message,0xffb9aecb,surface.w-16,12);
+    if(more_options){int x=surface.w-244;surface.rounded(x,44,228,76,5,0xff332a42);
+        surface.text(x+12,56,"i",0xffc9b5ff,0,14);surface.text(x+40,56,"Details       Alt+Enter",0xffeeebf8,x+220,12);
+        surface.text(x+12,90,"?",0xffc9b5ff,0,14);surface.text(x+40,90,"Test archive   Ctrl+T",0xffeeebf8,x+220,12);}
+    if(details_panel||test_panel)render_archive_panel();
     dirty=(int64_t)native_call(222,window_id,0)<0;
 }
 static void cancel_work(){
@@ -428,6 +513,19 @@ static void handle_event(const NativeEvent& event){
     if(event.type==7){picker.hide();picking_destination=false;cancel_work();if(popup_dispatch)close_extract_prompt=true;else exiting=true;return;}
     if(event.type==8){if(native_accept_resize(window_id,surface)){bound();dirty=true;}return;}
     if(picker.window)return;
+    if(!dialog_mode()&&(details_panel||test_panel)){
+        auto panel=archive_panel_layout();if(native_dialog_scroll(event,panel,panel_scroll))dirty=true;
+        bool close_key=event.type==5&&(event.key==27||event.key=='\n'||event.key=='\r');
+        bool close_click=event.type==1&&event.key==1&&panel.button().contains(event.x,event.y);
+        if(close_key||close_click){if(test_panel&&extraction.active())cancel_work();else details_panel=test_panel=false;dirty=true;}return;
+    }
+    if(!dialog_mode()&&more_options){
+        if(event.type==5){if(event.key==27){more_options=false;dirty=true;return;}
+            if(event.key=='\n'||event.key=='\r'){show_details();return;}more_options=false;dirty=true;}
+        if(event.type==1&&event.key==1){int x=surface.w-244;more_options=false;dirty=true;
+            if(tool_hit(event.x,event.y,x,44,228,36))show_details();
+            else if(tool_hit(event.x,event.y,x,80,228,40))begin_archive_test();return;}
+    }
     if(event.type==4){scroll-=event.delta*3;bound();dirty=true;return;}
     if(event.type==5){
         if(event.key==27){bool working=extraction.active();cancel_work();if(popup_dispatch)close_extract_prompt=true;else if(compact_mode)exiting=true;else if(!working&&archive_folder[0])archive_up();return;}
@@ -435,6 +533,8 @@ static void handle_event(const NativeEvent& event){
         if(!dialog_mode()&&(event.mods&1)&&(event.key=='o'||event.key=='O')){open_picker();return;}
         if(event.key=='\t'){destination_focus=!destination_focus;replace_field=true;dirty=true;return;}
         if(!dialog_mode()&&(event.mods&1)&&(event.key=='l'||event.key=='L')){destination_focus=true;replace_field=true;dirty=true;return;}
+        if(!dialog_mode()&&(event.mods&1)&&(event.key=='t'||event.key=='T')){begin_archive_test();return;}
+        if(!dialog_mode()&&(event.mods&4)&&(event.key=='\n'||event.key=='\r')){show_details();return;}
         if((event.key=='\n'||event.key=='\r')&&(destination_focus||dialog_mode())){if(dialog_mode())begin_extract();else open_archive(archive_path_field);return;}
         if(destination_focus&&!extraction.active()){
             if(tool_input_key(destination_input,dialog_mode()?destination:archive_path_field,sizeof(destination),event.key,event.mods,replace_field,frame))dirty=true;return;}
@@ -463,6 +563,7 @@ static void handle_event(const NativeEvent& event){
     else if(tool_hit(event.x,event.y,236,12,132,30))begin_selected_extract();
     else if(tool_hit(event.x,event.y,378,12,64,30))archive_up();
     else if(tool_hit(event.x,event.y,452,12,90,30)&&(archive.indexing||opening_preview>=0))cancel_work();
+    else if(tool_hit(event.x,event.y,452,12,90,30)&&archive.ready&&!extraction_window){more_options=!more_options;dirty=true;}
     else if(tool_hit(event.x,event.y,16,64,surface.w-32,30)&&!extraction.active()){
         bool focused=destination_focus;destination_focus=true;
         destination_input.click(archive_path_field,replace_field,event.x-24,12,frame,focused,event.mods);dirty=true;}

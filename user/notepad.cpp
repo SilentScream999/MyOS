@@ -4,9 +4,20 @@
 #include "user/native_text.h"
 #include "user/native_document.h"
 constexpr unsigned CAP=native_text_document_limit;
-static char text[CAP+1], staging[CAP+1], undo_text[CAP+1], clip[CAP+1];
-static unsigned length=0,caret=0,anchor=0,undo_length=0,undo_caret=0;
-static bool modified=false,dirty=true,undo_ready=false,exiting=false;
+static char text[CAP+1], staging[CAP+1], clip[CAP+1];
+static unsigned length=0,caret=0,anchor=0;
+static bool modified=false,dirty=true,exiting=false;
+// One shared ring holds undo and redo states, with a fixed ~2 MiB budget.
+// Swapping a state on traversal preserves the opposite direction without a
+// second stack or allocations. Oldest states are evicted only on new edits.
+static constexpr unsigned HISTORY_LIMIT=32;
+struct EditState {char text[CAP+1];unsigned length,caret,anchor;uint64_t revision;};
+static EditState history[HISTORY_LIMIT];
+static unsigned history_start=0,history_count=0,history_at=0;
+static uint64_t revision=0,next_revision=0,saved_revision=0;
+enum EditKind { SEPARATE, TYPING, BACKSPACE_EDIT, DELETE_EDIT };
+static EditKind edit_group=SEPARATE;
+static unsigned group_frame=0,group_caret=0,group_anchor=0;
 static char path[256], field[256], message[192]="Ready";
 static NativeSurface surface{};
 static uint64_t window_id;
@@ -91,17 +102,41 @@ static void reveal(){
     if(row<top_line)top_line=row;if(row>=top_line+rows())top_line=row-rows()+1;
     dirty=true;
 }
-static void snapshot(){memcpy(undo_text,text,length+1);undo_length=length;undo_caret=caret;undo_ready=true;}
-static void insert(const char* value,unsigned count){
-    unsigned first=low(),last=high();
+static void clear_history(){history_start=history_count=history_at=0;edit_group=SEPARATE;revision=saved_revision=++next_revision;modified=false;}
+static void snapshot(EditKind kind=SEPARATE){
+    bool join=kind!=SEPARATE&&kind==edit_group&&history_at==history_count&&history_at&&
+        caret==anchor&&caret==group_caret&&anchor==group_anchor&&frame-group_frame<=45;
+    if(!join){
+        history_count=history_at;
+        if(history_count==HISTORY_LIMIT){history_start=(history_start+1)%HISTORY_LIMIT;--history_count;--history_at;}
+        auto& state=history[(history_start+history_at)%HISTORY_LIMIT];
+        memcpy(state.text,text,length+1);state.length=length;state.caret=caret;state.anchor=anchor;state.revision=revision;
+        ++history_at;history_count=history_at;
+    }
+    edit_group=kind;
+}
+static void finish_edit(){revision=++next_revision;modified=revision!=saved_revision;group_frame=frame;group_caret=caret;group_anchor=anchor;reveal();}
+static void restore_history(bool redo){
+    edit_group=SEPARATE;
+    if(redo?history_at==history_count:!history_at)return;
+    auto& state=history[(history_start+(redo?history_at:history_at-1))%HISTORY_LIMIT];
+    memcpy(staging,text,length+1);unsigned old_length=length,old_caret=caret,old_anchor=anchor;uint64_t old_revision=revision;
+    invalidate_layout();memcpy(text,state.text,state.length+1);length=state.length;caret=state.caret;anchor=state.anchor;revision=state.revision;
+    memcpy(state.text,staging,old_length+1);state.length=old_length;state.caret=old_caret;state.anchor=old_anchor;state.revision=old_revision;
+    if(redo)++history_at;else --history_at;modified=revision!=saved_revision;reveal();note(redo?"Redo.":"Undo.");
+}
+static bool same_bytes(const char* a,const char* b,unsigned count){for(unsigned i=0;i<count;++i)if(a[i]!=b[i])return false;return true;}
+static void replace_range(unsigned first,unsigned last,const char* value,unsigned count,EditKind kind=SEPARATE){
     if(length-(last-first)+count>CAP){note("Document limit is 64 KiB.");return;}
-    snapshot();
+    if(count==last-first&&same_bytes(text+first,value,count))return;
+    snapshot(kind);
     invalidate_layout(first);
     if(count>last-first){for(unsigned i=length+1;i>last;--i)text[i-1-(last-first)+count]=text[i-1];}
     else {for(unsigned i=last;i<=length;++i)text[first+count+i-last]=text[i];}
     for(unsigned i=0;i<count;++i)text[first+i]=value[i];
-    length=length-(last-first)+count;caret=anchor=first+count;modified=true;reveal();
+    length=length-(last-first)+count;caret=anchor=first+count;finish_edit();
 }
+static void insert(const char* value,unsigned count,EditKind kind=SEPARATE){replace_range(low(),high(),value,count,kind);}
 static bool search_modal(){return modal==FIND_TEXT||modal==REPLACE_TEXT||modal==GOTO_LINE;}
 static unsigned folded(unsigned char c){return !match_case&&c>='A'&&c<='Z'?c+32:c;}
 static bool match_at(unsigned at){
@@ -109,6 +144,7 @@ static bool match_at(unsigned at){
     for(unsigned i=0;i<n;++i)if(folded(text[at+i])!=folded(find_text[i]))return false;return true;
 }
 static bool find_next(bool backwards=false){
+    edit_group=SEPARATE;
     unsigned n=native_length(find_text);if(!n){note("Enter text to find.");return false;}
     unsigned start=backwards?low():high();
     for(unsigned step=0;step<=length;++step){
@@ -134,8 +170,9 @@ static void replace_all(){
         else staging[out]=text[at++];out+=bytes;
     }
     if(!count){note("Text not found.");return;}
-    snapshot();invalidate_layout();staging[out]=0;memcpy(text,staging,out+1);length=out;
-    caret=anchor=0;modified=true;reveal();char number[24],summary[80]="Replaced ";native_number(count,number);
+    staging[out]=0;if(out==length&&same_bytes(staging,text,out)){note("Replacement made no changes.");return;}
+    snapshot();invalidate_layout();memcpy(text,staging,out+1);length=out;
+    caret=anchor=0;finish_edit();char number[24],summary[80]="Replaced ";native_number(count,number);
     unsigned at=native_length(summary);native_copy(summary+at,sizeof(summary)-at,number);
     at=native_length(summary);native_copy(summary+at,sizeof(summary)-at," occurrence(s).");note(summary);
 }
@@ -169,7 +206,7 @@ static bool load(const char* candidate){
     for(unsigned i=0;i<done;++i){unsigned char c=staging[i];
         if((c<32&&c!='\n'&&c!='\r'&&c!='\t')||c>126){note("Only ASCII text is supported; this file was left unchanged.");return false;}}
     invalidate_layout();staging[done]=0;memcpy(text,staging,done+1);length=done;caret=anchor=0;
-    native_copy(path,sizeof(path),candidate);top_line=0;modified=undo_ready=false;
+    native_copy(path,sizeof(path),candidate);top_line=0;clear_history();
     note(native_archive_copy(path)?"Archive copy: Save opens Save As; the ZIP stays unchanged.":"File opened.");return true;
 }
 static void start_picker(bool saving,const char* initial){
@@ -179,16 +216,17 @@ static void start_picker(bool saving,const char* initial){
 static void perform_pending(){
     Action action=pending;pending=NO_ACTION;modal=NORMAL;
     if(action==CLOSE_DOCUMENT)exiting=true;
-    else if(action==NEW_DOCUMENT){invalidate_layout();length=caret=anchor=0;text[0]=path[0]=0;modified=undo_ready=false;top_line=0;note("New document.");}
+    else if(action==NEW_DOCUMENT){invalidate_layout();length=caret=anchor=0;text[0]=path[0]=0;clear_history();top_line=0;note("New document.");}
     else if(action==OPEN_DOCUMENT)start_picker(false,path[0]?path:"/home/");
     dirty=true;
 }
 static void request(Action action){picker.hide();menu=-1;pending=action;if(modified){modal=UNSAVED;dirty=true;}else perform_pending();}
 static bool save_to(const char* candidate){
+    edit_group=SEPARATE;
     if(native_archive_copy(candidate)){note("Choose a permanent location for this archive copy.");if(picker.window)picker.tell(message);return false;}
     if(candidate[0]!='/'){note("Enter an absolute file path, such as /home/notes.txt.");return false;}
     if(sys_replace(candidate,text,length)!=0){note("Save failed. Your edits are still in memory.");if(picker.window)picker.tell(message);return false;}
-    native_copy(path,sizeof(path),candidate);modified=false;picker.hide();modal=NORMAL;note("Saved.");
+    native_copy(path,sizeof(path),candidate);saved_revision=revision;modified=false;picker.hide();modal=NORMAL;note("Saved.");
     if(pending!=NO_ACTION)perform_pending();return true;
 }
 static void save(bool as=false){
@@ -210,18 +248,18 @@ static void button(int x,int y,int w,const char* label){surface.rounded(x,y,w,30
 struct MenuItem {const char* label;const char* shortcut;uint32_t key;};
 static const MenuItem file_menu[]={{"New","Ctrl+N",'n'},{"Open...","Ctrl+O",'o'},{"Save","Ctrl+S",'s'},
     {"Save As...","Ctrl+Shift+S",'S'},{"Exit","",0}};
-static const MenuItem edit_menu[]={{"Undo","Ctrl+Z",'z'},{"Cut","Ctrl+X",'x'},{"Copy","Ctrl+C",'c'},
+static const MenuItem edit_menu[]={{"Undo","Ctrl+Z",'z'},{"Redo","Ctrl+Y",'y'},{"Cut","Ctrl+X",'x'},{"Copy","Ctrl+C",'c'},
     {"Paste","Ctrl+V",'v'},{"Delete","Del",0x1102},{"Select All","Ctrl+A",'a'},
     {"Find...","Ctrl+F",'f'},{"Find Next","F3",0x203d},{"Replace...","Ctrl+H",'h'},{"Go to Line...","Ctrl+G",'g'}};
 static const MenuItem view_menu[]={{"Status Bar","",0},{"Line Numbers","",1}};
 static const MenuItem help_menu[]={{"About Notepad","",0}};
-static int menu_count(){return menu==0?5:menu==1?10:menu==2?2:1;}
+static int menu_count(){return menu==0?5:menu==1?11:menu==2?2:1;}
 static int menu_row_height(){int h=(surface.h-48)/menu_count();return h<18?18:h>30?30:h;}
 static const MenuItem* menu_entries(){return menu==0?file_menu:menu==1?edit_menu:menu==2?view_menu:help_menu;}
 static bool menu_enabled(int item){
-    if(menu!=1)return true;if(item==0)return undo_ready;
-    if(item==1||item==2)return caret!=anchor;if(item==3)return native_clipboard_get(clip,sizeof(clip))>0;
-    if(item==4)return caret!=anchor||caret<length;if(item==5)return length>0;return true;
+    if(menu!=1)return true;if(item==0)return history_at>0;if(item==1)return history_at<history_count;
+    if(item==2||item==3)return caret!=anchor;if(item==4)return native_clipboard_get(clip,sizeof(clip))>0;
+    if(item==5)return caret!=anchor||caret<length;if(item==6)return length>0;return true;
 }
 static void key_event(uint32_t key,uint32_t mods);
 static void menu_execute(){
@@ -381,6 +419,8 @@ static void picker_event(const NativeEvent& event){
 static void key_event(uint32_t key,uint32_t mods){
     text_cursor.reset(frame);dirty=true;
     bool ctrl=mods&1,shift=mods&2;
+    bool grouped_key=!ctrl&&modal==NORMAL&&menu<0&&(key==8||key==127||key==0x1102||(key>=32&&key<=126));
+    if(!grouped_key)edit_group=SEPARATE;
     if(modal==NORMAL&&(mods&4)){
         if(key=='f'||key=='F')menu=0;else if(key=='e'||key=='E')menu=1;else if(key=='v'||key=='V')menu=2;else if(key=='h'||key=='H')menu=3;
         else return;menu_item=0;dirty=true;return;
@@ -436,7 +476,8 @@ static void key_event(uint32_t key,uint32_t mods){
         else if(key=='v'||key=='V'){int64_t n=native_clipboard_get(clip,sizeof(clip));if(n<0){note("Could not read clipboard text.");return;}
             for(int64_t i=0;i<n;++i){unsigned char c=clip[i];if((c<32&&c!='\n'&&c!='\r'&&c!='\t')||c>126){note("Clipboard contains unsupported text.");return;}}
             if(n)insert(clip,(unsigned)n);}
-        else if((key=='z'||key=='Z')&&undo_ready){invalidate_layout();memcpy(text,undo_text,undo_length+1);length=undo_length;caret=anchor=undo_caret;modified=true;undo_ready=false;reveal();}
+        else if(key=='z'||key=='Z')restore_history(shift);
+        else if(key=='y'||key=='Y')restore_history(true);
         return;
     }
     unsigned target=caret;bool move=true;
@@ -449,12 +490,13 @@ static void key_event(uint32_t key,uint32_t mods){
     else if(key==0x1101)target=line_end(caret);
     else move=false;
     if(move){caret=target;if(!shift)anchor=caret;reveal();return;}
-    if(key==8||key==127){if(caret==anchor&&caret)anchor=caret-1;if(caret!=anchor)insert("",0);}
-    else if(key==0x1102){if(caret==anchor&&caret<length)anchor=caret+1;if(caret!=anchor)insert("",0);}
+    if(key==8||key==127){if(caret!=anchor)insert("",0);else if(caret)replace_range(caret-1,caret,"",0,BACKSPACE_EDIT);}
+    else if(key==0x1102){if(caret!=anchor)insert("",0);else if(caret<length)replace_range(caret,caret+1,"",0,DELETE_EDIT);}
     else if(key=='\r'||key=='\n')insert("\n",1);
-    else if(key=='\t'||(key>=32&&key<=126)){char c=(char)key;insert(&c,1);}
+    else if(key=='\t'||(key>=32&&key<=126)){char c=(char)key;insert(&c,1,key=='\t'||caret!=anchor?SEPARATE:TYPING);}
 }
 static void handle_event(const NativeEvent& e){
+    if(e.type==1||e.type==4||e.type==8)edit_group=SEPARATE;
     if(e.type==7){request(CLOSE_DOCUMENT);return;}
     if(e.type==8){if(native_accept_resize(window_id,surface)){paint_valid=false;reveal();}return;}
     if(e.type==5){key_event(e.key,e.mods);return;}

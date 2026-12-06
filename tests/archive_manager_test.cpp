@@ -58,6 +58,60 @@ int main(int argc,char** argv){
     // Opening a ZIP browses it; extracting is an explicit helper launch.
     assert(index_zip(good));opened_app.clear();begin_extract();assert(!extraction.active()&&opened_app=="/share/system/extract.wiz");
     assert(index_zip(good));std::vector<uint32_t> pixels;
+    // Testing runs the production decoder/CRC sink without creating files,
+    // folders, settings or launching a viewer, including directory streams.
+    auto test_files=files.size(),test_folders=folders.size();unsigned test_writes=writes;opened_app.clear();
+    begin_archive_test();assert(test_panel&&extraction.testing&&extraction.active());
+    while(extraction.active())advance_extraction();
+    assert(extraction.success&&extraction.completed==archive.count&&extraction.done==archive.total);
+    assert(files.size()==test_files&&folders.size()==test_folders&&writes==test_writes&&opened_app.empty());
+    handle_event({5,0,0,27,0,0});assert(!test_panel);
+    for(const char* fixture:{"bad-crc","bad-deflate"}){
+        assert(index_zip(host_file(dir+"/"+fixture+".zip")));assert(extraction.begin_test(archive));finish_extract();
+        assert(!extraction.success&&writes==test_writes&&folders.size()==test_folders);
+    }
+    assert(index_zip(good));auto damaged_directory=good;
+    for(unsigned i=0;i<archive.count;++i)if(archive.entries[i].directory&&archive.entries[i].method==8)damaged_directory[archive.entries[i].data_offset]=(char)0xff;
+    assert(index_zip(damaged_directory));assert(extraction.begin_test(archive));finish_extract();assert(!extraction.success&&writes==test_writes);
+    assert(index_zip(good));assert(extraction.begin_test(archive));
+    extraction.step();extraction.step();extraction.cancel();assert(extraction.cancelled&&!extraction.success&&writes==test_writes);
+    assert(extraction.begin_test(archive));++files["/home/test.zip"].revision;finish_extract();assert(!extraction.success);
+    for(const char* fixture:{"empty","zip64-full","zip64-streamed"}){
+        assert(index_zip(host_file(dir+"/"+fixture+".zip")));assert(extraction.begin_test(archive));finish_extract();assert(extraction.success&&writes==test_writes);
+    }
+    assert(index_zip(good));archive_folder[0]=0;rebuild_rows();show_details();
+    assert(details_panel&&details.files==3&&details.folders==2&&details.unpacked==archive.total&&details.member==-1);
+    uint64_t packed=0;for(unsigned i=0;i<archive.count;++i)packed+=archive.entries[i].compressed;assert(details.packed==packed);
+    handle_event({5,0,0,27,0,0});
+    for(unsigned i=0;i<row_count;++i)if(tool_equal(rows[i].name,"nested"))select_archive_row(i,0);
+    show_details();assert(details.files==1&&details.folders==1&&details.unpacked==100000);details_panel=false;
+    for(unsigned i=0;i<row_count;++i)if(tool_equal(rows[i].name,"hello.txt"))select_archive_row(i,0);
+    handle_event({5,0,0,'\n',4,0});assert(details_panel&&details.member==0);
+    char date[64];archive_date((44<<9)|(2<<5)|29,(23<<11)|(59<<5)|29,date);assert(!strcmp(date,"2024-02-29 23:59:58"));
+    archive_date((43<<9)|(2<<5)|29,0,date);assert(!strcmp(date,"Unknown"));archive_date(0,0,date);assert(!strcmp(date,"Unknown"));
+    char ratio[80];archive_ratio(1,3,false,ratio);assert(!strcmp(ratio,"33.33% of original"));
+    archive_ratio(20448,20971581,false,ratio);assert(!strcmp(ratio,"0.09% of original"));
+    archive_ratio(2,1,false,ratio);assert(!strcmp(ratio,"200.00% of original"));
+    archive_ratio(0,0,false,ratio);assert(!strcmp(ratio,"N/A"));archive_ratio(0,1,true,ratio);assert(!strcmp(ratio,"N/A"));
+    for(auto [w,h]:{std::pair{560,400},std::pair{820,560}}){pixels.assign(w*h,0);surface={pixels.data(),w,h};render();}
+    if(argc>2)capture((std::string(argv[2])+"-details.ppm").c_str(),surface);
+    handle_event({5,0,0,27,0,0});handle_event({5,0,0,'t',1,0});assert(test_panel&&extraction.active());
+    handle_event({5,0,0,27,0,0});assert(test_panel&&extraction.cancelled&&!extraction.active());
+    render();if(argc>2)capture((std::string(argv[2])+"-test.ppm").c_str(),surface);
+    handle_event({5,0,0,27,0,0});
+    // Information panels share Properties' geometry and preserve long values
+    // with scrolling; completion drops the current-member row and unused space.
+    assert(index_zip(good));rebuild_rows();show_details();
+    std::string original_name=archive.entries[0].name;memset(archive.entries[0].name,'W',250);archive.entries[0].name[250]=0;
+    details.member=0;pixels.assign(560*400,0);surface={pixels.data(),560,400};auto long_details=archive_panel_layout();
+    assert(long_details.max_scroll()>0&&long_details.y>=16&&long_details.y+long_details.h<=surface.h-16);
+    handle_event({5,0,0,0x1101,0,0});assert(panel_scroll==long_details.max_scroll());render();
+    if(argc>2)capture((std::string(argv[2])+"-long-details.ppm").c_str(),surface);
+    native_copy(archive.entries[0].name,256,original_name.c_str());
+    auto close=archive_panel_layout().button();handle_event({1,close.x+45,close.y+15,1,0,0});assert(!details_panel);
+    begin_archive_test();auto running_test=archive_panel_layout();while(extraction.active())advance_extraction();
+    auto complete_test=archive_panel_layout();assert(extraction.success&&complete_test.h<running_test.h);
+    close=complete_test.button();handle_event({1,close.x+45,close.y+15,1,0,0});assert(!test_panel);
     for(auto [w,h]:{std::pair{560,400},std::pair{820,560},std::pair{1200,720}}){pixels.assign(w*h,0);surface={pixels.data(),w,h};render();}
     pixels.assign(820*560,0);surface={pixels.data(),820,560};render();if(argc>2)capture(argv[2],surface);
     // Folder browsing synthesizes missing directory records, and selection is

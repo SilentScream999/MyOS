@@ -98,4 +98,5 @@ def main():
         print('PASS: independent Python ZIP/CRC checks and zlib decoding of generated Deflate blocks')
 
     for name in ('file-search','archive-manager','extract-dialog'):save_png(OUT/(name+'-host.ppm'),OUT/(name+'-host.png'))
+    for ppm in OUT.glob('archive-manager-host.ppm-*.ppm'):save_png(ppm,ppm.with_suffix('.png'))
 if __name__=='__main__':main()

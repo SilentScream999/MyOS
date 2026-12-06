@@ -14,9 +14,11 @@
 #include <filesystem>
 static std::string sandbox;
 static ZipCreator creator;
+static uint64_t mutations=0;
 static std::string host(const char* path){assert(path[0]=='/');return sandbox+path;}
 static FileSnapshot snapshot_of(const struct stat& s){return {(uint64_t)s.st_ino,(uint64_t)s.st_mtim.tv_sec*1000000000ull+s.st_mtim.tv_nsec,(uint64_t)s.st_size};}
 static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t){
+    if(n==1||n==74||n==82||n==83||n==84||n==87||(n==2&&b))++mutations;
     if(n==2)return ::open(host((char*)a).c_str(),(int)b,0600);
     if(n==3)return ::close(a);
     if(n==0)return ::read(a,(void*)b,c);
@@ -51,7 +53,10 @@ int main(int argc,char** argv){
     const char* selected[]={"/home/large.bin"};assert(creator.begin(selected,1,"/home","/home/large.zip"));finish_creation();
     assert(creator.done==size&&creator.source_read==size&&creator.entries[0].wide);
     index("/home/large.zip");assert(archive.entries[0].size==size);extract();assert(extraction.written==size&&extraction.done==size);
-    struct stat s{};auto result=host(extraction.target);assert(::stat(result.c_str(),&s)==0&&(uint64_t)s.st_size==size&&(uint64_t)s.st_blocks*512<1024*1024);
+    auto result=host(extraction.target);
+    auto before_test=mutations;assert(extraction.begin_test(archive));while(extraction.active())extraction.step();
+    assert(extraction.success&&extraction.done==size&&extraction.written==size&&mutations==before_test);
+    struct stat s{};assert(::stat(result.c_str(),&s)==0&&(uint64_t)s.st_size==size&&(uint64_t)s.st_blocks*512<1024*1024);
     // The stored path crosses the compressed-byte and input-read boundaries too,
     // unlike the highly compressible Deflate case above. Select the writer's
     // existing stored method after scanning, before it writes any local header.

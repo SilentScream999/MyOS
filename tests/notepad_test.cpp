@@ -51,6 +51,48 @@ static void image(const std::string& filename,const NativeSurface& canvas){
     std::ofstream out(filename,std::ios::binary);out<<"P6\n"<<canvas.w<<" "<<canvas.h<<"\n255\n";
     for(int i=0;i<canvas.w*canvas.h;++i){uint32_t p=canvas.pixels[i];char rgb[]={(char)(p>>16),(char)(p>>8),(char)p};out.write(rgb,3);}
 }
+static void history_checks(){
+    auto reset=[](){modal=NORMAL;menu=-1;pending=NEW_DOCUMENT;perform_pending();};
+    reset();for(char c:std::string("abc"))key_event(c,0);assert(history_at==1);
+    key_event('z',1);assert(!length&&!modified);key_event('z',3);assert(!strcmp(text,"abc")&&modified);
+    frame+=46;key_event('d',0);assert(history_at==2);key_event('z',1);assert(!strcmp(text,"abc"));
+    key_event('y',1);assert(!strcmp(text,"abcd"));
+    key_event(0x1044,0);key_event(0x1043,0);key_event('e',0);assert(history_at==3);
+    key_event(8,0);key_event(8,0);assert(!strcmp(text,"abc")&&history_at==4);
+    key_event('z',1);assert(!strcmp(text,"abcde")&&caret==5&&anchor==5);
+    key_event('y',1);assert(!strcmp(text,"abc"));
+    key_event(0x1100,1);key_event(0x1102,0);key_event(0x1102,0);assert(!strcmp(text,"c"));
+    key_event('z',1);assert(!strcmp(text,"abc")&&caret==0);key_event('y',1);assert(!strcmp(text,"c"));
+    // Replacement and cut retain selection direction and are one history step.
+    reset();insert("abcdef",6);caret=1;anchor=5;insert("X",1);assert(!strcmp(text,"aXf"));
+    key_event('z',1);assert(!strcmp(text,"abcdef")&&caret==1&&anchor==5);
+    key_event('y',1);assert(!strcmp(text,"aXf")&&caret==2&&anchor==2);
+    key_event('z',1);key_event('x',1);assert(!strcmp(text,"af"));key_event('z',1);assert(!strcmp(text,"abcdef")&&caret==1&&anchor==5);
+    key_event('y',1);key_event('v',1);assert(!strcmp(text,"abcdef"));key_event('z',1);assert(!strcmp(text,"af"));
+    // Save checkpoints survive undo/redo and failed saves, including saving
+    // an older version with redo still available.
+    reset();insert("one",3);assert(save_to("/home/history.txt")&&!modified);
+    insert(" two",4);assert(modified);key_event('z',1);assert(!modified&&!strcmp(text,"one"));
+    key_event('y',1);assert(modified);assert(save_to(path)&&!modified);
+    key_event('z',1);assert(modified);key_event('y',1);assert(!modified);
+    key_event('z',1);assert(save_to(path)&&!modified);key_event('y',1);assert(modified);key_event('z',1);assert(!modified);
+    fail_save=true;insert("!",1);assert(!save_to(path)&&modified);fail_save=false;key_event('z',1);assert(!modified);
+    // A new edit branches history; a no-op does not discard redo.
+    auto redo_count=history_count;insert("",0);assert(history_count==redo_count&&history_at<history_count);
+    insert("?",1);assert(history_at==history_count);auto content=std::string(text,length);key_event('y',1);assert(content==std::string(text,length));
+    // The oldest states are evicted at the fixed budget; both directions keep
+    // their exact text after the ring wraps several times.
+    reset();for(unsigned i=0;i<100;++i)insert("x",1);assert(history_count==HISTORY_LIMIT);
+    for(unsigned i=0;i<HISTORY_LIMIT+4;++i)key_event('z',1);assert(length==100-HISTORY_LIMIT&&modified);
+    for(unsigned i=0;i<HISTORY_LIMIT+4;++i)key_event('y',1);assert(length==100&&history_at==HISTORY_LIMIT);
+    reset();insert("aaa",3);native_copy(find_text,sizeof(find_text),"a");native_copy(replace_text,sizeof(replace_text),"bb");replace_all();
+    assert(!strcmp(text,"bbbbbb"));key_event('z',1);assert(!strcmp(text,"aaa"));key_event('y',1);assert(!strcmp(text,"bbbbbb"));
+    reset();std::string full(CAP,'W');insert(full.data(),CAP);unsigned states=history_count;insert("!",1);assert(length==CAP&&history_count==states);
+    key_event('a',1);insert("",0);key_event('z',1);assert(length==CAP&&low()==0&&high()==CAP);key_event('y',1);assert(!length);
+    files["/home/history-load.txt"]="loaded";assert(load("/home/history-load.txt")&&!history_at&&!history_count&&!modified);
+    menu=1;assert(!menu_enabled(0)&&!menu_enabled(1));menu=-1;key_event('z',1);assert(!strcmp(text,"loaded"));
+    puts("PASS: bounded undo/redo, typing/deletion groups, selection restore, saved checkpoints, branching, eviction and atomic failures");
+}
 int main(int argc,char** argv){
     std::vector<uint32_t> pixels(760*520);surface={pixels.data(),760,520};
     assert(text_clipboard.set("old",3)==0);char tiny[2]={'X','Y'};
@@ -163,7 +205,7 @@ int main(int argc,char** argv){
     handle_event({1,20,15,1,0,0});assert(menu==0);unsigned size_before=length;
     key_event('Q',0);assert(length==size_before);key_event(0x1043,0);assert(menu==1);
     key_event(27,0);assert(menu==-1);key_event('e',4);assert(menu==1);
-    menu_item=5;key_event('\n',0);assert(low()==0&&high()==length);
+    menu_item=6;key_event('\n',0);assert(low()==0&&high()==length);
     key_event('v',4);key_event('\n',0);assert(!show_status&&menu==-1);show_status=true;
     key_event('h',4);key_event('\n',0);assert(modal==ABOUT);key_event(27,0);assert(modal==NORMAL);
     // The common picker browses real listings, retains folders under filtering,
@@ -318,5 +360,6 @@ int main(int argc,char** argv){
     assert(!save_to(path)&&modified&&files[path]=="temporary text");
     assert(save_to("/home/exported-from-zip.txt")&&!modified&&files["/home/exported-from-zip.txt"]==text);
     assert(files["/tmp/.wyzar-archive-42-1/demo/hello.txt"]=="temporary text");
+    history_checks();
     puts("Notepad editing, folder picking, ZIP-copy Save As, atomic-save failure, prompts, limits and rendering passed");
 }

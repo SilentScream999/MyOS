@@ -39,7 +39,7 @@ int main(){
     show_line_numbers=false;verify_paint();
     for(auto size: {std::pair{480,300},std::pair{1200,720},std::pair{760,520}}){
         pixels.assign(size.first*size.second,0);surface={pixels.data(),size.first,size.second};reveal();verify_paint();}
-    key_event('a',1);key_event('Q',0);verify_paint();key_event('z',1);verify_paint();
+    key_event('a',1);key_event('Q',0);verify_paint();key_event('z',1);verify_paint();key_event('y',1);verify_paint();key_event('z',1);verify_paint();
     key_event(0x1101,1);render();
     auto benchmark=[&](const char* name,uint32_t key,unsigned count){
         damaged_pixels=full_submissions=0;

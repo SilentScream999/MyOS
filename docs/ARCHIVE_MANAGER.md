@@ -20,6 +20,35 @@ the archive root. Unselected members are skipped, and progress counts selected
 bytes only. Cancelling/closing this dialog keeps Archive Manager open. Closing
 the browser cancels its selected extraction.
 
+## Details and archive testing
+
+The `...` menu holds Details (Alt+Enter) and Test archive (Ctrl+T), keeping the
+toolbar on one row. Details summarizes the selected items and their descendants;
+with no selection it summarizes the whole archive. It shows file and explicit
+folder-record counts, packed/unpacked bytes and packed size as a percentage of
+original size. Packed bytes count member data, excluding ZIP record overhead.
+Synthesized folders do not add folder records. One selected member also shows
+its Stored/Deflate method and DOS modification date, labeled ZIP local time;
+invalid or missing dates display Unknown. Multiple members have no single date.
+
+Details and Test archive share Explorer Properties' panel style and label/value
+layout. Height follows the wrapped content, capped to the parent window. Long
+paths and messages wrap; the wheel, arrows, Page Up/Down and Home/End scroll
+overflow while the Close/Cancel button stays outside the content. A completed
+test omits the current-member row and fits the shorter result. The compact
+extraction form uses the same colours, buttons and progress bar.
+
+Test archive verifies the entire indexed archive, regardless of selection. It
+streams every member, including empty/directory streams, through the same
+decoder, exact-size and CRC checks as extraction, then discards the output.
+It creates no files, folders, temporary copies or preferences and opens no viewer.
+The panel shows the current member, completed-entry count and checked bytes.
+Cancel or Escape stops between bounded work steps and keeps a cancelled result;
+Close or Escape then returns to the browser. Errors retain the failing member's
+name and a reason. Source identity/revision checks stop a test if the archive
+changes or storage becomes unavailable. A passed test verifies data integrity,
+not authenticity or the safety of executing archived programs.
+
 ## Compact extraction
 
 Choose Extract all in Explorer's toolbar/context menu or in Archive Manager.

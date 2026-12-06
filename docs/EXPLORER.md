@@ -50,7 +50,10 @@ Explorer through the document-path interface.
   so overlapping selections are counted once. The selected root folders are
   excluded from the subfolder count. Without a selection, the current ordinary folder
   is counted; Trash requires selecting an item. Stop counting keeps partial totals; closing the dialog cancels.
-  The wheel scrolls long Properties text.
+  Properties uses the shared information-panel style and aligned label/value
+  rows. Its height fits the summary, capped to the window. Long paths wrap;
+  overflowing content scrolls with the wheel, arrows, Page Up/Down or Home/End.
+  Close and Stop counting remain outside the scrolling content.
 - Counting runs in batches of at most 32 traversal steps per update. It makes no
   filesystem changes. Unreadable/missing items, unsupported nodes, 255-byte path
   limits or 128-level traversal bounds produce explicit partial totals. Storage
