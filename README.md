@@ -128,8 +128,11 @@ options; header dependencies are tracked automatically.
 - Start uses the taskbar's navy gradients and bordered controls, with an All apps
   header and Restart / Shut down buttons that flush storage before the power action.
 - Native File Explorer: folder navigation, batch/recursive transfers, cross-volume
-  moves, recoverable Trash, recursive search, sorting, recursive Properties, ZIP creation, text previews and
-  double-click app launching. Open it from Start or `run /bin/explorer.wiz`.
+  moves, recoverable Trash, paged large-folder/search listings, rubber-band
+  selection, cancellable selection beyond 512 items, persistent folder favourites,
+  sorting, recursive Properties, ZIP creation, text previews and double-click app
+  launching. Ctrl+A selects all results; Ctrl+Shift+A selects the current page.
+  See [Explorer](docs/EXPLORER.md) for workspace and ZIP limits. Open it from Start or `run /bin/explorer.wiz`.
 - Native Notepad: text editing, 32-step grouped undo/redo, find/replace, logical line numbers, go-to-line,
   Save/Save As and unsaved-change prompts. Explorer
   opens text documents in it and offers a right-click Open with menu.

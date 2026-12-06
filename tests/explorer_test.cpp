@@ -4,11 +4,13 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -33,11 +35,13 @@ static std::string ejected_path;
 static uint64_t mount_generation=0;
 static unsigned spawned=0,presents=0;
 static unsigned partial_presents=0;
-static bool publication_failure=false;
+static bool publication_failure=false,favourites_save_failure=false;
 static std::vector<uint32_t> published_pixels;
 static uint64_t damage_x,damage_y,damage_w,damage_h;
 static std::string opened_document,opened_app;
 static bool launch_failure=false;
+static unsigned virtual_count=0,virtual_hidden=0,virtual_revision=0,virtual_reads=0;
+static int virtual_read_error=-1;
 static std::string resolve(uint64_t value) { return sandbox.string()+(const char*)value; }
 static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e) {
     switch(n){
@@ -52,12 +56,19 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
 #endif
         return open(resolve(a).c_str(),flags,0644);}
     case 3:return close((int)a);
-    case 4:{struct stat st{};if(stat(resolve(a).c_str(),&st))return -1;
+    case 4:{if(virtual_count&&(!strcmp((char*)a,"/virtual-many")||!strncmp((char*)a,"/virtual-many/entry-",20)||!strncmp((char*)a,"/virtual-many/.hidden-",22))){
+            auto& info=*(file_info*)b;info={};info.type=!strcmp((char*)a,"/virtual-many")?2:1;
+            unsigned id=info.type==1?(unsigned)strtoul(strrchr((char*)a,'-')+1,nullptr,10):0;info.size=info.type==1?id*3:0;
+            info.modified.year=info.type==2?2026:2020+id%6;info.modified.month=info.modified.day=1;info.modified.second=info.type==2?virtual_revision:0;return 0;}
+        struct stat st{};if(stat(resolve(a).c_str(),&st))return -1;
         auto* info=(file_info*)b;*info={};info->size=st.st_size;info->type=S_ISDIR(st.st_mode)?2:1;return 0;}
     case 137:{auto* info=(fs_info*)b;*info={};info->total_bytes=1024ull*1024*1024;info->free_bytes=512ull*1024*1024;strcpy(info->fs_type,"ext4");return 0;}
     case 8:return lseek((int)a,(off_t)b,(int)c);
     case 39:return 42;
     case 40:{if(unreadable_folder==(const char*)a)return -1;
+        if(virtual_count&&!strcmp((char*)a,"/virtual-many")){++virtual_reads;if((int)b==virtual_read_error)return -1;if(b>=virtual_count)return 0;
+            snprintf((char*)c,256,b<virtual_hidden?".hidden-%05llu":"entry-%05llu",(unsigned long long)(virtual_count-b-1));
+            *(uint64_t*)d=(virtual_count-b-1)*3;*(uint64_t*)e=1;return 1;}
         std::error_code error;std::vector<fs::directory_entry> items;
         for(auto it=fs::directory_iterator(resolve(a),error);!error&&it!=fs::directory_iterator();it.increment(error))items.push_back(*it);
         if(error)return -1;if(b>=items.size())return 0;
@@ -114,7 +125,7 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
     case 83:{std::error_code ec;bool made=fs::create_directory(resolve(a),ec);return made&&!ec?0:-1;}
     case 84:return rmdir(resolve(a).c_str());
     case 87:if(unremovable_file==(const char*)a)return -1;return unlink(resolve(a).c_str());
-    case 138:{std::ofstream out(resolve(a),std::ios::binary);out.write((const char*)b,c);return out?0:-1;}
+    case 138:{if(favourites_save_failure)return -1;std::ofstream out(resolve(a),std::ios::binary);out.write((const char*)b,c);return out?0:-1;}
     case 201:++presents;return 0;
     case 222:
         if(publication_failure)return -1;
@@ -130,15 +141,34 @@ static void put(const char* path,const std::string& text) {
     struct stat info{};assert(stat(full.c_str(),&info)==0);++host_versions[(uint64_t)info.st_ino];
 }
 static std::string get(const char* path) { std::ifstream in(sandbox.string()+path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{}); }
+static void settle_listing(){unsigned steps=0;while(listing.active){if(++steps==100000)fprintf(stderr,"Listing stuck at %s dialog=%d batch=%d zip=%d search=%d index=%llu\n",current_dir,dialog,batch.active,zip_writer.active(),listing.search,(unsigned long long)listing.index);assert(steps<100000);advance_listing();}}
+// Operation fixtures wait for the asynchronous browser, while dedicated paging
+// checks below drive individual steps and cancellation explicitly.
+static bool navigate_ready(const char* path,bool remember=true){bool ok=navigate(path,remember);settle_listing();return ok;}
+static void load_directory_ready(){load_directory();settle_listing();}
+static void choose_sort_ready(SortColumn column){choose_sort(column);settle_listing();}
+#define navigate navigate_ready
+#define load_directory load_directory_ready
+#define choose_sort choose_sort_ready
 static void choose(const char* name) {
+    settle_listing();
     for(int i=0;i<entry_count;++i)if(!std::strcmp(entries[i].name,name)){select_row(i);return;}
+    start_listing();settle_listing();
+    for(unsigned page=0;page<10000;++page){
+        for(int i=0;i<entry_count;++i)if(!std::strcmp(entries[i].name,name)){select_row(i);return;}
+        if(!listing.has_next)break;change_page(false);settle_listing();
+    }
+    fprintf(stderr,"Missing entry %s in %s (%d shown / %llu total)\n",name,current_dir,entry_count,(unsigned long long)listing.total);
     assert(false&&"missing explorer entry");
 }
 static void complete_transfer() {
     unsigned steps=0;
-    while(transfer.active||(batch.active&&dialog==TRANSFER)){assert(++steps<10000);advance_transfer();}
+    while(selection_job.active||transfer.active||(batch.active&&dialog==TRANSFER)){assert(++steps<100000);advance_selection_job();advance_transfer();}
     if(dialog==TRANSFER||dialog==ERROR_ITEM)cancel_transfer();
+    settle_listing();
 }
+static void paged_checks(const char* output);
+static void enhancement_checks(const char* output);
 int main(int argc,char** argv) {
     assert(argc==3);sandbox=fs::absolute(argv[1]);
     fs::create_directories(sandbox/"home/destination");fs::create_directories(sandbox/"home/zFolder");
@@ -214,7 +244,7 @@ int main(int argc,char** argv) {
     selected=-1;copy_as_path();assert(!strcmp(text_clipboard.data(),"/home/name with spaces.txt"));
     show_hidden=true;load_directory();choose(".hidden");show_hidden=false;load_directory();
     fs::create_directories(sandbox/"many");for(int i=0;i<513;++i)put(("/many/file"+std::to_string(i)).c_str(),"");
-    navigate("/many");assert(entry_count==512&&listing_truncated);select_row(511);assert(scroll_row==501);
+    navigate("/many");assert(entry_count==512&&!listing_truncated&&listing.has_next&&listing.total==513);select_row(511);assert(scroll_row==512-VISIBLE);
     navigate("/home");choose("destination");int row=selected;
     handle_event({1,220,LIST_TOP+row*ROW+10,1,0,0});++frame;
     handle_event({1,220,LIST_TOP+row*ROW+10,1,0,0});assert(!std::strcmp(current_dir,"/home/destination"));
@@ -728,8 +758,9 @@ int main(int argc,char** argv) {
     // display limit; progress excludes internal records and container folders.
     fs::create_directories(sandbox/"many-trash");
     for(int i=0;i<520;++i){std::string path="/many-trash/file"+std::to_string(i);put(path.c_str(),"data");char box[256];assert(trash_put(path.c_str(),box)==1);}
-    load_directory();assert(entry_count==512&&listing_truncated);begin_dialog(EMPTY_TRASH);
-    handle_event({5,0,0,27,0,0});assert(entry_count==512);
+    load_directory();assert(entry_count==512&&!listing_truncated&&listing.has_next);
+    change_page(false);settle_listing();assert(entry_count>0&&entry_count<512&&listing.has_previous&&!listing.has_next);int trash_page_count=entry_count;begin_dialog(EMPTY_TRASH);
+    handle_event({5,0,0,27,0,0});assert(entry_count==trash_page_count);
     begin_dialog(EMPTY_TRASH);commit_dialog();complete_transfer();assert(trash_view()&&entry_count==0);
     assert(progress.done.files==520&&progress.done.bytes==2080&&progress.done.folders==0);
     assert(get("/mnt/RenamedDisk/usb.txt")=="USB data"&&get("/trash-source/nested (1)/.hidden")=="hidden data");
@@ -817,13 +848,13 @@ int main(int argc,char** argv) {
     for(auto size:{std::pair{600,360},std::pair{860,560}}){
         navigate("/mnt");layout(size.first,size.second);assert(button_visible(14)&&!button_enabled(14));
         for(int row=0;row<overflow_count();++row)assert(overflow_id(row)!=14);
-        assert(more_menu_y()>=0&&more_menu_y()+overflow_count()*30+12<=HEIGHT-36);
+        assert(more_menu_y()>=0&&more_menu_y()+more_visible_rows()*more_row_height()+12<=HEIGHT-36);
     }
     layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};navigate("/home");choose("test-browse.zip");
     // Secondary toolbar actions work through the overflow menu.
     layout(WIDTH,HEIGHT);handle_event({1,more_x()+16,76,1,0,0});assert(toolbar_more);
     int new_file_row=-1;for(int row=0;row<overflow_count();++row)if(overflow_id(row)==5)new_file_row=row;
-    assert(new_file_row>=0);handle_event({1,more_menu_x()+60,more_menu_y()+6+new_file_row*30+12,1,0,0});
+    assert(new_file_row>=0);handle_event({1,more_menu_x()+60,more_menu_y()+6+new_file_row*more_row_height()+more_row_height()/2,1,0,0});
     assert(!toolbar_more&&dialog==NEW_FILE);handle_event({5,0,0,27,0,0});
     // Explorer's search bar scans recursively within the displayed folder.
     navigate("/home");put("/home/destination/search-target.txt","nested search result");
@@ -868,7 +899,7 @@ int main(int argc,char** argv) {
     snapshot(".properties-long.ppm");handle_event({5,0,0,0x1101,0,0});assert(properties_scroll==properties_max_scroll);
     auto footer=properties_layout().button();snapshot(".properties-scrolled.ppm");
     assert(properties_layout().button().y==footer.y);handle_event({4,0,0,0,0,100});assert(properties_scroll==0);
-    handle_event({5,0,0,0x2051,0,0});assert(properties_scroll>0);
+    handle_event({5,0,0,WIN_KEY_PAGE_DOWN,0,0});assert(properties_scroll>0);
     layout(1000,720);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};render();assert(properties_scroll==0&&properties_max_scroll==0);
     close=properties_layout().button();handle_event({1,close.x+45,close.y+15,1,0,0});assert(dialog==NONE);
     layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
@@ -880,5 +911,121 @@ int main(int argc,char** argv) {
     choose("zip-input.txt");begin_zip();native_copy(edit_text,sizeof(edit_text),"selected.zip");commit_dialog();
     for(unsigned i=0;zip_writer.active()&&i<10000;++i)advance_zip();
     assert(zip_writer.success&&fs::exists(sandbox/"home/selected.zip")&&fs::exists(sandbox/"home/zip-input.txt"));
+    paged_checks(argv[2]);enhancement_checks(argv[2]);
     puts("Explorer live-log export, guarded moves, mount discovery, Retry/Skip, Trash, recovery and rendering passed");
+}
+
+#undef navigate
+#undef load_directory
+#undef choose_sort
+static void paged_checks(const char* output){
+    dialog=NONE;sort_column=SORT_NAME;sort_descending=false;show_hidden=false;virtual_count=12000;
+    std::vector<uint32_t> canvas(860*560);layout(860,560);surface={canvas.data(),860,560};
+    unsigned reads=virtual_reads;assert(navigate("/virtual-many",true)&&listing.active&&entry_count==0&&virtual_reads-reads<=32);
+    reads=virtual_reads;advance_listing();assert(virtual_reads-reads<=32);settle_listing();assert(listing.total==12000&&entry_count==512&&!listing_truncated);
+    std::set<std::string> names;
+    for(unsigned page=0;page<24;++page){
+        for(int i=0;i<entry_count;++i){if(i)assert(entry_compare(entries[i-1],entries[i])<0);assert(names.insert(entries[i].name).second);}
+        if(!listing.has_next)break;change_page(false);settle_listing();
+    }
+    assert(names.size()==12000&&*names.begin()=="entry-00000"&&*names.rbegin()=="entry-11999");
+    change_page(true);settle_listing();assert(listing.has_next&&entry_count==512);
+    start_listing();settle_listing();select_row(3);std::string first=entries[3].name;
+    std::string old_page=entries[0].name;change_page(false);assert(listing.active&&old_page==entries[0].name);
+    select_row(4,WIN_MOD_CTRL);settle_listing();assert(selection_count()==2&&selected==-1);select_row(5,WIN_MOD_CTRL);assert(selection_count()==3);
+    copy_selection(false);assert(clipboard_count==3&&strstr(clipboard_paths[0],first.c_str()));
+    handle_event({5,0,0,'a',WIN_MOD_CTRL|WIN_MOD_SHIFT,0});assert(selection_count()==512);change_page(false);settle_listing();select_row(0,WIN_MOD_CTRL);
+    assert(selection_count()==513&&selection[0]);
+    std::string primary=primary_entry().name;choose_sort(SORT_SIZE);settle_listing();assert(selection_count()==513&&primary==primary_entry().name);
+    choose_sort(SORT_SIZE);settle_listing();assert(sort_descending&&selection_count()==513);
+    for(int i=1;i<entry_count;++i)assert(entry_compare(entries[i-1],entries[i])<0);
+    select_row(90);std::string refresh_focus=primary_entry().name;scroll_row=20;load_directory();assert(listing.active&&scroll_row==20);
+    settle_listing();assert(scroll_row==20&&primary_entry().name==refresh_focus);
+    old_page=entries[0].name;change_page(true);assert(listing.active);cancel_listing();assert(!listing.active&&old_page==entries[0].name);
+    start_listing();++mount_generation;advance_listing();assert(!listing.active&&listing_error&&old_page==entries[0].name);
+    start_listing();virtual_read_error=100;settle_listing();assert(listing_error&&old_page==entries[0].name);virtual_read_error=-1;
+    start_listing();++virtual_revision;settle_listing();assert(listing_error&&strstr(status_line,"Folder changed"));
+    clear_selection();sort_column=SORT_NAME;sort_descending=false;virtual_count=10300;virtual_hidden=9000;
+    reads=virtual_reads;start_listing();assert(listing.active&&virtual_reads-reads<=32);cancel_listing();assert(listing.cancelled);
+    start_listing();settle_listing();assert(listing.total==1300&&entry_count==512&&listing.has_next);
+    virtual_count=1600;virtual_hidden=0;native_copy(search_query,sizeof(search_query),"entry-");begin_search();settle_listing();
+    assert(search_view&&!explorer_search.truncated&&listing.total==1600&&entry_count==512);
+    names.clear();for(unsigned page=0;page<4;++page){for(int i=0;i<entry_count;++i)assert(names.insert(entries[i].name).second);
+        if(!listing.has_next)break;change_page(false);settle_listing();}assert(names.size()==1600);
+    begin_search();assert(listing.active);handle_event({5,0,0,27,0,0});assert(!listing.active&&!explorer_search.active&&entry_count==0);
+    start_listing();assert(navigate("/home",true));settle_listing();assert(!search_view&&!strcmp(current_dir,"/home"));virtual_count=0;
+    fs::create_directory(sandbox/"paged-ops");for(int i=0;i<600;++i){char path[80];snprintf(path,sizeof(path),"/paged-ops/file-%04d",i);put(path,"P");}
+    assert(navigate("/paged-ops",true));settle_listing();select_row(0);std::string one=entries[0].name;
+    change_page(false);settle_listing();select_row(0,WIN_MOD_CTRL);std::string two=entries[0].name;assert(selection_count()==2);
+    copy_selection(false);assert(clipboard_count==2);copy_as_path();assert(strchr(text_clipboard.data(),'\n'));
+    begin_zip();assert(zip_count==2&&dialog==ZIP_NAME);handle_event({5,0,0,27,0,0});
+    show_properties();while(properties_totals.active)advance_properties();assert(properties_totals.files==2&&properties_totals.bytes==2);commit_dialog();
+    render();if(output){std::ofstream out(std::string(output)+".pages.ppm",std::ios::binary);out<<"P6\n860 560\n255\n";
+        for(auto pixel:canvas){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};out.write(rgb,3);}}
+    begin_dialog(DELETE_FOREVER);commit_dialog();complete_transfer();
+    assert(!fs::exists(sandbox/"paged-ops"/one)&&!fs::exists(sandbox/"paged-ops"/two));
+    assert(std::distance(fs::directory_iterator(sandbox/"paged-ops"),fs::directory_iterator())==598);
+    fs::create_directory(sandbox/"case-pages");for(int i=0;i<511;++i){char path[80];snprintf(path,sizeof(path),"/case-pages/a%04d",i);put(path,"");}
+    put("/case-pages/B","");put("/case-pages/b","");put("/case-pages/z","");sort_column=SORT_NAME;sort_descending=false;
+    navigate("/case-pages",true);settle_listing();assert(entry_count==512&&!strcmp(entries[511].name,"B"));
+    change_page(false);settle_listing();assert(entry_count==2&&!strcmp(entries[0].name,"b")&&!strcmp(entries[1].name,"z"));
+    puts("PASS: bounded global paging beyond 8,192 entries, cross-page selection/actions, search paging, cancellation and storage/read changes");
+}
+
+static void enhancement_checks(const char* output){
+    auto settle_job=[](){unsigned steps=0;while(selection_job.active){unsigned old=selection_job.index;advance_selection_job();assert(selection_job.index-old<=32&&++steps<10000);}};
+    dialog=NONE;sort_column=SORT_NAME;sort_descending=false;virtual_count=12000;
+    navigate("/virtual-many",true);settle_listing();select_row(0);begin_select_all();assert(dialog==SELECTION_PROGRESS&&listing.active);
+    advance_listing();handle_event({5,0,0,27,0,0});assert(chosen_count==1&&!bulk_selection.active&&!listing.active&&dialog==NONE);
+    begin_select_all();settle_listing();assert(chosen_count==12000&&selection_count()==12000);
+    copy_selection(false);assert(selection_job.active);settle_job();assert(clipboard_count==12000);
+    assert(strstr(clipboard_paths[11999],"entry-11999"));
+    copy_as_path();assert(strstr(status_line,"text clipboard limit"));
+    // Memory exhaustion rolls back a whole-result selection and clipboard preparation.
+    clear_selection();select_row(0);void* held[native_list_slabs];unsigned held_count=0;
+    while(void* slab=native_list_allocate())held[held_count++]=slab;
+    begin_select_all();assert(!bulk_selection.active&&chosen_count==1&&strstr(status_line,"workspace"));
+    copy_selection(false);assert(!selection_job.active&&clipboard_count==12000&&strstr(status_line,"workspace"));
+    while(held_count)native_list_release(held[--held_count]);
+    virtual_count=0;navigate("/paged-ops",true);settle_listing();begin_select_all();settle_listing();assert(chosen_count==598);
+    copy_selection(false);assert(selection_job.active&&clipboard_count==12000);cancel_selection_job();assert(clipboard_count==12000&&chosen_count==598);
+    copy_selection(false);settle_job();assert(clipboard_count==598);
+    show_properties();settle_job();while(properties_totals.active)advance_properties();assert(properties_totals.files==598&&properties_totals.bytes==598);dialog=NONE;
+    begin_zip();settle_job();assert(dialog==ZIP_NAME&&zip_count==598);native_copy(edit_text,sizeof(edit_text),"bulk.zip");commit_dialog();
+    for(unsigned i=0;zip_writer.active()&&i<100000;++i)advance_zip();assert(zip_writer.success);
+    fs::copy_file(sandbox/"paged-ops/bulk.zip",std::string(output)+".bulk.zip",fs::copy_options::overwrite_existing);
+    fs::create_directory(sandbox/"bulk-dest");navigate("/bulk-dest",true);settle_listing();paste_selection();assert(selection_job.active&&!batch.active);complete_transfer();
+    assert(std::distance(fs::directory_iterator(sandbox/"bulk-dest"),fs::directory_iterator())==598);
+    begin_select_all();settle_listing();begin_dialog(DELETE_ITEM);commit_dialog();complete_transfer();assert(fs::is_empty(sandbox/"bulk-dest"));
+    navigate("trash:",true);settle_listing();begin_select_all();settle_listing();assert(chosen_count>=598);restore_selection();complete_transfer();
+    assert(std::distance(fs::directory_iterator(sandbox/"bulk-dest"),fs::directory_iterator())==598);
+    // Persistent favourites retain unavailable paths and failed saves leave the old config intact.
+    navigate("/bulk-dest",true);settle_listing();clear_selection();toggle_favourite();assert(favourite_count==1&&favourite_available[0]);
+    std::string config=get(favourites_file);favourite_count=0;read_favourites();assert(favourite_count==1&&!strcmp(favourites[0],"/bulk-dest"));
+    favourites_save_failure=true;remove_favourite(0);assert(favourite_count==1&&get(favourites_file)==config);favourites_save_failure=false;
+    fs::rename(sandbox/"bulk-dest",sandbox/"bulk-away");refresh_favourites();assert(favourite_count==1&&!favourite_available[0]);
+    fs::rename(sandbox/"bulk-away",sandbox/"bulk-dest");refresh_favourites();assert(favourite_available[0]);
+    put(favourites_file,"WYZAR-FAVOURITES-1\n/../bad\n");read_favourites();assert(favourite_count==1);
+    put(favourites_file,"WYZAR-FAVOURITES-1\n/bulk-dest\n/bulk-dest\n");read_favourites();assert(favourite_count==1);
+    put(favourites_file,config);remove_favourite(0);assert(favourite_count==0);
+    char pins[32][256];for(unsigned i=0;i<32;++i)snprintf(pins[i],256,"/unavailable-%u",i);
+    assert(save_favourites(pins,32));layout(600,360);std::vector<uint32_t> pixels(WIDTH*HEIGHT);surface={pixels.data(),WIDTH,HEIGHT};
+    handle_event({4,50,200,0,0,-100});assert(sidebar_scroll==sidebar_max_scroll()&&sidebar_scroll>0);
+    int last_y=favourites_top()+28+31*30;assert(sidebar_visible(last_y,30));handle_event({1,50,last_y+12,2,0,0});assert(favourite_context==31);
+    handle_event({1,context_x+60,context_y+50,1,0,0});assert(favourite_count==31);
+    assert(save_favourites(pins,0));sidebar_scroll=0;layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
+    // Rubber-band selection, Ctrl toggle, Shift union and edge scrolling.
+    navigate("/bulk-dest",true);settle_listing();clear_selection();last_click=-1;
+    handle_event({1,250,LIST_TOP+5,1,0,0});handle_event({3,450,LIST_TOP+ROW*3+10,0,0,0});assert(drag.active&&selection_count()==4);
+    handle_event({2,450,LIST_TOP+ROW*3+10,1,0,0});assert(!drag.armed);
+    handle_event({1,250,LIST_TOP+ROW+5,1,WIN_MOD_CTRL,0});handle_event({3,450,LIST_TOP+ROW*2+10,0,WIN_MOD_CTRL,0});assert(selection_count()==2&&selection[0]&&selection[3]);
+    handle_event({2,450,LIST_TOP+ROW*2+10,1,0,0});
+    handle_event({1,250,LIST_TOP+ROW*5+5,1,WIN_MOD_SHIFT,0});handle_event({3,450,LIST_TOP+ROW*6+10,0,WIN_MOD_SHIFT,0});assert(selection[0]&&selection[3]&&selection[5]&&selection[6]);
+    drag.py=LIST_TOP+VISIBLE*ROW;frame+=3-frame%3;int old_scroll=scroll_row;advance_drag();assert(scroll_row>old_scroll);handle_event({5,0,0,27,0,0});assert(!drag.armed);
+    // Keep one useful pin for a screenshot, with the updated toolbar artwork.
+    clear_selection();toggle_favourite();toolbar_more=true;render();
+    {std::ofstream out(std::string(output)+".enhancements.ppm",std::ios::binary);out<<"P6\n"<<WIDTH<<' '<<HEIGHT<<"\n255\n";
+        for(auto pixel:pixels){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};out.write(rgb,3);}}
+    toolbar_more=false;assert(native_list_in_use<native_list_slabs);
+    puts("PASS: 12,000-item selection, cancellable preparation/exhaustion rollback, 598-file copy/ZIP/Properties/Trash/Restore, persistent favourites and drag selection");
 }

@@ -6,7 +6,7 @@
 enum class NativeIcon {
     Up, Refresh, Open, Minus, Plus, Fit, ActualSize, Back, Forward,
     NewFolder, NewFile, Rename, Copy, Cut, Paste, Delete, Install, Pin, ShowHidden, Eject, DisclosureDown,
-    Play, Pause, Stop, Music, Archive
+    Play, Pause, Stop, Music, Archive, Properties, SortDate, SortAscending, SortDescending, Favourite
 };
 
 // Use the Start menu's restart artwork for refresh. Other toolbar symbols use
@@ -51,11 +51,23 @@ static unsigned native_icon_coverage(NativeIcon icon,int x,int y,int size){
         else if(icon==NativeIcon::NewFolder)ink=
             stroke(-64,-24,-64,-56)||stroke(-64,-56,-20,-56)||stroke(-20,-56,8,-24)||
             stroke(8,-24,64,-24)||stroke(64,-24,64,56)||stroke(64,56,-64,56)||
-            stroke(-64,56,-64,-24)||stroke(-64,-8,64,-8)||stroke(-12,24,28,24)||stroke(8,4,8,44);
+            stroke(-64,56,-64,-24)||stroke(-64,-8,64,-8)||stroke(-18,24,18,24)||stroke(0,6,0,42);
         else if(icon==NativeIcon::NewFile)ink=
             stroke(-48,-64,16,-64)||stroke(16,-64,48,-32)||stroke(48,-32,48,64)||
             stroke(48,64,-48,64)||stroke(-48,64,-48,-64)||stroke(16,-64,16,-32)||
-            stroke(16,-32,48,-32)||stroke(-28,20,12,20)||stroke(-8,0,-8,40);
+            stroke(16,-32,48,-32)||stroke(-20,16,20,16)||stroke(0,-4,0,36);
+        else if(icon==NativeIcon::Properties)ink=ring(0,0,64)||
+            (px*px+(py+32)*(py+32)<=7*7)||stroke(0,-8,0,36)||stroke(-12,36,12,36);
+        else if(icon==NativeIcon::SortDate)ink=
+            stroke(-64,-44,24,-44)||stroke(24,-44,24,56)||stroke(24,56,-64,56)||stroke(-64,56,-64,-44)||
+            stroke(-44,-64,-44,-28)||stroke(4,-64,4,-28)||stroke(-64,-12,24,-12)||
+            stroke(-44,12,-28,12)||stroke(-44,36,-28,36)||stroke(-4,12,8,12)||
+            stroke(64,-44,64,56)||stroke(44,36,64,56)||stroke(64,56,84,36);
+        else if(icon==NativeIcon::SortAscending)ink=stroke(-40,20,0,-20)||stroke(0,-20,40,20);
+        else if(icon==NativeIcon::SortDescending)ink=stroke(-40,-20,0,20)||stroke(0,20,40,-20);
+        else if(icon==NativeIcon::Favourite)ink=stroke(0,-68,20,-20)||stroke(20,-20,72,-16)||stroke(72,-16,32,16)||
+            stroke(32,16,44,68)||stroke(44,68,0,40)||stroke(0,40,-44,68)||stroke(-44,68,-32,16)||
+            stroke(-32,16,-72,-16)||stroke(-72,-16,-20,-20)||stroke(-20,-20,0,-68);
         else if(icon==NativeIcon::Rename)ink=
             stroke(-56,56,-48,28)||stroke(-48,28,36,-56)||stroke(36,-56,56,-36)||
             stroke(56,-36,-28,48)||stroke(-28,48,-56,56)||

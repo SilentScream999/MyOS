@@ -1,11 +1,12 @@
 #ifndef WYZAR_NATIVE_FILE_TOTALS_H
 #define WYZAR_NATIVE_FILE_TOTALS_H
 #include "native_tools.h"
+#include "native_list.h"
 // Read-only, resumable traversal independent of Explorer's displayed row limit.
 // Selected ancestor folders absorb selected descendants; hidden entries count.
 struct NativeFileTotals {
     struct Folder {char path[256];uint64_t next;};
-    char roots[512][256]{};Folder stack[128]{};
+    NativeList<NativePath> roots;Folder stack[128]{};
     unsigned root_count=0,root_index=0,depth=0;
     uint64_t bytes=0,files=0,folders=0,visited=0,skipped=0,generation=0;
     bool active=false,cancelled=false,storage_changed=false,overflow=false;
@@ -15,14 +16,14 @@ struct NativeFileTotals {
         return (n==1&&folder[0]=='/')||!path[n]||path[n]=='/';
     }
     bool add(const char* path){
-        if(active||!path||path[0]!='/'||native_length(path)>=256||root_count==512)return false;
+        if(active||!path||path[0]!='/'||native_length(path)>=256)return false;
         for(unsigned i=0;i<root_count;++i)if(contains(roots[i],path))return true;
         for(unsigned i=0;i<root_count;)if(contains(path,roots[i])){
             --root_count;native_copy(roots[i],256,roots[root_count]);
         }else ++i;
-        native_copy(roots[root_count++],256,path);return true;
+        if(!roots.ensure(root_count+1))return false;native_copy(roots[root_count++],256,path);return true;
     }
-    void reset(){active=false;root_count=root_index=depth=0;bytes=files=folders=visited=skipped=0;cancelled=storage_changed=overflow=false;}
+    void reset(){active=false;roots.clear();root_count=root_index=depth=0;bytes=files=folders=visited=skipped=0;cancelled=storage_changed=overflow=false;}
     void begin(){root_index=depth=0;bytes=files=folders=visited=skipped=0;cancelled=storage_changed=overflow=false;generation=native_call(221,0);active=root_count>0;}
     void cancel(){if(active){active=false;cancelled=true;}}
     void count_file(uint64_t size){

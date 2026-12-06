@@ -7,6 +7,7 @@ template<unsigned Limit=1024> struct NativeFileSearch {
     SearchResult results[Limit]{};SearchFolder stack[128]{};
     char root[256]{},query[128]{};unsigned depth=0,count=0,skipped=0,visited=0;
     bool active=false,cancelled=false,truncated=false;
+    void (*sink)(const SearchResult&)=nullptr;
     static unsigned fold(unsigned c){return c>='A'&&c<='Z'?c+32:c;}
     static bool matches(const char* name,const char* needle){
         for(unsigned start=0;;++start){unsigned i=0;while(needle[i]&&name[start+i]&&fold(name[start+i])==fold(needle[i]))++i;
@@ -30,8 +31,9 @@ template<unsigned Limit=1024> struct NativeFileSearch {
             bool valid=true;for(const char* p=name;*p;++p)if(*p=='/'||(unsigned char)*p<32)valid=false;
             char path[256];if(!valid||!tool_join(folder.path,name,path)){++skipped;continue;}
             if(matches(name,query)){
-                if(count==Limit){active=false;truncated=true;break;}
-                auto& result=results[count++];native_copy(result.path,256,path);result.size=size;result.type=type;
+                if(sink){SearchResult result{};native_copy(result.path,256,path);result.size=size;result.type=type;sink(result);++count;}
+                else {if(count==Limit){active=false;truncated=true;break;}
+                    auto& result=results[count++];native_copy(result.path,256,path);result.size=size;result.type=type;}
             }
             if(type==2){if(depth==128){++skipped;continue;}
                 native_copy(stack[depth].path,256,path);stack[depth++].index=0;}

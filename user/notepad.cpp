@@ -3,6 +3,7 @@
 #include "user/native_file_dialog.h"
 #include "user/native_text.h"
 #include "user/native_document.h"
+#include "src/gui/window_input.h"
 constexpr unsigned CAP=native_text_document_limit;
 static char text[CAP+1], staging[CAP+1], clip[CAP+1];
 static unsigned length=0,caret=0,anchor=0;
@@ -457,8 +458,8 @@ static void key_event(uint32_t key,uint32_t mods){
     if(ctrl&&(key=='f'||key=='F')){open_search(FIND_TEXT);return;}
     if(ctrl&&(key=='h'||key=='H')){open_search(REPLACE_TEXT);return;}
     if(ctrl&&(key=='g'||key=='G')){open_search(GOTO_LINE);return;}
-    if(key==0x2049||key==0x2051){int row=caret_row(),x=row_x(row_at(row),caret);
-        int target=row+(key==0x2049?-rows():rows());caret=row_position(row_at(target),x);if(!shift)anchor=caret;reveal();return;}
+    if(key==WIN_KEY_PAGE_UP||key==WIN_KEY_PAGE_DOWN){int row=caret_row(),x=row_x(row_at(row),caret);
+        int target=row+(key==WIN_KEY_PAGE_UP?-rows():rows());caret=row_position(row_at(target),x);if(!shift)anchor=caret;reveal();return;}
     if(ctrl&&key==0x1100){caret=0;if(!shift)anchor=caret;reveal();return;}
     if(ctrl&&key==0x1101){caret=length;if(!shift)anchor=caret;reveal();return;}
     if(ctrl&&(key==0x1043||key==0x1044)){

@@ -4,6 +4,8 @@
 #include "user/native_audio.h"
 #include "user/native_tools.h"
 #include "user/native_dialog.h"
+#include "user/explorer_listing.h"
+#include "user/native_list.h"
 #include "user/file_search_engine.h"
 #include "user/native_file_totals.h"
 #include "user/zip_create.h"
@@ -34,20 +36,30 @@ enum SortColumn { SORT_NAME, SORT_TYPE, SORT_SIZE, SORT_MODIFIED };
 static SortColumn sort_column=SORT_NAME;
 static bool sort_descending=false;
 static void sort_entries();
+static bool join_path(const char* dir,const char* name,char* out);
 static bool show_hidden=false, listing_truncated=false, listing_error=false, dirty=true;
 static char history[32][256]; static int history_count=0, history_at=-1;
 static bool selection[512];
+static struct {bool armed=false,active=false,base[512]{};int x=0,y=0,px=0,py=0;uint32_t mods=0;} drag;
+static void end_drag(){drag.armed=drag.active=false;dirty=true;}
+static bool synced_selection[512];
+static NativeList<ExplorerEntry> chosen_entries;
+static int chosen_count=0;
+static bool selection_limit_hit=false;
 static int selection_anchor=-1;
-static int selection_count(){int n=0;for(int i=0;i<entry_count;++i)if(selection[i])++n;return n;}
-static void clear_selection(){for(bool& value:selection)value=false;selected=-1;selection_anchor=-1;}
-static char clipboard_paths[512][256];
+static void sync_selection();
+static int selection_count(){sync_selection();return chosen_count;}
+static void clear_chosen();
+static void clear_selection(){clear_chosen();selected=-1;selection_anchor=-1;}
+static ExplorerEntry& primary_entry(){sync_selection();if(selected>=0&&selected<entry_count&&selection[selected])return entries[selected];if(chosen_count)return chosen_entries[0];static ExplorerEntry empty;return empty;}
+static NativeList<NativePath> clipboard_paths;
 static int clipboard_count=0;
-static struct { bool active, apply_all, deleting, scanning, trashing, restoring, purging, ready, error, skip_errors,omit[512]; int index, count, policy;
+static struct { bool active, apply_all, deleting, scanning, trashing, restoring, purging, ready, error, skip_errors;NativeList<bool> omit; int index, count, policy;
     uint64_t mount_generation;
-    char paths[512][256],records[512][256],directory[256],root_directory[256]; } batch;
+    NativeList<NativePath> paths,records;char directory[256],root_directory[256]; } batch;
 struct OperationCount {uint64_t bytes,files,folders;};
 static struct {
-    OperationCount total,done,roots[512];
+    OperationCount total,done;NativeList<OperationCount> roots;
     uint64_t started,elapsed,skipped;
     int scan_root;
 } progress;
@@ -64,7 +76,7 @@ static int conflict_choice=0;
 static char clipboard[256]; static bool clipboard_cut=false;
 static char status_line[192]="Double-click a folder or app to open it.";
 static char edit_text[256], dialog_target[256], dialog_text[4097];
-enum Dialog { NONE, NEW_FOLDER, RENAME, DELETE_ITEM, PREVIEW, PACKAGE_RESULT, NEW_FILE, OPEN_WITH, TRANSFER, CONFLICT, DELETE_FOREVER, EMPTY_TRASH, ERROR_ITEM, ZIP_NAME, ZIP_PROGRESS, PROPERTIES };
+enum Dialog { NONE, NEW_FOLDER, RENAME, DELETE_ITEM, PREVIEW, PACKAGE_RESULT, NEW_FILE, OPEN_WITH, TRANSFER, CONFLICT, DELETE_FOREVER, EMPTY_TRASH, ERROR_ITEM, ZIP_NAME, ZIP_PROGRESS, PROPERTIES, SELECTION_PROGRESS };
 static Dialog dialog=NONE;
 static NativeFileTotals properties_totals;
 static char properties_base[4097];
@@ -76,9 +88,33 @@ static NativeTextInput address_input,dialog_input;
 static bool field_dirty=false,painted_address_edit=false;
 static char address[256]="/home";
 static ZipCreator zip_writer;
-static char zip_paths[512][256];
+static NativeList<NativePath> zip_paths;
 static unsigned zip_count=0;
-static NativeFileSearch<512> explorer_search;
+static NativeFileSearch<1> explorer_search;
+static ExplorerPage<ExplorerEntry,512> listing_page;
+static struct {bool active=false,search=false,trash=false,has_previous=false,has_next=false,error=false,cancelled=false,reveal=false;
+    unsigned root=0,roots_count=0;uint64_t index=0,generation=0;char roots[32][256]{},focus[256]{};
+    NativeList<bool> seen;uint64_t total=0;char view_path[256]{};file_info initial{};
+    SortColumn published_column=SORT_NAME;bool published_descending=false;
+    bool keep_scroll=false;int previous_scroll=0;
+} listing;
+static void advance_listing();
+static void start_listing(const ExplorerEntry* boundary=nullptr,bool backwards=false,bool inclusive=false,bool preserve_scroll=false);
+static void change_page(bool backwards);
+static void cancel_listing();
+static void reset_batch(){batch.paths.clear();batch.records.clear();batch.omit.clear();batch={};}
+static void reset_progress(){progress.roots.clear();progress={};}
+enum SelectionAction { SELECT_COPY,SELECT_CUT,SELECT_ZIP,SELECT_DELETE,SELECT_TRASH,SELECT_RESTORE,SELECT_PASTE,SELECT_PROPERTIES };
+static struct {bool active=false;SelectionAction action;unsigned index=0,count=0,written=0;uint64_t generation=0;
+    NativeList<NativePath> paths,records;NativeFileTotals totals;
+} selection_job;
+static struct {bool active=false;unsigned count=0;NativeList<ExplorerEntry> items;} bulk_selection;
+static void abort_bulk_selection(){bulk_selection.items.clear();bulk_selection.count=0;bulk_selection.active=false;if(dialog==SELECTION_PROGRESS)dialog=NONE;}
+static void begin_selection_job(SelectionAction action);
+static void advance_selection_job();
+static void cancel_selection_job();
+static void begin_select_all();
+static void fail_listing(const char* reason);
 static char search_query[128];
 static NativeTextInput search_input;
 static bool search_view=false,search_edit=false,search_replace=true;
@@ -96,7 +132,11 @@ static int last_click=-1;
 static int hovered_button=-1,painted_hovered_button=-1;
 static NativeSurface surface{};
 static bool context_open=false,toolbar_more=false;
-static int more_item=0;
+static int more_item=0,more_start=0;
+static char favourites[32][256];static unsigned favourite_count=0;
+static bool favourite_available[32];static int sidebar_scroll=0,favourite_context=-1;
+static constexpr const char* favourites_file="/home/.explorer-favourites";
+static void read_favourites();static void toggle_favourite();
 struct ExplorerDrive { char name[256], path[256]; };
 static ExplorerDrive drives[8];
 static int drive_count=0;
@@ -104,11 +144,13 @@ static bool devices_expanded=true;
 static bool current_external=false;
 static uint64_t storage_generation=0,last_storage_poll=0;
 constexpr int DRIVE_ROW=30,DRIVE_ICON_X=38,DRIVE_TEXT_X=66,DRIVE_LEFT=32;
+static int sidebar_max_scroll();
 static int place_height(){return place_step<36?place_step:36;}
 static void layout_sidebar(){
     int reserve=drive_count?36:0;
     place_step=(HEIGHT-72-101-reserve)/6;
     if(place_step>43)place_step=43;
+    if(favourite_count)place_step=30;
 }
 static struct {
     bool active, move, success;
@@ -127,6 +169,47 @@ constexpr int CONTEXT_ITEMS=11;
 static int CONTEXT_ROW=31,CONTEXT_HEIGHT=CONTEXT_ITEMS*31+14;
 
 static void status(const char* text) { native_copy(status_line,sizeof(status_line),text); dirty=true; }
+static bool same_entry(const ExplorerEntry& a,const ExplorerEntry& b){return tool_equal(a.name,b.name)&&tool_equal(a.trash_box,b.trash_box);}
+static uint32_t choice_slots[65536];static unsigned choice_tombstones=0;
+static uint32_t choice_hash(const ExplorerEntry& entry){uint32_t h=2166136261u;for(unsigned part=0;part<2;++part){const char* value=part?entry.trash_box:entry.name;while(*value){h=(h^(unsigned char)*value++)*16777619u;}h=(h^255u)*16777619u;}return h;}
+static unsigned choice_slot(const ExplorerEntry& entry,bool insert=false){
+    unsigned at=choice_hash(entry)&65535u,empty=65536;
+    for(unsigned n=0;n<65536;++n,at=(at+1)&65535u){uint32_t value=choice_slots[at];
+        if(!value)return insert&&empty!=65536?empty:at;
+        if(value==UINT32_MAX){if(empty==65536)empty=at;}
+        else if(same_entry(entry,chosen_entries[value-1]))return at;
+    }return empty;
+}
+static int find_choice(const ExplorerEntry& entry){unsigned slot=choice_slot(entry);return slot<65536&&choice_slots[slot]&&choice_slots[slot]!=UINT32_MAX?(int)choice_slots[slot]-1:-1;}
+static void rehash_choices(){memset(choice_slots,0,sizeof(choice_slots));choice_tombstones=0;for(int i=0;i<chosen_count;++i)choice_slots[choice_slot(chosen_entries[i],true)]=i+1;}
+static void clear_chosen(){chosen_count=0;chosen_entries.clear();listing.seen.clear();memset(choice_slots,0,sizeof(choice_slots));choice_tombstones=0;
+    for(int i=0;i<512;++i)selection[i]=synced_selection[i]=false;}
+static bool add_choice(const ExplorerEntry& entry){
+    int old=find_choice(entry);if(old>=0){chosen_entries[old]=entry;return true;}
+    if(!chosen_entries.ensure(chosen_count+1)||!listing.seen.ensure(chosen_count+1))return false;
+    unsigned slot=choice_slot(entry,true);if(slot==65536)return false;if(choice_slots[slot]==UINT32_MAX)--choice_tombstones;
+    chosen_entries[chosen_count]=entry;listing.seen[chosen_count]=true;choice_slots[slot]=++chosen_count;return true;
+}
+static void remove_choice(int at){
+    unsigned slot=choice_slot(chosen_entries[at]);choice_slots[slot]=UINT32_MAX;++choice_tombstones;
+    --chosen_count;if(at!=chosen_count){unsigned moved=choice_slot(chosen_entries[chosen_count]);
+        chosen_entries[at]=chosen_entries[chosen_count];listing.seen[at]=listing.seen[chosen_count];choice_slots[moved]=at+1;}
+    if(choice_tombstones>8192)rehash_choices();
+}
+static void sync_selection(){
+    for(int i=0;i<entry_count;++i)if(selection[i]!=synced_selection[i]){
+        int found=find_choice(entries[i]);
+        if(selection[i]&&found<0){if(!add_choice(entries[i])){selection[i]=false;selection_limit_hit=true;status("Selection workspace is full. Clear some selections or finish another operation.");}}
+        else if(!selection[i]&&found>=0)remove_choice(found);
+        synced_selection[i]=selection[i];
+    }
+}
+static void project_selection(const char* focus=nullptr){
+    selected=selection_anchor=-1;for(int i=0;i<512;++i){selection[i]=synced_selection[i]=false;
+        if(i<entry_count&&find_choice(entries[i])>=0){selection[i]=synced_selection[i]=true;
+            if(selected<0||(focus&&tool_equal(entries[i].name,focus)))selected=selection_anchor=i;}}
+    last_click=-1;
+}
 static int compare(const char* a,const char* b) {
     while(*a&&*b) { unsigned x=(unsigned char)*a++,y=(unsigned char)*b++;
         if(x>='A'&&x<='Z')x+=32;if(y>='A'&&y<='Z')y+=32;if(x!=y)return x<y?-1:1; }
@@ -145,20 +228,26 @@ static int entry_compare(const ExplorerEntry& a,const ExplorerEntry& b){
     else if(sort_column==SORT_TYPE)result=compare(entry_extension(a),entry_extension(b));
     else if(sort_column==SORT_MODIFIED){auto x=date_key(a.modified),y=date_key(b.modified);result=x<y?-1:x>y?1:0;}
     if(!result)result=compare(a.name,b.name);
+    if(!result){const char* x=a.name;const char* y=b.name;while(*x&&*x==*y){++x;++y;}result=(unsigned char)*x<(unsigned char)*y?-1:(unsigned char)*x>(unsigned char)*y?1:0;}
+    if(!result)result=compare(a.trash_box,b.trash_box);
+    if(!result){const char* x=a.trash_box;const char* y=b.trash_box;while(*x&&*x==*y){++x;++y;}result=(unsigned char)*x<(unsigned char)*y?-1:(unsigned char)*x>(unsigned char)*y?1:0;}
     return sort_descending?-result:result;
 }
 static void sort_entries(){
+    sync_selection();char focus[256]{};if(selected>=0)native_copy(focus,256,entries[selected].name);
     for(int i=1;i<entry_count;++i)for(int j=i;j>0&&entry_compare(entries[j],entries[j-1])<0;--j){
         auto value=entries[j];entries[j]=entries[j-1];entries[j-1]=value;
         bool chosen=selection[j];selection[j]=selection[j-1];selection[j-1]=chosen;
         if(selected==j)selected=j-1;else if(selected==j-1)selected=j;
     }
-    selection_anchor=selected;last_click=-1;
+    project_selection(focus);
 }
 static void choose_sort(SortColumn column){
-    if(search_view&&explorer_search.active){status("Wait for search to finish before sorting.");return;}
+    sync_selection();ExplorerEntry anchor{};bool keep=chosen_count>0;if(keep)anchor=primary_entry();
     sort_descending=sort_column==column?!sort_descending:false;sort_column=column;
-    sort_entries();scroll_row=0;dirty=true;
+    if(keep){char path[256];file_info info{};
+        if((anchor.trash_box[0]?join_path(anchor.trash_box,"item",path):join_path(current_dir,anchor.name,path))&&sys_stat(path,&info)==0){anchor.size=info.size;anchor.type=info.type;anchor.modified=info.modified;}}
+    start_listing(keep?&anchor:nullptr,false,keep);scroll_row=0;dirty=true;
 }
 static void date_text(const file_datetime& d,char* out){
     if(!d.year){native_copy(out,32,"Unknown");return;}
@@ -179,141 +268,199 @@ static bool join_path(const char* dir,const char* name,char* out) {
     return wz_join(out,256,dir,wiz_str_equal(dir,"/")?"":"/",name);
 }
 static bool selected_path(char* path) {
-    if(wiz_str_equal(current_dir,"trash:"))return selected>=0&&selected<entry_count&&selection[selected]&&join_path(entries[selected].trash_box,"item",path);
-    return selected>=0&&selected<entry_count&&selection[selected]&&join_path(current_dir,entries[selected].name,path);
+    if(!selection_count())return false;const auto& entry=primary_entry();
+    if(wiz_str_equal(current_dir,"trash:"))return join_path(entry.trash_box,"item",path);
+    return join_path(current_dir,entry.name,path);
 }
 static bool valid_filename(const char* name);
 #include "user/explorer_trash.h"
 static bool trash_view(){return wiz_str_equal(current_dir,"trash:");}
 static bool trash_has_items=false;
-static void refresh_trash_icon(){
-    trash_has_items=false;
-    static char roots[32][256];int count=0;trash_roots(roots,count);
-    for(int root=0;root<count;++root)for(uint64_t i=0;i<8192;++i){
+static struct {char roots[32][256];int count=0,root=0;uint64_t index=0;bool active=false;} trash_icon_scan;
+static void advance_trash_icon(){
+    if(!trash_icon_scan.active||batch.active)return;
+    for(unsigned budget=0;budget<16&&trash_icon_scan.active;++budget){
+        if(trash_icon_scan.root==trash_icon_scan.count){trash_icon_scan.active=false;if(trash_has_items){trash_has_items=false;dirty=true;}return;}
         char name[256],box[256],payload[256],metadata[256];uint64_t size=0,type=0;
-        if(sys_readdir(roots[root],i,name,&size,&type)<=0)break;
-        if(type!=2||!valid_filename(name)||!join_path(roots[root],name,box)||!trash_box_paths(box,payload,metadata))continue;
-        file_info info{};
-        if(sys_stat(payload,&info)==0&&(info.type==1||info.type==2)){trash_has_items=true;return;}
+        int64_t result=sys_readdir(trash_icon_scan.roots[trash_icon_scan.root],trash_icon_scan.index++,name,&size,&type);
+        if(result<=0){++trash_icon_scan.root;trash_icon_scan.index=0;continue;}
+        if(type!=2||!valid_filename(name)||!join_path(trash_icon_scan.roots[trash_icon_scan.root],name,box)||!trash_box_paths(box,payload,metadata))continue;
+        file_info info{};if(sys_stat(payload,&info)==0&&(info.type==1||info.type==2)){
+            trash_icon_scan.active=false;if(!trash_has_items){trash_has_items=true;dirty=true;}return;}
     }
+}
+static void refresh_trash_icon(){
+    trash_icon_scan.root=0;trash_icon_scan.index=0;
+    trash_icon_scan.active=trash_roots(trash_icon_scan.roots,trash_icon_scan.count);advance_trash_icon();
 }
 static void layout(int width,int height);
 static void restore_selection();
-static void load_trash(){
-    static char roots[32][256];int count=0;
-    listing_error=!trash_roots(roots,count);
-    for(int root=0;root<count;++root){uint64_t i=0;for(;i<8192;++i){
-        char name[256],box[256],payload[256],metadata[256];uint64_t size=0,type=0;
-        int64_t result=sys_readdir(roots[root],i,name,&size,&type);
-        if(result<0){listing_error=true;break;}if(!result)break;
-        if(type!=2||!valid_filename(name)||!join_path(roots[root],name,box)||!trash_box_paths(box,payload,metadata))continue;
-        file_info info{};if(sys_stat(payload,&info)!=0)continue;
-        if(info.type!=1&&info.type!=2){listing_error=true;continue;}
-        if(entry_count==512){listing_truncated=true;return;}
-        ExplorerEntry value{};value.type=info.type;value.size=info.size;value.modified=info.modified;native_copy(value.trash_box,256,box);
-        TrashRecord record{};
-        if(trash_read(box,record)&&record.type==info.type){
-            const char* leaf=record.original;for(const char* p=leaf;*p;++p)if(*p=='/')leaf=p+1;
-            native_copy(value.name,256,leaf);native_copy(value.original,256,record.original);
-        }else wz_join(value.name,256,"Recovered item ",name,"");
-        int at=entry_count++;while(at>0&&compare(value.name,entries[at-1].name)<0){entries[at]=entries[at-1];--at;}entries[at]=value;
-    }if(i==8192)listing_truncated=true;}
-}
 static void refresh_drives() {
     uint64_t generation=native_call(221,0);
     drive_count=0;
-    char name[256];uint64_t size,type;
-    for(uint64_t i=0;i<8192;++i){
-        if(sys_readdir("/mnt",i,name,&size,&type)<=0)break;
-        if(type!=2||wiz_str_equal(name,".")||wiz_str_equal(name,".."))continue;
-        ExplorerDrive drive{};
-        if(!join_path("/mnt",name,drive.path)||(int64_t)native_call(221,1,(uint64_t)drive.path)!=1)continue;
-        native_copy(drive.name,sizeof(drive.name),name);
-        if(drive_count==8)break;
-        int at=drive_count++;
-        while(at>0&&compare(drive.name,drives[at-1].name)<0){drives[at]=drives[at-1];--at;}
-        drives[at]=drive;
+    for(uint64_t i=0;i<32;++i){
+        ExplorerDrive drive{};int64_t result=(int64_t)native_call(221,3,i,(uint64_t)drive.path,256);
+        if(result<=0)break;if((int64_t)native_call(221,1,(uint64_t)drive.path)!=1)continue;
+        const char* leaf=drive.path;for(const char* p=leaf;*p;++p)if(*p=='/'&&p[1])leaf=p+1;
+        native_copy(drive.name,sizeof(drive.name),leaf);if(drive_count==8)break;
+        int at=drive_count++;while(at>0&&compare(drive.name,drives[at-1].name)<0){drives[at]=drives[at-1];--at;}drives[at]=drive;
     }
     storage_generation=generation;
     layout_sidebar();
 }
+static void offer_listing_entry(const ExplorerEntry& value){
+    if(bulk_selection.active){if(!bulk_selection.items.ensure(bulk_selection.count+1)){fail_listing("Not enough workspace to select everything. Previous selection kept.");return;}
+        bulk_selection.items[bulk_selection.count++]=value;}
+    else {int j=find_choice(value);if(j>=0){chosen_entries[j]=value;listing.seen[j]=true;}}
+    listing_page.offer(value);
+}
+static void search_listing_entry(const SearchResult& result){
+    ExplorerEntry value{};native_copy(value.name,256,result.path);value.size=result.size;value.type=result.type;
+    file_info info{};if(sys_stat(result.path,&info)!=0){listing.error=true;return;}value.modified=info.modified;offer_listing_entry(value);
+}
+static bool paged_listing(){return listing.active||listing.has_previous||listing.has_next;}
+static void listing_status(){
+    char line[192],number[24];native_number(entry_count,number);native_copy(line,sizeof(line),number);wz_append(line,sizeof(line)," shown / ");
+    native_number(listing.total,number);wz_append(line,sizeof(line),number);wz_append(line,sizeof(line),search_view?" matches.":" items.");
+    if(chosen_count){native_number(chosen_count,number);wz_append(line,sizeof(line)," ");wz_append(line,sizeof(line),number);wz_append(line,sizeof(line)," selected across pages.");}
+    if(listing_error)wz_append(line,sizeof(line)," Some items were skipped.");
+    if(listing.has_previous||listing.has_next)wz_append(line,sizeof(line)," Ctrl+Page Up/Down changes page.");
+    status(line);
+}
+static void fail_listing(const char* reason){
+    if(bulk_selection.active)abort_bulk_selection();
+    listing.active=false;explorer_search.cancel();listing_error=true;sort_column=listing.published_column;sort_descending=listing.published_descending;status(reason);layout(WIDTH,HEIGHT);
+}
+static void cancel_listing(){
+    if(bulk_selection.active)abort_bulk_selection();
+    if(!listing.active)return;listing.active=false;listing.cancelled=true;explorer_search.cancel();
+    sort_column=listing.published_column;sort_descending=listing.published_descending;
+    status("Loading cancelled. The last complete page was kept; Refresh to reload.");layout(WIDTH,HEIGHT);
+}
+static void sort_bulk_selection(){
+    auto& items=bulk_selection.items;unsigned n=bulk_selection.count;
+    auto sift=[&](unsigned root,unsigned count){for(;;){unsigned child=root*2+1;if(child>=count)return;
+        if(child+1<count&&entry_compare(items[child],items[child+1])<0)++child;
+        if(entry_compare(items[root],items[child])>=0)return;ExplorerEntry tmp=items[root];items[root]=items[child];items[child]=tmp;root=child;}};
+    for(unsigned i=n/2;i;--i)sift(i-1,n);
+    for(unsigned i=n;i>1;--i){ExplorerEntry tmp=items[0];items[0]=items[i-1];items[i-1]=tmp;sift(0,i-1);}
+}
+static void finish_listing(){
+    end_drag();
+    if(native_call(221,0)!=listing.generation){fail_listing("Storage changed while loading. Refresh to reload the folder.");return;}
+    sync_selection();
+    if(!listing.trash&&!listing.search){file_info now{};
+        if(sys_stat(current_dir,&now)!=0||now.type!=2){fail_listing("Folder disappeared. The last page was kept. Refresh or choose another folder.");return;}
+        if(listing.initial.modified.year&&date_key(now.modified)!=date_key(listing.initial.modified)){
+            fail_listing("Folder changed while loading. The last page was kept. Refresh to reload.");return;}}
+    if(bulk_selection.active&&listing.error){fail_listing("Some items could not be read. Previous selection kept; refresh before selecting all.");return;}
+    listing_page.finish();
+    if(bulk_selection.active){
+        if(!listing.seen.ensure(bulk_selection.count)){fail_listing("Not enough workspace to select everything. Previous selection kept.");return;}
+        sort_bulk_selection();chosen_entries.swap(bulk_selection.items);chosen_count=(int)bulk_selection.count;rehash_choices();
+        for(int i=0;i<chosen_count;++i)listing.seen[i]=true;
+        abort_bulk_selection();
+    }
+    for(int j=0;j<chosen_count;)if(!listing.seen[j]&&!listing.error)remove_choice(j);else ++j;
+    entry_count=(int)listing_page.count;for(int i=0;i<entry_count;++i)entries[i]=listing_page.items[i];
+    listing.total=listing_page.total;listing.has_previous=listing_page.reverse?listing_page.after>0:listing_page.before>0;
+    listing.has_next=listing_page.reverse?listing_page.before>0:listing_page.after>0;
+    listing.active=false;listing_error=listing.error;listing_truncated=false;
+    listing.published_column=sort_column;listing.published_descending=sort_descending;
+    project_selection(listing.focus);scroll_row=listing.keep_scroll?listing.previous_scroll:selected>=VISIBLE?selected-VISIBLE+1:0;
+    if(listing.reveal){listing.reveal=false;if(selected<0&&chosen_count==1){ExplorerEntry anchor=chosen_entries[0];start_listing(&anchor,false,true);return;}}
+    if(listing.trash)trash_has_items=listing.total!=0;
+    listing_status();layout(WIDTH,HEIGHT);
+}
+static void advance_listing(){
+    if(!listing.active||batch.active||zip_writer.active())return;
+    if(native_call(221,0)!=listing.generation){fail_listing("Storage changed while loading. Refresh to reload the folder.");return;}
+    if(listing.search){explorer_search.step(32);listing.error|=explorer_search.skipped!=0;
+        if(listing.active&&!explorer_search.active)finish_listing();
+    }else for(unsigned budget=0;budget<32&&listing.active;++budget){
+        if(listing.root==listing.roots_count){finish_listing();break;}
+        char name[256]{};uint64_t size=0,type=0;
+        int64_t result=sys_readdir(listing.roots[listing.root],listing.index++,name,&size,&type);
+        if(result<0){fail_listing("Folder read failed. The last complete page was kept. Reconnect storage, then Refresh.");break;}
+        if(!result){++listing.root;listing.index=0;continue;}
+        if(!name[0]||tool_equal(name,".")||tool_equal(name,".."))continue;
+        ExplorerEntry value{};
+        if(listing.trash){
+            char box[256],payload[256],metadata[256];
+            if(type!=2||!valid_filename(name)||!join_path(listing.roots[listing.root],name,box)||!trash_box_paths(box,payload,metadata))continue;
+            file_info info{};if(sys_stat(payload,&info)!=0)continue;if(info.type!=1&&info.type!=2){listing.error=true;continue;}
+            value.type=info.type;value.size=info.size;value.modified=info.modified;native_copy(value.trash_box,256,box);TrashRecord record{};
+            if(trash_read(box,record)&&record.type==info.type){const char* leaf=record.original;for(const char* p=leaf;*p;++p)if(*p=='/')leaf=p+1;
+                native_copy(value.name,256,leaf);native_copy(value.original,256,record.original);}
+            else wz_join(value.name,256,"Recovered item ",name,"");
+        }else {
+            if(compare(name,TRASH_STORE)==0||(!show_hidden&&name[0]=='.'))continue;
+            native_copy(value.name,256,name);value.size=size;value.type=type;char path[256];file_info info{};
+            if(!join_path(current_dir,name,path)){listing.error=true;continue;}
+            if(sys_stat(path,&info)==0)value.modified=info.modified;else {listing.error=true;continue;}
+            if(tool_equal(current_dir,"/mnt")&&type==2)value.external_drive=(int64_t)native_call(221,1,(uint64_t)path)==1;
+        }
+        offer_listing_entry(value);
+    }
+    if(listing.active&&frame%15==0){char text[128]="Loading page... ",number[24];native_number(listing_page.total,number);
+        wz_append(text,sizeof(text),number);wz_append(text,sizeof(text),listing.search?" matches scanned. Escape cancels.":" items scanned. Escape cancels.");status(text);}
+}
+static void start_listing(const ExplorerEntry* boundary,bool backwards,bool inclusive,bool preserve_scroll){
+    sync_selection();if(selected>=0)native_copy(listing.focus,256,primary_entry().name);else listing.focus[0]=0;
+    listing.keep_scroll=preserve_scroll;listing.previous_scroll=scroll_row;
+    explorer_search.cancel();listing.active=true;listing.cancelled=listing.error=false;listing.search=search_view;listing.trash=trash_view();
+    listing.root=0;listing.index=0;listing.generation=native_call(221,0);for(int j=0;j<chosen_count;++j)listing.seen[j]=false;
+    listing_page.begin(entry_compare,boundary,backwards,inclusive);listing.initial={};
+    if(listing.search){explorer_search.sink=search_listing_entry;
+        if(!explorer_search.begin(current_dir,search_query)){fail_listing("Cannot search this folder.");return;}}
+    else if(listing.trash){int roots=0;if(!trash_roots(listing.roots,roots)){fail_listing("Some Trash locations could not be read. Reconnect storage, then Refresh.");return;}listing.roots_count=(unsigned)roots;}
+    else {native_copy(listing.roots[0],256,current_dir);listing.roots_count=1;
+        if(sys_stat(current_dir,&listing.initial)!=0){fail_listing("Cannot read this folder.");return;}}
+    status("Loading page... Escape cancels; the last complete page stays visible.");layout(WIDTH,HEIGHT);advance_listing();
+}
+static void change_page(bool backwards){
+    if(listing.active||dialog!=NONE||!entry_count||batch.active||zip_writer.active()||(backwards?!listing.has_previous:!listing.has_next))return;
+    ExplorerEntry boundary=entries[backwards?0:entry_count-1];start_listing(&boundary,backwards,false);
+}
 static void load_directory() {
-    explorer_search.cancel();search_view=search_edit=false;search_query[0]=0;
-    refresh_drives();
-    current_external=(int64_t)native_call(221,1,(uint64_t)current_dir)==1;
-    context_open=toolbar_more=false;
-    clear_selection();entry_count=0;scroll_row=0;last_click=-1;listing_truncated=false;listing_error=false;
-    if(trash_view()){
-        current_external=false;load_trash();sort_entries();trash_has_items=entry_count>0;native_copy(address,256,"trash:");
-        status(listing_error?"Some Trash locations could not be read. Reconnect storage, then Refresh.":listing_truncated?
-            "Showing the first 512 Trash items. Empty Trash removes all connected Trash contents.":"Select items to Restore or permanently delete. Trash continues to use disk space.");return;
-    }
-    refresh_trash_icon();
-    char name[256]; uint64_t size,type;
-    // Bound work even on broken drivers or directories full of hidden files.
-    uint64_t i=0;
-    for(;i<8192;++i) {
-        int64_t result=sys_readdir(current_dir,i,name,&size,&type);
-        if(result<=0) { listing_error=result<0;break; }
-        if(wiz_str_equal(name,".")||wiz_str_equal(name,"..")||compare(name,TRASH_STORE)==0||(!show_hidden&&name[0]=='.'))continue;
-        if(entry_count==512) { listing_truncated=true;break; }
-        ExplorerEntry value{};native_copy(value.name,sizeof(value.name),name);value.size=size;value.type=type;
-        char metadata_path[256];file_info metadata{};
-        if(join_path(current_dir,name,metadata_path)&&sys_stat(metadata_path,&metadata)==0)value.modified=metadata.modified;
-        if(wiz_str_equal(current_dir,"/mnt")&&type==2){
-            char path[256];value.external_drive=join_path(current_dir,name,path)&&(int64_t)native_call(221,1,(uint64_t)path)==1;
-        }
-        int at=entry_count++;
-        while(at>0 && ((value.type==2&&entries[at-1].type!=2) ||
-              ((value.type==2)==(entries[at-1].type==2)&&compare(value.name,entries[at-1].name)<0))) {
-            entries[at]=entries[at-1];--at;
-        }
-        entries[at]=value;
-    }
-    if(i==8192)listing_truncated=true;
-    sort_entries();
-    native_copy(address,sizeof(address),current_dir);
-    if(listing_error)status("Folder read failed. Reconnect storage, then Refresh.");
-    else if(listing_truncated)status("Showing the first 512 items; this folder has more entries.");
-    else status("Ctrl-click to toggle, Shift-click for a range, Ctrl+A for all. Double-click to open.");
-    dirty=true;
+    sync_selection();bool keep=tool_equal(listing.view_path,current_dir)&&!listing.search&&entry_count>0;
+    ExplorerEntry boundary{};if(keep)boundary=entries[0];else {clear_selection();entry_count=0;listing.has_previous=listing.has_next=false;listing.total=0;listing.reveal=false;}
+    explorer_search.cancel();search_view=search_edit=false;search_query[0]=0;refresh_drives();
+    current_external=!trash_view()&&(int64_t)native_call(221,1,(uint64_t)current_dir)==1;
+    context_open=toolbar_more=false;if(!keep)scroll_row=0;last_click=-1;listing_truncated=listing_error=false;
+    native_copy(listing.view_path,256,current_dir);native_copy(address,256,current_dir);
+    listing.published_column=sort_column;listing.published_descending=sort_descending;
+    refresh_trash_icon();start_listing(keep?&boundary:nullptr,false,keep,keep);
 }
-static void clear_search(){
-    explorer_search.cancel();search_view=search_edit=false;search_query[0]=0;load_directory();
-}
+static void clear_search(){explorer_search.cancel();search_view=search_edit=false;search_query[0]=0;load_directory();}
 static void begin_search(){
     if(trash_view()){status("Search is available in ordinary folders.");return;}
     if(!search_query[0]){clear_search();return;}
-    explorer_search.cancel();
-    if(!explorer_search.begin(current_dir,search_query)){status("Cannot search this folder.");return;}
-    search_view=true;search_edit=false;address_edit=context_open=false;clear_selection();entry_count=0;scroll_row=0;
-    listing_error=listing_truncated=false;status("Searching this folder and its subfolders...");
+    explorer_search.cancel();search_view=true;search_edit=false;address_edit=context_open=false;clear_selection();entry_count=0;scroll_row=0;
+    listing.has_previous=listing.has_next=false;listing.total=0;listing_error=listing_truncated=false;start_listing();
 }
-static void advance_search(){
-    if(!search_view||!explorer_search.active||dialog!=NONE)return;
-    unsigned before=explorer_search.count;explorer_search.step();
-    for(unsigned i=before;i<explorer_search.count;++i){auto& value=entries[i];value={};
-        native_copy(value.name,256,explorer_search.results[i].path);value.size=explorer_search.results[i].size;value.type=explorer_search.results[i].type;}
-    entry_count=(int)explorer_search.count;
-    if(!explorer_search.active){
-        for(int i=0;i<entry_count;++i){file_info info{};if(sys_stat(entries[i].name,&info)==0)entries[i].modified=info.modified;}
-        sort_entries();
-    }listing_error=explorer_search.skipped>0;listing_truncated=explorer_search.truncated;
-    if(before!=explorer_search.count||!explorer_search.active||frame%15==0){
-        char line[192],number[24];native_number(entry_count,number);native_copy(line,sizeof(line),number);
-        wz_append(line,sizeof(line),explorer_search.active?" matches. Searching...":explorer_search.truncated?" matches. Result limit reached.":" matches. Search complete.");
-        if(explorer_search.skipped)wz_append(line,sizeof(line)," Some folders/items were skipped.");
-        wz_append(line,sizeof(line)," Clear search to return to the folder.");status(line);
-    }
+static void advance_search(){if(search_view)advance_listing();}
+static void begin_select_all(){
+    if(dialog!=NONE||selection_job.active||batch.active||zip_writer.active())return;
+    sync_selection();ExplorerEntry boundary{};bool keep=entry_count>0;if(keep)boundary=entries[0];
+    if(listing.active)cancel_listing();bulk_selection.items.clear();bulk_selection.count=0;bulk_selection.active=true;listing.reveal=false;
+    dialog=SELECTION_PROGRESS;start_listing(keep?&boundary:nullptr,false,keep,true);dirty=true;
+}
+static void reveal_file(const char* name){
+    char path[256];file_info info{};if(!join_path(current_dir,name,path)||sys_stat(path,&info)!=0)return;
+    ExplorerEntry value{};native_copy(value.name,256,name);value.size=info.size;value.type=info.type;value.modified=info.modified;
+    clear_selection();if(!add_choice(value)){status("Not enough workspace to select this item.");return;}project_selection(name);listing.reveal=true;listing.keep_scroll=false;
+    native_copy(listing.focus,256,name);
+    if(!listing.active)start_listing();
 }
 static void open_containing_folder(){
     char path[256],parent[256];if(!selected_path(path))return;
     const char* leaf=path;for(const char* p=path;*p;++p)if(*p=='/')leaf=p+1;
     char name[256];native_copy(name,256,leaf);tool_parent(path,parent);
-    if(navigate(parent))for(int i=0;i<entry_count;++i)if(tool_equal(entries[i].name,name)){
-        selection[i]=true;selected=selection_anchor=i;scroll_row=i>VISIBLE-1?i-VISIBLE+1:0;break;}
+    if(navigate(parent))reveal_file(name);
 }
 static bool navigate(const char* path,bool remember) {
+    end_drag();read_favourites();
     char absolute[256]; file_info info{};
     if(wiz_str_equal(path,"trash:"))native_copy(absolute,256,"trash:");
     else {
@@ -330,21 +477,52 @@ static bool navigate(const char* path,bool remember) {
     if(!trash_view())native_call(80,(uint64_t)current_dir); // App launches inherit the folder being browsed.
     address_edit=false;load_directory();layout(WIDTH,HEIGHT);return true;
 }
+static void refresh_favourites(){for(unsigned i=0;i<favourite_count;++i){file_info info{};bool available=sys_stat(favourites[i],&info)==0&&info.type==2;if(available!=favourite_available[i])dirty=true;favourite_available[i]=available;}}
+static void read_favourites(){
+    file_info info{};if(sys_stat(favourites_file,&info)!=0){favourite_count=0;return;}
+    if(info.size>8240)return;
+    char text[8241];uint64_t fd=sys_open(favourites_file,0);if(fd==(uint64_t)-1)return;
+    unsigned used=0;while(used<info.size){uint64_t n=sys_read(fd,text+used,info.size-used);if(!n||n>info.size-used){sys_close(fd);return;}used+=(unsigned)n;}sys_close(fd);text[used]=0;
+    const char* header="WYZAR-FAVOURITES-1\n";unsigned h=native_length(header);if(used<h)return;for(unsigned i=0;i<h;++i)if(text[i]!=header[i])return;
+    char parsed[32][256];unsigned count=0,at=h;
+    while(at<used){char path[256];unsigned n=0;while(at<used&&text[at]!='\n'){unsigned char c=text[at++];if(c<32||c==127||n==255)return;path[n++]=c;}if(at==used||!n||count==32)return;++at;path[n]=0;
+        if(path[0]!='/'||!NativeFileDialog::absolute("/",path,parsed[count])||!tool_equal(path,parsed[count])||trash_internal(path))return;
+        for(unsigned j=0;j<count;++j)if(tool_equal(parsed[j],path))return;++count;
+    }
+    favourite_count=count;for(unsigned i=0;i<count;++i)native_copy(favourites[i],256,parsed[i]);refresh_favourites();
+}
+static bool save_favourites(const char paths[][256],unsigned count){
+    char text[8241];native_copy(text,sizeof(text),"WYZAR-FAVOURITES-1\n");
+    for(unsigned i=0;i<count;++i){if(!wz_append(text,sizeof(text),paths[i])||!wz_append(text,sizeof(text),"\n"))return false;}
+    if(sys_replace(favourites_file,text,native_length(text))!=0){status("Could not save folder favourites. Previous pins kept.");return false;}
+    favourite_count=count;for(unsigned i=0;i<count;++i)native_copy(favourites[i],256,paths[i]);refresh_favourites();layout_sidebar();if(sidebar_scroll>sidebar_max_scroll())sidebar_scroll=sidebar_max_scroll();dirty=true;return true;
+}
+static bool favourite_target(char* path){
+    if(trash_view())return false;
+    if(selection_count()==1&&primary_entry().type==2)return selected_path(path);
+    return native_copy(path,256,current_dir);
+}
+static int favourite_index(const char* path){for(unsigned i=0;i<favourite_count;++i)if(tool_equal(path,favourites[i]))return (int)i;return -1;}
+static void remove_favourite(unsigned at){
+    if(at>=favourite_count)return;char removed[256];native_copy(removed,256,favourites[at]);read_favourites();int now=favourite_index(removed);if(now<0)return;at=(unsigned)now;
+    char paths[32][256];unsigned count=0;for(unsigned i=0;i<favourite_count;++i)if(i!=at)native_copy(paths[count++],256,favourites[i]);
+    if(save_favourites(paths,count))status("Folder removed from favourites.");
+}
+static void toggle_favourite(){
+    char path[256];if(!favourite_target(path))return;
+    read_favourites();int found=favourite_index(path);if(found>=0){remove_favourite(found);return;}
+    if(favourite_count==32){status("Favourites holds 32 folders. Unpin one before adding another.");return;}
+    char paths[32][256];for(unsigned i=0;i<favourite_count;++i)native_copy(paths[i],256,favourites[i]);native_copy(paths[favourite_count],256,path);
+    if(save_favourites(paths,favourite_count+1))status("Folder pinned to favourites.");
+}
 static void poll_storage_changes() {
     if(frame-last_storage_poll<30||dialog!=NONE||address_edit||search_edit||context_open||search_view)return;
-    last_storage_poll=frame;
+    last_storage_poll=frame;refresh_favourites();
     uint64_t generation=native_call(221,0);
     if((int64_t)generation<0||generation==storage_generation)return;
     file_info info{};
     if(current_external&&sys_stat(current_dir,&info)!=0){navigate("/mnt",false);return;}
-    static char chosen[512][256];int chosen_count=0,previous_scroll=scroll_row;
-    for(int i=0;i<entry_count;++i)if(selection[i])native_copy(chosen[chosen_count++],256,trash_view()?entries[i].trash_box:entries[i].name);
     load_directory();
-    for(int i=0;i<entry_count;++i)for(int j=0;j<chosen_count;++j)if(wiz_str_equal(trash_view()?entries[i].trash_box:entries[i].name,chosen[j])){
-        selection[i]=true;if(selected<0)selected=selection_anchor=i;break;}
-    scroll_row=previous_scroll;
-    int maximum=entry_count-VISIBLE;if(maximum<0)maximum=0;
-    if(scroll_row>maximum)scroll_row=maximum;
 }
 static void history_step(int direction) {
     int next=history_at+direction;
@@ -353,17 +531,18 @@ static void history_step(int direction) {
 static void select_row(int index,uint32_t mods=0) {
     if(index<0||index>=entry_count)return;
     if((mods&WIN_MOD_SHIFT)&&selection_anchor>=0){
-        if(!(mods&WIN_MOD_CTRL))for(bool& value:selection)value=false;
+        if(!(mods&WIN_MOD_CTRL))clear_chosen();
         int first=index<selection_anchor?index:selection_anchor,last=index>selection_anchor?index:selection_anchor;
         for(int i=first;i<=last;++i)selection[i]=true;
     }else if(mods&WIN_MOD_CTRL){selection[index]=!selection[index];selection_anchor=index;}
-    else {for(bool& value:selection)value=false;selection[index]=true;selection_anchor=index;}
+    else {clear_chosen();selection[index]=true;selection_anchor=index;}
     selected=index;if(selected<scroll_row)scroll_row=selected;
     if(selected>=scroll_row+VISIBLE)scroll_row=selected-VISIBLE+1;
     last_click=-1;dirty=true;
-    if(trash_view()&&selection_count()==1)status(entries[selected].original[0]?entries[selected].original:"Original location unavailable. This item remains in Trash.");
+    if(trash_view()&&selection_count()==1)status(primary_entry().original[0]?primary_entry().original:"Original location unavailable. This item remains in Trash.");
     else if(selection_count()>1){char n[24],line[80];native_number(selection_count(),n);wz_join(line,sizeof(line),n," items selected","");status(line);}
-    else if(wiz_name_is_package(entries[selected].name))status("Double-click runs this app. Install adds it to Start; Pin keeps it in this location.");
+    else if(wiz_name_is_package(primary_entry().name))status("Double-click runs this app. Install adds it to Start; Pin keeps it in this location.");
+    if(selection_limit_hit){selection_limit_hit=false;status("Selection workspace is full. Clear some selections or finish another operation.");}
 }
 static void open_with_notepad();
 static void open_with_viewer();
@@ -380,7 +559,7 @@ static bool text_document(const char* name) {
 static void open_selected() {
     if(trash_view()){restore_selection();return;}
     char path[256];if(!selected_path(path))return;
-    if(entries[selected].type==2) { navigate(path);return; }
+    if(primary_entry().type==2) { navigate(path);return; }
     if(app_name_supported(path)) {
         int64_t pid=native_call(213,(uint64_t)path,1);
         if(pid<=0){status("Could not launch this app. Its package may be invalid or unsupported.");return;}
@@ -399,31 +578,31 @@ static void open_selected() {
     bool binary=false;for(uint64_t i=0;i<n;++i)if((uint8_t)dialog_text[i]<32&&dialog_text[i]!='\n'&&dialog_text[i]!='\r'&&dialog_text[i]!='\t')binary=true;
     if(binary)native_copy(dialog_text,sizeof(dialog_text),"This file has binary content. A viewer for this file type is not installed.");
     else dialog_text[n]=0;
-    native_copy(dialog_target,sizeof(dialog_target),entries[selected].name);dialog=PREVIEW;dirty=true;
+    native_copy(dialog_target,sizeof(dialog_target),primary_entry().name);dialog=PREVIEW;dirty=true;
 }
 static void open_with_notepad() {
-    char path[256];if(!selected_path(path)||entries[selected].type!=1)return;
+    char path[256];if(!selected_path(path)||primary_entry().type!=1)return;
     int64_t pid=native_call(216,(uint64_t)"/bin/notepad.wiz",(uint64_t)path);
     if(pid<=0){status("Could not open Notepad. Check that /bin/notepad.wiz is available.");return;}
     dialog=NONE;status("File opened in Notepad.");
 }
 static void extract_selected(){
-    char path[256];if(selection_count()!=1||!selected_path(path)||entries[selected].type!=1||!tool_extension(path,".zip"))return;
+    char path[256];if(selection_count()!=1||!selected_path(path)||primary_entry().type!=1||!tool_extension(path,".zip"))return;
     if((int64_t)native_call(216,(uint64_t)"/share/system/extract.wiz",(uint64_t)path,0)<=0)
         status("Could not open the extraction dialog. Check /share/system/extract.wiz.");
 }
 static void choose_open_with() {
-    if(selected<0||entries[selected].type!=1)return;
+    if(selected<0||primary_entry().type!=1)return;
     dialog=OPEN_WITH;address_edit=false;dirty=true;
 }
 static void open_with_viewer() {
-    char path[256];if(!selected_path(path)||entries[selected].type!=1)return;
+    char path[256];if(!selected_path(path)||primary_entry().type!=1)return;
     int64_t pid=native_call(216,(uint64_t)"/bin/image_viewer.wiz",(uint64_t)path);
     if(pid<=0){status("Could not open Image Viewer. Check /bin/image_viewer.wiz.");return;}
     dialog=NONE;status("File opened in Image Viewer.");
 }
 static void open_with_music() {
-    char path[256];if(!selected_path(path)||entries[selected].type!=1)return;
+    char path[256];if(!selected_path(path)||primary_entry().type!=1)return;
     int64_t pid=native_call(216,(uint64_t)"/bin/music_player.wiz",(uint64_t)path);
     if(pid<=0){status("Could not open Music Player. Check /bin/music_player.wiz.");return;}
     dialog=NONE;status("File opened in Music Player.");
@@ -436,14 +615,14 @@ static void begin_dialog(Dialog kind) {
     if(kind==RENAME&&!selected_path(dialog_target))return;
     if(kind==DELETE_ITEM||kind==DELETE_FOREVER){
         if(!selection_count())return;
-        for(int i=0;i<entry_count;++i)if(selection[i]){
-            if(trash_view())native_copy(dialog_target,256,entries[i].name);
-            else if(!join_path(current_dir,entries[i].name,dialog_target))return;break;}
+        for(int i=0;i<chosen_count;++i){
+            if(trash_view())native_copy(dialog_target,256,chosen_entries[i].name);
+            else if(!join_path(current_dir,chosen_entries[i].name,dialog_target))return;break;}
     }
     if((kind==DELETE_ITEM||kind==DELETE_FOREVER)&&selection_count()>1){char n[24];native_number(selection_count(),n);wz_join(dialog_target,sizeof(dialog_target),n," selected items","");}
     if(kind==EMPTY_TRASH){if(!trash_view())return;native_copy(dialog_target,256,"All Trash contents on connected drives.");}
     edit_text[0]=0;
-    if(kind==RENAME)native_copy(edit_text,sizeof(edit_text),entries[selected].name);
+    if(kind==RENAME)native_copy(edit_text,sizeof(edit_text),primary_entry().name);
     if(kind==NEW_FOLDER)native_copy(edit_text,sizeof(edit_text),"New folder");
     if(kind==NEW_FILE)native_copy(edit_text,sizeof(edit_text),"New file.txt");
     dialog_input.first=0;dialog_input.cursor.reset((unsigned)frame);
@@ -451,9 +630,12 @@ static void begin_dialog(Dialog kind) {
 }
 static void begin_zip(){
     if(trash_view()||batch.active||zip_writer.active()||!selection_count())return;
+    if(chosen_count>(int)ZipArchive::max_entries){status("ZIP creation supports at most 4,096 archive entries. Choose fewer items.");return;}
+    if(chosen_count>32){begin_selection_job(SELECT_ZIP);return;}
+    zip_paths.clear();if(!zip_paths.ensure(chosen_count)){status("Not enough selection workspace to prepare ZIP sources.");return;}
     explorer_search.cancel();zip_count=0;
-    for(int i=0;i<entry_count;++i)if(selection[i]){
-        if(!join_path(current_dir,entries[i].name,zip_paths[zip_count])){status("A selected path is too long.");return;}++zip_count;}
+    for(int i=0;i<chosen_count;++i){
+        if(!join_path(current_dir,chosen_entries[i].name,zip_paths[zip_count])){status("A selected path is too long.");return;}++zip_count;}
     native_copy(edit_text,sizeof(edit_text),"Archive.zip");
     if(zip_count==1){const char* leaf=zip_paths[0];for(const char* p=leaf;*p;++p)if(*p=='/')leaf=p+1;
         if(native_length(leaf)+4<sizeof(edit_text)){native_copy(edit_text,sizeof(edit_text),leaf);wz_append(edit_text,sizeof(edit_text),".zip");}}
@@ -465,9 +647,7 @@ static void advance_zip(){
     zip_writer.step();
     if(!zip_writer.active()){
         dialog=NONE;load_directory();status(zip_writer.message);
-        if(zip_writer.success){const char* leaf=zip_writer.target;for(const char* p=leaf;*p;++p)if(*p=='/')leaf=p+1;
-            for(int i=0;i<entry_count;++i)if(tool_equal(entries[i].name,leaf)){selection[i]=true;selected=selection_anchor=i;
-                scroll_row=i>=VISIBLE?i-VISIBLE+1:0;break;}}
+        if(zip_writer.success){const char* leaf=zip_writer.target;for(const char* p=leaf;*p;++p)if(*p=='/')leaf=p+1;reveal_file(leaf);}
     }else if(frame%6==0)dirty=true;
 }
 static bool valid_filename(const char* name) {
@@ -486,7 +666,7 @@ static void commit_dialog() {
         char destination[256];
         if(!valid_filename(edit_text)||!zip_path(edit_text,false)||!join_path(current_dir,edit_text,destination)){
             status("Use a valid ZIP filename without folders, trailing spaces or dots.");return;}
-        static const char* chosen[512];for(unsigned i=0;i<zip_count;++i)chosen[i]=zip_paths[i];
+        static const char* chosen[ZipArchive::max_entries];for(unsigned i=0;i<zip_count;++i)chosen[i]=zip_paths[i];
         if(!zip_writer.begin(chosen,zip_count,current_dir,destination)){status(zip_writer.message);return;}
         dialog=ZIP_PROGRESS;status(zip_writer.message);return;
     }
@@ -504,27 +684,20 @@ static void commit_dialog() {
         }
     }
     if(result!=0){status("Operation failed: name exists, folder is not empty, or storage is unavailable.");return;}
-    dialog=NONE;load_directory();status("Done.");
+    dialog=NONE;load_directory();reveal_file(edit_text);status("Done.");
 }
 static void copy_selection(bool cut) {
     if(search_view&&cut){status("Open the containing folder before moving this item.");return;}
     if(trash_view())return;
     if(!selection_count())return;
-    clipboard_count=0;
-    for(int i=0;i<entry_count;++i)if(selection[i]){
-        if(!join_path(current_dir,entries[i].name,clipboard_paths[clipboard_count])){status("A selected path is too long.");clipboard_count=0;clipboard[0]=0;return;}
-        ++clipboard_count;
-    }
-    if(!clipboard_count)return;
-    native_copy(clipboard,sizeof(clipboard),clipboard_paths[0]);
-    clipboard_cut=cut;status(cut?"Ready to move. Open a destination folder, then Paste.":"Ready to copy. Open a destination folder, then Paste.");
+    begin_selection_job(cut?SELECT_CUT:SELECT_COPY);return;
 }
 static void copy_as_path(){
-    if(selected<0||!selection_count())return;
-    static char paths[512*257];paths[0]=0;
-    for(int i=0;i<entry_count;++i)if(selection[i]){
-        char path[256];if(!(trash_view()?join_path(entries[i].trash_box,"item",path):join_path(current_dir,entries[i].name,path))){status("A selected path is too long.");return;}
-        if(paths[0])wz_append(paths,sizeof(paths),"\n");wz_append(paths,sizeof(paths),path);
+    if(!selection_count())return;
+    static char paths[65537];paths[0]=0;
+    for(int i=0;i<chosen_count;++i){
+        char path[256];if(!(trash_view()?join_path(chosen_entries[i].trash_box,"item",path):join_path(current_dir,chosen_entries[i].name,path))){status("A selected path is too long.");return;}
+        if((paths[0]&&!wz_append(paths,sizeof(paths),"\n"))||!wz_append(paths,sizeof(paths),path)){status("Selected paths exceed the text clipboard limit. Use Copy to copy the files.");return;}
     }
     status(native_clipboard_set(paths,native_length(paths))?"Selected paths copied.":"Could not copy the paths.");
 }
@@ -582,6 +755,7 @@ static void cancel_transfer() {
     if(transfer.active)finish_transfer("Transfer cancelled. The source file was kept.");
     else {dialog=NONE;load_directory();status(scanning?"Cancelled before any changes.":
         deleting?"Deletion stopped. Items already deleted cannot be restored.":"Transfer cancelled. Completed items were kept.");}
+    batch.paths.clear();batch.records.clear();batch.omit.clear();progress.roots.clear();
 }
 static void begin_transfer(int choice);
 static void walk_folder();
@@ -815,6 +989,7 @@ static void start_next_transfer(){
         transfer.success=progress.skipped==0;
         if(clipboard_cut&&!batch.deleting&&!batch.trashing&&!batch.restoring){int n=0;for(int i=0;i<clipboard_count;++i)if(clipboard_paths[i][0])native_copy(clipboard_paths[n++],256,clipboard_paths[i]);clipboard_count=n;}
         if(clipboard_count)native_copy(clipboard,256,clipboard_paths[0]);else clipboard[0]=0;
+        batch.paths.clear();batch.records.clear();batch.omit.clear();progress.roots.clear();
         dialog=NONE;load_directory();status(progress.skipped?"Finished with skipped items. Remaining source items were kept.":batch.trashing?"Moved to Trash. Open Trash to Restore items.":batch.restoring?
             "Restored. Existing names were kept; duplicates received numbered names.":batch.deleting?"Deletion complete.":"Transfer complete.");return;
     }
@@ -897,12 +1072,14 @@ static void scan_operation(){
     native_copy(transfer.name,sizeof(transfer.name),clipboard);dirty=true;
 }
 static void prepare_operation(){
-    progress={};tree={};transfer={};transfer.input=transfer.output=(uint64_t)-1;
+    reset_progress();tree={};transfer={};transfer.input=transfer.output=(uint64_t)-1;
+    if(!progress.roots.ensure(batch.count)||!batch.omit.ensure(batch.count)){batch.active=false;dialog=NONE;batch.paths.clear();batch.records.clear();batch.omit.clear();progress.roots.clear();status("Not enough workspace to plan this operation. No files changed.");return;}
     batch.mount_generation=native_call(221,0);
     batch.ready=true;batch.scanning=true;context_open=false;address_edit=false;dialog=TRANSFER;dirty=true;
     status("Calculating totals. Cancel to stop before any changes.");
     // File-only selections can be counted without a directory walk. Folder
     // scans yield after every entry and remain cancellable before any changes.
+    if(batch.count>32)return;
     for(int i=0;i<batch.count;++i){file_info info{};
         if(sys_stat(batch.paths[i],&info)!=0||info.type==2)return;
     }
@@ -910,7 +1087,9 @@ static void prepare_operation(){
 }
 static void delete_selection(bool empty){
     if(batch.active||(!empty&&!selection_count()))return;
-    batch={};batch.active=true;batch.deleting=true;
+    if(!empty&&chosen_count>32){begin_selection_job(SELECT_DELETE);return;}
+    reset_batch();batch.active=true;batch.deleting=true;
+    if(!batch.paths.ensure(empty?32:chosen_count)){batch.active=false;status("Not enough workspace to prepare deletion. Nothing changed.");return;}
     batch.purging=trash_view();
     native_copy(batch.directory,256,current_dir);native_copy(batch.root_directory,256,current_dir);
     if(empty){
@@ -919,9 +1098,9 @@ static void delete_selection(bool empty){
         for(int i=0;i<count;++i)native_copy(batch.paths[batch.count++],256,roots[i]);
         prepare_operation();return;
     }
-    for(int i=0;i<entry_count;++i)if(selection[i]){
-        if(trash_view())native_copy(batch.paths[batch.count],256,entries[i].trash_box);
-        else if(!join_path(current_dir,entries[i].name,batch.paths[batch.count])){
+    for(int i=0;i<chosen_count;++i){
+        if(trash_view())native_copy(batch.paths[batch.count],256,chosen_entries[i].trash_box);
+        else if(!join_path(current_dir,chosen_entries[i].name,batch.paths[batch.count])){
             transfer_problem("A selected path is too long. Nothing was deleted.");return;
         }
         ++batch.count;
@@ -930,21 +1109,25 @@ static void delete_selection(bool empty){
 }
 static void trash_selection(){
     if(batch.active||trash_view()||!selection_count())return;
-    batch={};batch.active=true;batch.trashing=true;
+    if(chosen_count>32){begin_selection_job(SELECT_TRASH);return;}
+    reset_batch();batch.active=true;batch.trashing=true;
+    if(!batch.paths.ensure(chosen_count)){batch.active=false;status("Not enough workspace to prepare Trash. Nothing changed.");return;}
     native_copy(batch.directory,256,current_dir);native_copy(batch.root_directory,256,current_dir);
-    for(int i=0;i<entry_count;++i)if(selection[i]){
-        if(!join_path(current_dir,entries[i].name,batch.paths[batch.count])){transfer_problem("A selected path is too long. Nothing changed.");return;}
+    for(int i=0;i<chosen_count;++i){
+        if(!join_path(current_dir,chosen_entries[i].name,batch.paths[batch.count])){transfer_problem("A selected path is too long. Nothing changed.");return;}
         ++batch.count;
     }
     prepare_operation();
 }
 static void restore_selection(){
     if(batch.active||!trash_view()||!selection_count())return;
-    batch={};batch.active=true;batch.restoring=true;
+    if(chosen_count>32){begin_selection_job(SELECT_RESTORE);return;}
+    reset_batch();batch.active=true;batch.restoring=true;
+    if(!batch.paths.ensure(chosen_count)||!batch.records.ensure(chosen_count)){batch.active=false;status("Not enough workspace to prepare Restore. Nothing changed.");return;}
     native_copy(batch.directory,256,current_dir);native_copy(batch.root_directory,256,current_dir);
-    for(int i=0;i<entry_count;++i)if(selection[i]){
-        if(!join_path(entries[i].trash_box,"item",batch.paths[batch.count])){transfer_problem("Trash path is too long.");return;}
-        native_copy(batch.records[batch.count],256,entries[i].trash_box);++batch.count;
+    for(int i=0;i<chosen_count;++i){
+        if(!join_path(chosen_entries[i].trash_box,"item",batch.paths[batch.count])){transfer_problem("Trash path is too long.");return;}
+        native_copy(batch.records[batch.count],256,chosen_entries[i].trash_box);++batch.count;
     }
     prepare_operation();
 }
@@ -952,8 +1135,10 @@ static void paste_selection(){
     if(search_view){status("Clear search before pasting into this folder.");return;}
     if(trash_view())return;
     if(transfer.active||batch.active)return;
-    batch={};progress={};tree={};
+    if(clipboard_count>32){begin_selection_job(SELECT_PASTE);return;}
+    reset_batch();reset_progress();tree={};
     if(!clipboard_count){transfer_problem("Copy or cut items first.");return;}
+    if(!batch.paths.ensure(clipboard_count)){status("Not enough workspace to prepare Paste. No files changed.");return;}
     batch.active=true;
     native_copy(batch.directory,256,current_dir);
     native_copy(batch.root_directory,256,current_dir);
@@ -1017,6 +1202,7 @@ static void advance_properties(){
 }
 static void show_properties(){
     if(dialog!=NONE)return;
+    if(selection_count()>1){begin_selection_job(SELECT_PROPERTIES);return;}
     properties_totals.reset();properties_recursive=false;properties_scroll=properties_max_scroll=0;
     char path[256],number[32];int chosen=selection_count();
     if(!chosen&&trash_view()){status("Select a Trash item to inspect its properties.");return;}
@@ -1027,13 +1213,13 @@ static void show_properties(){
         native_copy(properties_base,sizeof(properties_base),path);wz_append(properties_base,sizeof(properties_base),"\nType: ");
         wz_append(properties_base,sizeof(properties_base),info.type==2?"Folder":info.type==1?"File":"Device");
         if(info.type==1){wz_append(properties_base,sizeof(properties_base),"\nSize: ");native_number(info.size,number);wz_append(properties_base,sizeof(properties_base),number);wz_append(properties_base,sizeof(properties_base)," bytes");}
-        else if(info.type==2&&(!trash_view()||chosen)){properties_recursive=properties_totals.add(path);}
+        else if(info.type==2&&(!trash_view()||chosen)){if(!properties_totals.add(path)){status("Not enough workspace for Properties.");return;}properties_recursive=true;}
         date_text(info.modified,number);wz_append(properties_base,sizeof(properties_base),"\nModified: ");wz_append(properties_base,sizeof(properties_base),number);
     }else {
         native_copy(path,256,current_dir);native_copy(properties_base,sizeof(properties_base),"Selected: ");native_number(chosen,number);
         wz_append(properties_base,sizeof(properties_base),number);wz_append(properties_base,sizeof(properties_base)," items");
-        for(int i=0;i<entry_count;++i)if(selection[i]){char item[256];
-            bool valid=trash_view()?join_path(entries[i].trash_box,"item",item):join_path(current_dir,entries[i].name,item);
+        for(int i=0;i<chosen_count;++i){char item[256];
+            bool valid=trash_view()?join_path(chosen_entries[i].trash_box,"item",item):join_path(current_dir,chosen_entries[i].name,item);
             if(valid)properties_totals.add(item);
         }
         properties_recursive=true;
@@ -1046,6 +1232,72 @@ static void show_properties(){
     }
     if(properties_recursive)properties_totals.begin();
     dialog=PROPERTIES;context_open=toolbar_more=address_edit=search_edit=false;update_properties_text();advance_properties();
+}
+static void cancel_selection_job(){
+    selection_job.active=false;selection_job.paths.clear();selection_job.records.clear();selection_job.totals.reset();
+    if(dialog==SELECTION_PROGRESS)dialog=NONE;status("Selection preparation cancelled. No files changed.");
+}
+static void selection_job_error(const char* reason){cancel_selection_job();status(reason);}
+static void finish_selection_job(){
+    auto action=selection_job.action;selection_job.active=false;dialog=NONE;
+    if(action==SELECT_COPY||action==SELECT_CUT){
+        clipboard_paths.swap(selection_job.paths);clipboard_count=selection_job.written;selection_job.paths.clear();
+        if(clipboard_count)native_copy(clipboard,256,clipboard_paths[0]);clipboard_cut=action==SELECT_CUT;
+        status(clipboard_cut?"Ready to move. Open a destination folder, then Paste.":"Ready to copy. Open a destination folder, then Paste.");
+    }else if(action==SELECT_ZIP){
+        zip_paths.swap(selection_job.paths);selection_job.paths.clear();zip_count=selection_job.written;
+        native_copy(edit_text,sizeof(edit_text),"Archive.zip");dialog=ZIP_NAME;edit_replace=true;dialog_input={};
+        status("Choose a new ZIP filename. Selected sources will be kept.");
+    }else if(action==SELECT_PROPERTIES){
+        properties_totals.reset();properties_totals.roots.swap(selection_job.totals.roots);properties_totals.root_count=selection_job.totals.root_count;
+        selection_job.totals.root_count=0;properties_recursive=true;properties_scroll=properties_max_scroll=0;
+        char number[32];native_number(chosen_count,number);native_copy(properties_base,sizeof(properties_base),"Selected: ");wz_append(properties_base,sizeof(properties_base),number);wz_append(properties_base,sizeof(properties_base)," items");
+        fs_info volume{};if(!search_view&&!trash_view()&&(int64_t)native_call(137,(uint64_t)current_dir,(uint64_t)&volume)==0){
+            wz_append(properties_base,sizeof(properties_base),"\nFilesystem: ");wz_append(properties_base,sizeof(properties_base),volume.fs_type);
+            file_size(volume.free_bytes,number);wz_append(properties_base,sizeof(properties_base),"\nVolume free: ");wz_append(properties_base,sizeof(properties_base),number);
+            file_size(volume.total_bytes,number);wz_append(properties_base,sizeof(properties_base)," / ");wz_append(properties_base,sizeof(properties_base),number);}
+        properties_totals.begin();dialog=PROPERTIES;update_properties_text();advance_properties();
+    }else {
+        reset_batch();batch.paths.swap(selection_job.paths);batch.records.swap(selection_job.records);batch.count=selection_job.written;
+        batch.active=true;batch.deleting=action==SELECT_DELETE;batch.purging=batch.deleting&&trash_view();
+        batch.trashing=action==SELECT_TRASH;batch.restoring=action==SELECT_RESTORE;
+        native_copy(batch.directory,256,current_dir);native_copy(batch.root_directory,256,current_dir);prepare_operation();
+    }
+    dirty=true;
+}
+static void advance_selection_job(){
+    if(!selection_job.active)return;
+    if(native_call(221,0)!=selection_job.generation){selection_job_error("Storage changed. Selection preparation stopped; no files changed.");return;}
+    for(unsigned budget=0;budget<32&&selection_job.index<selection_job.count;++budget){
+        unsigned at=selection_job.index++;char path[256];
+        if(selection_job.action==SELECT_PASTE){
+            if(!clipboard_paths[at][0])continue;native_copy(path,256,clipboard_paths[at]);file_info info{};
+            if(sys_stat(path,&info)==0&&info.type==2&&inside_folder(current_dir,path)){
+                selection_job_error("Cannot copy or move a folder into itself or a subfolder.");return;}
+        }else {const auto& item=chosen_entries[at];
+            bool ok=selection_job.action==SELECT_DELETE&&trash_view()?native_copy(path,256,item.trash_box):
+                selection_job.action==SELECT_RESTORE?join_path(item.trash_box,"item",path):
+                selection_job.action==SELECT_PROPERTIES&&trash_view()?join_path(item.trash_box,"item",path):join_path(current_dir,item.name,path);
+            if(!ok){selection_job_error("A selected path is too long. Nothing changed.");return;}
+        }
+        if(selection_job.action==SELECT_PROPERTIES){if(!selection_job.totals.add(path)){selection_job_error("Not enough workspace for all selected Properties roots. No files changed.");return;}}
+        else {
+            if(!selection_job.paths.ensure(selection_job.written+1)){selection_job_error("Selection workspace is full. No files changed; previous clipboard kept.");return;}
+            native_copy(selection_job.paths[selection_job.written],256,path);
+            if(selection_job.action==SELECT_RESTORE){if(!selection_job.records.ensure(selection_job.written+1)){selection_job_error("Not enough workspace to prepare Restore. No files changed.");return;}
+                native_copy(selection_job.records[selection_job.written],256,chosen_entries[at].trash_box);}
+            ++selection_job.written;
+        }
+    }
+    if(selection_job.index==selection_job.count)finish_selection_job();else if(frame%4==0)dirty=true;
+}
+static void begin_selection_job(SelectionAction action){
+    if(selection_job.active||bulk_selection.active||batch.active||zip_writer.active())return;
+    sync_selection();if(listing.active)cancel_listing();selection_job.paths.clear();selection_job.records.clear();selection_job.totals.reset();
+    reset_batch();reset_progress();properties_totals.reset();zip_paths.clear();zip_count=0;
+    selection_job.action=action;selection_job.index=selection_job.written=0;selection_job.count=action==SELECT_PASTE?clipboard_count:chosen_count;
+    selection_job.generation=native_call(221,0);selection_job.active=true;dialog=SELECTION_PROGRESS;
+    context_open=toolbar_more=address_edit=search_edit=false;advance_selection_job();dirty=true;
 }
 static void operation_amount(uint64_t bytes,uint64_t unit,char* out){
     native_number(bytes/unit,out);
@@ -1074,16 +1326,16 @@ static Button buttons[]={
     {176,62,104,30,"New folder"},{266,62,32,30,"New file"},{344,62,32,30,"Rename"},
     {410,62,32,30,"Copy"},{468,62,32,30,"Cut"},{520,62,32,30,"Paste"},
     {578,62,32,30,"Delete"},{642,62,80,30,"Install"},{708,62,64,30,"Pin"},{762,62,32,30,"Hidden"},
-    {0,62,74,30,"Eject"},{0,62,90,30,"Restore"},{0,62,112,30,"Empty Trash"},{0,62,32,30,"Compress to ZIP"},{0,62,32,30,"Extract all..."},{0,62,32,30,"Properties"},{0,62,32,30,"Sort by date"}
+    {0,62,74,30,"Eject"},{0,62,90,30,"Restore"},{0,62,112,30,"Empty Trash"},{0,62,32,30,"Compress to ZIP"},{0,62,32,30,"Extract all..."},{0,62,32,30,"Properties"},{0,62,32,30,"Sort by date"},{0,62,32,30,"Pin folder"},{0,62,32,30,"Select all"}
 };
 constexpr int BUTTON_COUNT=sizeof(buttons)/sizeof(buttons[0]);
 static bool toolbar_inline[BUTTON_COUNT];
 static bool button_available(int id){
     if(id<4)return true;
-    if(trash_view())return id==10||id==15||id==16;
+    if(trash_view())return id==10||id==15||id==16||id==22;
     if(id==14)return current_external||wiz_str_equal(current_dir,"/mnt");
-    if(id==11||id==12)return selected>=0&&entries[selected].type==1&&wiz_name_is_package(entries[selected].name);
-    if(id==18)return selected>=0&&entries[selected].type==1&&tool_extension(entries[selected].name,".zip");
+    if(id==11||id==12)return selected>=0&&primary_entry().type==1&&wiz_name_is_package(primary_entry().name);
+    if(id==18)return selected>=0&&primary_entry().type==1&&tool_extension(primary_entry().name,".zip");
     if(search_view&&(id==4||id==5||id==6||id==8||id==9||id==10||id==13))return false;
     return id!=15&&id!=16;
 }
@@ -1092,12 +1344,19 @@ static int overflow_count(){int n=0;for(int id=4;id<BUTTON_COUNT;++id)if(button_
 static int overflow_id(int index){for(int id=4;id<BUTTON_COUNT;++id)if(button_available(id)&&!toolbar_inline[id]){if(!index--)return id;}return -1;}
 static int more_x(){return WIDTH-48;}
 static int more_menu_x(){return WIDTH-236;}
-static int more_menu_y(){int y=HEIGHT-36-(overflow_count()*30+12);return y<100?y:100;}
+static int more_row_height(){return 30;}
+static int more_visible_rows(){int rows=(HEIGHT-148)/30;if(rows<1)rows=1;return overflow_count()<rows?overflow_count():rows;}
+static void reveal_more_item(){int rows=more_visible_rows();if(more_item<more_start)more_start=more_item;if(more_item>=more_start+rows)more_start=more_item-rows+1;}
+static int more_menu_y(){int y=HEIGHT-36-(more_visible_rows()*more_row_height()+12);return y<100?y:100;}
 
 static bool icon_only(int id){return (id>=5&&id<=10)||id==13||id==17||id==18||id==19||id==20;}
-static int drive_sidebar_top(){return 101+5*place_step+place_height()+6;}
+static int drive_sidebar_top(){return 101+5*place_step+place_height()+6-sidebar_scroll;}
+static int favourites_top(){return drive_sidebar_top()+(devices_expanded?drive_count*DRIVE_ROW:0)+8;}
+static int sidebar_max_scroll(){int end=favourites_top()+sidebar_scroll+28+(favourite_count?(int)favourite_count*30:24);int excess=end-(HEIGHT-78);return excess>0?excess:0;}
+static bool sidebar_visible(int y,int height){return y>=101&&y+height<=HEIGHT-76;}
 static int visible_drives(){
     if(!devices_expanded)return 0;
+    if(favourite_count)return drive_count;
     int room=HEIGHT-72-drive_sidebar_top();
     int slots=room/DRIVE_ROW;
     if(slots<1)return 0;
@@ -1119,7 +1378,7 @@ static void eject_drive() {
 }
 static void layout(int width,int height) {
     WIDTH=width;HEIGHT=height;CONTEXT_ROW=HEIGHT>=400?31:27;CONTEXT_HEIGHT=CONTEXT_ITEMS*CONTEXT_ROW+14;int x=SIDE+12,y=62;
-    toolbar_more=false;more_item=0;
+    toolbar_more=false;more_item=more_start=0;favourite_context=-1;
     buttons[10].label=trash_view()?"Delete forever":"Delete";
     for(bool& value:toolbar_inline)value=false;
     int limit=more_x()-6;
@@ -1129,27 +1388,28 @@ static void layout(int width,int height) {
     for(unsigned i=0;i<count;++i){int id=primary[i];
         if((id!=18&&!button_available(id))||x+buttons[id].w>limit)continue;
         toolbar_inline[id]=true;buttons[id].x=x;buttons[id].y=y;x+=buttons[id].w+6;}
-    LIST_TOP=138;VISIBLE=(HEIGHT-36-LIST_TOP)/ROW;if(VISIBLE<1)VISIBLE=1;
-    layout_sidebar();
+    LIST_TOP=138;VISIBLE=(HEIGHT-36-(paged_listing()?32:0)-LIST_TOP)/ROW;if(VISIBLE<1)VISIBLE=1;
+    layout_sidebar();if(sidebar_scroll>sidebar_max_scroll())sidebar_scroll=sidebar_max_scroll();
     int maximum=entry_count-VISIBLE;if(maximum<0)maximum=0;
     if(scroll_row>maximum)scroll_row=maximum;hovered_button=-1;dirty=true;
 }
 static bool hit(int x,int y,int rx,int ry,int w,int h){return x>=rx&&x<rx+w&&y>=ry&&y<ry+h;}
 static bool button_enabled(int id) {
+    if(id==22)return !listing.active||entry_count>0;
     if(id==17)return !trash_view()&&selection_count()>0;
-    if(id==18)return !trash_view()&&selection_count()==1&&entries[selected].type==1&&tool_extension(entries[selected].name,".zip");
+    if(id==18)return !trash_view()&&selection_count()==1&&primary_entry().type==1&&tool_extension(primary_entry().name,".zip");
     if(search_view&&(id==4||id==5||id==6||id==8||id==9||id==10||id==11||id==12||id==13||id==15||id==16))return false;
     if(trash_view()){
         if(id==15||id==10)return selection_count()>0;
         if(id==16)return true;
         if(id==2||id==4||id==5||id==6||id==7||id==8||id==9||id==11||id==12||id==13||id==14)return false;
     }
-    if(id==14)return current_external||(wiz_str_equal(current_dir,"/mnt")&&selected>=0&&entries[selected].external_drive);
+    if(id==14)return current_external||(wiz_str_equal(current_dir,"/mnt")&&selected>=0&&primary_entry().external_drive);
     if(id==0)return history_at>0;if(id==1)return history_at+1<history_count;
     if(id==2)return !wiz_str_equal(current_dir,"/");if(id==9)return clipboard_count>0;
     if(id==6)return selection_count()==1;
     if(id==7||id==8||id==10)return selection_count()>0;
-    if(id==11||id==12)return selected>=0&&entries[selected].type==1&&wiz_name_is_package(entries[selected].name);
+    if(id==11||id==12)return selected>=0&&primary_entry().type==1&&wiz_name_is_package(primary_entry().name);
     return true;
 }
 static void button_symbol(int id,int x,int y,uint32_t color) {
@@ -1157,7 +1417,7 @@ static void button_symbol(int id,int x,int y,uint32_t color) {
         NativeIcon::Back,NativeIcon::Forward,NativeIcon::Up,NativeIcon::Refresh,
         NativeIcon::NewFolder,NativeIcon::NewFile,NativeIcon::Rename,NativeIcon::Copy,
         NativeIcon::Cut,NativeIcon::Paste,NativeIcon::Delete,NativeIcon::Install,
-        NativeIcon::Pin,NativeIcon::ShowHidden,NativeIcon::Eject,NativeIcon::Back,NativeIcon::Delete,NativeIcon::Archive,NativeIcon::Install,NativeIcon::NewFile,NativeIcon::Refresh
+        NativeIcon::Pin,NativeIcon::ShowHidden,NativeIcon::Eject,NativeIcon::Back,NativeIcon::Delete,NativeIcon::Archive,NativeIcon::Install,NativeIcon::Properties,NativeIcon::SortDate,NativeIcon::Favourite,NativeIcon::ActualSize
     };
     native_draw_icon(surface,icons[id],x,y,20,color);
 }
@@ -1217,6 +1477,13 @@ static void draw_status(){
     surface.rect(0,HEIGHT-36,WIDTH,36,PANEL);
     surface.text(14,HEIGHT-25,hovered_button>=0&&hovered_button<4?buttons[hovered_button].label:status_line,
                  MUTED,WIDTH-12,12);
+    if(paged_listing()){
+        int y=HEIGHT-66;surface.rect(SIDE,y-2,WIDTH-SIDE,32,BG);
+        char text[80],number[24];native_number(entry_count,text);wz_append(text,sizeof(text)," shown / ");native_number(listing.total,number);wz_append(text,sizeof(text),number);
+        surface.text(SIDE+14,y+9,listing.active?"Loading page...":text,MUTED,WIDTH-218,12);
+        native_dialog_button(surface,{WIDTH-208,y,90,28},"Previous",!listing.active&&listing.has_previous);
+        native_dialog_button(surface,{WIDTH-108,y,90,28},listing.active?"Stop":"Next",listing.active||listing.has_next);
+    }
 }
 static void repaint_hover(){
     const int changed[]={painted_hovered_button,hovered_button};
@@ -1233,6 +1500,39 @@ static void repaint_hover(){
     }
     painted_hovered_button=hovered_button;
 }
+static NativeDialogLayout selection_progress_layout(){return NativeDialogLayout::fit(WIDTH,HEIGHT,3,16);}
+static void sort_header(const char* text,int x,int right,int y,SortColumn column){
+    bool active=sort_column==column;surface.text(x,y+7,text,active?BLUE:MUTED,right-(active?16:0),12);
+    if(active){int end=x+ui_text_width(ui_font_for_pixels(12),text)+6;if(end+10>right)end=right-10;
+        native_draw_icon(surface,sort_descending?NativeIcon::SortDescending:NativeIcon::SortAscending,end,y+10,10,BLUE);}
+}
+static void update_drag(){
+    if(!drag.armed)return;
+    int dx=drag.px-drag.x,dy=drag.py-LIST_TOP+scroll_row*ROW-drag.y;
+    if(!drag.active&&dx*dx+dy*dy<16)return;
+    if(!drag.active){drag.active=true;last_click=-1;if(!(drag.mods&3))clear_chosen();}
+    int current=drag.py-LIST_TOP+scroll_row*ROW,top=current<drag.y?current:drag.y,bottom=current>drag.y?current:drag.y;
+    int left=drag.px<drag.x?drag.px:drag.x,right=drag.px>drag.x?drag.px:drag.x;
+    for(int i=0;i<entry_count;++i){bool inside=right>SIDE+7&&left<WIDTH-20&&bottom>=i*ROW&&top<(i+1)*ROW;
+        selection[i]=(drag.mods&WIN_MOD_CTRL)?drag.base[i]!=inside:(drag.mods&WIN_MOD_SHIFT)?drag.base[i]||inside:inside;}
+    sync_selection();selected=-1;for(int i=0;i<entry_count;++i)if(selection[i]){selected=i;break;}dirty=true;
+}
+static void advance_drag(){
+    if(!drag.active||frame%3)return;int old=scroll_row;
+    if(drag.py<LIST_TOP+18&&scroll_row>0)--scroll_row;
+    if(drag.py>LIST_TOP+VISIBLE*ROW-18&&scroll_row<entry_count-VISIBLE)++scroll_row;
+    if(old!=scroll_row)update_drag();
+}
+static void draw_drag(){
+    if(!drag.active)return;int x=drag.x<drag.px?drag.x:drag.px,r=drag.x>drag.px?drag.x:drag.px;
+    int origin=LIST_TOP+drag.y-scroll_row*ROW,y=origin<drag.py?origin:drag.py,b=origin>drag.py?origin:drag.py;
+    if(x<SIDE+1)x=SIDE+1;if(r>WIDTH-12)r=WIDTH-12;if(y<LIST_TOP)y=LIST_TOP;if(b>LIST_TOP+VISIBLE*ROW)b=LIST_TOP+VISIBLE*ROW;
+    if(r<=x||b<=y)return;
+    // Blend the marquee over rows without hiding names or selection state.
+    for(int py=y;py<b;++py)for(int px=x;px<r;++px){uint32_t& pixel=surface.pixels[py*WIDTH+px];
+        pixel=0xff000000|((((pixel&0x00fefefe)>>1)+((0xff7b64a0&0x00fefefe)>>1))&0x00ffffff);}
+    surface.rect(x,y,r-x,1,BLUE);surface.rect(x,b-1,r-x,1,BLUE);surface.rect(x,y,1,b-y,BLUE);surface.rect(r-1,y,1,b-y,BLUE);
+}
 static void render() {
     surface.rect(0,0,WIDTH,HEIGHT,BG);surface.rect(0,0,WIDTH,52,PANEL);
     surface.rect(0,52,SIDE,HEIGHT-52,PANEL);surface.rect(SIDE,52,1,HEIGHT-52,LINE);
@@ -1243,7 +1543,7 @@ static void render() {
     const char* labels[]={"Home","Applications","App samples","Installed apps","System","Devices"};
     const char* paths[]={"/home","/home/Applications","/share/samples","/apps","/","/mnt"};
     int place_h=place_height();
-    for(int i=0;i<6;++i){int y=101+i*place_step;
+    for(int i=0;i<6;++i){int y=101+i*place_step-sidebar_scroll;if(!sidebar_visible(y,place_h))continue;
         bool selected_place=wiz_str_equal(current_dir,paths[i])||(i==5&&!devices_expanded&&current_external);
         if(selected_place)surface.rounded(8,y,148,place_h,5,0xff3b2d50);
         if(i==5)native_draw_icon(surface,devices_expanded?NativeIcon::DisclosureDown:NativeIcon::Forward,
@@ -1253,8 +1553,8 @@ static void render() {
     }
     int shown=visible_drives(),drive_top=drive_sidebar_top();
     int child_rows=devices_expanded?shown+(shown<drive_count?1:0):0;
-    if(child_rows)surface.rect(27,drive_top-6,1,(child_rows-1)*DRIVE_ROW+DRIVE_ROW/2+6,LINE);
-    for(int i=0;i<shown;++i){int y=drive_top+i*DRIVE_ROW;
+    if(child_rows&&sidebar_visible(drive_top,child_rows*DRIVE_ROW))surface.rect(27,drive_top-6,1,(child_rows-1)*DRIVE_ROW+DRIVE_ROW/2+6,LINE);
+    for(int i=0;i<shown;++i){int y=drive_top+i*DRIVE_ROW;if(!sidebar_visible(y,DRIVE_ROW))continue;
         if(wiz_str_equal(current_dir,drives[i].path))surface.rounded(DRIVE_LEFT,y+1,SIDE-DRIVE_LEFT-8,DRIVE_ROW-2,5,0xff3b2d50);
         surface.rect(27,y+DRIVE_ROW/2,7,1,LINE);
         surface.external_disk(DRIVE_ICON_X,y+(DRIVE_ROW-20)/2,20);
@@ -1264,6 +1564,17 @@ static void render() {
         surface.rect(27,y+DRIVE_ROW/2,7,1,LINE);
         surface.text(DRIVE_ICON_X,y+(DRIVE_ROW-ui_font_for_pixels(12)->height)/2,"All drives...",MUTED,155,12);
     }
+    int fav_top=favourites_top();
+    if(sidebar_visible(fav_top,24))surface.text(16,fav_top+4,"FAVOURITES",MUTED,155,12);
+    for(unsigned i=0;i<favourite_count;++i){int y=fav_top+28+(int)i*30;if(!sidebar_visible(y,30))continue;
+        bool active=tool_equal(current_dir,favourites[i]);if(active)surface.rounded(8,y,148,28,5,0xff3b2d50);
+        native_draw_icon(surface,NativeIcon::Favourite,17,y+5,18,favourite_available[i]?BLUE:MUTED);
+        const char* leaf=favourites[i];for(const char* q=leaf;*q;++q)if(*q=='/'&&q[1])leaf=q+1;
+        surface.text(43,y+7,leaf,favourite_available[i]?INK:0xff766c85,151,12);
+    }
+    if(!favourite_count&&sidebar_visible(fav_top+28,24))surface.text(16,fav_top+32,"Pin folders with ...",MUTED,155,10);
+    int max_side=sidebar_max_scroll();if(max_side){int track=HEIGHT-177,thumb=track*track/(track+max_side);if(thumb<16)thumb=16;
+        surface.rect(SIDE-5,101,2,track,LINE);surface.rect(SIDE-5,101+(track-thumb)*sidebar_scroll/max_side,2,thumb,MUTED);}
     if(trash_view())surface.rounded(8,HEIGHT-71,148,30,5,0xff3b2d50);
     surface.trash(16,HEIGHT-69,24,trash_has_items);
     surface.text(46,HEIGHT-65,"Trash",INK,155);
@@ -1271,9 +1582,9 @@ static void render() {
     surface.rect(SIDE+1,header,WIDTH-SIDE-1,32,0xff2b273b);
     surface.rect(SIDE,header,1,33,LINE);
     surface.rect(SIDE+1,header+32,WIDTH-SIDE-1,1,LINE);
-    surface.text(216,header+7,sort_column==SORT_NAME?(sort_descending?"Name v":"Name ^"):search_view?"Name / location":"Name",MUTED,name_right,12);
-    if(WIDTH>=1000)surface.text(WIDTH-390,header+7,sort_column==SORT_MODIFIED?(sort_descending?"Modified v":"Modified ^"):"Modified",MUTED,type_x-17,12);
-    surface.text(type_x,header+7,sort_column==SORT_TYPE?(sort_descending?"Type v":"Type ^"):"Type",MUTED,size_x-20,12);surface.text(size_x,header+7,sort_column==SORT_SIZE?(sort_descending?"Size v":"Size ^"):"Size",MUTED,WIDTH-20,12);
+    sort_header(search_view?"Name / location":"Name",216,name_right,header,SORT_NAME);
+    if(WIDTH>=1000)sort_header("Modified",WIDTH-390,type_x-17,header,SORT_MODIFIED);
+    sort_header("Type",type_x,size_x-20,header,SORT_TYPE);sort_header("Size",size_x,WIDTH-20,header,SORT_SIZE);
     for(int row=0;row<VISIBLE;++row) {
         int index=scroll_row+row;if(index>=entry_count)break;int y=LIST_TOP+row*ROW;
         auto& e=entries[index];if(selection[index]){surface.rounded(SIDE+7,y,WIDTH-SIDE-20,ROW,5,0xff3c2f51);surface.rect(SIDE+8,y+6,2,ROW-12,0xffc8a4ed);}
@@ -1293,27 +1604,33 @@ static void render() {
         if(e.type!=2){char size[32];file_size(e.size,size);surface.text(size_x,y+8,size,MUTED,WIDTH-18,12);}
     }
     if(entry_count==0)surface.centered_text(SIDE,LIST_TOP,WIDTH-SIDE,HEIGHT-36-LIST_TOP,
-            search_view?(explorer_search.active?"Searching...":"No matching files or folders."):listing_error?"This folder could not be read.":trash_view()?"Trash is empty.":"This folder is empty.",MUTED,16);
+            listing.active?"Loading page...":listing.cancelled?"Loading cancelled. Refresh to reload.":search_view?"No matching files or folders.":listing_error?"This folder could not be read.":trash_view()?"Trash is empty.":"This folder is empty.",MUTED,16);
     if(entry_count>VISIBLE){int track=VISIBLE*ROW,thumb=track*VISIBLE/entry_count;if(thumb<20)thumb=20;
         surface.rect(WIDTH-10,LIST_TOP,4,track,LINE);surface.rect(WIDTH-10,LIST_TOP+(track-thumb)*scroll_row/(entry_count-VISIBLE),4,thumb,0xff6486b2);}
-    draw_status();
+    draw_drag();draw_status();
     if(context_open) {
         const char* labels[]={trash_view()?"Restore":"Open","Open with...","Copy","Cut",trash_view()?"Copy stored path":"Copy as path","Rename",trash_view()?"Delete forever":"Delete","Compress to ZIP...","Open folder location","Extract all...","Properties"};
         surface.rounded(context_x+3,context_y+3,180,CONTEXT_HEIGHT,6,0xff0c1019);
         surface.rounded(context_x,context_y,180,CONTEXT_HEIGHT,6,0xff332a42);
         for(int i=0;i<CONTEXT_ITEMS;++i)surface.text(context_x+14,context_y+10+i*CONTEXT_ROW,labels[i],
-            (i==1&&entries[selected].type!=1)||(trash_view()&&(i==2||i==3||i==5||i==7||i==8))||(search_view&&(i==3||i==5||i==6))||(i==9&&!button_enabled(18))?MUTED:INK,context_x+172);
+            (i==1&&primary_entry().type!=1)||(trash_view()&&(i==2||i==3||i==5||i==7||i==8))||(search_view&&(i==3||i==5||i==6))||(i==9&&!button_enabled(18))?MUTED:INK,context_x+172);
     }
+    if(favourite_context>=0){surface.rounded(context_x,context_y,180,72,5,0xff332a42);
+        native_draw_icon(surface,NativeIcon::Open,context_x+10,context_y+8,18,INK);surface.text(context_x+38,context_y+10,"Open folder",INK,context_x+172,12);
+        native_draw_icon(surface,NativeIcon::Favourite,context_x+10,context_y+40,18,INK);surface.text(context_x+38,context_y+42,"Unpin folder",INK,context_x+172,12);}
     if(toolbar_more&&dialog==NONE){
-        int left=more_menu_x(),top=more_menu_y(),count=overflow_count();
-        surface.rounded(left+3,top+3,220,count*30+12,5,0xff0c1019);
-        surface.rounded(left,top,220,count*30+12,5,0xff332a42);
-        for(int row=0;row<count;++row){int id=overflow_id(row);bool enabled=button_enabled(id);
-            if(row==more_item&&enabled)surface.rounded(left+4,top+6+row*30,212,30,4,0xff514063);
-            button_symbol(id,left+12,top+11+row*30,enabled?INK:MUTED);
-            if(id==13&&show_hidden)surface.rect(left+5,top+13+row*30,2,16,BLUE);
-            surface.text(left+42,top+13+row*30,buttons[id].label,enabled?INK:MUTED,left+208,12);
+        int left=more_menu_x(),top=more_menu_y(),count=more_visible_rows(),rh=more_row_height();
+        surface.rounded(left+3,top+3,220,count*rh+12,5,0xff0c1019);
+        surface.rounded(left,top,220,count*rh+12,5,0xff332a42);
+        for(int row=0;row<count;++row){int id=overflow_id(row+more_start);bool enabled=button_enabled(id);
+            if(row+more_start==more_item&&enabled)surface.rounded(left+4,top+6+row*rh,212,rh,4,0xff514063);
+            button_symbol(id,left+12,top+6+row*rh+(rh-20)/2,enabled?INK:MUTED);
+            if(id==13&&show_hidden)surface.rect(left+5,top+6+row*rh+(rh-14)/2,2,16,BLUE);
+            const char* label=buttons[id].label;char target[256];
+            if(id==21&&favourite_target(target))label=favourite_index(target)>=0?"Unpin folder":selection_count()==1&&primary_entry().type==2?"Pin selected folder":"Pin current folder";
+            surface.text(left+42,top+6+row*rh+(rh-14)/2,label,enabled?INK:MUTED,left+208,12);
         }
+        if(overflow_count()>count){int h=count*rh;surface.rect(left+216,top+6,2,h,LINE);surface.rect(left+216,top+6+h*more_start/overflow_count(),2,h*count/overflow_count(),MUTED);}
     }
     if(dialog==NONE&&!context_open&&!toolbar_more&&icon_only(hovered_button)){
         const Button& b=buttons[hovered_button];int width=ui_text_width(ui_font_for_pixels(12),b.label)+20;
@@ -1321,7 +1638,17 @@ static void render() {
         surface.rounded(x,b.y+b.h+5,width,26,4,0xff100e19);
         surface.text(x+10,b.y+b.h+11,b.label,INK,x+width-6,12);
     }
-    if(dialog==ZIP_PROGRESS){
+    if(dialog==SELECTION_PROGRESS){
+        auto panel=selection_progress_layout();panel.draw(surface,bulk_selection.active?"Selecting all items":"Preparing selected items");
+        char line[96],number[24];native_number(bulk_selection.active?bulk_selection.count:selection_job.index,line);
+        wz_append(line,sizeof(line),bulk_selection.active?" items found":" / ");
+        if(!bulk_selection.active){native_number(selection_job.count,number);wz_append(line,sizeof(line),number);wz_append(line,sizeof(line)," items prepared");}
+        surface.text(panel.content_x(),panel.content_y(),line,INK,panel.x+panel.w-20,12);
+        surface.text(panel.content_x(),panel.content_y()+22,"Escape cancels. No files changed during preparation.",MUTED,panel.x+panel.w-20,12);
+        unsigned filled=bulk_selection.active?(unsigned)((frame%60)*panel.content_width()/60):tool_progress(selection_job.index,selection_job.count,panel.content_width());
+        native_dialog_progress(surface,panel.content_x(),panel.content_y()+52,panel.content_width(),filled);
+        native_dialog_button(surface,panel.button(),"Cancel");
+    }else if(dialog==ZIP_PROGRESS){
         int left=(WIDTH-520)/2,top=(HEIGHT-224)/2;
         surface.rounded(left,top,520,224,8,PANEL);
         surface.text(left+24,top+20,zip_writer.stage==ZipCreator::SCAN?"Counting ZIP contents...":"Creating ZIP archive",INK,left+496,18);
@@ -1395,7 +1722,7 @@ static void render() {
         int left=(WIDTH-480)/2,top=(HEIGHT-240)/2;
         surface.rounded(left,top,480,240,8,0xff332a42);
         surface.text(left+22,top+18,"Open with",INK,left+458,18);
-        surface.text(left+22,top+52,entries[selected].name,MUTED,left+458);
+        surface.text(left+22,top+52,primary_entry().name,MUTED,left+458);
         draw_button({left+22,top+88,436,38,"Notepad - edit text files"},true);
         draw_button({left+22,top+128,436,28,"Image Viewer - PNG / JPEG (press I)"},true);
         draw_button({left+22,top+162,436,28,"Music Player - MP3 (press M)"},true);
@@ -1426,11 +1753,11 @@ static void render() {
 static void button_action(int id) {
     address_edit=search_edit=toolbar_more=false;
     switch(id){case 0:history_step(-1);break;case 1:history_step(1);break;case 2:navigate("..");break;
-    case 3:if(search_view)begin_search();else load_directory();break;case 4:begin_dialog(NEW_FOLDER);break;case 5:begin_dialog(NEW_FILE);break;
+    case 3:read_favourites();if(search_view)begin_search();else load_directory();break;case 4:begin_dialog(NEW_FOLDER);break;case 5:begin_dialog(NEW_FILE);break;
     case 6:begin_dialog(RENAME);break;case 7:copy_selection(false);break;case 8:copy_selection(true);break;
     case 9:paste_selection();break;case 10:begin_dialog(DELETE_ITEM);break;case 11:package_action(true);break;
     case 12:package_action(false);break;case 13:show_hidden=!show_hidden;load_directory();break;
-    case 14:eject_drive();break;case 15:restore_selection();break;case 16:begin_dialog(EMPTY_TRASH);break;case 17:begin_zip();break;case 18:extract_selected();break;case 19:show_properties();break;case 20:choose_sort(SORT_MODIFIED);break;}dirty=true;
+    case 14:eject_drive();break;case 15:restore_selection();break;case 16:begin_dialog(EMPTY_TRASH);break;case 17:begin_zip();break;case 18:extract_selected();break;case 19:show_properties();break;case 20:choose_sort(SORT_MODIFIED);break;case 21:toggle_favourite();break;case 22:begin_select_all();break;}dirty=true;
 }
 static void edit_key(char* buffer,unsigned capacity,uint32_t key,uint32_t mods=0) {
     if((address_edit?address_input:dialog_input).key(buffer,capacity,key,edit_replace,(unsigned)frame,mods))
@@ -1444,7 +1771,29 @@ static void paste_text(char* buffer,unsigned capacity){
         status("The pasted text is too long.");return;}field_dirty=true;
 }
 static void handle_event(const NativeEvent& event) {
-    if(event.type==8){context_open=toolbar_more=false;if(native_accept_resize(window_id,surface))layout(surface.w,surface.h);return;}
+    if(event.type==8){end_drag();context_open=toolbar_more=false;if(native_accept_resize(window_id,surface))layout(surface.w,surface.h);return;}
+    if(favourite_context>=0){
+        if(event.type==5){favourite_context=-1;dirty=true;return;}
+        if(event.type==1){int at=favourite_context;favourite_context=-1;dirty=true;
+            if(event.key==1&&hit(event.x,event.y,context_x,context_y,180,72)){
+                if(event.y<context_y+36){char path[256];native_copy(path,256,favourites[at]);if(!navigate(path))status("Pinned folder is unavailable.");}
+                else remove_favourite(at);}return;}
+    }
+    if(dialog==NONE&&event.type==1&&event.key==2&&event.x<SIDE){
+        for(unsigned i=0;i<favourite_count;++i){int y=favourites_top()+28+(int)i*30;if(sidebar_visible(y,30)&&hit(event.x,event.y,8,y,148,30)){
+            favourite_context=i;context_open=toolbar_more=false;context_x=event.x;context_y=event.y;if(context_y+72>HEIGHT-36)context_y=HEIGHT-108;dirty=true;return;}}
+    }
+    if(drag.armed){
+        if(event.type==2&&event.key==1){end_drag();return;}
+        if(event.type==3){drag.px=event.x;drag.py=event.y;update_drag();return;}
+        if(event.type==5&&event.key==27){end_drag();return;}
+        if(event.type==1||dialog!=NONE)end_drag();
+    }
+    if(dialog==SELECTION_PROGRESS){
+        if((event.type==5&&event.key==27)||(event.type==1&&event.key==1&&selection_progress_layout().button().contains(event.x,event.y))){
+            if(bulk_selection.active){cancel_listing();status("Selecting all cancelled. Previous selection kept.");}else cancel_selection_job();}
+        return;
+    }
     if(dialog==PROPERTIES){
         auto panel=properties_layout();if(native_dialog_scroll(event,panel,properties_scroll))dirty=true;
         if((event.type==5&&(event.key==27||event.key=='\n'||event.key=='\r'))||
@@ -1492,14 +1841,17 @@ static void handle_event(const NativeEvent& event) {
     if(toolbar_more&&dialog==NONE&&event.type==5){
         int count=overflow_count();
         if(event.key==27){toolbar_more=false;dirty=true;}
-        else if(event.key==0x1041||event.key==0x1042){more_item=(more_item+count+(event.key==0x1042?1:-1))%count;dirty=true;}
+        else if(event.key==0x1041||event.key==0x1042){more_item=(more_item+count+(event.key==0x1042?1:-1))%count;reveal_more_item();dirty=true;}
         else if(event.key=='\r'||event.key=='\n'){int id=overflow_id(more_item);toolbar_more=false;
             if(id>=0&&button_enabled(id))button_action(id);dirty=true;}
         return;
     }
+    if(toolbar_more&&dialog==NONE&&event.type==4){
+        more_start-=event.delta;int maximum=overflow_count()-more_visible_rows();if(more_start<0)more_start=0;if(more_start>maximum)more_start=maximum;more_item=more_start;dirty=true;return;
+    }
     if(toolbar_more&&dialog==NONE&&event.type==3){
-        if(hit(event.x,event.y,more_menu_x(),more_menu_y()+6,220,overflow_count()*30)){
-            int next=(event.y-more_menu_y()-6)/30;if(next!=more_item){more_item=next;dirty=true;}}
+        if(hit(event.x,event.y,more_menu_x(),more_menu_y()+6,220,more_visible_rows()*more_row_height())){
+            int next=more_start+(event.y-more_menu_y()-6)/more_row_height();if(next!=more_item){more_item=next;dirty=true;}}
         return;
     }
     if(event.type==3){int next=-1;if(dialog==NONE)for(int i=0;i<BUTTON_COUNT;++i)
@@ -1509,14 +1861,14 @@ static void handle_event(const NativeEvent& event) {
     if(event.type==5) {
         uint32_t key=event.key;
         if(context_open){context_open=false;dirty=true;if(key==27)return;}
-        if((event.mods&4)&&(key=='m'||key=='M')){toolbar_more=true;more_item=0;address_edit=search_edit=false;dirty=true;return;}
-        if(dialog==OPEN_WITH){if(key==27){dialog=NONE;dirty=true;}else if(key=='i'||key=='I')open_with_viewer();else if(key=='m'||key=='M')open_with_music();else if(key=='\n'||key=='\r'){if(image_document(entries[selected].name))open_with_viewer();else if(native_music_file(entries[selected].name))open_with_music();else open_with_notepad();}return;}
+        if((event.mods&4)&&(key=='m'||key=='M')){toolbar_more=true;more_item=more_start=0;address_edit=search_edit=false;dirty=true;return;}
+        if(dialog==OPEN_WITH){if(key==27){dialog=NONE;dirty=true;}else if(key=='i'||key=='I')open_with_viewer();else if(key=='m'||key=='M')open_with_music();else if(key=='\n'||key=='\r'){if(image_document(primary_entry().name))open_with_viewer();else if(native_music_file(primary_entry().name))open_with_music();else open_with_notepad();}return;}
         if(dialog!=NONE){if(key==27){dialog=NONE;dirty=true;}else if(key=='\n'||key=='\r')commit_dialog();
             else if(editing_dialog()){
                 if((event.mods&1)&&(key=='v'||key=='V'))paste_text(edit_text,sizeof(edit_text));else edit_key(edit_text,sizeof(edit_text),key,event.mods);}return;}
         if((event.mods&1)&&(key=='f'||key=='F')){address_edit=false;search_edit=true;search_replace=true;dirty=true;return;}
         if(search_edit){
-            if(key==27){search_edit=false;if(search_view&&explorer_search.active){explorer_search.cancel();status("Search cancelled. Partial results are kept.");}else clear_search();dirty=true;}
+            if(key==27){search_edit=false;if(listing.active)cancel_listing();else clear_search();dirty=true;}
             else if(key=='\n'||key=='\r')begin_search();
             else if(tool_input_key(search_input,search_query,sizeof(search_query),key,event.mods,search_replace,(unsigned)frame))dirty=true;
             return;
@@ -1525,10 +1877,13 @@ static void handle_event(const NativeEvent& event) {
             else if(key=='\n'||key=='\r')navigate(address);else if((event.mods&1)&&(key=='v'||key=='V'))paste_text(address,sizeof(address));
             else edit_key(address,sizeof(address),key,event.mods);return;}
         if((event.mods&WIN_MOD_CTRL)&&(key=='a'||key=='A')){
+            if(!(event.mods&WIN_MOD_SHIFT)){begin_select_all();return;}
+            clear_chosen();
             for(int i=0;i<entry_count;++i)selection[i]=true;
             if(entry_count){selected=0;selection_anchor=0;}dirty=true;
         }
-        else if(key==27){if(search_view&&explorer_search.active){explorer_search.cancel();status("Search cancelled. Clear search to return to the folder.");}else if(search_view)clear_search();else clear_selection();dirty=true;}
+        else if((event.mods&WIN_MOD_CTRL)&&(key==WIN_KEY_PAGE_UP||key==WIN_KEY_PAGE_DOWN))change_page(key==WIN_KEY_PAGE_UP);
+        else if(key==27){if(listing.active)cancel_listing();else if(search_view)clear_search();else clear_selection();dirty=true;}
         else if(key==0x1102){begin_dialog((event.mods&WIN_MOD_SHIFT)?DELETE_FOREVER:DELETE_ITEM);}
         else if((event.mods&3)==3&&(key=='z'||key=='Z'))begin_zip();
         else if((event.mods&3)==3&&(key=='c'||key=='C'))copy_as_path();
@@ -1550,17 +1905,19 @@ static void handle_event(const NativeEvent& event) {
             if(index<entry_count){if(!selection[index])select_row(index);else selected=index;context_open=true;context_x=event.x;context_y=event.y;
                 if(context_x+180>WIDTH)context_x=WIDTH-180;if(context_y+CONTEXT_HEIGHT>HEIGHT-36)context_y=HEIGHT-36-CONTEXT_HEIGHT;}}
         dirty=true;return;
-    } else if(event.type==4&&dialog==NONE){context_open=false;scroll_row-=event.delta*3;if(scroll_row<0)scroll_row=0;
+    } else if(event.type==4&&dialog==NONE){context_open=false;favourite_context=-1;
+        if(event.x<SIDE){sidebar_scroll-=event.delta*30;if(sidebar_scroll<0)sidebar_scroll=0;int maximum=sidebar_max_scroll();if(sidebar_scroll>maximum)sidebar_scroll=maximum;dirty=true;return;}
+        scroll_row-=event.delta*3;if(scroll_row<0)scroll_row=0;
         int max=entry_count-VISIBLE;if(max<0)max=0;if(scroll_row>max)scroll_row=max;dirty=true;}
     else if(event.type==1&&event.key==1){int x=event.x,y=event.y;
         if(dialog==NONE&&toolbar_more){
             toolbar_more=false;dirty=true;
-            if(hit(x,y,more_menu_x(),more_menu_y()+6,220,overflow_count()*30)){
-                int id=overflow_id((y-more_menu_y()-6)/30);if(id>=0&&button_enabled(id))button_action(id);}
+            if(hit(x,y,more_menu_x(),more_menu_y()+6,220,more_visible_rows()*more_row_height())){
+                int id=overflow_id(more_start+(y-more_menu_y()-6)/more_row_height());if(id>=0&&button_enabled(id))button_action(id);}
             return;
         }
         if(dialog==NONE&&hit(x,y,more_x(),62,32,30)){
-            toolbar_more=true;more_item=0;context_open=address_edit=search_edit=false;dirty=true;return;}
+            toolbar_more=true;more_item=more_start=0;context_open=address_edit=search_edit=false;dirty=true;return;}
 
         if(dialog==NONE&&hit(x,y,search_x(),ADDRESS_Y,search_width(),ADDRESS_H)){
             if(x>=search_x()+search_width()-26&&(search_view||search_query[0])){clear_search();return;}
@@ -1586,8 +1943,11 @@ static void handle_event(const NativeEvent& event) {
                 dialog_input.click(edit_text,edit_replace,offset,14,(unsigned)frame,true,event.mods);field_dirty=true;return;}
             if(hit(x,y,left+(reading?372:266),top+h-44,90,30)){dialog=NONE;dirty=true;}
             else if(!reading&&hit(x,y,left+366,top+h-44,92,30))commit_dialog();return;}
+        if(dialog==NONE&&paged_listing()&&y>=HEIGHT-66&&y<HEIGHT-38){
+            if(x>=WIDTH-108){if(listing.active)cancel_listing();else change_page(false);}
+            else if(x>=WIDTH-208)change_page(true);return;
+        }
         if(hit(x,y,SIDE,LIST_TOP-33,WIDTH-SIDE,33)){
-            if(search_view&&explorer_search.active){status("Wait for search to finish before sorting.");return;}
             choose_sort(x>=WIDTH-90?SORT_SIZE:x>=WIDTH-233?SORT_TYPE:WIDTH>=1000&&x>=WIDTH-390?SORT_MODIFIED:SORT_NAME);return;}
         if(hit(x,y,ADDRESS_X,ADDRESS_Y,address_right()-ADDRESS_X,ADDRESS_H)){
             int offset=(x<address_right()-12?x:address_right()-13)-ADDRESS_TEXT_X;
@@ -1596,20 +1956,25 @@ static void handle_event(const NativeEvent& event) {
         for(int i=0;i<BUTTON_COUNT;++i)if(button_visible(i)&&hit(x,y,buttons[i].x,buttons[i].y,buttons[i].w,buttons[i].h)){if(button_enabled(i))button_action(i);return;}
         if(hit(x,y,8,HEIGHT-71,148,30)){navigate("trash:");return;}
         const char* paths[]={"/home","/home/Applications","/share/samples","/apps","/","/mnt"};
-        if(hit(x,y,8,101+5*place_step,30,place_height())){
+        if(hit(x,y,8,101+5*place_step-sidebar_scroll,30,place_height())){
             devices_expanded=!devices_expanded;dirty=true;return;
         }
-        for(int i=0;i<6;++i)if(hit(x,y,8,101+i*place_step,148,place_height())){navigate(paths[i]);return;}
+        for(int i=0;i<6;++i)if(sidebar_visible(101+i*place_step-sidebar_scroll,place_height())&&hit(x,y,8,101+i*place_step-sidebar_scroll,148,place_height())){navigate(paths[i]);return;}
         int shown=visible_drives(),drive_top=drive_sidebar_top();
-        for(int i=0;i<shown;++i)if(hit(x,y,DRIVE_LEFT,drive_top+i*DRIVE_ROW,SIDE-DRIVE_LEFT-8,DRIVE_ROW)){navigate(drives[i].path);return;}
+        for(int i=0;i<shown;++i)if(sidebar_visible(drive_top+i*DRIVE_ROW,DRIVE_ROW)&&hit(x,y,DRIVE_LEFT,drive_top+i*DRIVE_ROW,SIDE-DRIVE_LEFT-8,DRIVE_ROW)){navigate(drives[i].path);return;}
         if(devices_expanded&&shown<drive_count&&hit(x,y,DRIVE_LEFT,drive_top+shown*DRIVE_ROW,SIDE-DRIVE_LEFT-8,DRIVE_ROW)){navigate("/mnt");return;}
+        for(unsigned i=0;i<favourite_count;++i){int fy=favourites_top()+28+(int)i*30;
+            if(sidebar_visible(fy,30)&&hit(x,y,8,fy,148,30)){char pin_path[256];native_copy(pin_path,256,favourites[i]);if(!navigate(pin_path))status("Pinned folder is unavailable. Reconnect its drive or right-click to unpin.");return;}}
         if(address_edit){address_edit=false;field_dirty=true;}
         if(hit(x,y,SIDE,LIST_TOP,WIDTH-SIDE,VISIBLE*ROW)){int index=scroll_row+(y-LIST_TOP)/ROW;
+            drag.armed=true;drag.active=false;drag.x=drag.px=x;drag.py=y;drag.y=y-LIST_TOP+scroll_row*ROW;drag.mods=event.mods;
+            for(int i=0;i<entry_count;++i)drag.base[i]=selection[i];
             if(index<entry_count){bool twice=!(event.mods&3)&&last_click==index&&frame-last_click_frame<=30;
                 select_row(index,event.mods);
                 last_click=(event.mods&3)?-1:index;last_click_frame=frame;dirty=true;
-                if(twice){last_click=-1;open_selected();}}
-            else {clear_selection();dirty=true;}}
+                if(twice){end_drag();last_click=-1;open_selected();}}
+            else {if(!(event.mods&3))clear_selection();dirty=true;}}
+
     }
 }
 static void render_frame(){
@@ -1640,12 +2005,12 @@ extern "C" void _start() {
         if(initial_info.type==2){if(!navigate(initial))navigate("/home");}
         else {char parent[256];tool_parent(initial,parent);if(!navigate(parent))navigate("/home");
             const char* leaf=initial;for(const char* p=initial;*p;++p)if(*p=='/')leaf=p+1;
-            for(int i=0;i<entry_count;++i)if(tool_equal(entries[i].name,leaf)){select_row(i,0);break;}}}
+            reveal_file(leaf);}}
     else if(!navigate("/home"))navigate("/");
     for(;;){NativeEvent event{};unsigned processed=0;
         while(processed++<64&&native_call(205,window_id,(uint64_t)&event)){
             if(event.type==7){if(transfer.active)cancel_transfer();zip_writer.cancel();explorer_search.cancel();properties_totals.cancel();native_call(60,0);for(;;){}}handle_event(event);}
-        poll_storage_changes();advance_search();advance_properties();render_frame();advance_transfer();advance_zip();++frame;native_call(35,(batch.active&&dialog==TRANSFER)||explorer_search.active||zip_writer.active()||properties_totals.active?1:16);
+        advance_drag();poll_storage_changes();advance_selection_job();advance_trash_icon();if(search_view)advance_search();else advance_listing();advance_properties();render_frame();advance_transfer();advance_zip();++frame;native_call(35,(batch.active&&dialog==TRANSFER)||listing.active||selection_job.active||zip_writer.active()||properties_totals.active?1:16);
     }
 }
 #endif

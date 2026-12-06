@@ -4,6 +4,8 @@
 
 constexpr uint32_t WIN_MOD_CTRL=1u<<0,WIN_MOD_SHIFT=1u<<1,WIN_MOD_ALT=1u<<2,WIN_MOD_GUI=1u<<3;
 constexpr uint32_t WIN_MOD_TEXT_PASTE=1u<<4;
+// Non-text keys use 0x2000 + USB HID usage in wm_dispatch_key.
+constexpr uint32_t WIN_KEY_PAGE_UP=0x204bu,WIN_KEY_PAGE_DOWN=0x204eu;
 
 // Wait for release so the Windows key can also be used as a modifier.
 struct WinKeyTap {

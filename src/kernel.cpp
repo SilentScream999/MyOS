@@ -643,6 +643,9 @@ uint32_t g_term_buf_height = 0;   // virtual backbuffer pixel height
 int32_t g_mouse_x = 400;
 int32_t g_mouse_y = 300;
 uint8_t g_mouse_buttons = 0;
+// Native client gestures retain motion/release delivery outside their window.
+// Keep an id rather than a pointer: the client may close while a button is held.
+static int g_mouse_capture_win_id=-1;
 uint8_t g_mouse_prev_buttons = 0;
 uint64_t tsc_hz = 3000000000ULL; // Calibrated at boot
 volatile uint64_t g_tick_count = 0;
@@ -824,6 +827,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
     if(g_taskbar_popup&&(dx||dy)&&previous_popup_item!=wm_taskbar_popup_hover(g_mouse_x,g_mouse_y))wm_taskbar_damage(false);
 
     // 2. Start drag / Raise / Close / Taskbar: hit-test Z-stack on fresh click
+    if(mouse_press)g_mouse_capture_win_id=-1;
     if(mouse_press)clipboard_press=wm_clipboard_click(g_mouse_x,g_mouse_y)||wm_taskbar_popup_click(g_mouse_x,g_mouse_y);
     if(!mouse_press&&wm_volume_pointer(btn_held))clipboard_press=true;
     if (mouse_press && !clipboard_press) {
@@ -894,6 +898,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
                     WinEvent ev;
                     ev.type = WIN_EVENT_MOUSE_DOWN;
                     wm_event_coordinates(win,mx,my,&ev);
+                    if(!win->is_system)g_mouse_capture_win_id=win->id;
                     ev.key = 1; // Left button
                     ev.mods = g_kbd_modifiers;
                     ev.delta = 0;
@@ -973,27 +978,25 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
             }
         }
         if (!dragged) {
-            int32_t mx = g_mouse_x, my = g_mouse_y;
-            int idx = wm_find_top_window(mx, my);
-            if (idx != -1) {
-                Window* win = g_window_list[idx];
-                if (!wm_is_in_title(idx, mx, my) && !wm_is_in_close(idx, mx, my)) {
-                    WinEvent ev;
-                    ev.type = WIN_EVENT_MOUSE_UP;
-                    wm_event_coordinates(win,mx,my,&ev);
-                    ev.key = 1;
-                    ev.mods = g_kbd_modifiers;
-                    ev.delta = 0;
-                    wm_win_push_event(win, ev);
-                }
+            int32_t mx=g_mouse_x,my=g_mouse_y;
+            Window* captured=wm_find_window(g_mouse_capture_win_id);
+            int idx=wm_find_top_window(mx,my);
+            Window* win=captured?captured:idx>=0?g_window_list[idx]:nullptr;
+            if(win&&(captured||(!wm_is_in_title(idx,mx,my)&&!wm_is_in_close(idx,mx,my)))){
+                WinEvent ev{};ev.type=WIN_EVENT_MOUSE_UP;wm_event_coordinates(win,mx,my,&ev);
+                ev.key=1;ev.mods=g_kbd_modifiers;wm_win_push_event(win,ev);
             }
         }
+        g_mouse_capture_win_id=-1;
     }
-    if((dx||dy)&&!g_clipboard_open&&!g_taskbar_popup){int idx=wm_find_top_window(g_mouse_x,g_mouse_y);
-        if(idx>=0){Window* win=g_window_list[idx];
-            if(!win->is_system&&!win->ghost_dragging&&!win->resize_edges&&!wm_is_in_title(idx,g_mouse_x,g_mouse_y)){
-                WinEvent ev{};ev.type=WIN_EVENT_MOUSE_MOVE;wm_event_coordinates(win,g_mouse_x,g_mouse_y,&ev);
-                ev.key=g_mouse_buttons;ev.mods=g_kbd_modifiers;wm_win_push_event(win,ev);}}}
+    if((dx||dy)&&!g_clipboard_open&&!g_taskbar_popup){
+        Window* captured=btn_held?wm_find_window(g_mouse_capture_win_id):nullptr;
+        int idx=wm_find_top_window(g_mouse_x,g_mouse_y);
+        Window* win=captured?captured:idx>=0?g_window_list[idx]:nullptr;
+        if(win&&!win->is_system&&!win->ghost_dragging&&!win->resize_edges&&(captured||!wm_is_in_title(idx,g_mouse_x,g_mouse_y))){
+            WinEvent ev{};ev.type=WIN_EVENT_MOUSE_MOVE;wm_event_coordinates(win,g_mouse_x,g_mouse_y,&ev);
+            ev.key=g_mouse_buttons;ev.mods=g_kbd_modifiers;wm_win_push_event(win,ev);}
+    }
 }
 
 void compositor_thread_main() {

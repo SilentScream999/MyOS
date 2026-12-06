@@ -1247,6 +1247,27 @@ and malformed end records, locators, extras, sizes, disk fields and entry counts
 The diskless desktop QEMU fixture uses ZIP64 with a 20 MiB member. Multi-gigabyte
 guest workloads and physical USB performance/failure behavior remain unverified.
 
+### Explorer large listings (2026-12-06)
+
+`make test-explorer` covers a synthetic 12,000-entry source without growing the
+page buffers, complete globally sorted traversal, forward/backward pages,
+case-sensitive ties at a page boundary, 9,000 hidden entries before visible
+matches, and 1,600 paged search matches. It checks per-step read budgets,
+last-complete-page retention, cancellation, metadata/storage/read changes,
+selection/scroll preservation on refresh and selection across sort changes.
+Cross-page clipboard, ZIP selection, Properties and deletion run against real
+host files; Trash tests browse beyond the first 512 rows before Empty Trash.
+The 512-item operation-selection budget is tested explicitly.
+
+`make test-notepad test-desktop-tools` also validates shared HID Page Up/Down
+handling, unchanged standalone search limits, archive workflows and repainting.
+`python3 tests/qemu_explorer_paging_test.py` checks a 701-visible-entry folder:
+it copies all 189 paths on the second page, then verifies adding a first-page
+item retains those paths. It also verifies the second page of a 700-match search
+and real PS/2 Page Up/Down forwarding. Guest-side clipboard verification checks
+actual paths, not just screenshots. The full desktop workflow remains in
+`tests/qemu_desktop_tools_test.py`.
+
 ### Archive details/testing and Notepad history (2026-12-06)
 
 Shared-panel checks in `make test-explorer test-desktop-tools` cover short
@@ -1345,3 +1366,28 @@ files and two descendant subfolders, totaling 1,410 logical bytes. Screenshots
 include the folder picker, selected parent, member editor, Save As and recursive
 Properties under `.storage-test/`. Persistent package checks remain in
 `tests/qemu_bundled_apps_test.py`.
+
+
+## Explorer drag selection, favourites and larger selections
+
+`make test-explorer test-notepad test-desktop-tools` runs ASan/UBSan coverage for
+12,000-item whole-result selection, cancellation and workspace exhaustion with
+rollback, 598-file clipboard/copy/ZIP/Properties/Trash/Restore, independent Python
+ZIP CRC/content verification, favourites save/load/failure/malformed input and
+missing folders, a 32-pin scrolling sidebar at 600x360, and plain/Ctrl/Shift
+marquees with edge scrolling. Screenshot: `.storage-test/explorer-enhancements-host.png`.
+
+After `make iso`, `python3 tests/qemu_explorer_paging_test.py` exercises real PS/2
+page shortcuts and mouse input, cross-page paths, 700-result Select all, marquee
+selection and a saved favourite. The existing desktop-tools and persistent
+package tests remain integration regressions. These are emulator/host checks;
+physical mouse and USB hardware validation remains with the owner.
+
+Recorded passing logs for this checkpoint:
+`.storage-test/explorer-enhancements-final-host.log` (final Explorer source),
+`.storage-test/explorer-enhancements-host.log` (Explorer, Notepad and desktop tools),
+`.storage-test/explorer-enhancements-final-qemu.log` (including outside-window
+mouse release), `.storage-test/explorer-enhancements-desktop-qemu.log` (full app
+workflow), and `.storage-test/explorer-enhancements-packages.log` (package parity,
+persistent ext4 launches and unchanged source USB image). The refreshed
+`wyzar-usb.zip` passed ZIP CRC verification and contains the 403,701,760-byte image.

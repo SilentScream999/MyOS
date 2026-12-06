@@ -3,6 +3,7 @@
 #include "native_file_dialog.h"
 #include "zip_archive.h"
 #include "zip_deflate.h"
+#include "native_list.h"
 // A ZIP is assembled privately, flushed and published only after all sources
 // are validated. Source files/directories are never renamed or removed.
 struct ZipCreator {
@@ -10,7 +11,7 @@ struct ZipCreator {
     struct Entry {char source[256],name[256];uint64_t identity,revision,size,offset,compressed;uint32_t crc;uint16_t method,time,date;bool directory,wide;};
     struct Folder {char source[256],name[256];uint64_t next;};
     Entry entries[ZipArchive::max_entries]{};Folder stack[128]{};
-    char roots[512][256]{},base[256]{},target[256]{},temporary[256]{};
+    NativeList<NativePath> roots;char base[256]{},target[256]{},temporary[256]{};
     unsigned root_count=0,root_index=0,depth=0,count=0,index=0,central_index=0,nonce=0;
     uint64_t total=0,done=0,position=0,central_offset=0;
     int64_t source=-1,output=-1;FileSnapshot snapshot{};
@@ -32,7 +33,7 @@ struct ZipCreator {
         return (n==1&&root[0]=='/')||!path[n]||path[n]=='/';
     }
     void finish(const char* reason){
-        if(source>=0)sys_close(source);if(output>=0)sys_close(output);source=output=-1;
+        if(source>=0)sys_close(source);if(output>=0)sys_close(output);source=output=-1;roots.clear();
         if(temporary[0])sys_unlink(temporary);temporary[0]=0;stage=IDLE;message=reason;
     }
     void cancel(){if(active()){cancelled=true;finish("ZIP creation cancelled. Sources kept; unfinished archive removed.");}}
@@ -79,14 +80,16 @@ struct ZipCreator {
     bool begin(const char* const* selected,unsigned selected_count,const char* folder,const char* destination,bool force64=false){
         if(active())return false;success=cancelled=false;count=index=root_index=depth=central_index=0;total=done=position=0;
         temporary[0]=0;force_zip64=force64;uses_zip64=false;file_info info{};
-        if(!selected_count||selected_count>512||!NativeFileDialog::absolute("/",folder,base)||!NativeFileDialog::absolute("/",destination,target)||
+        roots.clear();
+        if(selected_count>ZipArchive::max_entries){message="Selection exceeds the 4,096-entry ZIP limit.";return false;}
+        if(!selected_count||!NativeFileDialog::absolute("/",folder,base)||!NativeFileDialog::absolute("/",destination,target)||
            sys_stat(base,&info)!=0||info.type!=2){message="Choose selected items and a valid destination.";return false;}
         if(sys_stat(target,&info)==0){message="Destination already exists. Choose a different ZIP name.";return false;}
-        root_count=selected_count;
+        if(!roots.ensure(selected_count)){message="Not enough selection workspace for ZIP sources.";return false;}root_count=selected_count;
         for(unsigned i=0;i<selected_count;++i){
             if(!NativeFileDialog::absolute("/",selected[i],roots[i])||!within(roots[i],base)||tool_equal(roots[i],base)){
-                message="Sources must be below the folder being browsed.";return false;}
-            if(within(target,roots[i])){message="The ZIP destination cannot be inside a selected source.";return false;}
+                roots.clear();message="Sources must be below the folder being browsed.";return false;}
+            if(within(target,roots[i])){roots.clear();message="The ZIP destination cannot be inside a selected source.";return false;}
         }
         // Selecting a folder and its descendants archives that tree once.
         for(unsigned i=0;i<root_count;++i)if(roots[i][0])for(unsigned j=0;j<root_count;++j)if(i!=j&&roots[j][0]&&within_exact(roots[j],roots[i])){

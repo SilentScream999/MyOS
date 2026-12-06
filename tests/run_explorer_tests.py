@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import struct
 import zlib
+import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'.storage-test'
@@ -25,8 +26,13 @@ def main():
                     '-fno-omit-frame-pointer','-I.','tests/explorer_test.cpp','-o',str(binary)],cwd=ROOT,check=True)
     with tempfile.TemporaryDirectory(prefix='wyzar-explorer-') as tmp:
         subprocess.run([str(binary),tmp,str(OUT/'explorer-host.ppm')],cwd=ROOT,check=True)
+    with zipfile.ZipFile(str(OUT/'explorer-host.ppm')+'.bulk.zip') as archive:
+        assert len(archive.namelist())==598 and archive.testzip() is None
+        assert all(archive.read(name)==b'P' for name in archive.namelist())
     save_png(OUT/'explorer-host.ppm',OUT/'explorer-host.png')
+    save_png(str(OUT/'explorer-host.ppm')+'.enhancements.ppm',OUT/'explorer-enhancements-host.png')
     for ppm in OUT.glob('explorer-host.ppm.properties-*.ppm'):save_png(ppm,ppm.with_suffix('.png'))
+    if (OUT/'explorer-host.ppm.pages.ppm').exists():save_png(OUT/'explorer-host.ppm.pages.ppm',OUT/'explorer-pages-host.png')
 
 if __name__=='__main__':
     main()

@@ -69,7 +69,27 @@ Overflow menu rows retain native icons. Eject has reserved toolbar space in
 Devices/external folders; package/ZIP/view-specific actions are hidden where
 irrelevant, while common temporarily unavailable commands stay dimmed.
 See NEXT_STEPS's desktop-app backlog for deferred work, especially Unicode,
-large listings, thumbnails/tabs/drag-and-drop, search filters and larger Notepad documents.
+faster listing scans, thumbnails/tabs/drag-and-drop, search filters and larger Notepad documents.
+
+Explorer now uses globally sorted 512-row pages for ordinary folders, Trash and
+search, without a total 512-row/result or 8,192-scanned-entry cap. A bounded heap
+rescans the source in 32-step updates for each page; Previous/Next and Ctrl+Page
+Up/Down navigate. The displayed page is replaced only after a complete scan;
+Escape/Stop retains it. A separate slab-backed selection set carries items across pages
+and supports cancellable whole-folder/search selection beyond 512 items.
+Ctrl+A selects all results; Ctrl+Shift+A selects the current page.
+Refresh preserves selection and scroll. Source read/storage
+changes stop loading; directory modification dates provide a best-effort change
+check, not a namespace snapshot. The search engine's optional result sink is used
+only by Explorer; standalone File Search still retains at most 1,024 results.
+Selections and operation roots share a 24 MiB recycled slab arena; because there
+is no native heap syscall, its BSS is reserved at program launch. Large-operation
+preparation yields every 32 roots and can stop before writes. Folder favourites
+persist up to 32 paths, including unavailable drives, in `/home/.explorer-favourites`.
+Rubber-band selection scrolls within a page; the window manager captures native
+client mouse motion/release until the primary button is released, using a window
+id so a closed client cannot leave a dangling pointer.
+The common Page Up/Down definitions now match the actual HID-based window events.
 
 
 Ext4 and RAMFS now record creation/modification dates and return them to Explorer.

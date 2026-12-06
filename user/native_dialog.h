@@ -1,6 +1,7 @@
 #ifndef WYZAR_NATIVE_DIALOG_H
 #define WYZAR_NATIVE_DIALOG_H
 #include "native_ui.h"
+#include "src/gui/window_input.h"
 
 // Shared information/progress dialog geometry. Renderers and hit tests use the
 // same content-dependent frame, including after a parent-window resize.
@@ -92,7 +93,7 @@ static bool native_dialog_scroll(const NativeEvent& event,const NativeDialogLayo
     if(event.type==4)scroll-=event.delta*3;
     else if(event.type==5){
         if(event.key==0x1041)--scroll;else if(event.key==0x1042)++scroll;
-        else if(event.key==0x2049)scroll-=frame.visible;else if(event.key==0x2051)scroll+=frame.visible;
+        else if(event.key==WIN_KEY_PAGE_UP)scroll-=frame.visible;else if(event.key==WIN_KEY_PAGE_DOWN)scroll+=frame.visible;
         else if(event.key==0x1100)scroll=0;else if(event.key==0x1101)scroll=frame.max_scroll();
     }
     if(scroll<0)scroll=0;if(scroll>frame.max_scroll())scroll=frame.max_scroll();return before!=scroll;

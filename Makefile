@@ -450,6 +450,9 @@ bundle_demo.elf: user/bundle_demo.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/explorer.o user/archive_manager.o user/extract.o: user/native_dialog.h
+user/explorer.o: user/explorer_listing.h user/native_list.h
+user/archive_manager.o user/extract.o: user/native_list.h
+user/explorer.o user/notepad.o user/archive_manager.o user/extract.o: src/gui/window_input.h
 
 user/explorer.o: user/explorer.cpp user/file_search_engine.h user/zip_create.h user/zip_deflate.h user/zip_archive.h user/native_file_dialog.h user/native_tools.h user/explorer_trash.h user/native_ui.h user/native_audio.h user/native_text.h user/native_controls.h src/fs/fileinfo.h src/gui/window_input.h src/gui/power_icons.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@

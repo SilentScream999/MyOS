@@ -53,6 +53,9 @@ static void image(const std::string& filename,const NativeSurface& canvas){
 }
 static void history_checks(){
     auto reset=[](){modal=NORMAL;menu=-1;pending=NEW_DOCUMENT;perform_pending();};
+    reset();std::string pages;for(int i=0;i<40;++i)pages+="a line\n";insert(pages.data(),pages.size());
+    int end_row=caret_row();key_event(WIN_KEY_PAGE_UP,0);assert(caret_row()<end_row);key_event(WIN_KEY_PAGE_DOWN,0);assert(caret_row()==end_row);
+    unsigned before_insert_key=caret;key_event(0x2049,0);assert(caret==before_insert_key); // HID Insert is not Page Up.
     reset();for(char c:std::string("abc"))key_event(c,0);assert(history_at==1);
     key_event('z',1);assert(!length&&!modified);key_event('z',3);assert(!strcmp(text,"abc")&&modified);
     frame+=46;key_event('d',0);assert(history_at==2);key_event('z',1);assert(!strcmp(text,"abc"));

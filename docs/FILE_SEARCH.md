@@ -2,8 +2,11 @@
 
 Explorer now has an integrated search bar beside its address bar: Ctrl+F, type
 a query, then Enter. Results stay in Explorer and support Open folder location
-and Compress to ZIP. See [Explorer](EXPLORER.md) for controls and its 512-result
-limit. Both interfaces use the shared incremental filename-search engine.
+and Compress to ZIP. Explorer now pages through results in globally sorted
+512-row windows without a total 512-result cap. Its loading cancellation keeps
+the last complete page. See [Explorer](EXPLORER.md) for controls. Both interfaces
+use the shared incremental filename-search engine; the standalone app's limits
+and partial-result cancellation below are unchanged.
 
 File Search is also a native, resizable app at `/bin/file_search.wiz`, available from
 Start. Enter an absolute folder path and part of a filename, then choose Search

@@ -33,20 +33,21 @@ Explorer through the document-path interface.
 - Up/Down selects rows; the mouse wheel scrolls. Hidden toggles dotfiles.
 - Ctrl-click toggles individual items. Shift-click or Shift+Up/Down extends a
   range; Ctrl+Shift adds a range to the current selection. Ctrl+A selects all
-  listed items and Escape clears the selection. Right-clicking a selected row
+  items in the folder/search; Ctrl+Shift+A selects the current page. Escape clears the selection. Right-clicking a selected row
   preserves the group for Copy, Cut, Copy as path and Delete.
 - Folders stay before files. Click Name, Type (filename extension) or Size to sort; click again to
   reverse direction. Modified is a fourth column at widths of at least 1,000
   pixels, with Sort by date also available in More. Unknown timestamps display
   Unknown. Ext4 and RAMFS now track file/folder dates; old missing dates and
   special streams can remain unknown. Refresh reloads the listing metadata;
-  Properties reads current metadata. See [timestamp semantics](EXT4.md). Sorting preserves selected items and lasts for the window; ongoing
-  search must finish before sorting results.
+  Properties reads current metadata. See [timestamp semantics](EXT4.md). Sorting
+  preserves selected items across pages and lasts for the window. Changing sort
+  starts a fresh scan, keeping a selected item visible when possible.
 - Properties is in More and the item context menu, or press Alt+Enter. It shows
   the full path, type, exact file bytes, modification time and filesystem/free
   space where available. Folder and multi-selection Properties recursively count logical file bytes,
   files and descendant subfolders, including hidden entries and entries beyond
-  the browser's 512-row limit. Selected ancestors absorb selected descendants
+  the current browser page. Selected ancestors absorb selected descendants
   so overlapping selections are counted once. The selected root folders are
   excluded from the subfolder count. Without a selection, the current ordinary folder
   is counted; Trash requires selecting an item. Stop counting keeps partial totals; closing the dialog cancels.
@@ -82,6 +83,73 @@ with a destination field and Open folder when finished checkbox. Extraction star
 only after choosing Extract; success closes the dialog and optionally opens the
 new folder. See [Archive Manager](ARCHIVE_MANAGER.md) for limits and cleanup.
 
+## Large folders and paged listings
+
+Ordinary folders, Trash and Explorer search use globally sorted pages of up to
+512 rows. This is a page size, not a directory/result limit. Previous/Next or
+Ctrl+Page Up/Down reaches the other entries. Name, Type, Size and Modified sorting
+apply to the whole source, with folders first and deterministic filename ties.
+
+Loading examines up to 32 source entries/search steps per update and retains the
+last complete page until the next one is ready. Stop or Escape cancels loading;
+navigation starts a new scan. Long runs of hidden entries do not exhaust an
+8,192-entry scan cap. Storage-generation changes, read failures and a detected
+folder modification stop publication and leave the last page available with a
+Refresh message. Listings are live traversals, not filesystem snapshots.
+
+Ctrl-click selections carry across pages. Copy/cut, Copy as path, ZIP creation,
+deletion/Trash/Restore and Properties use the selected paths, including those on
+other pages. A plain click replaces the selection; select the current
+page with Ctrl+Shift+A; Ctrl+A (or More > Select all) scans and selects the whole
+folder, Trash or search result. The scan is cancellable and commits only when
+complete; cancellation, storage changes or insufficient workspace preserve the
+previous selection. Selection preparation for large clipboard, ZIP, Properties
+and batch operations also runs in steps of up to 32 roots, with cancellation
+before filesystem changes. Selection size is limited by the shared workspace,
+rather than a 512-item cap. ZIP creation separately retains its 4,096-entry limit
+(including descendants); Copy as path retains the 64 KiB text clipboard limit.
+Navigating to another folder or
+starting/clearing a search resets the selection. Opening a containing folder or
+a launched document selects its item even when it lies beyond the first page.
+
+Memory stays bounded: one displayed page, one candidate heap and a shared
+24 MiB slab workspace for selected records, clipboard paths, ZIP sources and
+operation plans. Slabs are acquired and recycled as lists grow. Native programs
+currently have no userspace heap syscall: this arena is BSS reserved at launch,
+not physical memory allocated on demand. Selecting all temporarily keeps both
+the old and new selection so a failed/cancelled scan can roll back. The maximum
+selection therefore depends on other live workspace users. A full workspace
+reports an error before preparing an incomplete filesystem operation. Each page rescans the
+source to maintain global order
+without retaining every entry; loading a very large folder can therefore take
+time. The UI can process input and cancel between scan steps. Transfer traversal
+and whole-folder Properties remain independent of the displayed page.
+
+## Drag selection and folder favourites
+
+Drag within the file list to draw a selection rectangle. Plain dragging replaces
+selection, Ctrl-drag toggles the covered rows, and Shift-drag adds covered rows.
+Dragging near the top/bottom scrolls the current page; use paging or Select all
+for other pages. Releasing outside the window ends the drag. Escape or a resize
+ends the gesture, retaining the current selection. This selects rows and does
+not move files; drag-and-drop remains future work.
+
+More > Pin selected folder pins the one selected folder; otherwise Pin current
+folder pins the open folder. The same action becomes Unpin folder for a pinned
+target. Favourites appear in the sidebar and persist in the versioned
+`/home/.explorer-favourites` configuration, saved with atomic replacement. Up to
+32 absolute folder paths are retained. Missing drives/folders remain pinned and
+appear dimmed; clicking them reports that they are unavailable. Right-click a
+favourite to open or unpin it. Scroll over the sidebar to reach all favourites
+and devices; Trash stays at the bottom. Refresh/navigation rereads preferences
+from other Explorer windows. Malformed configurations are not partially loaded.
+
+Sort headers use a drawn chevron beside the active column title. Properties and
+Sort by date have dedicated vector icons; New file/folder plus signs are centered
+inside their outlines. The More menu retains action icons and scrolls when its
+contents exceed the available height; arrow keys also reveal the current action.
+Eject continues to have a reserved inline toolbar position.
+
 ## Search in Explorer
 
 The search bar sits beside the address bar. Click it or press Ctrl+F, enter part
@@ -91,11 +159,11 @@ ASCII case. Rows show the filename and containing folder; opening/copying a resu
 uses its full path. Right-click > Open folder location returns to that folder
 and selects the item.
 
-Search scans up to 32 entries per update. Escape cancels an active scan and keeps
-partial results; Escape again, the search bar's x control or an empty search
-returns to the normal folder list. Refresh reruns the active query. Result, path
-and nesting limits are 512, 255 bytes and 128 levels, with skipped/truncated work
-reported. Renaming, deleting, moving and pasting require opening the containing
+Search scans up to 32 entries per update. Escape cancels an active page scan and
+keeps the last complete page; Escape again, the search bar's x control or an empty
+search returns to the normal folder list. Refresh reruns the active query.
+Results are paged without a 512-result total cap. Paths and nesting remain bounded
+to 255 bytes and 128 levels, with skipped work reported. Renaming, deleting, moving and pasting require opening the containing
 folder first. Copy, Copy as path and Compress to ZIP work on selected results.
 The standalone [File Search](FILE_SEARCH.md) app remains available with its own
 1,024-result limit.
@@ -182,8 +250,8 @@ snapshot. See [Archive Manager](ARCHIVE_MANAGER.md) for reading/extraction limit
 - Paste errors during initial source/destination checks or file creation also
   open the transfer popup, including failures before copying begins.
 - Folder Copy/Paste includes all descendants, hidden files and empty folders.
-  Traversal streams directory entries independently of the browser's 512-row
-  limit. Dotted folder names receive the suffix after the whole name, such as
+  Traversal streams directory entries independently of the browser page.
+  Dotted folder names receive the suffix after the whole name, such as
   `photos.backup (1)`. Copying or moving a folder into itself or a descendant is
   rejected before any selected root is changed. Paths must fit the existing
   256-byte path buffers; traversal is bounded to 128 folder levels.
@@ -236,7 +304,7 @@ snapshot. See [Archive Manager](ARCHIVE_MANAGER.md) for reading/extraction limit
   a volume from its directory name.
 - Ejecting a drive keeps its Trash on that drive. Disconnected items disappear
   from the view until reconnection. Empty Trash only affects currently connected
-  stores and includes items beyond the 512-row display limit. It requires a
+  stores and includes items beyond the displayed page. It requires a
   separate permanent-deletion confirmation. Corrupt origin records keep their
   payloads visible as recovered items; automatic Restore is refused.
 - Shift+Delete outside Trash, or Delete inside Trash, asks for permanent deletion.
@@ -261,8 +329,8 @@ interrupts that console's program, and Ctrl+C in the main Terminal affects only
 its foreground console program. Neither cancels an unrelated Explorer window.
 
 The first version uses the built-in Selawik atlas and printable ASCII. Names
-are stored intact, but unsupported glyphs render as `?`. Listings are bounded
-to 512 visible items and report when truncated. The window starts at 860 by 560
+are stored intact, but unsupported glyphs render as `?`. Listings use bounded
+512-row pages with access to subsequent entries. The window starts at 860 by 560
 pixels and can be resized from any edge or corner, down to 600 by 360 pixels.
 Text and icons keep their size, toolbar actions overflow into More, and larger windows show
 more rows. Dialogs and the empty-folder message follow the new client bounds.

@@ -137,6 +137,14 @@ void ps2kb_irq_handler() {
     // Ignore other key release events (scancode > 0x80)
     if (scancode & 0x80)return;
 
+    if(was_e0&&(scancode==0x49||scancode==0x51)){
+        if(wm_clipboard_key(0,scancode==0x49?0x4b:0x4e,mods,repeat))return;
+        Window* focused=wm_find_window(g_focused_win_id);
+        if(focused&&!focused->is_system){WinEvent ev{};ev.type=WIN_EVENT_KEY_DOWN;ev.mods=mods;
+            ev.key=scancode==0x49?WIN_KEY_PAGE_UP:WIN_KEY_PAGE_DOWN;
+            wm_win_push_event(focused,ev);}return;
+    }
+
     if(was_e0&&(scancode==0x47||scancode==0x4f||scancode==0x53)){
         if(wm_clipboard_key(0,scancode==0x53?0x4c:scancode==0x47?0x4a:0x4d,mods,repeat))return;
         Window* focused=wm_find_window(g_focused_win_id);
