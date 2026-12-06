@@ -43,7 +43,7 @@ typedef unsigned long long wiz_u64;
 
 #define WIZ_FOOTER_SIZE    40u
 #define WIZ_FORMAT_VERSION 2u
-#define WIZ_ABI            18u         // ABI 18 adds shared file clipboard and native file drops
+#define WIZ_ABI            19u         // ABI 19 adds destination feedback and the file-drag overlay
 #define WIZ_MAX_MANIFEST   4096u
 #define WIZ_MAX_ICON       (4u * 1024u * 1024u)
 #define WIZ_MAX_ENTRIES    512u

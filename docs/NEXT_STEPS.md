@@ -16,6 +16,9 @@ schedule. Implemented behavior belongs in the feature guides linked from
   selection, cancellable whole-folder/search selection beyond 512 items, larger
   operation plans and persistent folder favourites are implemented. Cross-window
   file clipboard and drag-and-drop now share the existing transfer engine.
+  Sidebar targets, hover opening, destination scrolling, drag previews, saved
+  sorting/Hidden settings and default apps are implemented; Open with uses
+  the shared content-sized dialog style.
   See [EXPLORER](EXPLORER.md) for limits and partial-operation semantics.
 - Music Player includes seeking and repeat-one. Settings exposes system volume
   and mute. Playlists and additional audio formats remain future work.
@@ -129,8 +132,8 @@ Remaining work, in suggested order rather than a delivery promise:
 | Archive interoperability | Additional formats, password encryption and split archives | Separate projects; choose maintained libraries and document exact supported methods. Encryption needs proper cryptography and password handling. |
 | Explorer Properties metadata | Additional dates/attributes and allocated space | Recursive logical sizes, file/subfolder counts, progress, cancellation and partial-result reporting are implemented. Creation-date display, allocated-size accounting and richer metadata remain follow-ups. |
 | Explorer large listings | Faster page acquisition and a userspace heap API | Globally sorted 512-row pages, whole-result selection and operation preparation now work beyond 512 selections. A shared 24 MiB BSS slab arena bounds memory; true on-demand allocation and a directory-iterator API remain follow-ups. Each page currently rescans its source. |
-| Explorer browsing | Thumbnails, icon/list views, tabs and richer drag targets | Cross-window copy/cut/paste and file/folder drops are implemented, with copy/move modifiers and existing conflict/cancel handling. Sidebar drops, hover-to-open and taskbar activation remain follow-ups. Bound thumbnail decoding/cache and retain keyboard access. |
-| Explorer preferences | Remembered view/sort settings and configurable file associations | Folder favourites now persist, retain unavailable folders and support open/unpin from a scrollable sidebar. Sort settings still last for the window; Modified appears in wide windows and Sort by date is in More. |
+| Explorer browsing | Thumbnails, icon/list views, tabs and taskbar activation while dragging | Cross-window transfers, sidebar/favourite/device targets, hover-to-open, destination edge scrolling and a drag preview are implemented. Automatic page changes and covered/minimized window activation remain follow-ups. Bound thumbnail decoding/cache and retain keyboard access. |
+| Explorer preferences | Per-folder views and richer association management | Favourites, global starting sort/direction/Hidden settings and up to 32 extension defaults now persist. Open with supports built-in/custom apps, open once, remembered choice and reset. Per-folder settings and a separate associations editor remain follow-ups. |
 | Search filters | File type, wildcards, size/date and optional content matching | Both Explorer and standalone File Search should share matching semantics; content scanning needs encoding/binary limits and cancellation. |
 | Notepad editing | Larger documents, selectable line endings and a configurable wrap mode | Bounded 32-step grouped undo/redo, saved-version tracking and visual wrapping are implemented. Current 64 KiB/ASCII limits remain; preserve atomic saves and incremental paint budgets. Unicode is shared work above. |
 

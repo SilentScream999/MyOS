@@ -168,7 +168,7 @@ src/gui/image.o: src/gui/image.cpp src/gui/image.h third_party/stb/stb_image.h
 	$(CXX) -Isrc/fs/ext4_libc $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
 
 # Keep the per-span overlay compositor optimized independently of kernel OPT.
-src/gui/overlay_renderer.o: src/gui/overlay_renderer.cpp src/gui/overlay_renderer.h src/gui/window_overlay.h src/core/string.h
+src/gui/overlay_renderer.o: src/gui/overlay_renderer.cpp src/gui/overlay_renderer.h src/gui/window_overlay.h src/gui/drag_badge.h src/gui/ui_font.h src/gui/ui_font_data.h src/core/string.h
 	$(CXX) $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
 
 # Cached shadow strips are pixel work; keep them optimized like cursor overlays.
@@ -450,7 +450,7 @@ bundle_demo.elf: user/bundle_demo.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/explorer.o user/archive_manager.o user/extract.o: user/native_dialog.h
-user/explorer.o: user/explorer_listing.h user/native_list.h src/core/file_exchange_protocol.h
+user/explorer.o: user/explorer_listing.h user/native_list.h user/explorer_preferences.h src/core/file_exchange_protocol.h
 user/archive_manager.o user/extract.o: user/native_list.h
 user/explorer.o user/notepad.o user/archive_manager.o user/extract.o: src/gui/window_input.h
 

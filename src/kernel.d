@@ -34,9 +34,9 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/gui/parallel_alpha.h src/gui/window_shadow.h src/gui/title_bar.h \
   src/gui/ui_font.h src/gui/ui_font_data.h src/gui/image.h \
   src/gui/gpu_presentation.h src/gui/window_overlay.h \
-  src/gui/../core/frame_gap_trace.h src/gui/truetype.h \
-  src/gui/resources.h src/gui/../core/app.h src/gui/../core/wiz.h \
-  src/gui/window_resize.h src/gui/window_input.h \
+  src/gui/drag_badge.h src/gui/../core/frame_gap_trace.h \
+  src/gui/truetype.h src/gui/resources.h src/gui/../core/app.h \
+  src/gui/../core/wiz.h src/gui/window_resize.h src/gui/window_input.h \
   src/gui/window_decorations.h src/gui/overlay_renderer.h \
   src/gui/power_icons.h src/gui/volume_popup.h \
   src/gui/../drivers/audio_volume.h src/gui/clipboard_icons.h \
@@ -263,6 +263,8 @@ src/gui/image.h:
 src/gui/gpu_presentation.h:
 
 src/gui/window_overlay.h:
+
+src/gui/drag_badge.h:
 
 src/gui/../core/frame_gap_trace.h:
 

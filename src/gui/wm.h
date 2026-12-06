@@ -184,7 +184,7 @@ struct WinEvent {
     int32_t  y;       // client-relative y
     uint32_t key;     // ASCII or scancode / button (1=L, 2=R, 4=M)
     uint32_t mods;    // WIN_MOD_*
-    int32_t  delta;   // scroll dy (+1 or -1)
+    int32_t  delta;   // native wheel: positive up, negative down
 };
 
 #define WIN_EVENT_QUEUE_SIZE 64
@@ -1431,7 +1431,13 @@ static uint32_t wm_cursor_color(unsigned edges,int x,int y,uint8_t buttons);
 static const uint32_t* wm_cursor_sprite(const OverlayCursor& cursor);
 static void wm_capture_overlay(OverlayFrame* frame,const OverlayCursor& cursor) {
     static_assert(OverlayFrame::capacity>=MAX_WINDOWS);
-    frame->cursor=cursor;frame->count=0;
+    frame->cursor=cursor;frame->count=0;frame->badge={};
+    if(g_file_exchange.preview_count){int x=cursor.x+18,y=cursor.y+18;
+        if(x+DRAG_BADGE_WIDTH>(int)fb->width)x=cursor.x-DRAG_BADGE_WIDTH-12;
+        if(y+DRAG_BADGE_HEIGHT>(int)fb->height)y=cursor.y-DRAG_BADGE_HEIGHT-12;
+        if(x<0)x=0;if(y<0)y=0;
+        frame->badge={x,y,g_file_exchange.preview_count,g_file_exchange.feedback_mode};
+    }
     for(int i=0;i<g_window_count;++i){
         Window* win=g_window_list[i];
         if(!win||!win->visible||win->minimized||(!win->ghost_dragging&&!win->resize_edges))continue;
@@ -2133,7 +2139,7 @@ static inline void wm_overlay_present_unlocked(const OverlayFrame& frame,bool sc
             return;
         }
         g_gpu_present_pending=false;
-        g_presented_overlay.cursor=frame.cursor;g_presented_overlay.count=frame.count;
+        g_presented_overlay.badge=frame.badge;g_presented_overlay.cursor=frame.cursor;g_presented_overlay.count=frame.count;
         for(unsigned i=0;i<frame.count;++i)g_presented_overlay.outlines[i]=frame.outlines[i];
         return;
     }
@@ -2141,7 +2147,7 @@ static inline void wm_overlay_present_unlocked(const OverlayFrame& frame,bool sc
     overlay_render_transition(target,g_presented_overlay,frame,wm_cursor_sprite(frame.cursor),scene_changed);
     // Remember exactly what these writes presented, never re-read live windows
     // here: input can change them between a scene snapshot and its final blit.
-    g_presented_overlay.cursor=frame.cursor;
+    g_presented_overlay.badge=frame.badge;g_presented_overlay.cursor=frame.cursor;
     g_presented_overlay.count=frame.count;
     for(unsigned i=0;i<frame.count;++i)g_presented_overlay.outlines[i]=frame.outlines[i];
     vram_fence();
@@ -4602,12 +4608,12 @@ retry_scene:
     // loop if the hook is unset or the GPU reported a problem. Active outlines
     // use the CPU span compositor so each blit includes their final pixels.
     bool gpu_done = false;
-    if (g_gpu_flip_hook && !overlays.count) gpu_done = g_gpu_flip_hook(min_x_aligned, min_y, max_x_aligned, max_y + 1);
+    if (g_gpu_flip_hook && !overlays.count&&!overlays.badge.count) gpu_done = g_gpu_flip_hook(min_x_aligned, min_y, max_x_aligned, max_y + 1);
     if (!gpu_done) {
         for (uint32_t y = min_y; y <= max_y; y++) {
             uint8_t* dst = (uint8_t*)fb->address + (uint64_t)y * ptch + (uint64_t)min_x_aligned * 4;
             uint8_t* src = g_master_backbuffer   + (uint64_t)y * ptch + (uint64_t)min_x_aligned * 4;
-            if(overlays.count)vram_present_span(min_x_aligned,max_x_aligned,y,overlays);
+            if(overlays.count||overlays.badge.count)vram_present_span(min_x_aligned,max_x_aligned,y,overlays);
             else memcpy_vram_sse_headless(dst, src, bw_aligned);
         }
     }

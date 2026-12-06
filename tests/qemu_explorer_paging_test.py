@@ -16,10 +16,15 @@ def package():
 #include "user/native_ui.h"
 static char paths[32768];
 extern "C" void _start(){
-    native_call(216,(uint64_t)"/bin/explorer.wiz",(uint64_t)"/home/many");unsigned phase=0;
+    native_call(216,(uint64_t)"/bin/explorer.wiz",(uint64_t)"/home/many");unsigned phase=0,wheel_phase=0;
     for(unsigned tick=0;tick<18000&&phase<6;++tick){
         int64_t n=native_call(217,1,(uint64_t)paths,sizeof(paths));
-        if(n>0){unsigned lines=0,start=0;bool late=false,early=false,valid=true;
+        if(n>0){
+            const char* expected_wheel=wheel_phase==0?"/home/many/file-10":"/home/many/file-0";
+            unsigned k=0;while(k<(unsigned)n&&expected_wheel[k]&&paths[k]==expected_wheel[k])++k;
+            if(wheel_phase<2&&k==(unsigned)n&&!expected_wheel[k]){
+                native_call(200,(uint64_t)(wheel_phase==0?"Wheel down verified":"Wheel up verified"),360,20+wheel_phase*90,320,80);++wheel_phase;}
+            unsigned lines=0,start=0;bool late=false,early=false,valid=true;
             for(unsigned at=0;at<=(unsigned)n;++at)if(at==(unsigned)n||paths[at]=='\n'){
                 const char* prefix="/home/many/";for(unsigned k=0;prefix[k];++k)if(start+k>=at||paths[start+k]!=prefix[k])valid=false;
                 const char* expected[]={"/home/many/file-699","/home/many/file-0"};
@@ -76,7 +81,7 @@ def main():
         while time.monotonic()<until:
             if title in windows():return
             time.sleep(.15)
-        raise AssertionError(title+'\n'+q.capture('explorer-paging-failure')[-3000:])
+        capture('explorer-wheel-failure');raise AssertionError(title+'\n'+q.capture('explorer-paging-failure')[-3000:])
     def key(code):q.monitor('sendkey '+code+' 60');time.sleep(.18)
     def move(x,y):
         for _ in range(80):
@@ -93,6 +98,10 @@ def main():
         x,y,w,h=windows()['File Explorer'];click(x+8,y+h-12);return x,y,w,h
     try:
         boot(q,'explorer-paging-boot');q.type('run /paging-launch.elf\n',pause=.4);wait('File Explorer');time.sleep(2)
+        x,y,w,h=focus();move(x+w-80,y+160);q.command('input-send-event',{'events':[{'type':'btn','data':{'down':True,'button':'wheel-down'}},{'type':'btn','data':{'down':False,'button':'wheel-down'}}]});time.sleep(.4);capture('explorer-wheel-down-state')
+        click(x+240,y+138+12);key('ctrl-shift-c');wait('Wheel down verified')
+        x,y,w,h=focus();move(x+w-80,y+160);q.command('input-send-event',{'events':[{'type':'btn','data':{'down':True,'button':'wheel-up'}},{'type':'btn','data':{'down':False,'button':'wheel-up'}}]});time.sleep(.4)
+        click(x+240,y+138+34+12);key('ctrl-shift-c');wait('Wheel up verified')
         focus();key('ctrl-pgdn');time.sleep(2);capture('explorer-paged-folder-qemu');key('ctrl-shift-a');key('ctrl-shift-c');wait('Folder paging verified')
         x,y,w,h=focus();key('ctrl-pgup');time.sleep(2)
         q.monitor('sendkey ctrl 2000');click(x+240,y+138+34+12);time.sleep(2.1)
@@ -108,7 +117,7 @@ def main():
         move(x+w+20,y+138+3*34+10);time.sleep(.2);assert scalar('g_mouse_capture_win_id')!=0xffffffff
         q.monitor('mouse_button 0');time.sleep(.3);assert scalar('g_mouse_capture_win_id')==0xffffffff
         assert q.command('query-status')['running']
-        print('PASS: real PS/2 paging shortcuts, 701-entry folder, 700-match search cross-page paths, whole-search selection, real mouse marquee and saved favourite verified inside guest')
+        print('PASS: real USB wheel up/down, PS/2 paging shortcuts, 701-entry folder, 700-match search cross-page paths, whole-search selection, real mouse marquee and saved favourite verified inside guest')
     finally:q.close()
 
 if __name__=='__main__':main()

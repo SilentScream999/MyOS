@@ -17,7 +17,7 @@ struct FileExchange {
     Client clients[64]{};
     Offer *clipboard=nullptr,*drag=nullptr;
     uint64_t serial=0,changes=0,bytes=0;
-    int target=-1,hover_x=0,hover_y=0;unsigned hover_mods=0;
+    int target=-1,hover_x=0,hover_y=0;unsigned hover_mods=0,feedback_mode=0,preview_count=0;
     static constexpr uint64_t budget=32ull*1024*1024;
     Client* find(int window,bool create=false){
         for(auto& c:clients)if(c.used&&c.window==window)return &c;
@@ -27,7 +27,7 @@ struct FileExchange {
     void release(Offer*& p){if(!p)return;Offer* old=p;p=nullptr;if(!--old->refs){bytes-=old->bytes;deallocate(old);}}
     void release_read(Client& c){if(c.read&&c.read->move)c.read->claimed=false;release(c.read);}
     void clear_clipboard(){release(clipboard);}
-    void cancel_drag(){release(drag);target=-1;}
+    void cancel_drag(){release(drag);target=-1;preview_count=feedback_mode=0;}
     void close(int window){
         if(drag&&drag->source==window)cancel_drag();if(target==window)target=-1;
         if(auto* c=find(window)){release(c->stage);release_read(*c);release(c->drop);*c={};}
@@ -49,12 +49,13 @@ struct FileExchange {
     // Hit testing stays in the WM. Release hands the offer to one receiver,
     // outside the lossy input queue; taking it twice cannot repeat the drop.
     void pointer(int window,int x,int y,unsigned mods,bool released){
-        if(!drag)return;auto* c=find(window);target=c&&c->enabled&&!c->drop?window:-1;
+        if(!drag)return;auto* c=find(window);int previous_target=target;target=c&&c->enabled&&!c->drop?window:-1;
+        if(target!=previous_target||mods!=hover_mods)feedback_mode=0;
         hover_x=x;hover_y=y;hover_mods=mods;
         if(released){
             if(target>=0){c->drop=drag;drag=nullptr;c->x=x;c->y=y;c->mods=mods;}
             else release(drag);
-            target=-1;
+            target=-1;preview_count=feedback_mode=0;
         }
     }
     int64_t call(int window,unsigned action,FileExchangeRequest& r){
@@ -84,7 +85,7 @@ struct FileExchange {
         case FX_PUBLISH:case FX_DRAG:{
             auto* p=c->stage;if(!p||p->id!=r.token||p->written!=p->count)return -1;
             if(action==FX_PUBLISH){release(clipboard);clipboard=p;}
-            else {if(drag)return -1;p->is_drag=true;drag=p;target=-1;}
+            else {if(drag)return -1;p->is_drag=true;drag=p;target=-1;feedback_mode=0;preview_count=p->count;}
             c->stage=nullptr;return 0;
         }
         case FX_ABORT:release(c->stage);return 0;
@@ -113,6 +114,7 @@ struct FileExchange {
         case FX_CANCEL_DRAG:if(drag&&drag->source==window)cancel_drag();release(c->stage);return 0;
         case FX_CHANGED:++changes;return 0;
         case FX_REJECT_DROP:release(c->drop);return 0;
+        case FX_FEEDBACK:if(!drag||drag->id!=r.token||target!=window)return -1;feedback_mode=r.enabled?(r.move?2:1):0;return 0;
         default:return -1;
         }
     }

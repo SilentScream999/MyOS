@@ -1468,7 +1468,7 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
         GpuPerfTimer overlay_timer(g_gpu_perf.overlay_ticks);
 #if GPU_CURSOR_SAVE
         g_gpu_cursor_save[back].surface=nullptr;
-        if(g_gpu_direct_back==back&&!frame.count){
+        if(g_gpu_direct_back==back&&!frame.count&&!frame.badge.count){
             g_gpu_cursor_save[back].paint(target.destination,target.width,target.height,target.pitch,frame.cursor,sprite);
         }else
 #endif

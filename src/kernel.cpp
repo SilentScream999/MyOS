@@ -799,7 +799,7 @@ extern "C" void mouse_process_scroll(int8_t scroll_dy) {
             wm_event_coordinates(win,mx,my,&ev);
             ev.key = 0;
             ev.mods = g_kbd_modifiers;
-            ev.delta = scroll_dy;
+            ev.delta = win_scroll_delta(scroll_dy);
             wm_win_push_event(win, ev);
         }
     }

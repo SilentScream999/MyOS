@@ -538,3 +538,20 @@ transfer engine. Names/icons initiate file drags; empty row space retains marque
 selection. Completed operations notify other Explorer windows to refresh while
 idle. Text clipboard history remains separate. Current bounds: 32,768 paths per
 offer, 32 MiB aggregate kernel offer memory, Explorer's 24 MiB local workspace.
+
+
+Explorer polish uses ABI 19. Sort/direction/Hidden and up to 32 extension defaults
+live in `/home/.explorer-settings`; view and association writes merge against the
+latest valid file and use atomic replace. `user/explorer_preferences.h` rejects
+partial/malformed/duplicate input. Open with uses shared dialog geometry, app
+rows/icons, keyboard focus, custom app picking, remembered choice and Reset.
+Raw executables keep their launch behavior. The picker stays modal to its owner.
+
+Incoming drag state drives sidebar/favourite/device targets, 800 ms folder hover
+and destination list/sidebar edge scrolling. Escape survives source-side hover
+navigation; transfer staging and cancellation remain unchanged. FX_FEEDBACK is
+owned by the active target window and drives a pointer-free `DragBadge` snapshot.
+The overlay compositor repairs old/new badge bounds and content-only changes;
+CPU and GPU presentation copy the badge snapshot, and cursor-only shortcuts are
+disabled while it is visible. Taskbar activation and auto-page traversal remain
+backlog items. Hardware image/GPU checks remain owner validation.

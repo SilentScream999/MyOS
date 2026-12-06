@@ -172,6 +172,7 @@ static void complete_transfer() {
 }
 static void paged_checks(const char* output);
 static void enhancement_checks(const char* output);
+static void polish_checks(const char* output);
 int main(int argc,char** argv) {
     assert(argc==3);sandbox=fs::absolute(argv[1]);
     fs::create_directories(sandbox/"home/destination");fs::create_directories(sandbox/"home/zFolder");
@@ -914,7 +915,7 @@ int main(int argc,char** argv) {
     choose("zip-input.txt");begin_zip();native_copy(edit_text,sizeof(edit_text),"selected.zip");commit_dialog();
     for(unsigned i=0;zip_writer.active()&&i<10000;++i)advance_zip();
     assert(zip_writer.success&&fs::exists(sandbox/"home/selected.zip")&&fs::exists(sandbox/"home/zip-input.txt"));
-    paged_checks(argv[2]);enhancement_checks(argv[2]);
+    paged_checks(argv[2]);enhancement_checks(argv[2]);polish_checks(argv[2]);
     puts("Explorer live-log export, guarded moves, mount discovery, Retry/Skip, Trash, recovery and rendering passed");
 }
 
@@ -1038,4 +1039,55 @@ static void enhancement_checks(const char* output){
         for(auto pixel:pixels){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};out.write(rgb,3);}}
     toolbar_more=false;assert(native_list_in_use<native_list_slabs);
     puts("PASS: 12,000-item selection, cancellable preparation/exhaustion rollback, 598-file copy/ZIP/Properties/Trash/Restore, persistent favourites and drag selection");
+}
+
+static void polish_checks(const char* output){
+    ExplorerPreferences model,loaded;char encoded[ExplorerPreferences::capacity],ext[32];
+    assert(ExplorerPreferences::extension("/home/PHOTO.JPEG",ext)&&!strcmp(ext,".jpeg"));
+    assert(!ExplorerPreferences::extension("/home/.profile",ext)&&!ExplorerPreferences::extension("app.wiz",ext));
+    model.sort=3;model.descending=model.hidden=true;assert(model.set(".txt","/bin/notepad.wiz")&&model.set(".png","/bin/image_viewer.wiz"));
+    assert(model.encode(encoded,sizeof(encoded))&&loaded.parse(encoded,strlen(encoded))&&loaded.sort==3&&loaded.count==2);
+    assert(!loaded.parse(encoded,strlen(encoded)-1)&&loaded.sort==3&&loaded.count==2);
+    std::string duplicate=encoded;duplicate+=".txt\t/bin/music_player.wiz\n";assert(!loaded.parse(duplicate.c_str(),duplicate.size())&&loaded.count==2);
+    assert(!model.set(".wiz","/bin/notepad.wiz")&&!model.set(".bad","/bin/../bad.wiz"));
+    for(unsigned i=model.count;i<32;++i){char extension[32];snprintf(extension,32,".type%u",i);assert(model.set(extension,"/bin/notepad.wiz"));}
+    assert(!model.set(".extra","/bin/notepad.wiz"));assert(model.set(".png",nullptr)&&model.count==31);
+    // Merge independently changed view and association settings; fail atomically.
+    ExplorerPreferences clean;assert(clean.save());sort_column=SORT_MODIFIED;sort_descending=true;show_hidden=true;assert(save_view_preferences());
+    assert(save_association(".txt","/bin/music_player.wiz"));sort_column=SORT_SIZE;sort_descending=false;assert(save_view_preferences());
+    assert(loaded.load()&&loaded.sort==SORT_SIZE&&loaded.hidden&&loaded.application("a.txt")&&!strcmp(loaded.application("a.txt"),"/bin/music_player.wiz"));
+    std::string previous=get(ExplorerPreferences::path);favourites_save_failure=true;assert(!save_association(".txt","/bin/notepad.wiz"));favourites_save_failure=false;assert(get(ExplorerPreferences::path)==previous);
+    put(ExplorerPreferences::path,"bad config");assert(!loaded.load()&&loaded.sort==SORT_SIZE);put(ExplorerPreferences::path,previous);
+    load_preferences(true);assert(sort_column==SORT_SIZE&&show_hidden&&!sort_descending);
+    fs::create_directory(sandbox/"polish");put("/polish/note.txt","hello");put("/polish/picture.png","image");put("/polish/readme.md","markdown");put("/polish/tool.wiz","app");put("/home/custom-editor.wiz","custom");
+    dialog=NONE;navigate("/polish");choose("note.txt");open_selected();assert(opened_app=="/bin/music_player.wiz");
+    choose_open_with();auto layout=open_with_layout();auto remember=layout.remember();handle_event({1,remember.x+8,remember.y+10,1,0,0});assert(open_remember);
+    open_choice=0;auto open=layout.panel.button(90,100);handle_event({1,open.x+40,open.y+15,1,0,0});assert(dialog==NONE&&opened_app=="/bin/notepad.wiz");
+    assert(loaded.load()&&!strcmp(loaded.application("x.txt"),"/bin/notepad.wiz"));
+    choose_open_with();reset_open_default();assert(!preferences.application("note.txt"));handle_event({5,0,0,27,0,0});
+    choose_open_with();open_remember=true;previous=get(ExplorerPreferences::path);launch_failure=true;activate_open_choice();launch_failure=false;
+    assert(dialog==OPEN_WITH&&open_message[0]&&get(ExplorerPreferences::path)==previous);handle_event({5,0,0,27,0,0});
+    assert(save_association(".md","/home/custom-editor.wiz"));choose("readme.md");choose_open_with();assert(open_choice==4&&open_choice_count()==5);
+    std::vector<uint32_t> pixels;auto snapshot=[&](const char* suffix){pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};render();
+        std::ofstream out(std::string(output)+suffix,std::ios::binary);out<<"P6\n"<<WIDTH<<' '<<HEIGHT<<"\n255\n";
+        for(auto pixel:pixels){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};out.write(rgb,3);}};
+    layout= open_with_layout();assert(layout.panel.y>=16&&layout.panel.y+layout.panel.h<=HEIGHT-16);snapshot(".open-with.ppm");
+    ::layout(600,360);reveal_open_choice();layout=open_with_layout();assert(layout.rows==4&&open_choice>=open_first&&open_choice<open_first+layout.rows);snapshot(".open-with-small.ppm");
+    assert(layout.remember().y+24<layout.panel.button().y);activate_open_choice();assert(opened_app=="/home/custom-editor.wiz");
+    choose("tool.wiz");choose_open_with();assert(!open_extension[0]);handle_event({5,0,0,27,0,0});
+    ::layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
+    // Sidebar hit testing and destination scrolling use the rendered geometry.
+    dialog=NONE;sidebar_scroll=0;char path[256];int row=-1;assert(file_drop_destination(60,101+place_height()/2,path,row)&&row==-100&&!strcmp(path,"/home"));
+    sidebar_scroll=sidebar_max_scroll();assert(file_drop_destination(60,favourites_top()+28+15,path,row)&&row==-300&&!strcmp(path,"/bulk-dest"));
+    assert(drive_count>0);assert(file_drop_destination(DRIVE_TEXT_X+4,drive_sidebar_top()+DRIVE_ROW/2,path,row)&&row==-200&&!strcmp(path,drives[0].path));
+    fs::rename(sandbox/"bulk-dest",sandbox/"bulk-temporarily-away");assert(!file_drop_destination(60,favourites_top()+28+15,path,row));fs::rename(sandbox/"bulk-temporarily-away",sandbox/"bulk-dest");
+    navigate("/bulk-dest");settle_listing();int before=scroll_row;FileExchangeInfo info{};info.x=WIDTH-80;info.y=LIST_TOP+VISIBLE*ROW-2;frame+=5-frame%5;
+    assert(advance_drop_hover(info)&&scroll_row>before);info.y=LIST_TOP+1;frame+=5;assert(advance_drop_hover(info)&&scroll_row==0);
+    // Actual driver/system deltas are down-positive; native events are up-positive.
+    static_assert(win_scroll_delta(-1)==1&&win_scroll_delta(1)==-1&&win_scroll_delta(0)==0);
+    scroll_row=12;handle_event({4,WIDTH-50,LIST_TOP+40,0,0,win_scroll_delta(-1)});assert(scroll_row==9);
+    handle_event({4,WIDTH-50,LIST_TOP+40,0,0,win_scroll_delta(1)});assert(scroll_row==12);
+    // Restore a neutral view for independent fixtures/reopened windows.
+    clean.save();load_preferences(true);dialog=NONE;
+    puts("PASS: saved views/default apps, settings merge/malformed/atomic failure, Open with keyboard/mouse/custom choice and compact layouts, sidebar targets and destination edge scrolling");
 }

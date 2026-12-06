@@ -41,8 +41,9 @@ int main(){
     // leaves the user's clipboard untouched. Closed/busy targets reject it.
     request.enabled=1;store.call(8,FX_TARGET,request);auto dragged=publish(7,600,false,true);
     store.pointer(8,250,180,1,false);
-    store.call(8,FX_INFO,request);assert(request.info.drag_id==dragged&&request.info.target==8);
-    store.pointer(8,250,180,1,true);store.close(7);assert(!store.drag&&store.clipboard->id==third);
+    store.call(8,FX_INFO,request);assert(request.info.drag_id==dragged&&request.info.target==8&&store.preview_count==600);
+    request.token=dragged;request.enabled=1;request.move=1;assert(store.call(7,FX_FEEDBACK,request)<0);assert(!store.call(8,FX_FEEDBACK,request)&&store.feedback_mode==2);
+    store.pointer(8,250,180,1,true);store.close(7);assert(!store.drag&&!store.preview_count&&store.clipboard->id==third);
     assert(!store.call(8,FX_TAKE_DROP,request)&&request.token==dragged&&request.info.mods==1);
     assert(store.call(8,FX_TAKE_DROP,request)<0);request.token=dragged;request.index=0;assert(!store.call(8,FX_CONSUME,request));
     store.close(8);

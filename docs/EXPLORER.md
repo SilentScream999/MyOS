@@ -5,8 +5,9 @@ renderer. Refresh uses the Start menu's restart symbol; disabled navigation is
 dimmed, hover shows its label, and the compact row leaves more room for the path.
 
 PNG/JPG/JPEG files open in the native [Image Viewer](IMAGE_VIEWER.md) on
-double-click. Open with offers both Notepad and Image Viewer; Enter selects the
-default for the file extension, and I selects Image Viewer explicitly.
+double-click, unless you choose another default for that extension. Open with
+offers Notepad, Image Viewer, Music Player, Archive Manager and a custom app
+picker; Enter opens the selected app, and I selects Image Viewer explicitly.
 These files use a landscape picture icon and an Image type label in Explorer
 and the shared file picker; extensions are recognized without regard to case.
 
@@ -30,7 +31,8 @@ Explorer through the document-path interface.
 - Double-click a folder or select it and press Enter to open it.
 - Use Back, Forward, Up and Refresh; Backspace goes to the parent folder.
 - Click the address bar, or press Ctrl+L, then enter an absolute or relative path.
-- Up/Down selects rows; the mouse wheel scrolls. Hidden toggles dotfiles.
+- Up/Down selects rows; wheel-up scrolls toward earlier rows and wheel-down
+  toward later rows. Hidden toggles dotfiles.
 - Ctrl-click toggles individual items. Shift-click or Shift+Up/Down extends a
   range; Ctrl+Shift adds a range to the current selection. Ctrl+A selects all
   items in the folder/search; Ctrl+Shift+A selects the current page. Escape clears the selection. Right-clicking a selected row
@@ -41,7 +43,9 @@ Explorer through the document-path interface.
   Unknown. Ext4 and RAMFS now track file/folder dates; old missing dates and
   special streams can remain unknown. Refresh reloads the listing metadata;
   Properties reads current metadata. See [timestamp semantics](EXT4.md). Sorting
-  preserves selected items across pages and lasts for the window. Changing sort
+  preserves selected items across pages. Sort column/direction and hidden-file
+  visibility are saved for new Explorer windows; Refresh reloads saved settings.
+  Changing sort
   starts a fresh scan, keeping a selected item visible when possible.
 - Properties is in More and the item context menu, or press Alt+Enter. It shows
   the full path, type, exact file bytes, modification time and filesystem/free
@@ -147,16 +151,21 @@ steps yield every 32 paths; cancellation leaves filesystem contents unchanged
 until the existing transfer engine starts.
 
 Drag selected names/icons to another Explorer's file list to use its current
-folder, or onto a folder row to use that folder. A destination outline and status
-line show copy/move and the target. The default is move within the same mounted
+folder, or onto a folder row to use that folder. Home/other Places, mounted drives
+and favourites are also drop targets; unavailable pinned folders are rejected.
+A destination outline, sidebar highlight, status line and a pointer-following
+file-stack preview show the item count and Copy/Move/No drop state. The default is move within the same mounted
 volume and copy between volumes; Ctrl forces copy and Shift forces move (Ctrl
 wins if both are held). Explorer uses the same progress, conflict, Retry/Skip,
 safe publication and cancellation paths as Paste. Dropping into a folder opens
 that folder in the receiver. Drops onto toolbars, Trash, search results or busy
 windows are rejected. Escape, closing the source during a drag, or releasing
 outside a valid Explorer target cancels the drag. File drags keep the existing
-clipboard unchanged. Hover-to-open folders, sidebar targets and taskbar/window
-activation while dragging remain future work.
+clipboard unchanged. Holding over a valid folder/sidebar target for 800 ms opens
+it without releasing the drag. The destination file list and sidebar scroll
+near their edges, within the current page. Hover timers reset when the target or
+scroll position changes. Taskbar/window activation while dragging and automatic
+page changes remain future work.
 
 All open Explorers observe completed-operation notifications and refresh when
 idle, including an open search. This is best-effort UI refresh, not a filesystem
@@ -234,8 +243,15 @@ snapshot. See [Archive Manager](ARCHIVE_MANAGER.md) for reading/extraction limit
 - Select a `.wiz` and choose Install or Pin to use the same verified package
   manager as the shell. Downgrades remain refused. Reopen Start to refresh it.
 - Common text extensions open in [Notepad](NOTEPAD.md) for editing. Right-click
-  a file for Open, Open with..., Copy, Cut, Rename and Delete. Open with offers
-  Notepad, including for files without a recognized text extension.
+  a file for Open, Open with..., Copy, Cut, Rename and Delete. Open with uses the
+  shared content-sized dialog style, with app icons, selectable rows and a compact
+  scrollable layout at the minimum window size. Arrow keys choose an app; Enter
+  opens it; Tab reaches the default checkbox, app picker, Open and Cancel.
+  Double-clicking a row also opens it. N/I/M/A select the built-in text/image/
+  music/archive apps. Choose app opens the common file picker for a .wiz/.elf.
+  Always use for .ext saves a per-extension default; Reset (or R) restores the
+  system behavior. Files without an extension can be opened once, but do not
+  get a default association. Executable .wiz/.elf files retain normal launching.
 - Copy as path copies the selected files or folders' full absolute paths as text
   to the shared clipboard. Ctrl+Shift+C does the same. Paths are unquoted,
   including spaces, and can be pasted into Notepad, file dialogs or Explorer's
@@ -373,9 +389,9 @@ helpers. Filesystem calls use the existing VFS ABI. Syscall 212 (`TRYWAIT`)
 adds a nonblocking exact-child wait without changing the existing two-argument
 `WAITPID` ABI. Package ABI 3 adds `LAUNCH` (213) and private console channels
 (214). ABI 4 adds native window resizing (206–208 and event 8); Explorer requires
-ABI 18 for shared file exchange (230), in addition to guarded file operations
+ABI 19 for file-drag feedback and the overlay preview (230), in addition to guarded file operations
 (229), recoverable staged publication and mount discovery (221 actions 2/3). Older apps continue to work with the new kernel.
-Existing ABI 1 through 17 apps remain supported. Icons are geometric PNGs generated by
+Existing ABI 1 through 18 apps remain supported. Icons are geometric PNGs generated by
 `python3 tools/create_default_icons.py --only explorer`.
 
 Explorer's file rows use small antialiased vector drawings: connected gold
@@ -429,3 +445,29 @@ failure keeps the old clipboard. Window teardown releases staging/read/drop
 references, while a committed clipboard retains its own reference. Drop delivery
 is one-shot and stored separately from the bounded mouse-event queue. A closing
 receiver releases its claim; completed filesystem work stays committed.
+
+
+## Saved views and default applications
+
+`/home/.explorer-settings` is a versioned, atomically replaced configuration.
+Its `view=column,descending,hidden` row stores a global starting view (columns:
+0 Name, 1 Type, 2 Size, 3 Modified). Up to 32 extension/application associations
+follow as `.extension<TAB>/absolute/application.wiz` or `.elf` lines. Extensions
+are normalized to lowercase and limited to 31 bytes; application paths retain
+case and the normal 255-byte limit. The complete file is bounded to 10,000 bytes.
+
+New windows load the saved view, while existing windows retain their view until
+Refresh or an explicit sort/Hidden change. Default app choices are reread before
+opening files, so other windows observe them. View and association saves first
+reread the configuration and merge their change, preserving the other fields.
+Invalid, duplicated or truncated records do not partially apply and are not
+overwritten by a save attempt. A failed save keeps the prior file; view changes
+still apply to the current window. Defaults are saved only after a successful
+launch; an unavailable saved app reports an error and can be changed/reset from
+Open with. Choosing an app once leaves the existing association unchanged.
+
+The drag badge is a pointer-free snapshot in the desktop overlay. Old and new
+badge bounds participate in damage tracking, including stationary Copy/Move
+changes and source closure. Cursor-only save/restore shortcuts are bypassed while
+the badge is present; the master scene stays free of preview pixels. Physical
+GPU validation remains separate from host/QEMU coverage.

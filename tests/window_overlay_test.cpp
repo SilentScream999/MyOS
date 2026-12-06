@@ -4,6 +4,7 @@
 #include <vector>
 #include "../src/gui/window_decorations.h"
 #include "../src/gui/window_overlay.h"
+#include "../src/gui/gpu_presentation.h"
 #include "../src/gui/overlay_renderer.h"
 
 static uint32_t cursor_color(const OverlayCursor& c,int x,int y) {
@@ -16,6 +17,7 @@ static uint32_t reference(const OverlayFrame& f,int x,int y,uint32_t background)
         if(r.w>0&&r.h>0&&x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h&&
            (x<r.x+2||x>=r.x+r.w-2||y<r.y+2||y>=r.y+r.h-2))background=0xFFFFFFFF;
     }
+    if(auto color=drag_badge_pixel(f.badge,x,y))background=color;
     auto color=cursor_color(f.cursor,x-f.cursor.x,y-f.cursor.y);
     return color?color:background;
 }
@@ -29,6 +31,7 @@ int main(){
         OverlayFrame f{};
         int cx=(int)(random()%(width+10))-5,cy=(int)(random()%(height+10))-5;
         f.cursor={cx,cy,edges,1};f.count=trial%3;
+        if(trial%2)f.badge={cx+13,cy+8,(unsigned)trial*317+1,(unsigned)trial%3};
         f.outlines[0]={cx-2,cy-2,270,60};
         // Exercise thin/tiny/clipped outlines and overlapping corners.
         f.outlines[1]={(int)(random()%width)-10,(int)(random()%height)-10,(int)(random()%550),(int)(random()%100)};
@@ -72,7 +75,8 @@ int main(){
         for(unsigned i=0;i<next.count;++i)
             next.outlines[i]={(int)(random()%(width+40))-20,(int)(random()%(height+40))-20,
                               (int)(random()%width)+1,(int)(random()%height)+1};
-        if(step==239){next.count=0;next.cursor={-999,-999,0,0};}
+        if(step%5)next.badge={next.cursor.x+17,next.cursor.y+12,(unsigned)step*131+1,(unsigned)step%3};
+        if(step==239){next.badge={};next.count=0;next.cursor={-999,-999,0,0};}
         expected=background;
         for(int y=0;y<height;++y)for(int x=0;x<width;++x)
             expected[y*stride+x]=reference(next,x,y,background[y*stride+x]);
@@ -107,5 +111,10 @@ int main(){
     overlay_transition(still,moved,height,[&](int,int,int){++spans;});assert(spans<=64);
     spans=0;overlay_transition(still,still,height,[&](int,int,int){++spans;},true);
     assert(spans>64); // Scene damage must reapply even unchanged overlays.
+    auto badge_frame=still;badge_frame.badge={100,20,32768,1};auto mode_changed=badge_frame;mode_changed.badge.mode=2;
+    assert(!gpu_overlay_equal(badge_frame,mode_changed));unsigned badge_spans=0;
+    overlay_transition(badge_frame,mode_changed,height,[&](int left,int right,int){assert(left==100&&right==100+DRAG_BADGE_WIDTH);++badge_spans;});assert(badge_spans==2*DRAG_BADGE_HEIGHT);
+    auto badge_closed=badge_frame;badge_closed.badge={};badge_spans=0;
+    overlay_transition(badge_frame,badge_closed,height,[&](int,int,int){++badge_spans;});assert(badge_spans==DRAG_BADGE_HEIGHT);
     std::printf("Overlay: %u writes and 240 moving/released/closed snapshots leave no fragments.\n",writes);
 }

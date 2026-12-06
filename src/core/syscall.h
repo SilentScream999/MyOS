@@ -691,8 +691,10 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case FILE_EXCHANGE_SYSCALL: {
             TtyIrqGuard guard;Window* win=a1<=0x7fffffff?wm_find_window((int)a1):nullptr;
             if(!win||win->is_system||!g_current_task||win->owner_pid!=g_current_task->pid||
-               a2>FX_REJECT_DROP||!a3||a3>=USERSPACE_END||sizeof(FileExchangeRequest)>USERSPACE_END-a3)return (uint64_t)-1;
+               a2>FX_FEEDBACK||!a3||a3>=USERSPACE_END||sizeof(FileExchangeRequest)>USERSPACE_END-a3)return (uint64_t)-1;
             if(a2==FX_DRAG&&!wm_file_drag_can_begin(win->id))return (uint64_t)-1;
+            // Modifier keys and hover navigation can change a stationary drag.
+            if(a2==FX_INFO)wm_file_drag_route(false);
             auto result=g_file_exchange.call(win->id,(unsigned)a2,*(FileExchangeRequest*)a3);
             if(result==0&&a2==FX_DRAG)wm_file_drag_route(false);
             return result;

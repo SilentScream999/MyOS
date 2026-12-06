@@ -1425,3 +1425,53 @@ host regressions), `.storage-test/explorer-exchange-qemu.log` (two real processe
 `.storage-test/explorer-exchange-packages.log` (initrd/ext4 package parity,
 persistent launches and unchanged original USB image). The refreshed USB ZIP
 passed CRC verification. Physical USB/mouse checks remain owner validation.
+
+
+## Explorer saved preferences, Open with and drag polish
+
+`make test-explorer test-resize test-wiz test-desktop-tools test-notepad` covers
+settings encode/parse, malformed/truncated/duplicate rejection, the 32-association
+limit, view/association merging, atomic save failure and failed launch behavior.
+Open with checks mouse/keyboard selection, remembered/reset/custom apps, and
+500-pixel shared panels at 860x560 and 600x360. Host drag checks cover Home,
+favourites, mounted-drive targets, missing folders and destination edge scrolling.
+Screenshots: `.storage-test/explorer-host.ppm.open-with*.png`.
+
+The overlay test now paints active drag badges across 240 moving/released/closed
+snapshots and validates every intermediate write against the complete frame.
+It checks mode-only stationary changes, closure damage, GPU overlay equality,
+clipping and untouched master pixels. Badge frames bypass the cursor-only
+scanout shortcut. These checks exercise CPU/model contracts and kernel builds;
+they do not claim new physical Intel GPU verification.
+
+After `make iso`, `python3 tests/qemu_explorer_polish_test.py` checks two real
+Explorers: 800 ms folder hover opening, a favourite drop, incoming edge scrolling
+in a 700-entry folder, preview Copy/Move changes with a stationary pointer,
+Open with, the actual custom-app picker, extension defaults and sort/Hidden
+settings across a fresh Explorer launch. Guest code verifies copied contents,
+saved configuration and sorted clipboard paths; screenshots capture hover,
+sidebar/edge targets, dialogs and the reopened view. Existing cross-window,
+paging and archive/Notepad workflow tests remain integration regressions.
+
+Recorded passing logs: `.storage-test/explorer-polish-verified-host.log` (final
+Explorer/overlay checks), `.storage-test/explorer-polish-host.log` (full host
+regressions), `.storage-test/explorer-polish-delivery-qemu.log` (including actual
+stationary modifier changes), `.storage-test/explorer-polish-exchange-qemu.log`,
+`.storage-test/explorer-polish-desktop-qemu.log`,
+`.storage-test/explorer-polish-paging-qemu.log`, and
+`.storage-test/explorer-polish-delivery-packages.log`. Persistent package copies
+match their initrd/build counterparts and launch from ext4; tests leave the
+original USB image unchanged. The refreshed USB ZIP passed CRC verification.
+
+
+Native scroll regression: the kernel converts down-positive driver/system wheel
+deltas into up-positive native-window events. This matches Explorer and shared
+list/dialog controls, while terminal, boot-log and shell-popup scrolling retain
+their system convention. `test-explorer` checks both directions from a middle
+position. `qemu_explorer_paging_test.py` injects real USB wheel reports and verifies
+which file appears at the top through guest clipboard paths in both directions.
+
+Verified wheel-fix logs: `.storage-test/explorer-wheel-host.log`,
+`.storage-test/explorer-wheel-qemu.log` (explicit QMP wheel-up/wheel-down button
+reports through the USB mouse), and `.storage-test/explorer-wheel-packages.log`.
+The refreshed USB archive passed ZIP CRC verification.

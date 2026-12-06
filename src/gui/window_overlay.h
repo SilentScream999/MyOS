@@ -1,6 +1,7 @@
 #ifndef WYZAR_WINDOW_OVERLAY_H
 #define WYZAR_WINDOW_OVERLAY_H
 #include <stdint.h>
+#include "drag_badge.h"
 
 constexpr int CURSOR_SPRITE_SIZE=32,CURSOR_SPRITE_ORIGIN=12;
 struct OverlayCursor { int x,y; unsigned edges; uint8_t buttons; };
@@ -10,6 +11,7 @@ struct OverlayFrame {
     OverlayCursor cursor;
     OverlayOutline outlines[capacity];
     unsigned count;
+    DragBadge badge{};
 };
 
 // One slot per private scanout. Store only inked cursor pixels. Offsets
@@ -81,6 +83,11 @@ static void overlay_transition(const OverlayFrame& previous,const OverlayFrame& 
         }
     };
     outlines(previous,next);outlines(next,previous);
+    if(scene_changed||!drag_badge_equal(previous.badge,next.badge)){
+        auto badge=[&](const DragBadge& b){if(!b.count)return;int top=b.y<0?0:b.y,bottom=b.y+DRAG_BADGE_HEIGHT;if(bottom>height)bottom=height;
+            for(int y=top;y<bottom;++y)present(b.x,b.x+DRAG_BADGE_WIDTH,y);};
+        badge(previous.badge);badge(next.badge);
+    }
 }
 
 // Compose in bounded scratch memory before each framebuffer write. In
@@ -96,7 +103,8 @@ static void overlay_present_row(uint32_t* destination,const uint32_t* source,
     for(int x=left;x<right;){
         int end=x+256;if(end>right)end=right;
         bool cursor_row=y>=cursor.y-CURSOR_SPRITE_ORIGIN&&y<cursor.y+CURSOR_SPRITE_SIZE-CURSOR_SPRITE_ORIGIN;
-        bool affected=cursor_row&&x<cursor.x+CURSOR_SPRITE_SIZE-CURSOR_SPRITE_ORIGIN&&end>cursor.x-CURSOR_SPRITE_ORIGIN;
+        bool affected=frame.badge.count&&y>=frame.badge.y&&y<frame.badge.y+DRAG_BADGE_HEIGHT&&x<frame.badge.x+DRAG_BADGE_WIDTH&&end>frame.badge.x;
+        affected|=cursor_row&&x<cursor.x+CURSOR_SPRITE_SIZE-CURSOR_SPRITE_ORIGIN&&end>cursor.x-CURSOR_SPRITE_ORIGIN;
         for(unsigned i=0;i<frame.count;++i)overlay_outline_spans(frame.outlines[i],y,[&](int a,int b){
             if(a<end&&b>x)affected=true;
         });
@@ -106,6 +114,10 @@ static void overlay_present_row(uint32_t* destination,const uint32_t* source,
             if(a<x)a=x;if(b>end)b=end;
             for(int px=a;px<b;++px)pixels[px-x]=0xFFFFFFFF;
         });
+        if(frame.badge.count&&y>=frame.badge.y&&y<frame.badge.y+DRAG_BADGE_HEIGHT){
+            int a=frame.badge.x,b=a+DRAG_BADGE_WIDTH;if(a<x)a=x;if(b>end)b=end;
+            for(int px=a;px<b;++px)pixels[px-x]=drag_badge_pixel(frame.badge,px,y);
+        }
         if(cursor_row){
             int a=cursor.x-CURSOR_SPRITE_ORIGIN,b=cursor.x+CURSOR_SPRITE_SIZE-CURSOR_SPRITE_ORIGIN;
             if(a<x)a=x;if(b>end)b=end;

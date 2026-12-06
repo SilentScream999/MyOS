@@ -130,7 +130,8 @@ options; header dependencies are tracked automatically.
 - Native File Explorer: folder navigation, batch/recursive transfers, cross-volume
   moves, recoverable Trash, paged large-folder/search listings, rubber-band
   selection, cross-window file copy/cut/paste and drag-and-drop, cancellable
-  selection beyond 512 items, persistent folder favourites,
+  selection beyond 512 items, persistent folder favourites, saved view/default-app
+  preferences, sidebar drops, hover-open folders and a drag preview,
   sorting, recursive Properties, ZIP creation, text previews and double-click app
   launching. Ctrl+A selects all results; Ctrl+Shift+A selects the current page.
   See [Explorer](docs/EXPLORER.md) for workspace and ZIP limits. Open it from Start or `run /bin/explorer.wiz`.

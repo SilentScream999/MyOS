@@ -6,7 +6,7 @@
 enum class NativeIcon {
     Up, Refresh, Open, Minus, Plus, Fit, ActualSize, Back, Forward,
     NewFolder, NewFile, Rename, Copy, Cut, Paste, Delete, Install, Pin, ShowHidden, Eject, DisclosureDown,
-    Play, Pause, Stop, Music, Archive, Properties, SortDate, SortAscending, SortDescending, Favourite
+    Play, Pause, Stop, Music, Archive, Properties, SortDate, SortAscending, SortDescending, Favourite, Check
 };
 
 // Use the Start menu's restart artwork for refresh. Other toolbar symbols use
@@ -65,6 +65,7 @@ static unsigned native_icon_coverage(NativeIcon icon,int x,int y,int size){
             stroke(64,-44,64,56)||stroke(44,36,64,56)||stroke(64,56,84,36);
         else if(icon==NativeIcon::SortAscending)ink=stroke(-40,20,0,-20)||stroke(0,-20,40,20);
         else if(icon==NativeIcon::SortDescending)ink=stroke(-40,-20,0,20)||stroke(0,20,40,-20);
+        else if(icon==NativeIcon::Check)ink=stroke(-48,0,-16,32)||stroke(-16,32,56,-40);
         else if(icon==NativeIcon::Favourite)ink=stroke(0,-68,20,-20)||stroke(20,-20,72,-16)||stroke(72,-16,32,16)||
             stroke(32,16,44,68)||stroke(44,68,0,40)||stroke(0,40,-44,68)||stroke(-44,68,-32,16)||
             stroke(-32,16,-72,-16)||stroke(-72,-16,-20,-20)||stroke(-20,-20,0,-68);

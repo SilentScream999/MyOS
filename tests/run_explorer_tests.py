@@ -34,6 +34,7 @@ def main():
         assert all(archive.read(name)==b'P' for name in archive.namelist())
     save_png(OUT/'explorer-host.ppm',OUT/'explorer-host.png')
     save_png(str(OUT/'explorer-host.ppm')+'.enhancements.ppm',OUT/'explorer-enhancements-host.png')
+    for ppm in OUT.glob('explorer-host.ppm.open-with*.ppm'):save_png(ppm,ppm.with_suffix('.png'))
     for ppm in OUT.glob('explorer-host.ppm.properties-*.ppm'):save_png(ppm,ppm.with_suffix('.png'))
     if (OUT/'explorer-host.ppm.pages.ppm').exists():save_png(OUT/'explorer-host.ppm.pages.ppm',OUT/'explorer-pages-host.png')
 
