@@ -13,6 +13,12 @@ int main(int argc,char** argv){
     render();assert(pixels[64*540+16]==0xff494151&&pixels[65*540+17]==0xff15131e);
     assert(pixels[92*540+17]==0xff15131e&&pixels[93*540+16]==0xff494151);
     if(argc>2)capture(argv[2],surface);
+    // Browsing a destination never starts extraction, and cancellation retains it.
+    handle_event({1,480,77,1,0,0});assert(picker.window&&picker.folder_only&&!extraction.active());
+    picker.focus=NativeFileDialog::ADDRESS;native_copy(picker.address,256,"/home/projects");
+    picker_event({5,0,0,'\n',1,0});assert(!picker.window&&!strcmp(destination,"/home/projects")&&!extraction.active());
+    open_destination_picker();picker_event({7,0,0,0,0,0});assert(!strcmp(destination,"/home/projects"));
+    native_copy(destination,256,"/home");
     assert(open_when_done);handle_event({1,30,116,1,0,0});assert(!open_when_done);
     opened_app.clear();begin_extract();assert(extraction.active());
     for(unsigned i=0;extraction.active()&&i<20000;++i)advance_extraction();
@@ -22,5 +28,9 @@ int main(int argc,char** argv){
     assert(extraction.success&&exiting&&opened_app=="/bin/explorer.wiz"&&opened_document==extraction.root);
     exiting=false;open_archive("/home/demo.zip");while(archive.indexing)archive.step();begin_extract();
     handle_event({5,0,0,27,0,0});assert(exiting&&extraction.cancelled&&!extraction.active());
+    files["/home/.archive.cfg"]={"/home/projects"};remembered_destination[0]=0;io_limit=2;
+    read_destination_preference();assert(!strcmp(remembered_destination,"/home/projects"));
+    open_archive("/home/demo.zip");assert(!strcmp(destination,"/home/projects"));
+    files["/home/.archive.cfg"]={"/missing"};remembered_destination[0]=0;read_destination_preference();assert(!remembered_destination[0]);
     archive.close();puts("PASS: compact extraction, thin field borders, explicit start, open-folder option and cancellation");
 }

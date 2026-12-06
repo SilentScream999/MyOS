@@ -128,14 +128,14 @@ options; header dependencies are tracked automatically.
 - Start uses the taskbar's navy gradients and bordered controls, with an All apps
   header and Restart / Shut down buttons that flush storage before the power action.
 - Native File Explorer: folder navigation, batch/recursive transfers, cross-volume
-  moves, recoverable Trash, recursive search, sorting, Properties, ZIP creation, text previews and
+  moves, recoverable Trash, recursive search, sorting, recursive Properties, ZIP creation, text previews and
   double-click app launching. Open it from Start or `run /bin/explorer.wiz`.
 - Native Notepad: text editing, find/replace, logical line numbers, go-to-line,
   Save/Save As and unsaved-change prompts. Explorer
   opens text documents in it and offers a right-click Open with menu.
 - Native File Search: cancellable recursive filename search, including hidden
   items, with result opening and containing-folder navigation.
-- Native Archive Manager: browse stored/Deflate ZIP32 folders and extract selected items or all contents into a
+- Native Archive Manager: browse stored/Deflate ZIP32 folders, open verified member copies and extract selected items or all contents into a
   new folder with progress/cancel, bounded output and CRC validation. Explorer
   opens ZIP contents in it, offers a separate compact extraction dialog, and
   creates ZIPs from selected files and folders. ZIP32 supports files up to

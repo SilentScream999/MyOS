@@ -43,6 +43,17 @@ files are refused without changing them. Existing CR, LF and tab bytes survive
 opening and saving. Tabs use four-space tab stops; CR has no painted width.
 New lines use LF. Unicode and multi-level undo remain future work.
 
+## Editing archive copies
+
+Archive Manager opens supported text members as verified temporary copies under
+`/tmp/.wyzar-archive-PID-N/`. Notepad identifies these documents in its status
+message. Save and Save As open the normal save dialog, initially proposing
+`/home/<member-name>`. Direct saves into the owned archive-copy directory are
+refused; an exported document then behaves as an ordinary file. Existing unsaved
+prompts and atomic-save failure handling still apply. Editing a member does not
+rewrite its ZIP. See [Archive Manager](ARCHIVE_MANAGER.md) for temporary lifetime
+and cleanup.
+
 ## Find, replace and navigation
 
 - Ctrl+F opens Find; Enter selects the next match, wrapping around the document.

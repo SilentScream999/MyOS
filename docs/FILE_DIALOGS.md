@@ -48,6 +48,20 @@ worker and cached; renderers do no filesystem work. Ownership and the executable
 identity remain those of the caller. Syscall 209 rejects other apps' windows,
 system windows and unknown roles; role 0 restores the normal app icon.
 
+`dialog.show_folder(initial_folder)` selects an existing folder. It lists only
+subfolders, retains the Explorer dialog role and returns the same ACCEPT/CANCEL
+results as Open/Save As. Select folder chooses the current folder or the selected
+subfolder; Ctrl+Enter does the same. Ordinary Enter/double-click browses folders.
+The address and Folder fields accept existing absolute/relative folder paths;
+regular files are refused. The filter button is fixed to Folders only. Cancelling
+returns no path change and performs no writes. Reusing `show(false, ...)` or
+`show(true, ...)` resets folder mode.
+
+Archive Manager uses folder mode for both extraction dialogs and renders the
+picker through the same event/tick/render contract as other apps. The compact
+confirmation remains a separate 540 by 280 window; opening Browse starts no
+extraction.
+
 `tests/notepad_test.cpp` exercises the shared picker lifecycle and role request.
 `tests/resources_test.cpp` verifies Explorer icon selection without an Explorer
 executable and reuses the decoded icons without additional reads.

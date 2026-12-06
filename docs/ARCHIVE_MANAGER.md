@@ -8,8 +8,8 @@ the thin-bordered archive-path field. The contents list browses one archive
 folder at a time, synthesizing folders
 when only their descendants have ZIP records. Double-click/Enter opens a folder;
 Up, Backspace or Escape returns to its parent. Folders sort first. Wheel/arrow
-navigation scrolls/selects. Opening individual files in another app remains
-future work; Extract selected saves them outside the ZIP.
+navigation scrolls/selects. Double-click/Enter on a supported file opens a verified
+temporary copy in its document app; see member opening below.
 
 Ctrl-click toggles selections, Shift-click/Shift+arrows selects a range, and
 Ctrl+A selects the current folder's listed items. Extract selected opens a compact
@@ -28,8 +28,15 @@ area with a destination field, progress, Extract/Cancel and an **Open folder whe
 finished** checkbox. The helper shares the same reader/extractor as the standalone
 browser and is installed outside Start discovery.
 
-The initial destination is the ZIP's containing folder. Enter an existing absolute
-parent folder and choose Extract. A new folder named after the ZIP is created,
+The initial destination is the last valid extraction parent, falling back to
+the ZIP's containing folder. Browse opens the shared folder-only picker; choose
+the current folder or a selected subfolder, or use Ctrl+Enter. Enter navigates
+folders. The typed absolute parent field is also available. Cancelling Browse
+keeps the previous destination and does not start extraction. The last valid
+parent is saved in `/home/.archive.cfg` after Extract starts; a missing, invalid
+or unavailable remembered folder falls back to the ZIP parent.
+
+Choose Extract to begin. A new folder named after the ZIP is created,
 with a numbered suffix if that name already exists. Extraction never merges into
 an existing tree or deliberately replaces files. No file writes start before the
 user chooses Extract.
@@ -41,6 +48,34 @@ Cancel, Escape or closing the dialog stops between bounded work steps. Completed
 entries and created folders remain; the unfinished private file is closed and
 removed when storage is reachable. Cancellation is not whole-tree rollback.
 Cleanup can fail after a drive is disconnected.
+
+## Open individual members
+
+A file double-click/Enter extracts only that member to a fresh private directory
+under `/tmp/.wyzar-archive-PID-N/`, preserving its archive path. The same streaming
+CRC/size/source checks apply; the document app launches only after publication of
+a verified copy. Supported handlers are Notepad for common text/source extensions,
+Image Viewer for PNG/JPEG, Music Player for MP3 and Archive Manager for nested
+ZIPs. Other types, including `.wiz`/executables, require explicit extraction;
+double-clicking an archive member never launches a program from its contents.
+
+Temporary copies are bounded per browser: 32 MiB per member, 64 MiB total member
+bytes and 16 active/retained copies. Text must fit Notepad's current 64 KiB limit.
+Larger files remain available through Extract selected. Escape/Cancel stops
+copying before a viewer is launched.
+
+Notepad labels an archive copy and routes Save/Save As to a persistent filename
+(initially `/home/<member-name>`). Saving into the owned temporary path is refused.
+Edits are exported; the ZIP is never rewritten implicitly.
+
+While the owning Archive Manager remains open, it observes the detached viewer
+in coherent process snapshots, then removes an unchanged temporary copy and its empty private
+parents after the viewer exits. An incomplete process snapshot cannot prove a
+viewer has exited, so cleanup waits for complete information. Identity/revision/size
+checks protect changed copies. Changed or still
+open copies are retained with a status message. Closing Archive Manager while a
+viewer is open leaves that viewer's files available until reboot, when RAMFS
+`/tmp` is discarded. Viewers do not depend on the original browser remaining open.
 
 ## Create ZIP archives
 
@@ -113,7 +148,8 @@ python3 tests/qemu_bundled_apps_test.py
 Host sanitizer tests include 20 MiB stored and 32 MiB Deflate extraction, 16 MiB
 creation, ring wrapping, partial I/O, malformed streams/records, CRC failures,
 mutation, cancellation, occupied outputs and path/entry/size bounds. UI tests cover
-one-pixel field outlines, the compact dialog and both checkbox settings. Explorer
+one-pixel field outlines, the compact dialog and both checkbox settings, folder-only picking, remembered destinations, safe
+member dispatch, cancellation, CRC rejection, viewer lifetime and retained copies. Explorer
 tests check overflow access and separate browse/extract actions.
 
 The diskless guest exercises a 20 MiB member, compact confirmation/automatic folder

@@ -7,7 +7,9 @@
 #include <set>
 #include <string>
 #include <vector>
-struct MockFile {std::string data;uint64_t revision=1;};
+#include "src/core/process_info.h"
+static uint64_t next_identity=0;
+struct MockFile {std::string data;uint64_t revision=1,identity=++next_identity;};
 struct MockDescriptor {std::string path;uint64_t position=0,flags=0;};
 static std::map<std::string,MockFile> files;
 static std::map<std::string,uint64_t> reported_sizes;
@@ -18,6 +20,11 @@ static uint64_t next_fd=10,next_window=100;
 static unsigned io_limit=4096,writes=0,fail_after=~0u;
 static bool fail_flush=false;
 static std::string opened_app,opened_document,clipboard;
+static uint64_t opened_pid=41,mock_generation=0;
+static bool fail_launch=false,mock_process_overflow=false;
+static std::set<uint64_t> mock_viewers;
+static std::set<uint64_t> finished_children;
+static std::set<std::string> busy_paths;
 static std::string parent_path(const std::string& value){auto at=value.find_last_of('/');return at==0?"/":value.substr(0,at);}
 static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e){
     if(n==2){std::string path=(char*)a;if(folders.count(path))return -1;
@@ -42,14 +49,24 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
         for(auto& [name,file]:files)if(name.starts_with(prefix)&&name.find('/',prefix.size())==std::string::npos)entries[name.substr(prefix.size())]={file.data.size(),1};
         if(b>=entries.size())return 0;auto it=entries.begin();std::advance(it,b);strcpy((char*)c,it->first.c_str());*(uint64_t*)d=it->second.first;*(uint64_t*)e=it->second.second;return 1;}
     if(n==83){std::string path=(char*)a;if(files.count(path)||folders.count(path)||!folders.count(parent_path(path)))return -1;folders.insert(path);return 0;}
-    if(n==87){if(!files.count((char*)a))return -1;files.erase((char*)a);return 0;}
+    if(n==84){std::string path=(char*)a;if(!folders.count(path))return -1;
+        std::string prefix=path+"/";for(auto& [name,file]:files)if(name.starts_with(prefix))return -1;
+        for(auto& name:folders)if(name.starts_with(prefix))return -1;folders.erase(path);return 0;}
+    if(n==87){if(busy_paths.count((char*)a)||!files.count((char*)a))return -1;files.erase((char*)a);return 0;}
     if(n==82){std::string from=(char*)a,to=(char*)b;if(!files.count(from)||files.count(to)||folders.count(to)||!folders.count(parent_path(to)))return -1;
         files[to]=files[from];files.erase(from);return 0;}
     if(n==74)return fail_flush?-1:0;
     if(n==229){if(!descriptors.count(b))return -1;auto& fd=descriptors[b];if(fd.path!=(char*)c||!files.count(fd.path))return -1;
-        auto& file=files[fd.path];FileSnapshot state={1,file.revision,file.data.size()};auto* saved=(FileSnapshot*)d;
-        if(!a){*saved=state;return 0;}return saved->revision==state.revision&&saved->size==state.size?0:-1;}
-    if(n==216){opened_app=(char*)a;opened_document=(char*)b;return 42;}
+        auto& file=files[fd.path];FileSnapshot state={file.identity,file.revision,file.data.size()};auto* saved=(FileSnapshot*)d;
+        if(!a){*saved=state;return 0;}return saved->identity==state.identity&&saved->revision==state.revision&&saved->size==state.size?0:-1;}
+    if(n==216){opened_app=(char*)a;opened_document=(char*)b;if(fail_launch)return -1;mock_viewers.insert(++opened_pid);return opened_pid;}
+    if(n==39)return 42;
+    if(n==221)return mock_generation;
+    if(n==218){for(auto pid:finished_children)mock_viewers.erase(pid);finished_children.clear();
+        unsigned count=0;for(auto pid:mock_viewers){if(count<b){auto& info=((ProcessInfo*)a)[count];info={};info.pid=(uint32_t)pid;info.state=0;}++count;}
+        if(c)*(ProcessTotals*)c={};return mock_process_overflow?300:count;}
+    if(n==212){if(!finished_children.count(a))return 0;finished_children.erase(a);if(b)*(uint64_t*)b=0;return a;}
+    if(n==138){std::string path=(char*)a;if(!folders.count(parent_path(path)))return -1;files[path]={std::string((char*)b,c)};return 0;}
     if(n==217){if(!a){clipboard.assign((char*)b,c);return 0;}if(c<=clipboard.size())return -1;strcpy((char*)b,clipboard.c_str());return clipboard.size();}
     if(n==200){windows[++next_window].resize(d*e);return next_window;}
     if(n==203||n==206)return (uint64_t)windows[a].data();

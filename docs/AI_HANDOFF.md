@@ -81,6 +81,18 @@ streams can remain unknown. `RTC_UTC_OFFSET_MIN` is raw RTC -> UTC, separate fro
 `CLOCK_UTC_OFFSET_MIN` (raw RTC -> tray display); both default to zero. Runtime
 zones/DST remain pending. See [EXT4](EXT4.md) for clock assumptions and boundaries.
 
+The current desktop tools also open supported ZIP members via bounded verified
+RAMFS copies. Notepad Save routes archive copies through Save As; the parent
+browser reaps unchanged copies after their viewer exits and retains changed/in-use
+copies. Active copies survive closing the browser until reboot. Both extraction
+flows use the shared folder-only picker and remember `/home/.archive.cfg`.
+Explorer Properties uses `native_file_totals.h` to count recursively beyond the
+listing cap in 32-step batches, deduplicate overlapping selected paths and report
+partial/cancelled/storage-change/overflow results. Folder totals are logical
+file sizes, not allocated disk usage. See the app guides and NEXT_STEPS for the
+remaining features; ZIP64, Unicode, archive details/test mode, view modes/tabs,
+search filters and Notepad multi-level undo are still pending.
+
 ## Historical implementation and hardware notes
 
 The following captures and intermediate measurements describe earlier revisions.

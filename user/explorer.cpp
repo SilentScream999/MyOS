@@ -4,6 +4,7 @@
 #include "user/native_audio.h"
 #include "user/native_tools.h"
 #include "user/file_search_engine.h"
+#include "user/native_file_totals.h"
 #include "user/zip_create.h"
 #include "user/native_text.h"
 #include "user/native_controls.h"
@@ -64,6 +65,10 @@ static char status_line[192]="Double-click a folder or app to open it.";
 static char edit_text[256], dialog_target[256], dialog_text[4097];
 enum Dialog { NONE, NEW_FOLDER, RENAME, DELETE_ITEM, PREVIEW, PACKAGE_RESULT, NEW_FILE, OPEN_WITH, TRANSFER, CONFLICT, DELETE_FOREVER, EMPTY_TRASH, ERROR_ITEM, ZIP_NAME, ZIP_PROGRESS, PROPERTIES };
 static Dialog dialog=NONE;
+static NativeFileTotals properties_totals;
+static char properties_base[4097];
+static bool properties_recursive=false;
+static int properties_scroll=0,properties_max_scroll=0;
 static bool address_edit=false, edit_replace=false;
 static NativeTextInput address_input,dialog_input;
 static bool field_dirty=false,painted_address_edit=false;
@@ -471,6 +476,7 @@ static bool valid_filename(const char* name) {
 static void delete_selection(bool empty=false);
 static void trash_selection();
 static void commit_dialog() {
+    if(dialog==PROPERTIES)properties_totals.cancel();
     if(dialog==PREVIEW||dialog==PACKAGE_RESULT||dialog==PROPERTIES){dialog=NONE;dirty=true;return;}
     char path[256];int64_t result=-1;
     if(dialog==ZIP_NAME){
@@ -968,34 +974,57 @@ static void file_size(uint64_t n,char* out) {
     const char* unit=" B";if(n>=1024*1024){n=(n+524288)/(1024*1024);unit=" MB";}else if(n>=1024){n=(n+512)/1024;unit=" KB";}
     native_number(n,out);wz_append(out,32,unit);
 }
+static void update_properties_text(){
+    native_copy(dialog_text,sizeof(dialog_text),properties_base);
+    if(!properties_recursive)return;
+    char number[32];
+    wz_append(dialog_text,sizeof(dialog_text),"\nFile bytes: ");native_number(properties_totals.bytes,number);wz_append(dialog_text,sizeof(dialog_text),number);
+    wz_append(dialog_text,sizeof(dialog_text),"\n");native_number(properties_totals.files,number);wz_append(dialog_text,sizeof(dialog_text),number);
+    wz_append(dialog_text,sizeof(dialog_text)," files, ");native_number(properties_totals.folders,number);wz_append(dialog_text,sizeof(dialog_text),number);
+    wz_append(dialog_text,sizeof(dialog_text)," subfolders\n");
+    const char* state=properties_totals.active?"Counting...":properties_totals.cancelled?"Stopped: partial totals":
+        properties_totals.storage_changed?"Storage changed: partial totals":properties_totals.overflow?"Size limit reached: partial totals":
+        properties_totals.skipped?"Partial totals: some items were skipped":"Complete (live count)";
+    wz_append(dialog_text,sizeof(dialog_text),state);
+    if(properties_totals.skipped){native_number(properties_totals.skipped,number);wz_append(dialog_text,sizeof(dialog_text)," (");wz_append(dialog_text,sizeof(dialog_text),number);wz_append(dialog_text,sizeof(dialog_text)," skipped)");}
+    dirty=true;
+}
+static void advance_properties(){
+    if(dialog!=PROPERTIES||!properties_totals.active)return;
+    properties_totals.step();
+    if(!properties_totals.active||frame%8==0)update_properties_text();
+}
 static void show_properties(){
     if(dialog!=NONE)return;
-    char path[256],number[32];unsigned files=0,folders=0;uint64_t bytes=0;
-    if(selection_count()==1){
-        if(!selected_path(path))return;file_info info{};
+    properties_totals.reset();properties_recursive=false;properties_scroll=properties_max_scroll=0;
+    char path[256],number[32];int chosen=selection_count();
+    if(!chosen&&trash_view()){status("Select a Trash item to inspect its properties.");return;}
+    if(chosen==1||!chosen){
+        if(chosen){if(!selected_path(path))return;}else native_copy(path,256,trash_view()?"/":current_dir);
+        file_info info{};
         if(sys_stat(path,&info)!=0){status("This item is no longer available.");return;}
-        native_copy(dialog_text,sizeof(dialog_text),path);wz_append(dialog_text,sizeof(dialog_text),"\nType: ");
-        wz_append(dialog_text,sizeof(dialog_text),info.type==2?"Folder":info.type==1?"File":"Device");
-        wz_append(dialog_text,sizeof(dialog_text),"\nSize: ");
-        if(info.type==2)wz_append(dialog_text,sizeof(dialog_text),"Folder contents not counted");
-        else {native_number(info.size,number);wz_append(dialog_text,sizeof(dialog_text),number);wz_append(dialog_text,sizeof(dialog_text)," bytes");}
-        date_text(info.modified,number);wz_append(dialog_text,sizeof(dialog_text),"\nModified: ");wz_append(dialog_text,sizeof(dialog_text),number);
-    }else if(selection_count()>1){
-        for(int i=0;i<entry_count;++i)if(selection[i]){if(entries[i].type==2)++folders;else {++files;bytes+=entries[i].size;}}
-        native_copy(path,256,current_dir);native_copy(dialog_text,sizeof(dialog_text),"Selected: ");native_number(files,number);
-        wz_append(dialog_text,sizeof(dialog_text),number);wz_append(dialog_text,sizeof(dialog_text)," files, ");native_number(folders,number);
-        wz_append(dialog_text,sizeof(dialog_text),number);wz_append(dialog_text,sizeof(dialog_text)," folders\nFile bytes: ");native_number(bytes,number);
-        wz_append(dialog_text,sizeof(dialog_text),number);wz_append(dialog_text,sizeof(dialog_text),"\nFolder contents not counted");
+        native_copy(properties_base,sizeof(properties_base),path);wz_append(properties_base,sizeof(properties_base),"\nType: ");
+        wz_append(properties_base,sizeof(properties_base),info.type==2?"Folder":info.type==1?"File":"Device");
+        if(info.type==1){wz_append(properties_base,sizeof(properties_base),"\nSize: ");native_number(info.size,number);wz_append(properties_base,sizeof(properties_base),number);wz_append(properties_base,sizeof(properties_base)," bytes");}
+        else if(info.type==2&&(!trash_view()||chosen)){properties_recursive=properties_totals.add(path);}
+        date_text(info.modified,number);wz_append(properties_base,sizeof(properties_base),"\nModified: ");wz_append(properties_base,sizeof(properties_base),number);
     }else {
-        native_copy(path,256,trash_view()?"/":current_dir);native_copy(dialog_text,sizeof(dialog_text),path);
+        native_copy(path,256,current_dir);native_copy(properties_base,sizeof(properties_base),"Selected: ");native_number(chosen,number);
+        wz_append(properties_base,sizeof(properties_base),number);wz_append(properties_base,sizeof(properties_base)," items");
+        for(int i=0;i<entry_count;++i)if(selection[i]){char item[256];
+            bool valid=trash_view()?join_path(entries[i].trash_box,"item",item):join_path(current_dir,entries[i].name,item);
+            if(valid)properties_totals.add(item);
+        }
+        properties_recursive=true;
     }
     fs_info volume{};
     if((int64_t)native_call(137,(uint64_t)path,(uint64_t)&volume)==0){
-        wz_append(dialog_text,sizeof(dialog_text),"\nFilesystem: ");wz_append(dialog_text,sizeof(dialog_text),volume.fs_type);
-        file_size(volume.free_bytes,number);wz_append(dialog_text,sizeof(dialog_text),"\nVolume free: ");wz_append(dialog_text,sizeof(dialog_text),number);
-        file_size(volume.total_bytes,number);wz_append(dialog_text,sizeof(dialog_text)," / ");wz_append(dialog_text,sizeof(dialog_text),number);
+        wz_append(properties_base,sizeof(properties_base),"\nFilesystem: ");wz_append(properties_base,sizeof(properties_base),volume.fs_type);
+        file_size(volume.free_bytes,number);wz_append(properties_base,sizeof(properties_base),"\nVolume free: ");wz_append(properties_base,sizeof(properties_base),number);
+        file_size(volume.total_bytes,number);wz_append(properties_base,sizeof(properties_base)," / ");wz_append(properties_base,sizeof(properties_base),number);
     }
-    dialog=PROPERTIES;context_open=toolbar_more=address_edit=search_edit=false;dirty=true;
+    if(properties_recursive)properties_totals.begin();
+    dialog=PROPERTIES;context_open=toolbar_more=address_edit=search_edit=false;update_properties_text();advance_properties();
 }
 static void operation_amount(uint64_t bytes,uint64_t unit,char* out){
     native_number(bytes/unit,out);
@@ -1126,12 +1155,12 @@ static void draw_button(const Button& b,bool active=false,int id=-1) {
     if(symbol)button_symbol(id,start,b.y+(b.h-20)/2,ink);
     surface.text(start+(symbol?26:0),b.y+(b.h-ui_font_for_pixels(12)->height)/2,b.label,ink,b.x+b.w-4,12);
 }
-static void multiline(const char* text,int x,int y,int width,int rows) {
+static int multiline(const char* text,int x,int y,int width,int rows,int skip=0) {
     const UiFont* font=ui_font_for_pixels(14);char line[192];int used=0,pixels=0,row=0;
     for(const unsigned char* p=(const unsigned char*)text;;++p) {
         unsigned char c=*p;if(c=='\r')continue;
         if(!c||c=='\n'||pixels+ui_font_glyph(font,c)->advance>width||used==190) {
-            line[used]=0;surface.text(x,y+row*20,line,INK,x+width);used=0;pixels=0;if(++row>=rows||!c)break;
+            line[used]=0;if(row>=skip&&row<rows+skip)surface.text(x,y+(row-skip)*20,line,INK,x+width);used=0;pixels=0;++row;if(!c)return row;
             if(c=='\n')continue;
         }
         if(c=='\t')c=' ';line[used++]=c<32||c>126?'?':c;pixels+=ui_font_glyph(font,c)->advance;
@@ -1357,12 +1386,17 @@ static void render() {
         const char* title=dialog==NEW_FOLDER?"Create folder":dialog==NEW_FILE?"Create file":dialog==RENAME?"Rename item":
             dialog==ZIP_NAME?"Create ZIP archive":dialog==DELETE_ITEM?"Move selected items to Trash?":dialog==DELETE_FOREVER?"Delete permanently?":dialog==EMPTY_TRASH?"Empty Trash?":dialog==PREVIEW?dialog_target:dialog==PROPERTIES?"Properties":"Package manager";
         surface.text(left+22,top+16,title,INK,left+458,18);
-        if(reading)multiline(dialog_text,left+22,top+55,434,(height-110)/20);
+        if(reading){
+            if(dialog==PROPERTIES){properties_max_scroll=multiline(dialog_text,0,0,434,0)-(height-110)/20;
+                if(properties_max_scroll<0)properties_max_scroll=0;if(properties_scroll>properties_max_scroll)properties_scroll=properties_max_scroll;}
+            multiline(dialog_text,left+22,top+55,434,(height-110)/20,dialog==PROPERTIES?properties_scroll:0);
+        }
         else if(dialog==DELETE_ITEM||dialog==DELETE_FOREVER||dialog==EMPTY_TRASH){multiline(dialog_target,left+22,top+54,434,2);
             surface.text(left+22,top+100,dialog==DELETE_ITEM?"You can Restore these items from Trash.":"Includes every file and subfolder. This cannot be undone.",MUTED,left+458,12);}
         else {surface.rect(left+20,top+57,438,34,0xff111925);draw_dialog_field();}
         int bottom=top+height-44;
         draw_button({left+(reading?372:266),bottom,90,30,reading?"Close":"Cancel"});
+        if(dialog==PROPERTIES&&properties_totals.active)draw_button({left+228,bottom,134,30,"Stop counting"});
         if(!reading)draw_button({left+366,bottom,92,30,dialog==DELETE_ITEM?"Move to Trash":dialog==DELETE_FOREVER?"Delete":dialog==EMPTY_TRASH?"Empty":dialog==ZIP_NAME?"Create ZIP":"Save"},true);
         if(!reading&&dialog!=DELETE_ITEM&&dialog!=DELETE_FOREVER&&dialog!=EMPTY_TRASH)surface.text(left+22,top+height-74,status_line,MUTED,left+457,12);
     }
@@ -1391,6 +1425,16 @@ static void paste_text(char* buffer,unsigned capacity){
 }
 static void handle_event(const NativeEvent& event) {
     if(event.type==8){context_open=toolbar_more=false;if(native_accept_resize(window_id,surface))layout(surface.w,surface.h);return;}
+    if(dialog==PROPERTIES){
+        int h=380;if(h>HEIGHT-40)h=HEIGHT-40;int left=(WIDTH-480)/2,top=(HEIGHT-h)/2;
+        if(event.type==4){properties_scroll-=event.delta*3;if(properties_scroll<0)properties_scroll=0;if(properties_scroll>properties_max_scroll)properties_scroll=properties_max_scroll;dirty=true;}
+        if((event.type==5&&(event.key==27||event.key=='\n'||event.key=='\r'))||
+           (event.type==1&&event.key==1&&hit(event.x,event.y,left+372,top+h-44,90,30))){properties_totals.cancel();dialog=NONE;dirty=true;}
+        else if(event.type==1&&event.key==1&&properties_totals.active&&hit(event.x,event.y,left+228,top+h-44,134,30)){
+            properties_totals.cancel();update_properties_text();
+        }
+        return;
+    }
     if(dialog==ZIP_PROGRESS){
         int left=(WIDTH-520)/2,top=(HEIGHT-224)/2;
         if((event.type==5&&event.key==27)||(event.type==1&&event.key==1&&hit(event.x,event.y,left+404,top+178,92,30))){
@@ -1581,8 +1625,8 @@ extern "C" void _start() {
     else if(!navigate("/home"))navigate("/");
     for(;;){NativeEvent event{};unsigned processed=0;
         while(processed++<64&&native_call(205,window_id,(uint64_t)&event)){
-            if(event.type==7){if(transfer.active)cancel_transfer();zip_writer.cancel();explorer_search.cancel();native_call(60,0);for(;;){}}handle_event(event);}
-        poll_storage_changes();advance_search();render_frame();advance_transfer();advance_zip();++frame;native_call(35,(batch.active&&dialog==TRANSFER)||explorer_search.active||zip_writer.active()?1:16);
+            if(event.type==7){if(transfer.active)cancel_transfer();zip_writer.cancel();explorer_search.cancel();properties_totals.cancel();native_call(60,0);for(;;){}}handle_event(event);}
+        poll_storage_changes();advance_search();advance_properties();render_frame();advance_transfer();advance_zip();++frame;native_call(35,(batch.active&&dialog==TRANSFER)||explorer_search.active||zip_writer.active()||properties_totals.active?1:16);
     }
 }
 #endif

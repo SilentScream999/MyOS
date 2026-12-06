@@ -1280,3 +1280,26 @@ parent-directory updates. It waits for the actual probe task, since private
 console programs do not occupy the main terminal's foreground PID. This remains
 a disposable-image check; physical RTC timezone and USB power-loss behavior need
 hardware verification.
+
+### Member opening, destination picking and recursive Properties
+
+`make test-explorer test-desktop-tools test-notepad` covers recursive totals
+beyond 512 rows, hidden/empty folders, overlapping selected roots, cancellation,
+unreadable entries, storage changes and arithmetic overflow. Properties UI checks
+cover Stop counting, closing during a scan and partial results. Member tests cover
+verified launch, no executable dispatch, CRC/cancel/launch failure cleanup,
+unchanged-viewer cleanup, incomplete process snapshots, changed/in-use retention
+and bounded preview slots.
+Folder picker checks reject files, select the current/highlighted folder, handle
+Ctrl+Enter/cancel/reuse, and read remembered destinations with partial I/O.
+Notepad checks require Save As for archive copies and keep the original copy
+unchanged, alongside the existing incremental repaint checks.
+
+`tests/qemu_desktop_tools_test.py` drives Browse to a different extraction parent,
+checks destination reuse across helper/browser processes, opens a text member,
+exports edits through Save As, verifies the original ZIP bytes/content and waits
+for temporary cleanup after the viewer exits. Its Properties fixture has 702
+files and two descendant subfolders, totaling 1,410 logical bytes. Screenshots
+include the folder picker, selected parent, member editor, Save As and recursive
+Properties under `.storage-test/`. Persistent package checks remain in
+`tests/qemu_bundled_apps_test.py`.

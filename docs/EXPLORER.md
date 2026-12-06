@@ -44,9 +44,19 @@ Explorer through the document-path interface.
   search must finish before sorting results.
 - Properties is in More and the item context menu, or press Alt+Enter. It shows
   the full path, type, exact file bytes, modification time and filesystem/free
-  space where available. Multiple selection reports direct file bytes and item
-  counts; folder contents are explicitly not counted. Without a selection it
-  shows the current folder and volume information.
+  space where available. Folder and multi-selection Properties recursively count logical file bytes,
+  files and descendant subfolders, including hidden entries and entries beyond
+  the browser's 512-row limit. Selected ancestors absorb selected descendants
+  so overlapping selections are counted once. The selected root folders are
+  excluded from the subfolder count. Without a selection, the current ordinary folder
+  is counted; Trash requires selecting an item. Stop counting keeps partial totals; closing the dialog cancels.
+  The wheel scrolls long Properties text.
+- Counting runs in batches of at most 32 traversal steps per update. It makes no
+  filesystem changes. Unreadable/missing items, unsupported nodes, 255-byte path
+  limits or 128-level traversal bounds produce explicit partial totals. Storage
+  mount changes stop counting; byte overflow is also reported. This is a live
+  traversal, not a snapshot; concurrent edits can affect totals. Volume space
+  describes the inspected file or current folder, not an aggregate across drives.
 
 ## Toolbar overflow
 

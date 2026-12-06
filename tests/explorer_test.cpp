@@ -839,6 +839,24 @@ int main(int argc,char** argv) {
     open_containing_folder();assert(!search_view&&!strcmp(current_dir,"/home/destination"));
     navigate("/home");native_copy(search_query,sizeof(search_query),"search-target");begin_search();
     while(explorer_search.active)advance_search();clear_search();assert(!search_view&&!search_query[0]);
+    navigate("trash:");clear_selection();show_properties();assert(dialog==NONE&&strstr(status_line,"Select a Trash item"));
+    // Properties streams past the browser limit and can stop, close or report
+    // a partial count without starting a mutating Explorer operation.
+    fs::create_directories(sandbox/"properties-count/sub/empty");
+    for(int i=0;i<700;++i)put(("/properties-count/file-"+std::to_string(i)).c_str(),"XX");
+    put("/properties-count/.hidden","hidden");put("/properties-count/sub/note","note");
+    navigate("/properties-count");show_properties();assert(dialog==PROPERTIES&&properties_totals.active&&properties_totals.files<702);
+    {int h=380,left=(WIDTH-480)/2,top=(HEIGHT-h)/2;
+        handle_event({1,left+250,top+h-30,1,0,0});assert(!properties_totals.active&&properties_totals.cancelled&&strstr(dialog_text,"partial"));}
+    auto counted=properties_totals.bytes;advance_properties();assert(properties_totals.bytes==counted);commit_dialog();
+    show_properties();for(unsigned i=0;properties_totals.active&&i<10000;++i){++frame;advance_properties();}
+    assert(!properties_totals.active&&properties_totals.files==702&&properties_totals.bytes==1410&&properties_totals.folders==2&&strstr(dialog_text,"Complete"));
+    render();commit_dialog();unreadable_folder="/properties-count/sub";show_properties();
+    while(properties_totals.active)advance_properties();assert(properties_totals.skipped==1&&strstr(dialog_text,"Partial"));
+    commit_dialog();unreadable_folder.clear();show_properties();++mount_generation;advance_properties();
+    assert(properties_totals.storage_changed&&strstr(dialog_text,"Storage changed"));commit_dialog();
+    show_properties();handle_event({5,0,0,27,0,0});assert(dialog==NONE&&!properties_totals.active);
+    navigate("/home");
     // A cancelled archive must leave no published or private output.
     put("/home/zip-input.txt","ZIP input");load_directory();choose("zip-input.txt");begin_zip();assert(dialog==ZIP_NAME);native_copy(edit_text,sizeof(edit_text),"cancelled.zip");commit_dialog();
     assert(dialog==ZIP_PROGRESS&&zip_writer.active());advance_zip();

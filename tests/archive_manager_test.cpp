@@ -71,6 +71,31 @@ int main(int argc,char** argv){
     // Empty selections must not create a destination folder.
     for(bool& chosen:extract_members)chosen=false;
     auto folder_count=folders.size();assert(!extraction.begin(archive,"/home",extract_members)&&folders.size()==folder_count);
+    // Opening a member uses a separate verified copy, never executable launch.
+    folders.insert("/tmp");assert(index_zip(good));archive_folder[0]=0;rebuild_rows();
+    auto choose_member=[](const char* name){for(unsigned i=0;i<row_count;++i)if(tool_equal(rows[i].name,name)){select_archive_row(i,0);return;}assert(false);};
+    choose_member("hello.txt");opened_app.clear();enter_archive_row();assert(opening_preview>=0&&extraction.active());
+    while(extraction.active())advance_extraction();
+    assert(opened_app=="/bin/notepad.wiz"&&native_archive_copy(opened_document.c_str())&&files[opened_document].data=="Hello from a stored file.\n");
+    assert(files["/home/test.zip"].data==good);std::string preview_path=opened_document;
+    int slot=-1;for(int i=0;i<16;++i)if(previews[i].occupied)slot=i;assert(slot>=0);
+    auto child=previews[slot].child;assert(child&&files.count(preview_path));
+    finished_children.insert(child);mock_process_overflow=true;poll_previews();assert(files.count(preview_path)&&previews[slot].child);
+    mock_process_overflow=false;for(int i=0;i<16;++i)poll_previews();assert(!files.count(preview_path)&&!previews[slot].occupied);
+    // Changed copies are retained; unchanged copies cannot be removed while in use.
+    enter_archive_row();while(extraction.active())advance_extraction();slot=0;preview_path=previews[slot].file;
+    files[preview_path].data="user edits";++files[preview_path].revision;
+    finished_children.insert(previews[slot].child);for(int i=0;i<16;++i)poll_previews();assert(previews[slot].retained&&files[preview_path].data=="user edits");
+    enter_archive_row();while(extraction.active())advance_extraction();slot=1;preview_path=previews[slot].file;busy_paths.insert(preview_path);
+    finished_children.insert(previews[slot].child);for(int i=0;i<16;++i)poll_previews();assert(previews[slot].retained&&files.count(preview_path));busy_paths.clear();
+    auto before_folders=folders.size();enter_archive_row();assert(extraction.active());cancel_work();assert(opening_preview<0&&folders.size()==before_folders&&!temps());
+    fail_launch=true;enter_archive_row();while(extraction.active())advance_extraction();fail_launch=false;assert(folders.size()==before_folders&&strstr(message,"Could not open"));
+    assert(index_zip(host_file(dir+"/bad-crc.zip")));rebuild_rows();choose_member("notes.txt");opened_app.clear();enter_archive_row();while(extraction.active())advance_extraction();
+    assert(opened_app.empty()&&opening_preview<0&&!extraction.success&&folders.size()==before_folders);
+    assert(index_zip(host_file(dir+"/program.zip")));rebuild_rows();choose_member("program.wiz");opened_app.clear();enter_archive_row();assert(opened_app.empty()&&!extraction.active());
+    assert(index_zip(good));rebuild_rows();choose_member("nested");enter_archive_row();choose_member("notes.txt");enter_archive_row();assert(!extraction.active()&&strstr(message,"limit"));
+    archive_up();choose_member("hello.txt");for(auto& preview:previews)preview.occupied=true;
+    before_folders=folders.size();enter_archive_row();assert(!extraction.active()&&folders.size()==before_folders);
     archive.close();assert(descriptors.empty());
-    puts("PASS: ZIP stored/Deflate/descriptor extraction, folder navigation, selective extraction, CRC, cancellation, failures, mutation and limits");
+    puts("PASS: ZIP stored/Deflate/descriptor extraction, folder navigation, selective extraction, safe member opening/lifetime, CRC, cancellation, failures, mutation and limits");
 }

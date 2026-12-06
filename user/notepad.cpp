@@ -2,7 +2,8 @@
 #include "user/native_ui.h"
 #include "user/native_file_dialog.h"
 #include "user/native_text.h"
-constexpr unsigned CAP=65536;
+#include "user/native_document.h"
+constexpr unsigned CAP=native_text_document_limit;
 static char text[CAP+1], staging[CAP+1], undo_text[CAP+1], clip[CAP+1];
 static unsigned length=0,caret=0,anchor=0,undo_length=0,undo_caret=0;
 static bool modified=false,dirty=true,undo_ready=false,exiting=false;
@@ -168,7 +169,8 @@ static bool load(const char* candidate){
     for(unsigned i=0;i<done;++i){unsigned char c=staging[i];
         if((c<32&&c!='\n'&&c!='\r'&&c!='\t')||c>126){note("Only ASCII text is supported; this file was left unchanged.");return false;}}
     invalidate_layout();staging[done]=0;memcpy(text,staging,done+1);length=done;caret=anchor=0;
-    native_copy(path,sizeof(path),candidate);top_line=0;modified=undo_ready=false;note("File opened.");return true;
+    native_copy(path,sizeof(path),candidate);top_line=0;modified=undo_ready=false;
+    note(native_archive_copy(path)?"Archive copy: Save opens Save As; the ZIP stays unchanged.":"File opened.");return true;
 }
 static void start_picker(bool saving,const char* initial){
     menu=-1;modal=saving?SAVE_PATH:OPEN_PATH;
@@ -183,12 +185,17 @@ static void perform_pending(){
 }
 static void request(Action action){picker.hide();menu=-1;pending=action;if(modified){modal=UNSAVED;dirty=true;}else perform_pending();}
 static bool save_to(const char* candidate){
+    if(native_archive_copy(candidate)){note("Choose a permanent location for this archive copy.");if(picker.window)picker.tell(message);return false;}
     if(candidate[0]!='/'){note("Enter an absolute file path, such as /home/notes.txt.");return false;}
     if(sys_replace(candidate,text,length)!=0){note("Save failed. Your edits are still in memory.");if(picker.window)picker.tell(message);return false;}
     native_copy(path,sizeof(path),candidate);modified=false;picker.hide();modal=NORMAL;note("Saved.");
     if(pending!=NO_ACTION)perform_pending();return true;
 }
 static void save(bool as=false){
+    if(native_archive_copy(path)){
+        const char* leaf=path;for(const char* p=path;*p;++p)if(*p=='/')leaf=p+1;
+        native_copy(field,sizeof(field),"/home/");native_copy(field+6,sizeof(field)-6,leaf);start_picker(true,field);return;
+    }
     if(!as&&path[0]){save_to(path);return;}
     native_copy(field,sizeof(field),path[0]?path:"/home/Untitled.txt");start_picker(true,field);
 }

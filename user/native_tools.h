@@ -26,11 +26,11 @@ static void tool_button(NativeSurface& s,int x,int y,int w,const char* label,boo
     s.rounded(x,y,w,30,4,enabled?0xff403451:0xff282432);
     s.centered_text(x,y,w,30,label,enabled?0xffeeebf8:0xff82788f,12);
 }
-static void tool_field(NativeSurface& s,NativeTextInput& input,const char* value,int y,bool focused,bool replace){
+static void tool_field(NativeSurface& s,NativeTextInput& input,const char* value,int y,bool focused,bool replace,int reserve=0){
     const uint32_t edge=focused?0xff9971cb:0xff494151,fill=0xff15131e;
-    s.rect(16,y,s.w-32,30,edge);s.rect(17,y+1,s.w-34,28,fill);
+    s.rect(16,y,s.w-32-reserve,30,edge);s.rect(17,y+1,s.w-34-reserve,28,fill);
     input.cursor.visible=focused;
-    input.draw(s,24,y+7,s.w-24,value,focused&&replace,12,0xffeeebf8,fill);
+    input.draw(s,24,y+7,s.w-24-reserve,value,focused&&replace,12,0xffeeebf8,fill);
 }
 // NativeTextInput owns insertion/selection; add bounded plain-text clipboard paste.
 static bool tool_input_key(NativeTextInput& input,char* value,unsigned capacity,uint32_t key,uint32_t mods,bool& replace,unsigned frame){

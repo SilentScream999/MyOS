@@ -21,7 +21,7 @@ def fixtures(folder):
         z.writestr('nested/notes.txt','N'*100000,compress_type=zipfile.ZIP_DEFLATED)
         z.writestr('empty/',b'')
         z.writestr('empty.txt',b'',compress_type=zipfile.ZIP_DEFLATED)
-    write('good',good.getvalue());write('empty',make([]))
+    write('good',good.getvalue());write('empty',make([]));write('program',make([('program.wiz','not an executable launch')]))
     write('implicit',make([('deep/inner/a.txt','A'),('deep/b.txt','B'),('deep-other/c.txt','C'),('root.txt','R'),('empty/',b'')]))
     valid=make([('notes.txt','some content')]);central=valid.index(b'PK\x01\x02');end=valid.index(b'PK\x05\x06')
     for name,path in [('traversal','../outside'),('absolute','/outside'),('backslash','a\\b'),('unicode','caf\u00e9.txt')]:write(name,make([(path,'x')]))
@@ -57,6 +57,8 @@ def fixtures(folder):
 def main():
     OUT.mkdir(exist_ok=True)
     flags=['clang++','-std=c++20','-O1','-g','-no-pie','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I.']
+    subprocess.run(flags+['tests/file_totals_test.cpp','-o',str(OUT/'file-totals-test')],cwd=ROOT,check=True)
+    subprocess.run([str(OUT/'file-totals-test')],cwd=ROOT,check=True)
     subprocess.run(flags+['tests/file_search_test.cpp','-o',str(OUT/'file-search-test')],cwd=ROOT,check=True)
     subprocess.run(flags+['tests/archive_manager_test.cpp','user/archive_inflate.cpp','-o',str(OUT/'archive-manager-test')],cwd=ROOT,check=True)
     subprocess.run(flags+['tests/zip_create_test.cpp','-o',str(OUT/'zip-create-test')],cwd=ROOT,check=True)

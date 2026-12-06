@@ -71,7 +71,7 @@ and Task Manager. They are optional projects, not requirements for the next rele
 |---|---|---|
 | Calculator | Keyboard-friendly arithmetic, parentheses, history and copy/paste | Small standalone app; define numeric precision and error behavior. |
 | Screenshot tool | Save the desktop or a selected region as PNG, with a save dialog | Add a bounded desktop capture API and PNG encoding; define whether capture includes the pointer. |
-| Archive Manager expansion | Open individual members in apps, improve destination selection, then ZIP64 and UTF-8 | Folder navigation and selected extraction now supplement browsing/extract-all. ZIP32 streams members up to 2 GiB minus one byte. See the desktop-app backlog below. |
+| Archive Manager expansion | Archive details/Test archive, then ZIP64 and UTF-8 | Folder navigation, selected extraction, verified member opening/export and destination folder selection are implemented. ZIP32 streams extracted members up to 2 GiB minus one byte; temporary previews have smaller RAM bounds. See the desktop-app backlog below. |
 | File Search expansion | Search file contents or add optional wildcard matching | Cancellable recursive filename search, Explorer integration, paths and result opening are implemented. |
 | System information / diagnostics | Read-only hardware, driver and storage summary with exportable diagnostics | Extend existing telemetry; show unavailable values explicitly. Complements Task Manager's live performance views. |
 | Settings expansion | Wallpaper, clock, input preferences, file associations and saved audio settings | Add features incrementally with persistent settings and explicit runtime apply behavior. |
@@ -90,26 +90,30 @@ listed in the main project table above.
 
 ## Desktop-app follow-up
 
-The checkpoint pushed before this pass is `6c97b10`. This pass adds archive
-folder navigation (including implied folders), multi-selection and selected
-extraction through a compact confirmation dialog. Explorer gains sorting,
-read-only Properties, overflow-menu icons and a reserved Eject button in external
-storage contexts. Common temporarily unavailable commands stay dimmed; commands
-specific to another view or file type are omitted from the toolbar/menu.
+Explorer supports sorting, read-only recursive Properties, overflow-menu icons
+and a reserved Eject button in external storage contexts. Common temporarily
+unavailable commands stay dimmed; commands specific to another view or file type
+are omitted from the toolbar/menu. Archive Manager supports folder navigation,
+multi-selection and compact selected/all extraction.
+
+Individual-member opening now uses verified RAMFS copies and Notepad Save As/export.
+Both extraction flows offer a folder picker and remember the selected parent.
+Properties totals are cancellable and report incomplete counts. Temporary cleanup
+observes the detached viewer's lifetime while its browser remains open; active
+copies survive closing the browser until reboot. The feature guides document
+limits and partial results.
 
 Remaining work, in suggested order rather than a delivery promise:
 
 | Area | Next milestone | Boundaries / dependencies |
 |---|---|---|
-| Archive member opening | Double-click a member to extract a verified temporary copy and open its app | Define temporary lifetime, cleanup, unsupported types and whether edits are exported; archive contents must never change implicitly. Current files use Extract selected. |
-| Archive destination UI | Browse for a destination folder; remember the last choice | Shared folder-picker mode; preserve the compact dialog and explicit confirmation. Current field accepts an existing absolute parent and creates a fresh archive-named folder. |
 | Archive details and verification | Packed/unpacked sizes, ratio and dates; Test archive without writing | Reuse streaming decode/CRC with a discard sink, bounded work and cancellation; add sort/filter within archive folders. |
 | UTF-8 across apps | Unicode filenames, ZIP names and Notepad text | Font coverage, codepoint-safe caret/selection and matching, filesystem name rules and Unicode ZIP metadata. Current ASCII bounds remain. |
 | ZIP64 | Read and write large ZIPs using 64-bit sizes/offsets | Parse/write ZIP64 end records, locator and extra fields; widen counters, validate filesystem limits and boundary cases. Test archives from independent tools, including small members stored with ZIP64 metadata. |
 | More archive entries | Raise the current 4,096-entry application limit without scaling all memory with it | Bounded/paged indexing and efficient duplicate/path-conflict validation. ZIP64 alone does not remove our own entry limit. |
-| Archive creation options | Compression level/method and user-friendly estimates | Preserve cancellation and safe publication; adding/removing/renaming members requires staged rewriting of the archive. |
+| Archive creation/editing options | Compression level/method, user-friendly estimates and explicit add/remove/rename operations | Preserve cancellation and safe publication; adding/removing/renaming members requires staged rewriting of the archive. |
 | Archive interoperability | Additional formats, password encryption and split archives | Separate projects; choose maintained libraries and document exact supported methods. Encryption needs proper cryptography and password handling. |
-| Explorer Properties | Cancellable recursive folder/selection totals; richer metadata | Current Properties reports exact individual-file bytes, direct selected-file totals, modification time and volume capacity/free space where available. Folder contents are explicitly not counted. |
+| Explorer Properties metadata | Additional dates/attributes and allocated space | Recursive logical sizes, file/subfolder counts, progress, cancellation and partial-result reporting are implemented. Creation-date display, allocated-size accounting and richer metadata remain follow-ups. |
 | Explorer large listings | Show/search past the 512-row display limit | Paging or virtual lists; current transfer traversal already exceeds the browser row limit. |
 | Explorer browsing | Thumbnails, icon/list views, tabs and drag-and-drop | Bound thumbnail decoding/cache, define cross-window moves and conflict/cancel behavior. Keep keyboard access. |
 | Explorer preferences | Saved favourites, remembered view/sort settings, configurable file associations | Persistent settings, missing-drive handling and an app picker. Current sort settings last for the window; Modified column appears in wide windows and Sort by date is always in More. |

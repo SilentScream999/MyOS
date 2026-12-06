@@ -18,6 +18,16 @@ def package():
 #include "user/native_ui.h"
 #include "user/zip_archive.h"
 static ZipArchive verification_zip;
+static bool file_crc(const char* path,uint32_t& value){
+    file_info info{};if(sys_stat(path,&info)!=0||info.type!=1)return false;
+    int64_t fd=(int64_t)sys_open(path,0);if(fd<0)return false;
+    uint8_t data[4096];uint64_t read=0;uint32_t crc=~0u;bool ok=true;
+    while(read<info.size){unsigned amount=info.size-read>sizeof(data)?sizeof(data):(unsigned)(info.size-read);
+        uint64_t got=sys_read(fd,(char*)data,amount);if(!got||got>amount){ok=false;break;}
+        crc=zip_crc_update(crc,data,(unsigned)got);read+=got;
+    }
+    sys_close(fd);value=~crc;return ok;
+}
 static bool verify_created(const char* path,bool multiple){
     if(!verification_zip.open(path))return false;
     while(verification_zip.indexing)verification_zip.step();
@@ -41,9 +51,9 @@ extern "C" void _start(){
     bool success=false;
     for(unsigned i=0;i<6000;++i){file_info info{};
         file_info big{};
-        if(sys_stat("/home/demo/nested/notes.txt",&info)==0&&info.size==35&&
-           sys_stat("/home/demo/large.bin",&big)==0&&big.size==20u*1024*1024){
-            uint64_t fd=sys_open("/home/demo/nested/notes.txt",0);char data[40]{};
+        if(sys_stat("/home/output/demo/nested/notes.txt",&info)==0&&info.size==35&&
+           sys_stat("/home/output/demo/large.bin",&big)==0&&big.size==20u*1024*1024){
+            uint64_t fd=sys_open("/home/output/demo/nested/notes.txt",0);char data[40]{};
             uint64_t n=sys_read(fd,data,35);sys_close(fd);
             const char expected[]="alpha beta alpha\nsecond line\nthird\n";
             success=n==35;for(unsigned j=0;success&&j<35;++j)if(data[j]!=expected[j])success=false;
@@ -54,7 +64,7 @@ extern "C" void _start(){
     native_call(200,(uint64_t)(success?"Extraction verified":"Extraction FAILED"),20,20,340,80);
     // The compact dialog must open the folder itself when its option is checked.
     if(success)for(unsigned i=0;i<6000;++i){
-        uint64_t fd=sys_open("/home/demo/nested/notes.txt",0);char data[40]{};
+        uint64_t fd=sys_open("/home/output/demo/nested/notes.txt",0);char data[40]{};
         uint64_t n=sys_read(fd,data,35);sys_close(fd);
         const char edited[]="omega beta omega\nsecond line\nthird\n";
         bool saved=n==35;for(unsigned j=0;saved&&j<35;++j)if(data[j]!=edited[j])saved=false;
@@ -62,7 +72,7 @@ extern "C" void _start(){
         native_call(35,10);
     }
     for(unsigned mode=0;success&&mode<2;++mode){
-        const char* path=mode?"/home/demo/selection.zip":"/home/demo/created.zip";
+        const char* path=mode?"/home/output/demo/selection.zip":"/home/output/demo/created.zip";
         for(unsigned i=0;i<6000;++i){file_info info{};
             if(sys_stat(path,&info)==0){bool verified=verify_created(path,mode!=0);
                 native_call(200,(uint64_t)(verified?(mode?"Selection ZIP verified":"Created ZIP verified"):"ZIP verification FAILED"),20,220+mode*100,340,80);break;}
@@ -70,17 +80,47 @@ extern "C" void _start(){
         }
     }
     for(unsigned i=0;success&&i<12000;++i){file_info info{},big{};
-        if(sys_stat("/home/demo/selection/nested/notes.txt",&info)==0&&info.size==35&&
-           sys_stat("/home/demo/selection/large.bin",&big)==0&&big.size==20u*1024*1024){
+        if(sys_stat("/home/output/selection/nested/notes.txt",&info)==0&&info.size==35&&
+           sys_stat("/home/output/selection/large.bin",&big)==0&&big.size==20u*1024*1024){
             native_call(200,(uint64_t)"Explorer extraction verified",20,420,340,80);break;}
         native_call(35,10);
     }
     for(unsigned i=0;success&&i<12000;++i){file_info info{},other{};
-        if(sys_stat("/home/demo/selection (1)/nested/notes.txt",&info)==0&&info.size==35){
-            bool only_selected=sys_stat("/home/demo/selection (1)/large.bin",&other)!=0&&
-                sys_stat("/home/demo/selection (1)/hello.txt",&other)!=0;
+        if(sys_stat("/home/output/selection (1)/nested/notes.txt",&info)==0&&info.size==35){
+            bool only_selected=sys_stat("/home/output/selection (1)/large.bin",&other)!=0&&
+                sys_stat("/home/output/selection (1)/hello.txt",&other)!=0;
             native_call(200,(uint64_t)(only_selected?"Selected extraction verified":"Selected extraction FAILED"),20,520,340,80);break;
         }
+        native_call(35,10);
+    }
+    uint32_t original_crc=0;bool original_hashed=file_crc("/home/output/demo/selection.zip",original_crc);
+    char temporary_copy[256]{};
+    for(unsigned i=0;success&&i<12000&&!temporary_copy[0];++i){
+        for(unsigned j=0;j<128;++j){char name[256]{};uint64_t size=0,type=0;
+            if(sys_readdir("/tmp",j,name,&size,&type)<=0)break;
+            const char* prefix=".wyzar-archive-";unsigned n=0;while(prefix[n]&&prefix[n]==name[n])++n;
+            if(prefix[n]||type!=2)continue;
+            char base[256],file[256];file_info info{};
+            if(!tool_join("/tmp",name,base)||!tool_join(base,"selection/nested/notes.txt",file)||sys_stat(file,&info)!=0||info.size!=35)continue;
+            uint64_t fd=sys_open(file,0);char content[40]{};unsigned got=sys_read(fd,content,35);sys_close(fd);
+            const char expected[]="omega beta omega\nsecond line\nthird\n";bool valid=got==35;
+            for(unsigned k=0;valid&&k<35;++k)if(content[k]!=expected[k])valid=false;
+            if(valid){native_copy(temporary_copy,256,file);native_call(200,(uint64_t)"Member copy verified",1020,80,240,60);break;}
+        }
+        native_call(35,10);
+    }
+    for(unsigned i=0;temporary_copy[0]&&i<12000;++i){file_info info{};
+        const char expected[]="exported from archive\n";
+        if(sys_stat("/home/archived-note.txt",&info)==0&&info.size==sizeof(expected)-1){
+            uint64_t fd=sys_open("/home/archived-note.txt",0);char content[64]{};unsigned got=sys_read(fd,content,sizeof(expected)-1);sys_close(fd);
+            bool valid=got==sizeof(expected)-1;for(unsigned k=0;valid&&k<sizeof(expected)-1;++k)if(content[k]!=expected[k])valid=false;
+            uint32_t after_crc=0;valid=valid&&original_hashed&&file_crc("/home/output/demo/selection.zip",after_crc)&&after_crc==original_crc&&verify_created("/home/output/demo/selection.zip",true);
+            native_call(200,(uint64_t)(valid?"Archive export verified":"Archive export FAILED"),1020,180,240,60);break;
+        }
+        native_call(35,10);
+    }
+    for(unsigned i=0;temporary_copy[0]&&i<12000;++i){file_info info{};
+        if(sys_stat(temporary_copy,&info)!=0){native_call(200,(uint64_t)"Temporary cleanup verified",1020,280,240,60);break;}
         native_call(35,10);
     }
     for(;;)native_call(35,100);
@@ -96,9 +136,11 @@ extern "C" void _start(){
         archive.writestr('nested/notes.txt','alpha beta alpha\nsecond line\nthird\n',compress_type=zipfile.ZIP_DEFLATED)
         archive.writestr('large.bin',b'L'*(20*1024*1024),compress_type=zipfile.ZIP_DEFLATED)
     with tarfile.open(stage/'boot/initrd.tar','a',format=tarfile.USTAR_FORMAT) as archive:
-        for directory in ('home','mnt'):
+        for directory in ('home','mnt','home/output','home/size-test','home/size-test/sub','home/size-test/sub/empty'):
             folder=tarfile.TarInfo(directory);folder.type=tarfile.DIRTYPE;folder.mode=0o755;archive.addfile(folder)
-        for name,content in [('home/demo.zip',data.getvalue()),('tools-launch.elf',binary.read_bytes())]:
+        fixture_files=[('home/demo.zip',data.getvalue()),('tools-launch.elf',binary.read_bytes()),('home/size-test/.hidden',b'hidden'),('home/size-test/sub/note',b'note')]
+        fixture_files.extend((f'home/size-test/file-{i}',b'XX') for i in range(700))
+        for name,content in fixture_files:
             info=tarfile.TarInfo(name);info.size=len(content);info.mode=0o644;archive.addfile(info,io.BytesIO(content))
     shutil.copy2(ROOT/'limine.conf',stage/'limine.conf');shutil.copy2(ROOT/'limine/limine-uefi-cd.bin',stage/'limine-uefi-cd.bin')
     target=OUT/'desktop-tools-test.iso'
@@ -156,6 +198,11 @@ def main():
         _,(dx,dy,dw,dh)=windows()['Extract ZIP'];assert (dw,dh)==(540,280)
         assert 'Extraction verified' not in windows(),'Browsing unexpectedly started extraction'
         time.sleep(.4);capture('extract-dialog-qemu')
+        click(dx+dw-60,dy+77)
+        wait(lambda:'Select folder' in windows(),'Extraction Browse did not open a folder picker')
+        key('ctrl-l');q.type('/home/output\n',pause=.3);capture('extract-folder-picker-qemu')
+        key('ctrl-ret');wait(lambda:'Select folder' not in windows(),'Folder picker did not accept the destination')
+        capture('extract-folder-selected-qemu')
         click(dx+dw-173,dy+dh-31)
         wait(lambda:'Extraction verified' in windows(),'Real ZIP extraction did not produce the expected file')
         wait(lambda:'File Explorer' in windows(),'Open folder when finished did not open Explorer')
@@ -207,12 +254,29 @@ def main():
         focus_explorer();key('alt-ret');capture('explorer-qemu-properties');key('esc')
         _,(x,y,w,h)=windows()['File Explorer'];click(x+w-60,y+118);capture('explorer-qemu-sorted')
         click(x+w-32,y+76);capture('explorer-qemu-more-icons');key('esc')
+        # Browse a member and export text edits to a persistent path. The ZIP
+        # stays unchanged, and closing Notepad lets its parent remove the copy.
+        _,(ax,ay,aw,ah)=windows()['Archive Manager'];click(ax+20,ay+ah-4)
+        click(ax+110,ay+148);click(ax+110,ay+148)
+        click(ax+110,ay+148);click(ax+110,ay+148)
+        wait(lambda:'Member copy verified' in windows(),'ZIP member did not open a verified temporary document')
+        wait(lambda:'Notepad' in windows(),'ZIP member did not launch Notepad')
+        _,(nx,ny,nw,nh)=windows()['Notepad'];click(nx+8,ny+nh-12);capture('archive-member-notepad-qemu')
+        key('ctrl-a');q.type('exported from archive\n',pause=.2);key('ctrl-s')
+        wait(lambda:'Save As' in windows(),'Saving a temporary member did not open Save As')
+        capture('archive-member-save-as-qemu');key('ctrl-a');q.type('archived-note.txt\n',pause=.3)
+        wait(lambda:'Archive export verified' in windows(),'Member edits were not exported or the original ZIP changed')
+        _,(nx,ny,nw,nh)=windows()['Notepad'];click(nx+nw-24,ny-15)
+        wait(lambda:'Temporary cleanup verified' in windows(),'Closed member copy was not cleaned up')
+        focus_explorer();key('ctrl-l');q.type('/home/size-test\n',pause=.3);key('alt-ret')
+        time.sleep(.7);capture('explorer-recursive-properties-qemu');key('esc')
         key('ctrl-l');q.type('/mnt\n',pause=.4);capture('explorer-qemu-eject-toolbar')
 
+        assert 'Archive export FAILED' not in windows()
         assert 'Selected extraction FAILED' not in windows()
         assert 'ZIP verification FAILED' not in windows()
         assert 'Extraction FAILED' not in windows()
         assert q.command('query-status')['running']
-        print('PASS: large streamed ZIP extraction, compact dialogs/open-folder option, archive folder navigation/selected extraction, sorting/Properties, menu icons, Eject placement, search and ZIP creation')
+        print('PASS: large streamed ZIP extraction, compact dialogs/open-folder option, archive folder navigation/selected extraction, sorting/Properties, folder picker/remembered destination, safe member export/cleanup, recursive Properties, search and ZIP creation')
     finally:q.close()
 if __name__=='__main__':main()

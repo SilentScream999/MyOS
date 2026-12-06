@@ -21,7 +21,7 @@ struct NativeFileDialog {
         {56,14,36,30,NativeIcon::Refresh,nullptr,"Refresh folder (Ctrl+R)"}};
     static constexpr int address_text_x=114,name_text_x=250;
     enum Focus { LIST, NAME, ADDRESS } focus=NAME;
-    bool saving=false,replace_input=true,dirty=true,field_dirty=false,text_only=false,truncated=false;
+    bool saving=false,folder_only=false,replace_input=true,dirty=true,field_dirty=false,text_only=false,truncated=false;
     enum Result { WAIT, ACCEPT, CANCEL };
     static bool equal(const char* a,const char* b){while(*a&&*a==*b){++a;++b;}return *a==*b;}
     static int compare(const char* a,const char* b){while(*a&&*b){unsigned x=*a++,y=*b++;
@@ -49,9 +49,11 @@ struct NativeFileDialog {
         if(!absolute(directory,value,target)){tell("The folder path is too long or invalid.");return false;}
         if(sys_stat(target,&info)!=0||info.type!=2){tell("Cannot open that folder. Check the path and storage.");return false;}
         native_copy(directory,sizeof(directory),target);native_copy(address,sizeof(address),target);
+        if(folder_only)filename[0]=0;
         count=0;selected=-1;scroll=0;last_click=-1;truncated=false;bool failed=false;uint64_t i=0;
         for(;i<8192;++i){char name[256];uint64_t size,type;
             int64_t rc=sys_readdir(directory,i,name,&size,&type);if(rc<=0){failed=rc<0;break;}
+            if(folder_only&&type!=2)continue;
             bool explicit_file=reveal&&equal(name,reveal);
             if(name[0]=='.'&&!explicit_file)continue;
             if(text_only&&type!=2&&!explicit_file){const char* ext=name;for(const char* p=name;*p;++p)if(*p=='.')ext=p;if(compare(ext,".txt"))continue;}
@@ -60,16 +62,16 @@ struct NativeFileDialog {
             int at=count++;while(at&&((type==2&&entries[at-1].type!=2)||
                 ((type==2)==(entries[at-1].type==2)&&compare(name,entries[at-1].name)<0))){entries[at]=entries[at-1];--at;}entries[at]=value;}
         if(i==8192)truncated=true;
-        tell(failed?"Folder read failed. Try another folder or refresh.":truncated?"Showing the first 512 items.":"Select a file or browse to another folder.");return true;
+        tell(failed?"Folder read failed. Try another folder or refresh.":truncated?"Showing the first 512 items.":folder_only?"Select folder chooses this folder or the selected subfolder. Ctrl+Enter also selects.":"Select a file or browse to another folder.");return true;
     }
-    bool show(bool save,const char* initial){
+    bool show(bool save,const char* initial,bool folders=false){
         hovered_navigation=-1;
         name_input.first=address_input.first=0;
-        saving=save;focus=NAME;replace_input=true;text_only=false;filename[0]=0;
+        folder_only=folders;saving=save&&!folders;focus=folders?LIST:NAME;replace_input=true;text_only=false;filename[0]=0;
         char initial_dir[256];native_copy(initial_dir,256,initial&&initial[0]?initial:"/home/");
-        unsigned end=native_length(initial_dir);while(end&&initial_dir[end-1]!='/')--end;
-        if(end){native_copy(filename,256,initial_dir+end);initial_dir[end]=0;}else native_copy(initial_dir,256,"/home");
-        window=native_call(200,(uint64_t)(save?"Save As":"Open"),210,150,720,460);
+        unsigned end=native_length(initial_dir);if(!folders)while(end&&initial_dir[end-1]!='/')--end;
+        if(!folders){if(end){native_copy(filename,256,initial_dir+end);initial_dir[end]=0;}else native_copy(initial_dir,256,"/home");}
+        window=native_call(200,(uint64_t)(folders?"Select folder":save?"Save As":"Open"),210,150,720,460);
         if(!window||window==(uint64_t)-1){window=0;return false;}
         // A common dialog belongs to the caller but has the system's Explorer
         // identity in both its title bar and taskbar, for every application.
@@ -79,15 +81,17 @@ struct NativeFileDialog {
         native_enable_resize(window,560,360,canvas);
         if(!navigate(initial_dir)&&!navigate("/home"))navigate("/");dirty=true;return true;
     }
+    bool show_folder(const char* initial){return show(false,initial,true);}
     void hide(){if(window)native_call(202,window);window=0;canvas={};}
     void select(int index){if(index<0||index>=count)return;selected=index;
-        if(entries[index].type!=2)native_copy(filename,256,entries[index].name);
+        if(entries[index].type!=2||folder_only)native_copy(filename,256,entries[index].name);
         if(index<scroll)scroll=index;if(index>=scroll+visible())scroll=index-visible()+1;dirty=true;}
     void resolve_address(){
         char target[256];file_info info{};
         if(!absolute(directory,address,target)){tell("The path is too long or invalid.");return;}
         int64_t rc=sys_stat(target,&info);
         if(rc==0&&info.type==2){if(navigate(target)){focus=LIST;replace_input=true;}return;}
+        if(folder_only){tell("Choose an existing folder.");return;}
         if((rc!=0&&!saving)||(rc==0&&info.type!=1)){tell("That file or folder does not exist.");return;}
         char parent[256],leaf[256];native_copy(parent,256,target);
         unsigned split=native_length(parent);while(split&&parent[split-1]!='/')--split;
@@ -103,13 +107,20 @@ struct NativeFileDialog {
         }else focus=NAME;
         tell(saving?"Destination selected. Choose Save to continue.":"File selected. Choose Open to continue.");
     }
-    Result submit(){
+    Result submit(bool choose_folder=false){
+        if(folder_only&&choose_folder){
+            const char* value=focus==ADDRESS?address:filename[0]?filename:directory;
+            file_info info{};
+            if(!absolute(directory,value,result)||sys_stat(result,&info)!=0||info.type!=2){tell("Choose an existing folder.");return WAIT;}
+            return ACCEPT;
+        }
         if(focus==ADDRESS){resolve_address();return WAIT;}
         if(focus==LIST&&selected>=0&&entries[selected].type==2){navigate(entries[selected].name);return WAIT;}
-        if(!filename[0]){tell("Choose a file name first.");return WAIT;}
+        if(!filename[0]){if(folder_only)return submit(true);tell("Choose a file name first.");return WAIT;}
         if(!absolute(directory,filename,result)){tell("The file path is too long or invalid.");return WAIT;}
         file_info info{};int64_t rc=sys_stat(result,&info);
         if(rc==0&&info.type==2){navigate(result);return WAIT;}
+        if(folder_only){tell("Choose an existing folder.");return WAIT;}
         if(!saving&&(rc!=0||info.type!=1)){tell("That file does not exist. Select a file from the list.");return WAIT;}
         return ACCEPT;
     }
@@ -148,15 +159,15 @@ struct NativeFileDialog {
             else if(image)canvas.image_file(154,y+1);else canvas.document(154,y+1);
             canvas.text(188,y+7,entries[index].name,0xffeeebf8,w-142,12);
             canvas.text(w-130,y+7,entries[index].type==2?"Folder":image?"Image":"File",0xffa49bb6,w-20,12);}
-        if(!count)canvas.text(178,112,"No files in this folder.",0xffa49bb6,w-20,12);
+        if(!count)canvas.text(178,112,folder_only?"No subfolders in this folder.":"No files in this folder.",0xffa49bb6,w-20,12);
         if(count>visible()){int track=visible()*30,thumb=track*visible()/count;if(thumb<16)thumb=16;
             canvas.rect(w-8,96,3,track,0xff39334b);canvas.rect(w-8,96+(track-thumb)*scroll/(count-visible()),3,thumb,0xffa58bc5);}
-        canvas.rect(140,h-106,w-140,106,0xff222131);canvas.text(154,h-94,"File name:",0xffeeebf8,236,12);
+        canvas.rect(140,h-106,w-140,106,0xff222131);canvas.text(154,h-94,folder_only?"Folder:":"File name:",0xffeeebf8,236,12);
         canvas.rounded(240,h-100,w-256,30,4,focus==NAME?0xff443454:0xff14121e);
         if(focus==NAME)draw_name();
         else canvas.text(name_text_x,h-93,filename,0xffeeebf8,w-26,12);
-        draw_button(154,h-58,180,text_only?"Text files (*.txt)":"All files (*.*)");
-        draw_button(w-200,h-58,86,saving?"Save":"Open");draw_button(w-102,h-58,86,"Cancel");
+        draw_button(154,h-58,180,folder_only?"Folders only":text_only?"Text files (*.txt)":"All files (*.*)");
+        draw_button(w-200,h-58,86,folder_only?"Select folder":saving?"Save":"Open");draw_button(w-102,h-58,86,"Cancel");
         canvas.text(152,h-20,hovered_navigation>=0?navigation[hovered_navigation].hint:message,0xffb9aecb,w-12,12);
         native_call(201,window);dirty=false;field_dirty=false;
     }
@@ -174,7 +185,7 @@ struct NativeFileDialog {
             if((e.mods&4)&&key==0x1041){navigate("..");return WAIT;}
             if(key=='\t'){focus=focus==NAME?LIST:focus==LIST?ADDRESS:NAME;replace_input=true;
                 name_input.cursor.reset(frame);address_input.cursor.reset(frame);dirty=true;return WAIT;}
-            if(key=='\n'||key=='\r')return submit();
+            if(key=='\n'||key=='\r')return submit(folder_only&&(e.mods&1));
             if(focus==LIST){if(key==0x1041)select(selected<0?0:selected-1);else if(key==0x1042)select(selected+1);else if(key==8)navigate("..");return WAIT;}
             char* buffer=focus==NAME?filename:address;
             NativeTextInput& input=focus==NAME?name_input:address_input;
@@ -193,8 +204,8 @@ struct NativeFileDialog {
         if(e.type!=1||e.key!=1)return WAIT;
         int x=e.x,y=e.y,w=canvas.w,h=canvas.h;
         if(hit(x,y,w-102,h-58,86,30))return CANCEL;
-        if(hit(x,y,w-200,h-58,86,30))return submit();
-        if(hit(x,y,154,h-58,180,30)){text_only=!text_only;navigate(directory);return WAIT;}
+        if(hit(x,y,w-200,h-58,86,30))return submit(folder_only);
+        if(hit(x,y,154,h-58,180,30)){if(!folder_only){text_only=!text_only;navigate(directory);}return WAIT;}
         if(navigation[0].hit(x,y)){if(!equal(directory,"/"))navigate("..");return WAIT;}
         if(navigation[1].hit(x,y)){navigate(directory);return WAIT;}
         if(hit(x,y,104,14,w-120,30)){

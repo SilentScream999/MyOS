@@ -296,5 +296,27 @@ int main(int argc,char** argv){
     show_line_numbers=true;paint_valid=false;reveal();render();assert(row_at(0).number==1&&row_at(1).number==2);
     if(argc>1){image(std::string(argv[1])+"-line-numbers.ppm",surface);open_search(REPLACE_TEXT);render();image(std::string(argv[1])+"-replace.ppm",surface);cancel();}
     show_line_numbers=false;
-    puts("Notepad editing, selection, undo, read rejection, atomic-save failure, prompts, limits and rendering passed");
+    // Folder mode never accepts a regular file and resets when reused for Open.
+    assert(browser.show_folder("/home"));assert(browser.folder_only&&browser.focus==NativeFileDialog::LIST);
+    for(int i=0;i<browser.count;++i)assert(browser.entries[i].type==2);
+    assert(browser.submit(true)==NativeFileDialog::ACCEPT&&!strcmp(browser.result,"/home"));
+    for(int i=0;i<browser.count;++i)if(!strcmp(browser.entries[i].name,"projects"))browser.select(i);
+    assert(browser.submit(true)==NativeFileDialog::ACCEPT&&!strcmp(browser.result,"/home/projects"));
+    assert(browser.submit()==NativeFileDialog::WAIT&&!strcmp(browser.directory,"/home/projects"));
+    assert(browser.event({5,0,0,'\n',1,0},1)==NativeFileDialog::ACCEPT);
+    browser.focus=NativeFileDialog::NAME;native_copy(browser.filename,256,"draft.txt");assert(browser.submit()==NativeFileDialog::WAIT);
+    browser.focus=NativeFileDialog::ADDRESS;native_copy(browser.address,256,"/home/projects/draft.txt");assert(browser.submit(true)==NativeFileDialog::WAIT);
+    native_copy(browser.address,256,"/home");assert(browser.submit(true)==NativeFileDialog::ACCEPT&&!strcmp(browser.result,"/home"));
+    if(argc>1){browser.render();image(std::string(argv[1])+"-folder-picker.ppm",browser.canvas);}
+    assert(browser.event({7,0,0,0,0,0},1)==NativeFileDialog::CANCEL);browser.hide();
+    assert(browser.show(false,"/home/"));assert(!browser.folder_only);browser.hide();
+    // Saving a ZIP member exports a persistent copy instead of modifying a
+    // temporary file which its Archive Manager may delete after the editor exits.
+    modal=NORMAL;pending=NO_ACTION;files["/tmp/.wyzar-archive-42-1/demo/hello.txt"]="temporary text";
+    assert(load("/tmp/.wyzar-archive-42-1/demo/hello.txt")&&strstr(message,"Archive copy"));
+    insert("!",1);save();assert(picker.window&&modal==SAVE_PATH&&picker.saving&&!strcmp(picker.directory,"/home")&&!strcmp(picker.filename,"hello.txt"));
+    assert(!save_to(path)&&modified&&files[path]=="temporary text");
+    assert(save_to("/home/exported-from-zip.txt")&&!modified&&files["/home/exported-from-zip.txt"]==text);
+    assert(files["/tmp/.wyzar-archive-42-1/demo/hello.txt"]=="temporary text");
+    puts("Notepad editing, folder picking, ZIP-copy Save As, atomic-save failure, prompts, limits and rendering passed");
 }

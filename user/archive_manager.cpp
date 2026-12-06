@@ -2,6 +2,8 @@
 #include "native_file_dialog.h"
 #include "zip_archive.h"
 #include "archive_stream.h"
+#include "native_document.h"
+#include "src/core/process_info.h"
 struct ZipExtraction {
     enum Stage { IDLE, ENTRY, READ, DECODE, CHECK, WRITE } stage=IDLE;
     ZipArchive* archive=nullptr;
@@ -157,6 +159,16 @@ static char archive_folder[256];
 static uint64_t extraction_window=0;
 static NativeSurface extraction_surface;
 static bool popup_dispatch=false,close_extract_prompt=false,prompt_selection=false;
+static bool picking_destination=false;
+static char remembered_destination[256];
+struct ArchivePreview {
+    char base[256],file[256];FileSnapshot snapshot;
+    uint64_t child=0,bytes=0;bool occupied=false,retained=false;
+};
+static ArchivePreview previews[16];
+static int opening_preview=-1;
+static unsigned preview_nonce=0;
+static void open_archive_member();
 static bool dialog_mode(){return compact_mode||popup_dispatch;}
 static unsigned chosen_rows(){unsigned count=0;for(unsigned i=0;i<row_count;++i)if(row_selection[i])++count;return count;}
 static bool prefix(const char* value,const char* part){while(*part){if(*value++!=*part++)return false;}return true;}
@@ -186,7 +198,7 @@ static void select_archive_row(int at,uint32_t mods){
 }
 static void enter_archive_row(){
     if(selected<0||selected>=(int)row_count)return;
-    if(!rows[selected].directory){note("Use Extract selected to save this file outside the archive.");return;}
+    if(!rows[selected].directory){open_archive_member();return;}
     unsigned base=native_length(archive_folder),n=native_length(rows[selected].name);
     if(base+n+1>=256)return;memcpy(archive_folder+base,rows[selected].name,n);archive_folder[base+n]='/';archive_folder[base+n+1]=0;
     rebuild_rows();
@@ -203,6 +215,79 @@ static void choose_members(){
             if(prefix(name+base,rows[j].name)&&(!name[base+n]||(rows[j].directory&&name[base+n]=='/'))){extract_members[i]=true;break;}}
     }
 }
+static bool preview_text(const char* path){
+    const char* extensions[]={".txt",".md",".log",".cfg",".ini",".json",".csv",".c",".cpp",".h",".xml",".yaml",".yml",".html",".css",".js",".py"};
+    for(const char* extension:extensions)if(tool_extension(path,extension))return true;return false;
+}
+static bool cleanup_preview(const ArchivePreview& preview){
+    unsigned base=native_length(preview.base);
+    if(!native_archive_copy(preview.base)||!prefix(preview.file,preview.base)||preview.file[base]!='/')return false;
+    file_info info{};
+    if(sys_stat(preview.file,&info)==0&&(info.type!=1||sys_unlink(preview.file)!=0))return false;
+    char folder[256];tool_parent(preview.file,folder);
+    while(prefix(folder,preview.base)&&native_length(folder)>=base){
+        file_info directory{};
+        if((tool_equal(folder,preview.base)||sys_stat(folder,&directory)==0)&&sys_rmdir(folder)!=0)return false;
+        if(tool_equal(folder,preview.base))return true;
+        char parent[256];tool_parent(folder,parent);native_copy(folder,256,parent);
+    }
+    return false;
+}
+static void poll_previews(bool force=false){
+    if(!force&&frame%16)return;
+    bool watching=false;for(auto& preview:previews)if(preview.occupied&&!preview.retained&&preview.child)watching=true;
+    if(!watching)return;
+    // GUI viewers launch detached. TRYWAIT only covers children, so observe
+    // their PID in a coherent process snapshot instead. A truncated snapshot
+    // cannot prove a missing viewer exited: keep its copy in that case.
+    static ProcessInfo processes[256];ProcessTotals totals{};
+    int64_t count=(int64_t)native_call(218,(uint64_t)processes,256,(uint64_t)&totals);
+    if(count<0)return;
+    unsigned listed=count<256?(unsigned)count:256;
+    for(auto& preview:previews){
+        if(!preview.occupied||preview.retained||!preview.child)continue;
+        bool found=false,running=false;
+        for(unsigned i=0;i<listed;++i)if(processes[i].pid==preview.child){found=true;running=processes[i].state!=3;break;}
+        if(running||(!found&&count>256))continue;
+        preview.child=0;FileSnapshot current{};int64_t fd=(int64_t)sys_open(preview.file,0);
+        bool unchanged=fd>=0&&sys_snapshot(fd,preview.file,&current)==0&&current.identity==preview.snapshot.identity&&
+            current.revision==preview.snapshot.revision&&current.size==preview.snapshot.size;
+        if(fd>=0)sys_close(fd);
+        if(unchanged&&cleanup_preview(preview)){preview={};continue;}
+        preview.retained=true;note("Temporary copy changed or is still in use. Kept until reboot; copy edits to /home.");
+    }
+}
+static void open_archive_member(){
+    if(compact_mode||extraction.active()||extraction_window||!archive.ready)return;
+    char member[256];unsigned base=native_length(archive_folder),leaf=native_length(rows[selected].name);
+    if(base+leaf>=256)return;memcpy(member,archive_folder,base);memcpy(member+base,rows[selected].name,leaf+1);
+    int index=-1;for(unsigned i=0;i<archive.count;++i)if(!archive.entries[i].directory&&tool_equal(archive.entries[i].name,member)){index=(int)i;break;}
+    if(index<0)return;
+    bool text=preview_text(member);
+    if(!text&&!native_image_file(member)&&!native_music_file(member)&&!tool_extension(member,".zip")){
+        note("No document viewer for this type. Use Extract selected to save it.");return;
+    }
+    uint64_t size=archive.entries[index].size,used=0;int slot=-1;
+    for(int i=0;i<16;++i){if(previews[i].occupied)used+=previews[i].bytes;else if(slot<0)slot=i;}
+    if((text&&size>native_text_document_limit)||size>32u*1024*1024||size>64u*1024*1024-used||slot<0){
+        note("Temporary-copy limit reached. Use Extract selected to open this file.");return;
+    }
+    file_info info{};if(sys_stat("/tmp",&info)!=0||info.type!=2){note("Temporary storage is unavailable. Use Extract selected.");return;}
+    ArchivePreview preview{};bool reserved=false;
+    for(unsigned tries=0;tries<128;++tries){
+        char number[24];native_copy(preview.base,256,"/tmp/.wyzar-archive-");native_number(native_call(39),number);
+        unsigned n=native_length(preview.base);native_copy(preview.base+n,256-n,number);n=native_length(preview.base);preview.base[n++]='-';preview.base[n]=0;
+        native_number(++preview_nonce,number);native_copy(preview.base+n,256-n,number);
+        if(sys_mkdir(preview.base,0)==0){reserved=true;break;}
+    }
+    if(!reserved){note("Could not reserve temporary storage.");return;}
+    for(unsigned i=0;i<archive.count;++i)extract_members[i]=(int)i==index;
+    if(!extraction.begin(archive,preview.base,extract_members)){
+        sys_rmdir(preview.base);note(archive.unchanged()?extraction.message:"Archive changed. Reopen the ZIP before opening a member.");return;
+    }
+    tool_join(extraction.root,member,preview.file);preview.occupied=true;preview.bytes=size;
+    previews[slot]=preview;opening_preview=slot;note("Opening a verified temporary copy... Escape cancels.");
+}
 static void begin_selected_extract(){
     if(!archive.ready||!chosen_rows()||extraction_window||extraction.active())return;
     choose_members();extraction_window=native_call(200,(uint64_t)"Extract selected ZIP items",180,140,540,280);
@@ -217,14 +302,37 @@ static void note(const char* text){native_copy(message,sizeof(message),text);dir
 static void bound(){int max=(int)row_count-visible();if(max<0)max=0;if(scroll<0)scroll=0;if(scroll>max)scroll=max;}
 static void open_archive(const char* path){
     if(extraction.active()||extraction_window)return;rows_ready=false;archive_folder[0]=0;row_count=0;selected=-1;scroll=0;extraction.root[0]=0;extraction.done=0;extraction.success=false;
-    archive.open(path);native_copy(archive_path_field,256,path);tool_parent(path,destination);note(archive.error);
+    archive.open(path);native_copy(archive_path_field,256,path);tool_parent(path,destination);
+    file_info info{};if(remembered_destination[0]&&sys_stat(remembered_destination,&info)==0&&info.type==2)native_copy(destination,256,remembered_destination);
+    note(archive.error);
+}
+static void read_destination_preference(){
+    char value[256]{};file_info stored{};
+    if(sys_stat("/home/.archive.cfg",&stored)!=0||stored.type!=1||!stored.size||stored.size>=256)return;
+    int64_t fd=(int64_t)sys_open("/home/.archive.cfg",0);if(fd<0)return;
+    unsigned n=0;bool read=true;
+    while(n<stored.size){uint64_t amount=sys_read(fd,value+n,stored.size-n);if(!amount||amount>stored.size-n){read=false;break;}n+=(unsigned)amount;}
+    sys_close(fd);if(!read)return;
+    for(unsigned i=0;i<n;++i)if((unsigned char)value[i]<32){if(value[i]=='\n'&&i==n-1)value[i]=0;else return;}
+    char normalized[256];file_info info{};
+    if(value[0]=='/'&&NativeFileDialog::absolute("/",value,normalized)&&sys_stat(normalized,&info)==0&&info.type==2)native_copy(remembered_destination,256,normalized);
+}
+static void open_destination_picker(){
+    if(extraction.active()||picker.window)return;
+    picking_destination=true;destination_focus=false;
+    if(!picker.show_folder(destination)){picking_destination=false;note("Could not open the folder browser.");}
 }
 static void open_picker(){if(extraction.active()||archive.indexing)return;
+    picking_destination=false;
     if(!picker.show(false,archive.path[0]?archive.path:"/home/"))note("Could not open the file browser.");}
 static void picker_event(const NativeEvent& event){
     auto result=picker.event(event,frame);
-    if(result==NativeFileDialog::CANCEL){picker.hide();dirty=true;}
-    else if(result==NativeFileDialog::ACCEPT){char path[256];native_copy(path,256,picker.result);picker.hide();open_archive(path);}
+    if(result==NativeFileDialog::CANCEL){picker.hide();picking_destination=false;dirty=true;}
+    else if(result==NativeFileDialog::ACCEPT){char path[256];native_copy(path,256,picker.result);picker.hide();
+        if(picking_destination){native_copy(destination,256,path);destination_input={};replace_field=true;note("Destination selected. Choose Extract to continue.");}
+        else open_archive(path);
+        picking_destination=false;dirty=true;
+    }
 }
 static void begin_extract(){
     if(extraction.active()||!archive.ready)return;
@@ -233,10 +341,24 @@ static void begin_extract(){
         return;
     }
     if(!extraction.begin(archive,destination,prompt_selection?extract_members:nullptr)){note(extraction.message);return;}
+    NativeFileDialog::absolute("/",destination,remembered_destination);native_copy(destination,256,remembered_destination);
+    sys_replace("/home/.archive.cfg",destination,native_length(destination));
     destination_focus=false;note(extraction.message);
 }
 static void completed_extraction(){
     note(extraction.message);
+    if(opening_preview>=0){
+        int index=opening_preview;opening_preview=-1;auto& preview=previews[index];
+        if(extraction.success){
+            int64_t fd=(int64_t)sys_open(preview.file,0);
+            bool identified=fd>=0&&sys_snapshot(fd,preview.file,&preview.snapshot)==0;
+            if(fd>=0)sys_close(fd);
+            if(identified){int64_t child=tool_open(preview.file);if(child>0){preview.child=(uint64_t)child;note("Opened temporary copy. Use Save As to keep edits; the ZIP stays unchanged.");return;}}
+            note("Could not open the verified copy in its document app.");
+        }
+        if(cleanup_preview(preview))preview={};else preview.retained=true;
+        return;
+    }
     if(!extraction.success)return;
     bool opened=!open_when_done||tool_open(extraction.root,true)>0;
     if(!opened){note("Extracted successfully, but the folder could not be opened.");return;}
@@ -255,7 +377,8 @@ static void render_extract_dialog(){
     surface.rect(0,0,surface.w,surface.h,0xff1a1925);
     surface.text(16,14,archive.path[0]?archive.path:"Choose Extract all on a ZIP in Explorer",0xffc9b5ff,surface.w-16,12);
     surface.text(16,44,"Extract to a new folder inside:",0xffb9aecb,surface.w-16,12);
-    tool_field(surface,destination_input,destination,64,destination_focus,replace_field);
+    tool_field(surface,destination_input,destination,64,destination_focus,replace_field,100);
+    tool_button(surface,surface.w-106,64,90,"Browse...",!extraction.active());
     draw_open_option(108);
     surface.text(16,140,message,0xffb9aecb,surface.w-16,12);
     if(extraction.active()&&extraction.index<archive.count)surface.text(16,163,archive.entries[extraction.index].name,0xffeeebf8,surface.w-16,12);
@@ -274,7 +397,7 @@ static void render(){
     tool_button(surface,116,12,110,"Extract all...",archive.ready);
     tool_button(surface,236,12,132,"Extract selected",archive.ready&&chosen_rows());
     tool_button(surface,378,12,64,"Up",archive_folder[0]);
-    if(archive.indexing)tool_button(surface,452,12,90,"Cancel");
+    if(archive.indexing||opening_preview>=0)tool_button(surface,452,12,90,"Cancel");
     surface.text(16,44,"Archive path:",0xffb9aecb,0,12);
     tool_field(surface,destination_input,archive_path_field,64,destination_focus,replace_field);
     surface.rect(16,112,surface.w-32,24,0xff222131);
@@ -285,19 +408,22 @@ static void render(){
         surface.text(24,y+6,entry.name,entry.directory?0xffe9bd70:0xffeeebf8,surface.w-180,12);
         char number[24];native_number(entry.size,number);surface.text(surface.w-160,y+6,number,0xffb9aecb,surface.w-24,12);
     }
+    if(opening_preview>=0){surface.rect(16,surface.h-36,surface.w-32,5,0xff2b273b);
+        uint64_t total=extraction.total?extraction.total:1;surface.rect(16,surface.h-36,(int)((surface.w-32)*extraction.done/total),5,0xffb69ddd);}
     surface.rect(0,surface.h-28,surface.w,28,0xff222131);surface.text(16,surface.h-21,message,0xffb9aecb,surface.w-16,12);
     dirty=(int64_t)native_call(222,window_id,0)<0;
 }
 static void cancel_work(){
-    if(extraction.active()){extraction.cancel();note(extraction.message);}
+    if(extraction.active()){extraction.cancel();completed_extraction();}
     else if(archive.indexing){archive.close();archive.count=0;note("Reading cancelled. No files were extracted.");}
 }
 static void handle_event(const NativeEvent& event){
-    if(event.type==7){cancel_work();if(popup_dispatch)close_extract_prompt=true;else exiting=true;return;}
+    if(event.type==7){picker.hide();picking_destination=false;cancel_work();if(popup_dispatch)close_extract_prompt=true;else exiting=true;return;}
     if(event.type==8){if(native_accept_resize(window_id,surface)){bound();dirty=true;}return;}
+    if(picker.window)return;
     if(event.type==4){scroll-=event.delta*3;bound();dirty=true;return;}
     if(event.type==5){
-        if(event.key==27){cancel_work();if(popup_dispatch)close_extract_prompt=true;else if(compact_mode)exiting=true;else if(archive_folder[0])archive_up();return;}
+        if(event.key==27){bool working=extraction.active();cancel_work();if(popup_dispatch)close_extract_prompt=true;else if(compact_mode)exiting=true;else if(!working&&archive_folder[0])archive_up();return;}
         if(dialog_mode()&&event.key==' '&&!destination_focus){open_when_done=!open_when_done;dirty=true;return;}
         if(!dialog_mode()&&(event.mods&1)&&(event.key=='o'||event.key=='O')){open_picker();return;}
         if(event.key=='\t'){destination_focus=!destination_focus;replace_field=true;dirty=true;return;}
@@ -316,8 +442,9 @@ static void handle_event(const NativeEvent& event){
     }
     if(event.type!=1||event.key!=1)return;
     if(dialog_mode()){
-        if(tool_hit(event.x,event.y,16,64,surface.w-32,30)&&!extraction.active()){
+        if(tool_hit(event.x,event.y,16,64,surface.w-132,30)&&!extraction.active()){
             bool focused=destination_focus;destination_focus=true;destination_input.click(destination,replace_field,event.x-24,12,frame,focused,event.mods);dirty=true;}
+        else if(tool_hit(event.x,event.y,surface.w-106,64,90,30))open_destination_picker();
         else if(tool_hit(event.x,event.y,16,104,surface.w-32,28)){open_when_done=!open_when_done;dirty=true;}
         else if(tool_hit(event.x,event.y,surface.w-220,surface.h-46,94,30))begin_extract();
         else if(tool_hit(event.x,event.y,surface.w-116,surface.h-46,100,30)){cancel_work();if(popup_dispatch)close_extract_prompt=true;else exiting=true;}
@@ -328,7 +455,7 @@ static void handle_event(const NativeEvent& event){
     else if(tool_hit(event.x,event.y,116,12,110,30))begin_extract();
     else if(tool_hit(event.x,event.y,236,12,132,30))begin_selected_extract();
     else if(tool_hit(event.x,event.y,378,12,64,30))archive_up();
-    else if(tool_hit(event.x,event.y,452,12,90,30)&&archive.indexing)cancel_work();
+    else if(tool_hit(event.x,event.y,452,12,90,30)&&(archive.indexing||opening_preview>=0))cancel_work();
     else if(tool_hit(event.x,event.y,16,64,surface.w-32,30)&&!extraction.active()){
         bool focused=destination_focus;destination_focus=true;
         destination_input.click(archive_path_field,replace_field,event.x-24,12,frame,focused,event.mods);dirty=true;}
@@ -343,6 +470,7 @@ extern "C" void _start(){
     if(!window_id){native_call(60,1);for(;;){}}
     surface={(uint32_t*)native_call(203,window_id),width,height};if(!surface.pixels){native_call(60,1);for(;;){}}
     if(!compact_mode)native_enable_resize(window_id,560,400,surface);
+    read_destination_preference();
     char initial[256]{};if((int64_t)native_call(215,(uint64_t)initial,sizeof(initial))>0)open_archive(initial);
     while(!exiting){NativeEvent event{};unsigned budget=0;
         while(budget++<64&&native_call(205,window_id,(uint64_t)&event)){
@@ -356,11 +484,11 @@ extern "C" void _start(){
             popup_dispatch=false;window_id=browser_window;surface=browser_surface;
             if(close_extract_prompt){native_call(202,extraction_window);extraction_window=0;prompt_selection=false;dirty=true;}
         }
-        if(picker.window){budget=0;while(budget++<64&&picker.window&&native_call(205,picker.window,(uint64_t)&event))picker_event(event);picker.tick(frame);}
+        if(picker.window){budget=0;while(budget++<64&&picker.window&&native_call(205,picker.window,(uint64_t)&event))picker_event(event);picker.tick(frame);if(picker.window&&picker.dirty)picker.render();}
         if(archive.indexing){archive.step();note(archive.error);if(archive.ready&&!compact_mode)rebuild_rows();}
-        advance_extraction();
+        advance_extraction();poll_previews();
         if(dirty){render();if(extraction_window){NativeSurface saved=surface;uint64_t id=window_id;surface=extraction_surface;window_id=extraction_window;render_extract_dialog();surface=saved;window_id=id;}}++frame;native_call(35,archive.indexing||extraction.active()?1:16);
     }
-    picker.hide();extraction.cancel();if(extraction_window)native_call(202,extraction_window);archive.close();native_call(202,window_id);native_call(60,0);for(;;){}
+    picker.hide();cancel_work();poll_previews(true);if(extraction_window)native_call(202,extraction_window);archive.close();native_call(202,window_id);native_call(60,0);for(;;){}
 }
 #endif
