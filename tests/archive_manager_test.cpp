@@ -42,6 +42,19 @@ int main(int argc,char** argv){
         std::string root=extraction.root;finish_extract();assert(extraction.success&&!temps());
         assert(files[root+"/large.bin"].data==std::string(item.second=='Z'?32*1024*1024:20*1024*1024,item.second));
     }
+    for(const char* name:{"full","streamed","local-only","local-streamed","no-signature","signature-crc","signature-crc-no-signature","empty"}){
+        bool valid=index_zip(host_file(dir+"/zip64-"+name+".zip"));if(!valid||!archive.is_zip64)fprintf(stderr,"ZIP64 fixture %s: %s (wide=%d)\n",name,archive.error,archive.is_zip64);assert(valid&&archive.is_zip64);
+        assert(extraction.begin(archive,"/home"));std::string root=extraction.root;finish_extract();assert(extraction.success&&!temps());
+        if(archive.count==3)assert(files[root+"/nested/notes.txt"].data==std::string(100000,'N'));
+    }
+    for(const char* name:{"locator-offset","locator-disks","record-size","record-short","record-signature","record-version","record-disks","record-count","record-central-range","classic-mismatch","entry-size","entry-disk","missing-central","short-central","missing-local","short-local","local-mismatch","too-many","duplicate-central","duplicate-local","missing-locator","descriptor-crc","descriptor-size"}){
+        bool valid=index_zip(host_file(dir+"/zip64-bad-"+name+".zip"));if(valid)fprintf(stderr,"Accepted invalid ZIP64 fixture %s\n",name);assert(!valid);
+    }
+    // FAT32 rejects an unrepresentable output member before making a folder.
+    assert(index_zip(good));auto size=archive.entries[0].size;archive.entries[0].size=0x100000001ull;
+    auto before_fat=folders.size();mock_fs_type="FAT32";assert(!extraction.begin(archive,"/home")&&folders.size()==before_fat&&strstr(extraction.message,"FAT32"));mock_fs_type=nullptr;archive.entries[0].size=size;
+    assert(tool_progress(12,24,100)==50&&tool_progress(INT64_MAX,INT64_MAX,100)==100);
+    assert(tool_progress(INT64_MAX-1,INT64_MAX,508)>=507&&tool_progress(INT64_MAX-1,INT64_MAX,508)<=508);
     // Opening a ZIP browses it; extracting is an explicit helper launch.
     assert(index_zip(good));opened_app.clear();begin_extract();assert(!extraction.active()&&opened_app=="/share/system/extract.wiz");
     assert(index_zip(good));std::vector<uint32_t> pixels;

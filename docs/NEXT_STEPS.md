@@ -1,6 +1,6 @@
 # Possible next moves
 
-Updated 2026-12-05. These are options, not a committed execution order or delivery
+Updated 2026-12-06. These are options, not a committed execution order or delivery
 schedule. Implemented behavior belongs in the feature guides linked from
 [README](../README.md); current architecture is in [AI_HANDOFF](AI_HANDOFF.md).
 
@@ -28,6 +28,16 @@ schedule. Implemented behavior belongs in the feature guides linked from
   Archive Manager are implemented;
   see [Notepad](NOTEPAD.md), [search](FILE_SEARCH.md) and
   [archives](ARCHIVE_MANAGER.md) for current bounds and verification.
+
+## Storage performance deferred
+
+Owner decision, 2026-12-06: upgrade the USB storage hardware before starting
+transfer-speed optimization. Keep this work deferred until the new hardware is
+available. Then measure raw sequential reads/writes, flush latency and Explorer
+copies separately before choosing changes. Candidate improvements include bounded
+batches of transfer work, reducing per-write open/close and flush overhead while
+preserving durability, and USB transfer batching. Existing speed estimates are
+targets, not measured WyzarOS hardware throughput.
 
 ## Candidate projects
 
@@ -71,7 +81,7 @@ and Task Manager. They are optional projects, not requirements for the next rele
 |---|---|---|
 | Calculator | Keyboard-friendly arithmetic, parentheses, history and copy/paste | Small standalone app; define numeric precision and error behavior. |
 | Screenshot tool | Save the desktop or a selected region as PNG, with a save dialog | Add a bounded desktop capture API and PNG encoding; define whether capture includes the pointer. |
-| Archive Manager expansion | Archive details/Test archive, then ZIP64 and UTF-8 | Folder navigation, selected extraction, verified member opening/export and destination folder selection are implemented. ZIP32 streams extracted members up to 2 GiB minus one byte; temporary previews have smaller RAM bounds. See the desktop-app backlog below. |
+| Archive Manager expansion | Archive details/Test archive, then UTF-8 and larger entry counts | Folder navigation, selected extraction, verified member opening/export, destination folder selection and streaming ZIP64 reading/creation are implemented. Temporary previews retain smaller RAM bounds. See the desktop-app backlog below. |
 | File Search expansion | Search file contents or add optional wildcard matching | Cancellable recursive filename search, Explorer integration, paths and result opening are implemented. |
 | System information / diagnostics | Read-only hardware, driver and storage summary with exportable diagnostics | Extend existing telemetry; show unavailable values explicitly. Complements Task Manager's live performance views. |
 | Settings expansion | Wallpaper, clock, input preferences, file associations and saved audio settings | Add features incrementally with persistent settings and explicit runtime apply behavior. |
@@ -109,7 +119,6 @@ Remaining work, in suggested order rather than a delivery promise:
 |---|---|---|
 | Archive details and verification | Packed/unpacked sizes, ratio and dates; Test archive without writing | Reuse streaming decode/CRC with a discard sink, bounded work and cancellation; add sort/filter within archive folders. |
 | UTF-8 across apps | Unicode filenames, ZIP names and Notepad text | Font coverage, codepoint-safe caret/selection and matching, filesystem name rules and Unicode ZIP metadata. Current ASCII bounds remain. |
-| ZIP64 | Read and write large ZIPs using 64-bit sizes/offsets | Parse/write ZIP64 end records, locator and extra fields; widen counters, validate filesystem limits and boundary cases. Test archives from independent tools, including small members stored with ZIP64 metadata. |
 | More archive entries | Raise the current 4,096-entry application limit without scaling all memory with it | Bounded/paged indexing and efficient duplicate/path-conflict validation. ZIP64 alone does not remove our own entry limit. |
 | Archive creation/editing options | Compression level/method, user-friendly estimates and explicit add/remove/rename operations | Preserve cancellation and safe publication; adding/removing/renaming members requires staged rewriting of the archive. |
 | Archive interoperability | Additional formats, password encryption and split archives | Separate projects; choose maintained libraries and document exact supported methods. Encryption needs proper cryptography and password handling. |

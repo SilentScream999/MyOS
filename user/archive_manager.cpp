@@ -10,10 +10,11 @@ struct ZipExtraction {
     uint8_t compressed[32768]{};
     ArchiveInflater inflater;
     const uint8_t* pending=nullptr;
-    unsigned input_at=0,input_count=0,consumed=0,decoded=0,pending_bytes=0,pending_written=0;
+    unsigned input_at=0,input_count=0,pending_bytes=0,pending_written=0;
     bool stream_done=false;
     char root[256]{},target[256]{},temporary[256]{};
-    unsigned index=0,read_bytes=0,written=0,completed=0,nonce=0,checked=0;
+    unsigned index=0,completed=0,nonce=0,checked=0;
+    uint64_t read_bytes=0,written=0,consumed=0,decoded=0;
     uint32_t checksum=~0u;
     uint64_t done=0;int64_t fd=-1;bool cancelled=false,success=false;
     bool members[ZipArchive::max_entries]{};
@@ -43,6 +44,12 @@ struct ZipExtraction {
         if(chosen&&!member_count){message="Select archive items to extract first.";return false;}
         file_info info{};char parent[256];
         if(!destination[0]||destination[0]!='/'||native_length(destination)>=256||sys_stat(destination,&info)!=0||info.type!=2){message="Choose an existing absolute destination folder.";return false;}
+        fs_info capacity{};
+        if((int64_t)native_call(137,(uint64_t)destination,(uint64_t)&capacity)==0&&tool_equal(capacity.fs_type,"FAT32")){
+            for(unsigned i=0;i<zip.count;++i)if(members[i]&&zip.entries[i].size>0xffffffffull){
+                message="FAT32 cannot hold a member this large. Choose ext4 or exFAT.";return false;
+            }
+        }
         // Normalize the parent before composing child paths; selected ZIP paths
         // themselves are never normalized, so traversal attempts are rejected.
         if(!NativeFileDialog::absolute("/",destination,parent)){message="Destination path is invalid.";return false;}
@@ -91,7 +98,7 @@ struct ZipExtraction {
             if(create_temporary())stage=READ;return;
         }
         if(stage==READ){
-            unsigned bytes=entry.compressed-read_bytes;if(bytes>sizeof(compressed))bytes=sizeof(compressed);
+            uint64_t remaining=entry.compressed-read_bytes;unsigned bytes=remaining>sizeof(compressed)?sizeof(compressed):(unsigned)remaining;
             if(bytes&&!archive->read((uint64_t)entry.data_offset+read_bytes,compressed,bytes)){finish("Could not read compressed file data.");return;}
             read_bytes+=bytes;input_at=0;input_count=bytes;
             if(entry.method==0){pending=compressed;pending_bytes=bytes;pending_written=0;decoded+=bytes;
@@ -119,7 +126,7 @@ struct ZipExtraction {
             unsigned bytes=pending_bytes-pending_written;
             uint64_t n=sys_write(fd,(const char*)pending+pending_written,bytes);
             if(!n||n>bytes){finish("Write failed. Completed files remain; unfinished file removed.");return;}
-            pending_written+=(unsigned)n;written+=(unsigned)n;done+=n;
+            pending_written+=(unsigned)n;written+=n;done+=n;
             if(pending_written==pending_bytes)stage=stream_done?CHECK:entry.method==0?READ:
                 input_at==input_count&&read_bytes<entry.compressed?READ:DECODE;
             return;
@@ -383,7 +390,7 @@ static void render_extract_dialog(){
     surface.text(16,140,message,0xffb9aecb,surface.w-16,12);
     if(extraction.active()&&extraction.index<archive.count)surface.text(16,163,archive.entries[extraction.index].name,0xffeeebf8,surface.w-16,12);
     surface.rect(16,190,surface.w-32,6,0xff2b273b);
-    uint64_t total=extraction.total?extraction.total:1;int width=(int)((uint64_t)(surface.w-32)*extraction.done/total);
+    uint64_t total=extraction.total?extraction.total:1;int width=(int)tool_progress(extraction.done,total,(unsigned)(surface.w-32));
     if(width>surface.w-32)width=surface.w-32;surface.rect(16,190,width,6,0xffb69ddd);
     tool_button(surface,surface.w-220,surface.h-46,94,"Extract",archive.ready&&!extraction.active());
     tool_button(surface,surface.w-116,surface.h-46,100,extraction.active()?"Cancel":"Close");
@@ -409,7 +416,7 @@ static void render(){
         char number[24];native_number(entry.size,number);surface.text(surface.w-160,y+6,number,0xffb9aecb,surface.w-24,12);
     }
     if(opening_preview>=0){surface.rect(16,surface.h-36,surface.w-32,5,0xff2b273b);
-        uint64_t total=extraction.total?extraction.total:1;surface.rect(16,surface.h-36,(int)((surface.w-32)*extraction.done/total),5,0xffb69ddd);}
+        uint64_t total=extraction.total?extraction.total:1;surface.rect(16,surface.h-36,(int)tool_progress(extraction.done,total,(unsigned)(surface.w-32)),5,0xffb69ddd);}
     surface.rect(0,surface.h-28,surface.w,28,0xff222131);surface.text(16,surface.h-21,message,0xffb9aecb,surface.w-16,12);
     dirty=(int64_t)native_call(222,window_id,0)<0;
 }

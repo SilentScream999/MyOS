@@ -7,6 +7,7 @@ import io,re,shutil,struct,subprocess,tarfile,time,zipfile
 import qemu_storage_smoke as smoke
 from qemu_audio_test import boot
 from run_explorer_tests import save_png
+from zip64_fixtures import zip64_bytes
 ROOT=smoke.ROOT
 OUT=smoke.OUT
 
@@ -129,12 +130,11 @@ extern "C" void _start(){
     obj=source.with_suffix('.o');binary=source.with_suffix('.elf')
     subprocess.run(['clang++','-std=c++20','-O2','-target','x86_64-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-mno-red-zone','-fno-builtin','-I.','-c',str(source),'-o',str(obj)],cwd=ROOT,check=True)
     subprocess.run(['ld.lld','-nostdlib','-Ttext=0x400000','-o',str(binary),str(obj),str(ROOT/'user/archive_inflate.o')],check=True)
-    data=io.BytesIO()
-    with zipfile.ZipFile(data,'w') as archive:
-        archive.writestr('hello.txt','Hello from a stored file.\n')
-        archive.writestr('nested/',b'')
-        archive.writestr('nested/notes.txt','alpha beta alpha\nsecond line\nthird\n',compress_type=zipfile.ZIP_DEFLATED)
-        archive.writestr('large.bin',b'L'*(20*1024*1024),compress_type=zipfile.ZIP_DEFLATED)
+    data=io.BytesIO(zip64_bytes([
+        ('hello.txt',b'Hello from a stored file.\n',zipfile.ZIP_STORED),
+        ('nested/',b'',zipfile.ZIP_STORED),
+        ('nested/notes.txt',b'alpha beta alpha\nsecond line\nthird\n',zipfile.ZIP_DEFLATED),
+        ('large.bin',b'L'*(20*1024*1024),zipfile.ZIP_DEFLATED)]))
     with tarfile.open(stage/'boot/initrd.tar','a',format=tarfile.USTAR_FORMAT) as archive:
         for directory in ('home','mnt','home/output','home/size-test','home/size-test/sub','home/size-test/sub/empty'):
             folder=tarfile.TarInfo(directory);folder.type=tarfile.DIRTYPE;folder.mode=0o755;archive.addfile(folder)

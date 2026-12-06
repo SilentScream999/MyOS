@@ -7,7 +7,7 @@
 // are validated. Source files/directories are never renamed or removed.
 struct ZipCreator {
     enum Stage { IDLE, SCAN, PREPARE, HEADER, INPUT, OUTPUT, DESCRIPTOR, DIRECTORY, END } stage=IDLE;
-    struct Entry {char source[256],name[256];uint64_t identity,revision;uint32_t size,crc,offset,compressed;uint16_t method,time,date;bool directory;};
+    struct Entry {char source[256],name[256];uint64_t identity,revision,size,offset,compressed;uint32_t crc;uint16_t method,time,date;bool directory,wide;};
     struct Folder {char source[256],name[256];uint64_t next;};
     Entry entries[ZipArchive::max_entries]{};Folder stack[128]{};
     char roots[512][256]{},base[256]{},target[256]{},temporary[256]{};
@@ -15,9 +15,9 @@ struct ZipCreator {
     uint64_t total=0,done=0,position=0,central_offset=0;
     int64_t source=-1,output=-1;FileSnapshot snapshot{};
     uint8_t input[ZipDeflater::chunk]{};ZipDeflater deflater;
-    unsigned read_bytes=0,block_size=0,block_written=0,source_read=0;
+    unsigned read_bytes=0,block_size=0,block_written=0;uint64_t source_read=0;
     uint8_t* block=nullptr;uint32_t checksum=~0u;
-    bool success=false,cancelled=false;
+    bool success=false,cancelled=false,force_zip64=false,uses_zip64=false;
     const char* message="Select files or folders to create a ZIP.";
     bool active()const{return stage!=IDLE;}
     static bool within(const char* path,const char* root){
@@ -38,8 +38,9 @@ struct ZipCreator {
     void cancel(){if(active()){cancelled=true;finish("ZIP creation cancelled. Sources kept; unfinished archive removed.");}}
     static void put16(uint8_t* p,unsigned n){p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);}
     static void put32(uint8_t* p,uint32_t n){put16(p,n);put16(p+2,n>>16);}
+    static void put64(uint8_t* p,uint64_t n){put32(p,(uint32_t)n);put32(p+4,(uint32_t)(n>>32));}
     bool write(const void* value,unsigned bytes){
-        if(position+bytes>ZipArchive::max_archive)return false;
+        if(position>ZipArchive::max_archive||bytes>ZipArchive::max_archive-position)return false;
         unsigned sent=0;while(sent<bytes){uint64_t n=sys_write(output,(const char*)value+sent,bytes-sent);if(!n||n>bytes-sent)return false;sent+=(unsigned)n;}
         position+=bytes;return true;
     }
@@ -52,14 +53,19 @@ struct ZipCreator {
         // Every file snapshot is retained until final publication. Reopening
         // also checks identity so a replacement with the same size is detected.
         file_info info{};if(sys_stat(path,&info)!=0||info.type!=type){finish("A selected source changed or became unavailable.");return false;}
-        if(type==1&&(info.size>ZipArchive::max_compressed||info.size>ZipArchive::max_total-total)){finish("ZIP limits: 2 GiB per file and below 4 GiB total.");return false;}
+        if(type==1&&(info.size>ZipArchive::max_compressed||info.size>ZipArchive::max_total-total)){finish("ZIP exceeds the filesystem seek or total source limit.");return false;}
         for(unsigned i=0;i<count;++i)if(tool_equal(entries[i].name,stored)){finish("Selection contains duplicate archive paths.");return false;}
         auto& entry=entries[count];entry={};native_copy(entry.source,256,path);native_copy(entry.name,256,stored);
         entry.date=33;entry.time=0;const auto& changed=info.modified;
         if(changed.year>=1980&&changed.year<=2107&&changed.month>=1&&changed.month<=12&&changed.day>=1&&changed.day<=31&&changed.hour<24&&changed.minute<60&&changed.second<60){
             entry.date=(uint16_t)((changed.year-1980)<<9|changed.month<<5|changed.day);
             entry.time=(uint16_t)(changed.hour<<11|changed.minute<<5|changed.second/2);}
-        entry.size=type==1?(uint32_t)info.size:0;entry.directory=type==2;entry.method=type==1&&info.size<=ZipArchive::max_compressed-4096?8:0;
+        entry.size=type==1?info.size:0;entry.directory=type==2;
+        uint64_t blocks=entry.size?(entry.size-1)/ZipDeflater::chunk+1:1;
+        bool deflate_fits=blocks<=(ZipArchive::max_compressed-entry.size)/5;
+        entry.method=type==1&&deflate_fits?8:0;
+        uint64_t bound=entry.method==8?entry.size+blocks*5:entry.size;
+        entry.wide=force_zip64||entry.size>=0xffffffffu||bound>=0xffffffffu;
         if(type==1){int64_t fd=(int64_t)sys_open(path,0);FileSnapshot state{};
             if(fd<0||sys_snapshot(fd,path,&state)!=0){if(fd>=0)sys_close(fd);finish("Cannot identify a source file.");return false;}
             sys_close(fd);if(state.size!=info.size){finish("A source file changed while scanning.");return false;}
@@ -70,9 +76,9 @@ struct ZipCreator {
             auto& folder=stack[depth++];native_copy(folder.source,256,path);native_copy(folder.name,256,name);folder.next=0;}
         return true;
     }
-    bool begin(const char* const* selected,unsigned selected_count,const char* folder,const char* destination){
+    bool begin(const char* const* selected,unsigned selected_count,const char* folder,const char* destination,bool force64=false){
         if(active())return false;success=cancelled=false;count=index=root_index=depth=central_index=0;total=done=position=0;
-        temporary[0]=0;file_info info{};
+        temporary[0]=0;force_zip64=force64;uses_zip64=false;file_info info{};
         if(!selected_count||selected_count>512||!NativeFileDialog::absolute("/",folder,base)||!NativeFileDialog::absolute("/",destination,target)||
            sys_stat(base,&info)!=0||info.type!=2){message="Choose selected items and a valid destination.";return false;}
         if(sys_stat(target,&info)==0){message="Destination already exists. Choose a different ZIP name.";return false;}
@@ -130,18 +136,21 @@ struct ZipCreator {
         }
         if(stage==HEADER){
             if(index==count){central_offset=position;central_index=0;stage=DIRECTORY;return;}
-            auto& entry=entries[index];entry.offset=(uint32_t)position;entry.compressed=0;entry.crc=0;
+            auto& entry=entries[index];entry.offset=position;uses_zip64|=entry.wide||entry.offset>=0xffffffffu;entry.compressed=0;entry.crc=0;
             if(!entry.directory){source=(int64_t)sys_open(entry.source,0);snapshot={entry.identity,entry.revision,entry.size};
                 if(source<0||sys_validate(source,entry.source,&snapshot)!=0){finish("A source file changed. No archive published.");return;}}
-            uint8_t header[30]{};put32(header,0x04034b50);put16(header+4,20);put16(header+6,entry.directory?0:8);put16(header+8,entry.method);
+            uint8_t header[30]{};put32(header,0x04034b50);put16(header+4,entry.wide?45:20);put16(header+6,entry.directory?0:8);put16(header+8,entry.method);
             put16(header+10,entry.time);put16(header+12,entry.date);put16(header+26,native_length(entry.name));
-            if(!write(header,sizeof(header))||!write(entry.name,native_length(entry.name))){finish("Could not write ZIP header.");return;}
+            uint8_t extra[20]{};
+            if(entry.wide){put32(header+18,0xffffffffu);put32(header+22,0xffffffffu);put16(header+28,20);
+                put16(extra,1);put16(extra+2,16);put64(extra+4,entry.size);put64(extra+12,0);}
+            if(!write(header,sizeof(header))||!write(entry.name,native_length(entry.name))||(entry.wide&&!write(extra,sizeof(extra)))){finish("Could not write ZIP header.");return;}
             read_bytes=source_read=0;checksum=~0u;
             if(entry.directory){++index;return;}stage=INPUT;return;
         }
         if(stage==INPUT){auto& entry=entries[index];
             if(sys_validate(source,entry.source,&snapshot)!=0){finish("A source changed during compression.");return;}
-            unsigned wanted=entry.size-source_read;if(wanted>sizeof(input))wanted=sizeof(input);
+            uint64_t remaining=entry.size-source_read;unsigned wanted=remaining>sizeof(input)?sizeof(input):(unsigned)remaining;
             if(read_bytes<wanted){uint64_t n=sys_read(source,(char*)input+read_bytes,wanted-read_bytes);
                 if(!n||n>wanted-read_bytes){finish("Could not read a ZIP source.");return;}read_bytes+=(unsigned)n;
                 if(read_bytes<wanted)return;}
@@ -153,38 +162,57 @@ struct ZipCreator {
         }
         if(stage==OUTPUT){auto& entry=entries[index];
             unsigned left=block_size-block_written;if(left>32768)left=32768;
-            if(left){uint64_t n=sys_write(output,(const char*)block+block_written,left);
+            if(left){if(left>ZipArchive::max_archive-position||left>ZipArchive::max_compressed-entry.compressed){finish("ZIP output exceeds the filesystem seek limit.");return;}
+                uint64_t n=sys_write(output,(const char*)block+block_written,left);
                 if(!n||n>left){finish("ZIP write failed. No archive published.");return;}
-                block_written+=(unsigned)n;position+=n;entry.compressed+=(uint32_t)n;
-                if(position>ZipArchive::max_archive||entry.compressed>ZipArchive::max_compressed){finish("ZIP output exceeds its limit.");return;}
+                block_written+=(unsigned)n;position+=n;entry.compressed+=n;
+                if(!entry.wide&&entry.compressed>=0xffffffffu){finish("Compressed member exceeded its reserved ZIP header range.");return;}
                 if(block_written<block_size)return;}
             done+=read_bytes;read_bytes=0;stage=source_read==entry.size?DESCRIPTOR:INPUT;return;
         }
         if(stage==DESCRIPTOR){auto& entry=entries[index];
             if(sys_validate(source,entry.source,&snapshot)!=0){finish("A source changed before ZIP completion.");return;}
             sys_close(source);source=-1;entry.crc=~checksum;
-            uint8_t trailer[16];put32(trailer,0x08074b50);put32(trailer+4,entry.crc);put32(trailer+8,entry.compressed);put32(trailer+12,entry.size);
-            if(!write(trailer,sizeof(trailer))){finish("Could not write ZIP data descriptor.");return;}
+            uint8_t trailer[24]{};put32(trailer,0x08074b50);put32(trailer+4,entry.crc);
+            if(entry.wide){put64(trailer+8,entry.compressed);put64(trailer+16,entry.size);}
+            else {put32(trailer+8,(uint32_t)entry.compressed);put32(trailer+12,(uint32_t)entry.size);}
+            if(!write(trailer,entry.wide?24:16)){finish("Could not write ZIP data descriptor.");return;}
             ++index;stage=HEADER;return;
         }
         if(stage==DIRECTORY){
             if(central_index==count){central_index=0;stage=END;return;}
-            auto& entry=entries[central_index++];uint8_t header[46]{};put32(header,0x02014b50);put16(header+4,20);put16(header+6,20);
+            auto& entry=entries[central_index++];bool offset64=force_zip64||entry.offset>=0xffffffffu;
+            uint8_t header[46]{},extra[28]{};unsigned extra_size=0;
+            put32(header,0x02014b50);put16(header+4,entry.wide||offset64?45:20);put16(header+6,entry.wide||offset64?45:20);
             put16(header+8,entry.directory?0:8);put16(header+10,entry.method);put16(header+12,entry.time);put16(header+14,entry.date);put32(header+16,entry.crc);
-            put32(header+20,entry.compressed);put32(header+24,entry.size);put16(header+28,native_length(entry.name));
-            put32(header+38,entry.directory?0x10:0);put32(header+42,entry.offset);
-            if(!write(header,sizeof(header))||!write(entry.name,native_length(entry.name))){finish("Could not write ZIP directory.");return;}return;
+            put32(header+20,entry.wide?0xffffffffu:(uint32_t)entry.compressed);put32(header+24,entry.wide?0xffffffffu:(uint32_t)entry.size);put16(header+28,native_length(entry.name));
+            put32(header+38,entry.directory?0x10:0);put32(header+42,offset64?0xffffffffu:(uint32_t)entry.offset);
+            if(entry.wide||offset64){put16(extra,1);extra_size=4;
+                if(entry.wide){put64(extra+extra_size,entry.size);put64(extra+extra_size+8,entry.compressed);extra_size+=16;}
+                if(offset64){put64(extra+extra_size,entry.offset);extra_size+=8;}
+                put16(extra+2,extra_size-4);put16(header+30,extra_size);uses_zip64=true;
+            }
+            if(!write(header,sizeof(header))||!write(entry.name,native_length(entry.name))||(extra_size&&!write(extra,extra_size))){finish("Could not write ZIP directory.");return;}return;
         }
         if(stage==END){
             // Revalidate every file again, including already compressed members.
             if(central_index<count){auto& entry=entries[central_index++];
                 if(!entry.directory&&!check(entry)){finish("A source changed. No archive published.");return;}return;}
-            uint8_t end[22]{};put32(end,0x06054b50);put16(end+8,count);put16(end+10,count);
-            put32(end+12,(uint32_t)(position-central_offset));put32(end+16,(uint32_t)central_offset);
+            uint64_t central_size=position-central_offset;
+            bool wide=force_zip64||uses_zip64||central_offset>=0xffffffffu||central_size>=0xffffffffu||count>=65535;
+            if(wide){
+                uint8_t end64[56]{},locator[20]{};uint64_t record=position;
+                put32(end64,0x06064b50);put64(end64+4,44);put16(end64+12,45);put16(end64+14,45);
+                put64(end64+24,count);put64(end64+32,count);put64(end64+40,central_size);put64(end64+48,central_offset);
+                put32(locator,0x07064b50);put64(locator+8,record);put32(locator+16,1);
+                if(!write(end64,sizeof(end64))||!write(locator,sizeof(locator))){finish("Could not write ZIP64 end records.");return;}
+            }
+            uint8_t end[22]{};put32(end,0x06054b50);put16(end+8,wide?65535:count);put16(end+10,wide?65535:count);
+            put32(end+12,wide?0xffffffffu:(uint32_t)central_size);put32(end+16,wide?0xffffffffu:(uint32_t)central_offset);
             if(!write(end,sizeof(end))||native_call(74,output)!=0){finish("Could not flush the ZIP. No archive published.");return;}
             sys_close(output);output=-1;file_info existing{};
             if(sys_stat(target,&existing)==0||sys_rename(temporary,target)!=0){finish("ZIP destination exists or publication failed. Sources kept.");return;}
-            temporary[0]=0;success=true;finish("ZIP created. Source files and folders were kept.");
+            temporary[0]=0;success=true;finish(wide?"ZIP64 created. Source files and folders were kept.":"ZIP created. Source files and folders were kept.");
         }
     }
 };

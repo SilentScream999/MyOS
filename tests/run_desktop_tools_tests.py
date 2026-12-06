@@ -3,6 +3,7 @@
 from pathlib import Path
 import io, struct, subprocess, tempfile, warnings, zipfile, zlib
 from run_explorer_tests import save_png
+from zip64_fixtures import fixtures as zip64_fixtures
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'.storage-test'
 def fixtures(folder):
@@ -64,7 +65,7 @@ def main():
     subprocess.run(flags+['tests/zip_create_test.cpp','-o',str(OUT/'zip-create-test')],cwd=ROOT,check=True)
     subprocess.run(flags+['tests/extract_dialog_test.cpp','user/archive_inflate.cpp','-o',str(OUT/'extract-dialog-test')],cwd=ROOT,check=True)
     with tempfile.TemporaryDirectory(prefix='wyzar-zip-') as tmp:
-        fixtures(Path(tmp))
+        fixtures(Path(tmp));zip64_fixtures(Path(tmp))
         subprocess.run([str(OUT/'file-search-test'),str(OUT/'file-search-host.ppm')],cwd=ROOT,check=True)
         subprocess.run([str(OUT/'archive-manager-test'),tmp,str(OUT/'archive-manager-host.ppm')],cwd=ROOT,check=True)
         subprocess.run([str(OUT/'zip-create-test'),tmp],cwd=ROOT,check=True)
@@ -86,6 +87,12 @@ def main():
         with zipfile.ZipFile(Path(tmp)/'limit.zip') as archive:
             assert archive.read('limit.bin')==b'L'*(16*1024*1024)
             assert archive.getinfo('limit.bin').compress_type==zipfile.ZIP_DEFLATED
+        with zipfile.ZipFile(Path(tmp)/'forced64.zip') as archive:
+            assert archive.testzip() is None
+            assert archive.read('a.txt')==b'A'*100000
+            assert all(member.extract_version>=45 for member in archive.infolist())
+        for name in ('full','streamed','local-only','local-streamed','no-signature','signature-crc','signature-crc-no-signature','empty'):
+            with zipfile.ZipFile(Path(tmp)/('zip64-'+name+'.zip')) as archive:assert archive.testzip() is None
         for encoded in Path(tmp).glob('block-*.deflate'):
             assert zlib.decompress(encoded.read_bytes(),-15)==encoded.with_suffix('.raw').read_bytes(),encoded
         print('PASS: independent Python ZIP/CRC checks and zlib decoding of generated Deflate blocks')

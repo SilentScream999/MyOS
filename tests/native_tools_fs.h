@@ -22,6 +22,7 @@ static bool fail_flush=false;
 static std::string opened_app,opened_document,clipboard;
 static uint64_t opened_pid=41,mock_generation=0;
 static bool fail_launch=false,mock_process_overflow=false;
+static const char* mock_fs_type=nullptr;
 static std::set<uint64_t> mock_viewers;
 static std::set<uint64_t> finished_children;
 static std::set<std::string> busy_paths;
@@ -55,9 +56,10 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
     if(n==87){if(busy_paths.count((char*)a)||!files.count((char*)a))return -1;files.erase((char*)a);return 0;}
     if(n==82){std::string from=(char*)a,to=(char*)b;if(!files.count(from)||files.count(to)||folders.count(to)||!folders.count(parent_path(to)))return -1;
         files[to]=files[from];files.erase(from);return 0;}
+    if(n==137&&mock_fs_type){auto* info=(fs_info*)b;*info={};strcpy(info->fs_type,mock_fs_type);return 0;}
     if(n==74)return fail_flush?-1:0;
     if(n==229){if(!descriptors.count(b))return -1;auto& fd=descriptors[b];if(fd.path!=(char*)c||!files.count(fd.path))return -1;
-        auto& file=files[fd.path];FileSnapshot state={file.identity,file.revision,file.data.size()};auto* saved=(FileSnapshot*)d;
+        auto& file=files[fd.path];FileSnapshot state={file.identity,file.revision,reported_sizes.count(fd.path)?reported_sizes[fd.path]:(uint64_t)file.data.size()};auto* saved=(FileSnapshot*)d;
         if(!a){*saved=state;return 0;}return saved->identity==state.identity&&saved->revision==state.revision&&saved->size==state.size?0:-1;}
     if(n==216){opened_app=(char*)a;opened_document=(char*)b;if(fail_launch)return -1;mock_viewers.insert(++opened_pid);return opened_pid;}
     if(n==39)return 42;

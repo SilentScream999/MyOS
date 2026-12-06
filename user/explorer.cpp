@@ -1307,7 +1307,7 @@ static void render() {
         surface.text(left+24,top+56,zip_writer.target,MUTED,left+496,12);
         if(zip_writer.index<zip_writer.count)surface.text(left+24,top+84,zip_writer.entries[zip_writer.index].name,INK,left+496,12);
         surface.rect(left+24,top+120,472,10,LINE);
-        unsigned percent=zip_writer.total?(unsigned)(zip_writer.done*100/zip_writer.total):0;if(percent>100)percent=100;
+        unsigned percent=tool_progress(zip_writer.done,zip_writer.total,100);if(percent>100)percent=100;
         surface.rect(left+24,top+120,472*(int)percent/100,10,BLUE);
         char line[128],number[24];native_number(zip_writer.index,number);native_copy(line,sizeof(line),number);
         wz_append(line,sizeof(line)," / ");native_number(zip_writer.count,number);wz_append(line,sizeof(line),number);

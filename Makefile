@@ -479,6 +479,11 @@ file_search.elf: user/file_search.o
 archive_manager.elf: user/archive_manager.o user/archive_inflate.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
+test-zip64:
+	python3 tests/run_zip64_tests.py
+
+.PHONY: test-zip64
+
 test-desktop-tools:
 	python3 tests/run_desktop_tools_tests.py
 .PHONY: test-desktop-tools

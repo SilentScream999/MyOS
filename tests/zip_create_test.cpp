@@ -40,6 +40,16 @@ int main(int argc,char** argv){
     folders.insert("/home/Case");folders.insert("/home/case");files["/home/Case/item"]={"U"};files["/home/case/item"]={"L"};
     const char* cases[]={"/home/Case","/home/case"};assert(creator.begin(cases,2,"/home","/home/cases.zip"));finish();assert(creator.success);
     save(out+"/cases.zip",files["/home/cases.zip"].data);
+    assert(creator.begin(multi,3,"/home","/home/forced64.zip",true));finish();assert(creator.success&&creator.uses_zip64);
+    save(out+"/forced64.zip",files["/home/forced64.zip"].data);
+    ZipArchive forced;assert(forced.open("/home/forced64.zip"));while(forced.indexing)forced.step();assert(forced.ready&&forced.is_zip64&&forced.count==creator.count);forced.close();
+    files["/home/declared.bin"]={"x"};const char* declared[]={"/home/declared.bin"};
+    for(uint64_t size:{0x80000001ull,0xfffffff0ull,0x100000011ull}){
+        reported_sizes["/home/declared.bin"]=size;
+        assert(creator.begin(declared,1,"/home","/home/declared.zip"));while(creator.stage==ZipCreator::SCAN)creator.step();
+        assert(creator.stage==ZipCreator::PREPARE&&creator.entries[0].size==size&&creator.entries[0].wide==(size>=0xfffffff0ull));creator.cancel();
+    }
+    files.erase("/home/declared.bin");reported_sizes.erase("/home/declared.bin");
     files["/home/limit.bin"]={std::string(16*1024*1024,'L')};const char* limit[]={"/home/limit.bin"};
     assert(creator.begin(limit,1,"/home","/home/limit.zip"));finish();assert(creator.success);
     save(out+"/limit.zip",files["/home/limit.zip"].data);

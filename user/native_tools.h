@@ -22,6 +22,11 @@ static int64_t tool_open(const char* path,bool directory=false){
     return (int64_t)native_call(216,(uint64_t)app,(uint64_t)path,0);
 }
 static bool tool_hit(int x,int y,int a,int b,int w,int h){return x>=a&&x<a+w&&y>=b&&y<b+h;}
+static unsigned tool_progress(uint64_t done,uint64_t total,unsigned width){
+    if(!total||!width)return 0;if(done>=total)return width;
+    if(total>UINT64_MAX/width)return (unsigned)(done/(total/width+1));
+    return (unsigned)(done*width/total);
+}
 static void tool_button(NativeSurface& s,int x,int y,int w,const char* label,bool enabled=true){
     s.rounded(x,y,w,30,4,enabled?0xff403451:0xff282432);
     s.centered_text(x,y,w,30,label,enabled?0xffeeebf8:0xff82788f,12);

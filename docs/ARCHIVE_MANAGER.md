@@ -92,19 +92,26 @@ reader also verifies created archives in QEMU.
 
 ## Supported ZIP subset and larger files
 
-- Single-disk ZIP32, stored (method 0) or Deflate (method 8), including data
-  descriptors, empty files, nested folders and archive comments.
-- Up to 4,096 entries. Each compressed/unpacked member is limited to 2 GiB minus
-  one byte. Archive bytes and total unpacked/source bytes must each stay below
-  4 GiB. ZIP output overhead can cause a selection near the total limit to fail
-  safely before publication. ZIP64 and multi-disk archives are not supported.
+- Single-disk ZIP32 and ZIP64, stored (method 0) or Deflate (method 8), including
+  data descriptors, empty files, nested folders and archive comments. ZIP64 local
+  extra fields, central extra fields, end records and locators are supported,
+  including small files written with ZIP64 metadata and signature-free descriptors.
+- Creation automatically reserves ZIP64 headers when source size or worst-case
+  compressed size requires them, and emits ZIP64 directory/end records for large
+  sizes or offsets. Ordinary small archives remain ZIP32.
+- Up to 4,096 entries, including directories. Member sizes, archive offsets and
+  aggregate byte counters are 64-bit, bounded by the VFS signed 64-bit seek range.
+  Actual files remain limited by filesystem capacity and implementation limits.
+  FAT32 cannot hold a file larger than 4 GiB minus one byte; extraction rejects
+  an oversized selected member before creating an output folder. Use ext4 or
+  exFAT for larger members. Multi-disk archives remain unsupported.
 - Printable ASCII paths up to 255 bytes. Absolute paths, backslashes, drive
   prefixes, empty/dot/parent components, embedded nulls and component names ending
   in a space or dot are rejected. The last rule prevents FAT path aliases.
 - Encrypted members, symlinks, devices, other Unix special files and non-ASCII
   names are refused explicitly.
 
-These are ZIP32 implementation limits, not general ZIP compatibility. Both
+These are application limits, not general ZIP compatibility. Both
 creation and extraction stream data instead of allocating whole members. A 32 KiB
 input buffer, 32 KiB output/history ring and bounded inflater state replace the
 old 8/16 MiB scratch arenas. This supports large files without increasing memory
@@ -138,7 +145,7 @@ extraction; neither operation is a filesystem-wide snapshot.
 ## Build and verification
 
 ```sh
-make test-desktop-tools test-explorer
+make test-desktop-tools test-explorer test-zip64
 python3 tests/ext4_image_test.py
 make iso
 python3 tests/qemu_desktop_tools_test.py
@@ -150,10 +157,20 @@ creation, ring wrapping, partial I/O, malformed streams/records, CRC failures,
 mutation, cancellation, occupied outputs and path/entry/size bounds. UI tests cover
 one-pixel field outlines, the compact dialog and both checkbox settings, folder-only picking, remembered destinations, safe
 member dispatch, cancellation, CRC rejection, viewer lifetime and retained copies. Explorer
-tests check overflow access and separate browse/extract actions.
+tests check overflow access and separate browse/extract actions. ZIP64 fixtures
+from Python cover local-only/full metadata, signed/unsigned descriptors, a CRC
+equal to the descriptor signature, empty archives and malformed sizes/offsets,
+extras, versions, disk fields and entry counts. The native writer is independently
+verified with Python's ZIP reader.
 
-The diskless guest exercises a 20 MiB member, compact confirmation/automatic folder
+`make test-zip64` additionally streams a real sparse source larger than 4 GiB
+through native stored/Deflate creation, extraction and CRC validation, then checks it independently
+with Python. Sparse archives exercise actual local-header and central-directory
+offsets beyond 4 GiB from both writers. Sparse zero writes avoid allocating several
+gigabytes on the host; production decoding and checksums still process every byte.
+
+The diskless guest exercises a ZIP64 archive with a 20 MiB member, compact confirmation/automatic folder
 opening, browse-on-double-click, explicit extraction, toolbar overflow, search,
 Notepad and ZIP creation. Persistent-image checks compare all packages and the
 internal extraction helper against their build outputs. Physical USB failure and
-performance behavior still require hardware testing.
+performance behavior and multi-gigabyte guest workloads still require hardware testing.

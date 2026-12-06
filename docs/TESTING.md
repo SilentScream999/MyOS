@@ -1223,13 +1223,29 @@ Diskless/recovery app tests alone do not establish persistent installation.
 
 ## Compact extraction, large ZIPs and overflow toolbar
 
-Current ZIP limits are 4,096 entries, 2 GiB minus one byte per member and below
-4 GiB archive/total output. Earlier 8/16 MiB limits above describe older revisions.
+Current ZIP support includes ZIP32/ZIP64 with 64-bit streaming sizes and offsets,
+bounded by the signed VFS seek range and filesystem capacity. The application
+still limits archives to 4,096 entries and printable ASCII paths. FAT32 cannot
+hold files over 4 GiB minus one byte. Earlier 2 GiB/4 GiB and 8/16 MiB archive
+limits above describe older revisions.
 `make test-desktop-tools` now covers streamed 20 MiB stored/32 MiB Deflate members,
 16 MiB creation, thin fields, compact-dialog confirmation/cancellation and both
 Open folder when finished settings. `test-explorer` checks one-row toolbar layout
 at narrow/wide sizes, every hidden action's overflow access, keyboard dismissal,
 browse-on-open and explicit extraction.
+
+`make test-zip64` runs sanitizer checks against real sparse files: native creation
+and extraction of a 4 GiB + 65,537-byte member in stored and Deflate modes,
+including compressed-byte read counters, and native/Python archives with
+local-header and central-directory offsets beyond 4 GiB. Every uncompressed byte
+passes through production decoding and CRC; sparse host writes keep disk usage
+small. Python independently reads and validates the generated archives' CRCs and
+ZIP64 metadata. This heavier check is separate from the fast desktop suite.
+The desktop suite covers Python-generated local-only/full ZIP64 archives,
+signature-free data descriptors, CRC/signature ambiguity, forced ZIP64 creation
+and malformed end records, locators, extras, sizes, disk fields and entry counts.
+The diskless desktop QEMU fixture uses ZIP64 with a 20 MiB member. Multi-gigabyte
+guest workloads and physical USB performance/failure behavior remain unverified.
 
 `qemu_desktop_tools_test.py` confirms the 540 by 280 dialog, a 20 MiB member,
 automatic folder opening, ZIP browsing without extraction, a separate Explorer

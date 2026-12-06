@@ -1,6 +1,6 @@
 # Project handoff
 
-Updated 2026-12-05. Start with the current status below.
+Updated 2026-12-06. Start with the current status below.
 Start with [README](../README.md), then the guide for the area being changed.
 Pending work is in [NEXT_STEPS](NEXT_STEPS.md); commands are in [TESTING](TESTING.md).
 
@@ -41,7 +41,7 @@ filtering is pending owner hardware testing; do not mark it physically verified.
 | File Explorer | Native browser, batch selection, recursive transfers, cross-volume moves, conflict handling, recoverable Trash, integrated search, sorting/Properties, icon overflow with reserved Eject, ZIP creation and compact extraction | [Explorer](EXPLORER.md) |
 | Notepad | Atomic text saves, unsaved prompts, find/replace, logical line numbers and go-to-line | [Notepad](NOTEPAD.md) |
 | File Search | Cancellable recursive filename search and result/document handoff | [Search](FILE_SEARCH.md) |
-| Archive Manager | ZIP32 folder browsing, multi-selection, streaming selected/all extraction and compact confirmation | [Archives](ARCHIVE_MANAGER.md) |
+| Archive Manager | ZIP32/ZIP64 folder browsing and creation, multi-selection, streaming selected/all extraction and compact confirmation | [Archives](ARCHIVE_MANAGER.md) |
 | Task Manager | Logical CPU history/topology, responsive performance layouts, GPU telemetry and grouped process views; GPU tab requires ABI 16 | [Syscalls](../APIDocs/Syscalls.md) |
 | Images | PNG/JPEG wallpapers; lazy PNG icons, alpha, themes and bounded caching | [Images](IMAGES.md) |
 | Image Viewer | Native PNG/JPEG app, Explorer association, fit/zoom/pan, bounded userspace arena | [Viewer](IMAGE_VIEWER.md) |
@@ -55,6 +55,10 @@ filtering is pending owner hardware testing; do not mark it physically verified.
 
 ## Desktop file tools
 
+Owner decision (2026-12-06): defer transfer-speed optimization until better USB
+storage hardware is available. Benchmark the new hardware before tuning; see
+[the deferred storage work](NEXT_STEPS.md#storage-performance-deferred).
+
 Archive Manager now browses folders (including implicit directories), supports
 Ctrl/Shift multi-selection and opens an owned compact selected-extraction dialog.
 The shared streaming extractor copies a member mask and uses selected-byte
@@ -64,8 +68,7 @@ Modified is displayed at widths >= 1,000; More also offers Sort by date.
 Overflow menu rows retain native icons. Eject has reserved toolbar space in
 Devices/external folders; package/ZIP/view-specific actions are hidden where
 irrelevant, while common temporarily unavailable commands stay dimmed.
-See NEXT_STEPS's desktop-app backlog for all deferred work, especially ZIP64,
-Unicode, temporary member opening, folder picking, recursive Properties totals,
+See NEXT_STEPS's desktop-app backlog for deferred work, especially Unicode,
 large listings, thumbnails/tabs/drag-and-drop, search filters and Notepad undo.
 
 
@@ -90,8 +93,19 @@ Explorer Properties uses `native_file_totals.h` to count recursively beyond the
 listing cap in 32-step batches, deduplicate overlapping selected paths and report
 partial/cancelled/storage-change/overflow results. Folder totals are logical
 file sizes, not allocated disk usage. See the app guides and NEXT_STEPS for the
-remaining features; ZIP64, Unicode, archive details/test mode, view modes/tabs,
+remaining features; Unicode, archive details/test mode, view modes/tabs,
 search filters and Notepad multi-level undo are still pending.
+
+ZIP64 reading and automatic creation now handle 64-bit sizes, offsets, end records,
+locators, extras and data descriptors with bounded streaming buffers. ZIP32 remains
+the default for small archives. Signed 64-bit VFS ranges and filesystem capacity
+still bound operations; FAT32 cannot hold members over 4 GiB minus one byte.
+The 4,096-entry and ASCII path limits remain. `make test-zip64` uses real sparse
+files to stream a >4 GiB member through creation/extraction and verify actual
+>4 GiB archive offsets; Python independently validates the output. Desktop host
+tests cover small ZIP64 variants and malformed metadata, while QEMU exercises
+ZIP64 browsing/extraction with a 20 MiB member. Multi-gigabyte guest and physical
+USB workloads remain unverified.
 
 ## Historical implementation and hardware notes
 

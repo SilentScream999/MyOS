@@ -114,11 +114,14 @@ archive. A changed source, write/flush error or cancellation removes the unfinis
 temporary when storage is reachable and leaves any existing destination intact.
 The completed ZIP is selected in Explorer. Closing Explorer cancels active ZIP work.
 
-The writer supports up to 4,096 file/folder entries, 2 GiB minus one byte per
-file, and total source/archive bytes below 4 GiB (ZIP32), with printable ASCII paths up to 255 bytes. It uses Deflate with
-fixed Huffman coding and LZ77 matches; incompressible blocks are stored. Files
-within 4 KiB of the per-file input limit use ZIP's stored method so their compressed
-size remains within the reader's limit. Known modification times are stored in
+The writer supports up to 4,096 file/folder entries and printable ASCII paths up
+to 255 bytes. It automatically uses ZIP64 for large member sizes or archive
+offsets, with 64-bit streaming counters bounded by the VFS signed seek range.
+Filesystem capacity and per-file limits still apply; FAT32 files cannot exceed
+4 GiB minus one byte. It uses Deflate with fixed Huffman coding and LZ77 matches;
+incompressible blocks are stored. ZIP64 headers reserve room for worst-case
+compressed size before streaming starts. Sources too close to the seek ceiling
+for Deflate overhead use ZIP's stored method. Known modification times are stored in
 ZIP's DOS timestamp format; unavailable times use January 1, 1980. ZIP creation
 is a live traversal with per-file identity/revision checks, not a filesystem-wide
 snapshot. See [Archive Manager](ARCHIVE_MANAGER.md) for reading/extraction limits.

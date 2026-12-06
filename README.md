@@ -135,11 +135,12 @@ options; header dependencies are tracked automatically.
   opens text documents in it and offers a right-click Open with menu.
 - Native File Search: cancellable recursive filename search, including hidden
   items, with result opening and containing-folder navigation.
-- Native Archive Manager: browse stored/Deflate ZIP32 folders, open verified member copies and extract selected items or all contents into a
+- Native Archive Manager: browse stored/Deflate ZIP32/ZIP64 folders, open verified member copies and extract selected items or all contents into a
   new folder with progress/cancel, bounded output and CRC validation. Explorer
   opens ZIP contents in it, offers a separate compact extraction dialog, and
-  creates ZIPs from selected files and folders. ZIP32 supports files up to
-  2 GiB minus one byte, with bounded streaming buffers. See [search](docs/FILE_SEARCH.md) and
+  creates ZIPs from selected files and folders, automatically using ZIP64 for
+  large sizes/offsets. Both operations use bounded streaming buffers; the
+  4,096-entry application limit and destination filesystem limits apply. See [search](docs/FILE_SEARCH.md) and
   [archives](docs/ARCHIVE_MANAGER.md).
 - Native Image Viewer: PNG/JPEG, checkerboard transparency, fit/actual size,
   zoom and pan. Open from Start or double-click an image in Explorer.
