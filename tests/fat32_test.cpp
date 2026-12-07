@@ -135,7 +135,14 @@ int main(int argc,char** argv) {
     assert(vfs_write(&f, content.data(), content.size()) == content.size());
     assert(vfs_fsync(&f) == 0); vfs_close(&f);
     assert(vfs_open(path, 0, &f) == 0);
-    std::vector<char> out(content.size()); assert(vfs_read(&f, out.data(), out.size()) == out.size());
+    std::vector<char> out(content.size());
+    for(size_t at=0;at<out.size();){
+        size_t n=out.size()-at;if(n>16384)n=16384;
+        assert(vfs_read(&f,out.data()+at,n)==n);at+=n;
+    }
+    f.offset=513;char sample[37];
+    assert(vfs_read(&f,sample,sizeof(sample))==sizeof(sample)&&!memcmp(sample,content.data()+513,sizeof(sample)));
+    f.offset=0;assert(vfs_read(&f,out.data(),out.size())==out.size());
     assert(out == content); vfs_close(&f);
     file_info info{}; assert(vfs_stat(path, &info) == 0 && info.size == content.size());
     assert(info.created.year==2026&&info.created.month==11&&info.created.day==18);

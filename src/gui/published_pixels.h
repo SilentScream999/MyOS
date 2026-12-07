@@ -7,6 +7,9 @@ struct PublishedPixels {
     uint64_t capacity,retired_frame;
     int width,height;
     uint64_t revision;
+    // Borrowed from the render engine. CPU publications keep their own
+    // allocation, and only the frame-local descriptor aliases this target.
+    uint32_t* video=nullptr;
 };
 // Readers serialize capture with publication. SYS_WIN_PUBLISH stamps the
 // retired slot with the current compositor frame and cannot reuse it until
@@ -15,7 +18,11 @@ struct PublishedFrame {
     uint64_t frame=0;
     PublishedPixels captured{};
     const PublishedPixels& sample(uint64_t current,const PublishedPixels& latest){
-        if(frame!=current){captured=latest;frame=current;}
+        if(frame!=current){
+            captured=latest;
+            if(captured.video)captured.pixels=captured.video;
+            frame=current;
+        }
         return captured;
     }
 };

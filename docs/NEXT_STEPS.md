@@ -63,13 +63,15 @@ targets, not measured WyzarOS hardware throughput.
 ## Candidate projects
 
 The owner accepted E1M1 music, faster loading/concurrent launches and shared
-audio/local IWAD discovery. Relative pointer capture and the first native
-H.264/AAC MP4 player are implemented; physical retesting is the next checkpoint.
+audio/local IWAD discovery. Relative pointer capture and the native H.264/AAC
+MP4 player are implemented. MP4 playback and resized/fullscreen UI are
+owner-confirmed; relative capture and larger-video measurements remain follow-ups.
 
 | Next move | First useful milestone | Scope / dependencies |
 |---|---|---|
 | Doom follow-up | Retest relative mouse capture on ThinkPad | Click during a level captures; Esc, focus loss and desktop menus release. Owner accepts fullscreen play, sampled GM music, concurrent loading and shared audio. See [Doom](DOOM.md). |
 | MP4 playback follow-up | Measure larger sources and plan higher-resolution decoding | Owner confirms smooth external-drive playback and flawless resized/fullscreen UI on ThinkPad. H.264/AAC playback is capped at 1920x1080; measure 1080p bitrate/frame-rate limits before increasing resolution. Stop/close writes `/home/video-status.txt`. Other codecs, subtitles and hardware decoding remain separate. See [Video Player](VIDEO_PLAYER.md). |
+| Hardware video decoding | Verify real Baseline MP4 playback on the E470 | Synthetic 720p and 1080p I/P sequences passed on hardware. The first runtime backend checks initial pictures against software and falls back automatically. Measure actual GPU use and timing in video-status.txt before expanding to CABAC, multiple references and B frames. |
 | Add networking | Wired networking in QEMU with address configuration, ping and a basic TCP client | Large staged project: NIC driver, packet buffers, network stack and socket API. Start with one virtual NIC; add physical Ethernet, DHCP/DNS and Wi-Fi support in later stages. |
 | Add Bluetooth | Discover and pair a device through one supported USB Bluetooth adapter, then support a keyboard or mouse | Large hardware/protocol project: USB HCI transport, controller initialization, discovery, pairing/bond storage, L2CAP and the selected HID profile. Bluetooth audio and broader Classic/BLE profile coverage are separate milestones. |
 | Add SAM/SSAM support | Identify supported Surface Aggregator Module hardware and establish controller communication, then expose one useful device function | Owner-requested backlog item, 2026-12-07. Stage transport, protocol/event handling and device enumeration before battery, keyboard/touchpad or other model-specific integrations. Confirm hardware/model coverage before implementation. |
@@ -98,6 +100,32 @@ committing to a kernel-interface strategy.
 MP4 is a container, so support must name the codecs/profiles actually accepted.
 OpenGL support does not supply video decoding. Hardware video decode requires
 separate media-engine work; it is not required for the initial player.
+
+## Larger videos and hardware decoding
+
+Owner-requested follow-up, 2026-12-07:
+
+1. Measure 1080p30 and 1080p60 H.264/AAC on ThinkPad from external storage,
+   including higher bitrates, long clips and large MP4 sample tables. Record
+   CPU load, audio continuity, frame timing, memory use, seeking and shared
+   Music Player behavior. Long files stream through bounded caches; metadata
+   can still exceed the private heap. Keep the 1920x1080 cap until validated.
+2. Investigate Intel hardware decode on the known Kaby Lake system. Intel's
+   [media driver](https://github.com/intel/media-driver) supports Kaby Lake AVC
+   through its dedicated video decoder. WyzarOS currently accelerates desktop
+   composition/scaling, not bitstream decoding. Compare adapting the existing
+   Intel media-driver stack with a narrow native backend; identify actual
+   kernel, memory-management and runtime dependencies before choosing a port.
+   Do not assume that OpenGL/Mesa support or an FFmpeg build flag supplies them.
+3. Start with a known 1080p H.264 clip: submit bounded work, manage reference
+   pictures and decoded surfaces, synchronize CPU/GPU access, compare against
+   software reference output, and test malformed input, timeouts and cleanup.
+   Integrate a capability-selected backend with software fallback. Later
+   milestones can reduce surface copies and add GPU color conversion/scaling.
+   Measure CPU/power/frame-time benefits on hardware before raising limits.
+
+1440p/4K, HEVC, VP9 and other GPU generations remain later, separately validated
+targets. No hardware-decoder implementation or delivery date is promised here.
 
 ## Useful application candidates
 

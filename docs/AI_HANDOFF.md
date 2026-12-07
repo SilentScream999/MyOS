@@ -2,6 +2,27 @@
 
 Updated 2026-12-07. Start with the current status below.
 
+E470 VCS0 boot tests passed on hardware through 720p/1080p IDR and three
+P-skip frames. Baseline 1080p30 completed in real time with all 240
+pictures published from Kingston storage. Retest with the new adaptive
+buffering, FAT cursor and render scheduling. High 1080p60 with split collection
+published all 600 frames with 598 GPU frames, zero fallback and 4 ms peak
+lag. CPU usage increased. Retest nonblocking collection with the same clip
+and check player_cpu_permille, vcs_wait_ms, published and vcs_fallback. Check startup_ms,
+startup_bytes, published, vcs_frames, vcs_verified_mask and vcs_fallback
+in /home/video-status.txt. See [Video Player](VIDEO_PLAYER.md#automatic-intel-decoding).
+The first RCS conversion run completed 562 draws but had 1,323 busy
+submissions and fell back to software decoding after 119 GPU pictures.
+Retest direct GPU window snapshots and the capacity check on E470. Compare
+rcs_completed, rcs_busy, vcs_frames, vcs_fallback and frame gaps at EOF.
+Keep the native H.264 hook in libavcodec/h264dec.c when refreshing FFmpeg.
+
+Latest follow-up removes Doom's mouse-capture instruction bar from gameplay;
+click/Escape capture behavior is unchanged and documented in the package.
+The existing native Doom regression passes gameplay, capture/Escape/focus loss,
+save/load, audible PCM and close/relaunch with the bar removed. Screenshot:
+`.storage-test/doom-play.png`; log: `.storage-test/doom-no-banner-qemu.log`.
+
 Latest owner retest: Video Player's resizing, quality, redesigned UI and
 fullscreen are reported "Flawless" on the ThinkPad. Owner requested pushing
 all current work. The software-decoder limit remains 1920x1080 H.264/AAC;
@@ -14,11 +35,11 @@ SSE2 bilinear display scaling, a redesigned player UI and ABI 22 syscall 233
 for owned fullscreen windows. F/F11/button/double-click toggles; Escape restores
 previous bounds/maximization. Controls and pointer auto-hide while playing.
 QEMU UI coverage passes resizing, source retention, fullscreen chrome/taskbar
-removal, restoration, controls visibility and cleanup; physical UI retest pending.
+removal, restoration, controls visibility and cleanup; owner hardware retest passes.
 Source-detail rendering plus concurrent Music Player exceeds QEMU's startup
 AV-lag threshold at 480p/720p60 (253/473 ms), with zero app audio starvation.
 A 480p settling retry also falls behind. Do not claim these workloads passed;
-the new renderer needs hardware performance verification.
+larger-source throughput still needs separate hardware measurements.
 CPU scanout now respects the overlay cursor-hide snapshot as the GPU path does.
 Final host video/scaler/decoder/schedule tests and syscall-stack checks pass;
 native UI tests include actual scanout cursor removal. ISO and USB image were
@@ -58,7 +79,7 @@ stream files; audio Played counters drive video timestamps. Host tests match
 seeking and rejection. Native 480p/720p GUI playback, audio-clock following,
 pause/seeks, mute, EOF/replay and close/idle cleanup pass QEMU, as do video-only
 playback and simultaneous Video Player + Music Player (music survives video close).
-The latest video UI/fullscreen changes and relative capture need owner retesting. See [Video Player](VIDEO_PLAYER.md)
+Video UI/fullscreen is owner-confirmed; relative capture needs owner retesting. See [Video Player](VIDEO_PLAYER.md)
 and [TESTING](TESTING.md).
 
 Owner confirmed SAM/SSAM means Surface Aggregator Module; it is now a roadmap
@@ -135,7 +156,7 @@ content is loaded, and permits bounded recovery after an error. A game banner
 and `/home/doom/audio-status.txt` report failures, effects/music counters and
 the longest audio-service gap. No new kernel audio ABI is needed for music.
 
-Candidate work now includes software-decoded H.264/AAC MP4 playback,
+Candidate work now includes larger-video testing and Intel hardware decoding,
 networking, Bluetooth, Mesa feasibility work, a hardware cursor and completion interrupts. These are
 proposals, not implemented features or delivery commitments. See
 [NEXT_STEPS](NEXT_STEPS.md) for scope and other platform priorities. The owner

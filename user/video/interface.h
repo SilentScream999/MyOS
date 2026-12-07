@@ -106,10 +106,21 @@ static void icon_button(VideoRect r,NativeIcon icon,int id,bool enabled=true,boo
 }
 static void render(){
     uint64_t begin=video_clock_ms();VideoLayout l(surface.w,surface.h,fullscreen);
-    surface.rect(0,0,surface.w,surface.h,0xff080a10);
-    if(display_width&&display_height&&!has_error&&!opening){
-        VideoRect image=video_fit(l.viewport,display_width,display_height);
-        video_scale(surface.pixels,surface.w,image,displayed,display_width,display_height);
+    bool picture=display_width&&display_height&&!has_error&&!opening;
+    bool accelerated=picture&&current_yuv&&gpu_picture(*current_yuv);
+    VideoRect image=picture?video_fit(l.viewport,display_width,display_height):VideoRect{};
+    if(accelerated){
+        // The kernel snapshots only the bars and controls surrounding the video.
+        surface.rect(0,0,surface.w,image.y,0xff080a10);
+        surface.rect(0,image.y,image.x,image.h,0xff080a10);
+        surface.rect(image.x+image.w,image.y,surface.w-image.x-image.w,image.h,0xff080a10);
+        surface.rect(0,image.y+image.h,surface.w,surface.h-image.y-image.h,0xff080a10);
+    }else{
+        surface.rect(0,0,surface.w,surface.h,0xff080a10);
+        if(picture){
+            ensure_rgba();
+            video_scale(surface.pixels,surface.w,image,displayed,display_width,display_height);
+        }
     }
     if(!fullscreen){
         surface.rect(0,0,surface.w,56,0xff171822);surface.rect(0,55,surface.w,1,0xff2a2938);
@@ -158,7 +169,26 @@ static void render(){
         if(hover>=0&&hover<9&&l.mute.x-(p.x+200)>110)surface.text(p.x+200,p.y+65,hints[hover],0xff91899f,l.mute.x-12,11);
         if(fullscreen&&video_clock_ms()-interaction_at<2400)surface.centered_text(0,18,surface.w,24,"Esc to leave fullscreen",0xffd4cadf,12);
     }
-    dirty=(int64_t)native_call(222,window,0)<0;
+    if(accelerated){
+        const auto& f=*current_yuv;
+        VideoPresent req{(uintptr_t)f.pixels,(unsigned)f.w,(unsigned)f.h,
+            1u+(f.bt709?1u:0u)+(f.full_range?2u:0u),(unsigned)image.x,(unsigned)image.y,
+            (unsigned)image.w,(unsigned)image.h,(unsigned)surface.w,(unsigned)surface.h};
+        int64_t rc=native_call(235,window,(uintptr_t)&req,sizeof(req));
+        if(!rc){++color_queued;dirty=false;}
+        else if(rc==-2){
+            ++color_busy;dirty=true;
+            if(!color_retry_at)color_blocked_since=video_clock_ms();
+            color_retry_at=video_clock_ms()+2;
+        }
+        else{
+            color_error=(int)rc;gpu_color=false;ensure_rgba();
+            video_scale(surface.pixels,surface.w,image,displayed,display_width,display_height);
+            accelerated=false;
+        }
+    }
+    if(!accelerated||!dirty)color_retry_at=0;
+    if(!accelerated)dirty=(int64_t)native_call(222,window,0)<0;
     uint64_t now_ms=video_clock_ms(),cost=now_ms-begin;if(cost>video_max_render_ms)video_max_render_ms=cost;
     render_clock=now_ms;
     if(!dirty&&started&&!paused&&published_pts!=video_last_pts){

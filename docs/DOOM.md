@@ -43,7 +43,8 @@ Ctrl fires, Space or E uses doors, Shift runs and 1–7 select weapons. Esc open
 the menu, Enter confirms, Tab opens the map, F2 saves and F3 loads. WASD/E aliases
 apply during play; menus retain ordinary letters for save descriptions.
 
-Click the game during a level to capture the mouse. Horizontal relative motion
+Click the game during a level to capture the mouse. Gameplay retains the original
+image without a capture-instruction bar over the HUD. Horizontal relative motion
 turns without a desktop edge limit; the left button fires. Esc releases capture
 and opens the menu. Click again during play to recapture. Focus loss, minimized
 or closed windows and desktop popups also release capture. The desktop pointer

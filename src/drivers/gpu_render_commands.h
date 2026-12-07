@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "gpu_gen9_pipeline.h"
 #include "gen9_glass_shader.h"
+#include "gen9_video_shader.h"
 
 // Internal BGRA8 texture contract. Coordinates and endpoints are in pixels.
 // Alpha is premultiplied. Window opacity remains a separate WM policy.
@@ -19,6 +20,9 @@ struct GpuTextureDraw {
     GpuRenderRect sample{}; // Linear draws sample this subrectangle of the source.
     GpuRenderSurface overlay{}; // Optional nearest-sampled premultiplied client.
     GpuRenderRect overlay_client{}; // Screen coordinates before viewport clipping.
+    // Kernel-owned linear I420, Y at source.address, then U and V.
+    bool gpu_written=false; // GPU-produced surfaces use the uncached sampler policy.
+    unsigned video_matrix=0; // 1=601 limited, 2=709 limited, 3/4=full
     bool l3_destination=false; // Gen9 RCS MOCS[2]: L3 WB, outside L3 uncached.
 };
 // Hardware readback fixtures use binary-exact scaling. Their pixel centers
@@ -135,7 +139,15 @@ static bool gpu_render_surface_valid(const GpuRenderSurface& s) {
            (uint64_t)s.pitch*s.height<=0x100000000ULL-s.address;
 }
 static bool gpu_texture_draw_valid(const GpuTextureDraw& d) {
-    return gpu_render_surface_valid(d.source) && gpu_render_surface_valid(d.destination) &&
+    bool source_ok=gpu_render_surface_valid(d.source);
+    if(d.video_matrix){
+        const auto& s=d.source;
+        source_ok=d.video_matrix<=4&&d.linear&&!d.blend&&!d.overlay.address&&
+            s.width&&s.height&&!(s.width&1)&&!(s.height&1)&&s.width<=1920&&s.height<=1080&&
+            s.pitch==((s.width+127)&~127u)&&!(s.address&63)&&s.address<0x100000000ULL&&
+            s.address+(uint64_t)s.pitch*s.height*3/2<=0x100000000ULL;
+    }
+    return source_ok && gpu_render_surface_valid(d.destination) &&
         (!d.linear || (d.source.address!=d.destination.address &&
         d.sample.x1>=0 && d.sample.y1>=0 && d.sample.x2>d.sample.x1 && d.sample.y2>d.sample.y1 &&
         d.sample.x2<=(int)d.source.width && d.sample.y2<=(int)d.source.height)) &&
@@ -166,6 +178,7 @@ static bool gpu_build_texture_batch(uint32_t* words,uint64_t batch_address,
        (batch_address&4095) || batch_address>0xFFFFF000ULL ||
        !gpu_texture_draw_valid(draw)||!rect_count||rect_count>GPU_RENDER_MAX_RECTS||
        (!rects&&rect_count!=1)||(rects&&solid_probe))return false;
+    if(draw.video_matrix&&solid_probe)return false;
     if(draw.overlay.address && (!draw.linear || draw.blend || solid_probe ||
        !gpu_render_surface_valid(draw.overlay) || draw.overlay.address==draw.destination.address ||
        draw.overlay_client.x1>draw.client.x1 || draw.overlay_client.y1>draw.client.y1 ||
@@ -229,6 +242,33 @@ static bool gpu_build_texture_batch(uint32_t* words,uint64_t batch_address,
         words[2048/4+2]=surface;
         gpu_render_surface_state(words+surface/4,draw.overlay);
         words[0x8d0/4+3]=0x92; // Sampler 1: nearest, clamp to edge.
+    }
+    if(draw.video_matrix){
+        constexpr unsigned kernel=1216,u=1536,v=1600;
+        static_assert(kernel+sizeof(gen9_video_shader)<=u&&v+64<=2048);
+        words[210]=kernel;
+        words[212]=(words[212]&~(255u<<18))|(4u<<18);
+        words[514]=u;words[515]=v;
+        auto plane=[&](unsigned offset,GpuRenderSurface s){
+            auto* state=words+offset/4;
+            gpu_render_surface_state(state,s);
+            state[0]=(state[0]&~(511u<<18))|(0x140u<<18); // R8_UNORM
+            state[7]=4u<<25; // red, zero, zero, zero
+        };
+        auto s=draw.source;
+        plane(GPU_RENDER_SRC_STATE,s);
+        s.address+=(uint64_t)s.pitch*s.height;
+        s.pitch/=2;s.width/=2;s.height/=2;
+        plane(u,s);s.address+=(uint64_t)s.pitch*s.height;plane(v,s);
+        auto* code=words+kernel/4;
+        for(unsigned i=0;i<sizeof(gen9_video_shader)/4;++i)code[i]=gen9_video_shader[i];
+        bool full=draw.video_matrix>2,hd=!(draw.video_matrix&1);
+        code[5*4+3]=gpu_float_bits(full?0.f:-16.f/255.f);
+        code[8*4+3]=gpu_float_bits(full?1.f:298.f/256.f);
+        code[9*4+3]=gpu_float_bits((hd?(full?403:459):(full?359:409))/256.f);
+        code[10*4+3]=gpu_float_bits(-(hd?(full?48:55):(full?88:100))/256.f);
+        code[11*4+3]=gpu_float_bits((hd?(full?475:541):(full?454:516))/256.f);
+        code[12*4+3]=gpu_float_bits(-(hd?(full?120:136):(full?183:208))/256.f);
     }
     // IGT blit.g7a Gen9 SIMD16 sampler and render-target-write shader.
     static constexpr uint32_t shader[]={

@@ -205,6 +205,7 @@ struct Window {
     uint32_t buffer_pitch;
     PublishedPixels published[2];
     unsigned published_slot;
+    uint64_t gpu_video_frames;
     uint64_t buffer_phys;   // physical base address of surface
     uint64_t buffer_pages;  // number of 4K pages
     uint64_t user_va;       // virtual address mapped into user space

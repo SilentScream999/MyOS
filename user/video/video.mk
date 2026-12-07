@@ -7,6 +7,7 @@ FFMPEG_FLAGS = $(VIDEO_FLAGS) -std=c17 -D_ISOC11_SOURCE -D_FILE_OFFSET_BITS=64 -
 VIDEO_MATH_FLAGS = $(VIDEO_FLAGS) -std=c99 -nostdinc -frounding-math -fno-strict-aliasing -D_XOPEN_SOURCE=700 -Ithird_party/musl-math/arch/x86_64 -Ithird_party/musl-math/arch/generic -Ithird_party/musl-math/src/include -Ithird_party/musl-math/src/internal -Ithird_party/musl-math/obj/include -Ithird_party/musl-math/include
 VIDEO_CODEC_OBJS = $(addprefix build/video/,$(addsuffix .o,$(basename $(FFMPEG_SOURCES))))
 VIDEO_MATH_OBJS = $(addprefix build/video/,$(addsuffix .o,$(basename $(VIDEO_MATH_SOURCES))))
+build/video/third_party/ffmpeg/libavcodec/h264dec.o: FFMPEG_FLAGS += -DWYZ_AVC
 build/video/third_party/ffmpeg/%.o: third_party/ffmpeg/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(FFMPEG_FLAGS) -MMD -MP -c $< -o $@

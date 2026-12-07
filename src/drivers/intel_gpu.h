@@ -35,6 +35,9 @@ static const uint64_t IGPU_MMIO_VA_BASE = 0xFFFF'8800'0000'0000ULL;
 // GGTT addresses are selected from an unused interval above the firmware area.
 static uint64_t IGPU_RING_GFX_ADDR, IGPU_FENCE_GFX_ADDR, BACKBUFFER_GFX_BASE;
 static const uint32_t IGPU_RING_BYTES         = 32768;
+static uint64_t g_vcs_base;
+#include "gpu_avc_probe.h"
+static constexpr unsigned vcs_bytes=IGPU_RING_BYTES+4096+avc_probe::bytes;
 static constexpr uint64_t GPU_SOURCE_BYTES = 64ULL*1024*1024;
 static uint64_t g_gpu_source_capacity;
 static uint64_t g_gpu_source_base, g_gpu_palette_base;
@@ -482,6 +485,7 @@ static bool gpu_reserve_gtt(uint64_t framebuffer_bytes) {
     if(limit>0x100000000ULL)limit=0x100000000ULL;
     uint64_t buffer_bytes=(framebuffer_bytes+4095)&~4095ULL;
     uint64_t bytes=IGPU_RING_BYTES+4096+buffer_bytes;
+    if(g_igpu.devid==0x5916)bytes+=vcs_bytes;
     if(GPU_COMPOSE)bytes+=GPU_RAIN_TILE_BYTES+GPU_SOURCE_BYTES;
     if(GPU_PRESENT)bytes+=buffer_bytes*2;
     if(GPU_RENDER)bytes+=GPU_RENDER_OWNED_BYTES;
@@ -560,6 +564,7 @@ static bool gpu_reserve_gtt(uint64_t framebuffer_bytes) {
         g_gpu_source_capacity=capacity;
         gpu_log_hex("GPU GGTT source window bytes:",capacity);
         IGPU_RING_GFX_ADDR=base;
+        g_vcs_base=g_igpu.devid==0x5916?base+bytes-vcs_bytes:0;
         IGPU_FENCE_GFX_ADDR=IGPU_RING_GFX_ADDR+IGPU_RING_BYTES;
         BACKBUFFER_GFX_BASE=IGPU_FENCE_GFX_ADDR+4096;
         g_gpu_palette_base=BACKBUFFER_GFX_BASE+buffer_bytes;
@@ -663,7 +668,9 @@ static void gpu_dump_state(const char* why) {
 // ─── Public operations ──────────────────────────────────────────────────────
 // Direct composition can write only the unarmed back surface. Stop flips and
 // release the target binding before rollback. All GPU destinations stay pinned.
+namespace vcs_runtime { static void abort_pending(); }
 static bool gpu_scene_abort(const char* reason) {
+    vcs_runtime::abort_pending();
     gpu_release_clock();
     gpu_present_stop();
     g_gpu_compose_ready=false;g_gpu_ready=false;
@@ -1678,6 +1685,143 @@ static inline uint32_t fb_read_px(uint32_t x, uint32_t y) {
 }
 
 // Returns true and sets g_gpu_ready only if everything works end to end.
+#include "gpu_vcs_test.h"
+static uint8_t* vcs_memory;
+static bool vcs_stop(GpuRing& ring){
+    ring.regs[GPU_RING_MI_MODE/4]=(1u<<24)|GPU_MI_MODE_STOP_RING;
+    auto begin=gpu_tsc();
+    while(gpu_tsc()-begin<GPU_TIMEOUT_TSC){
+        uint32_t mode=ring.regs[GPU_RING_MI_MODE/4];
+        if(mode!=~0u && (mode&(1u<<9))){
+            ring.regs[GPU_RING_CTL/4]=0;
+            return !(ring.regs[GPU_RING_CTL/4]&GPU_RING_VALID);
+        }
+        __asm__ volatile("pause");
+    }
+    return false;
+}
+// Boot-only, separate GGTT pages remain pinned even on timeout.
+static void gpu_probe_kbl_video() {
+    if (g_igpu.devid != 0x5916 || !g_vcs_base) return;
+    auto* memory=gpu_alloc_aligned(vcs_bytes);
+    if(!memory || !gtt_map_range(g_vcs_base,memory,vcs_bytes)){
+        print((char*)"VCS0 private mapping failed");
+        return;
+    }
+    gtt_flush();
+    auto* regs = (volatile uint32_t*)g_igpu.mmio_virt;
+    constexpr unsigned request=0xa270/4, ack=0xd88/4, vcs=0x12000/4;
+    constexpr uint32_t bit=FORCEWAKE_KERNEL_BIT;
+    if ((regs[request] | regs[ack]) & bit) {
+        print((char*)"VCS0 probe skipped (media wake already held)");
+        return;
+    }
+    regs[request]=(bit<<16)|bit;
+    unsigned spins=1000000;
+    while (spins && !(regs[ack]&bit)) --spins;
+    uint32_t ctl=~0u,head=~0u,tail=~0u;
+    if (spins) {
+        ctl=regs[vcs+0x3c/4];
+        head=regs[vcs+0x34/4];
+        tail=regs[vcs+0x30/4];
+    }
+    unsigned result=11;
+    bool stopped=false;
+    if(spins && !ctl && !head && !tail){
+        GpuRing ring{};
+        ring.regs=regs+vcs;
+        ring.cpu=(volatile uint32_t*)memory;
+        ring.size=IGPU_RING_BYTES;
+        ring.fence_cpu=(volatile uint32_t*)(memory+IGPU_RING_BYTES);
+        ring.fence_gfx=g_vcs_base+IGPU_RING_BYTES;
+        result=gpu_vcs_test(ring,(uint32_t)g_vcs_base);
+        gpu_log_hex("VCS0 completion",*ring.fence_cpu);
+        if(!result){
+            auto* data=memory+IGPU_RING_BYTES+4096;
+            avc_probe::fixture(data);
+            gpu_clflush_nofence(data,avc_probe::bytes);
+            gpu_mfence();
+            uint32_t seq=0;
+            if(!avc_probe::emit(ring,(uint32_t)ring.fence_gfx+4096) ||
+               !gpu_emit_fence(&ring,&seq,false))result=12;
+            else {
+                gpu_ring_commit(&ring);
+                if(!gpu_fence_wait(&ring,seq)||*ring.fence_cpu!=seq)result=13;
+                else {
+                    auto* image=data+avc_probe::output;
+                    gpu_clflush_nofence(image,2*avc_probe::page);
+                    gpu_mfence();
+                    unsigned bad=avc_probe::check(image);
+                    gpu_log_hex("VCS0 AVC mismatched bytes",bad);
+                    gpu_log_hex("VCS0 AVC first Y",image[0]);
+                    gpu_log_hex("VCS0 AVC first U",image[4096]);
+                    if(bad)result=14;
+                }
+            }
+        }
+        // Only the fixed, host-verified streams can reach this boot path.
+        // Each fence retires before the CPU touches the destination again.
+        for(unsigned size=0;!result && size<2;++size){
+            auto pic=size?avc_probe::Picture{1920,1088,0}:avc_probe::Picture{1280,720,0};
+            auto* data=memory+IGPU_RING_BYTES+4096;
+            gpu_log_hex("VCS0 compressed AVC width",pic.w);
+            for(;pic.frame<4;++pic.frame){
+                auto* image=data+pic.dst();
+                unsigned n=avc_probe::compressed(data,pic);
+                memset(image,0,avc_probe::surface);
+                gpu_clflush_nofence(image,avc_probe::surface);
+                gpu_clflush_nofence(data,n);
+                gpu_mfence();
+                uint32_t seq=0;
+                if(!avc_probe::emit(ring,(uint32_t)ring.fence_gfx+4096,pic,n) ||
+                   !gpu_emit_fence(&ring,&seq,false)){result=15;break;}
+                gpu_ring_commit(&ring);
+                if(!gpu_fence_wait(&ring,seq)||*ring.fence_cpu!=seq){result=16;break;}
+                gpu_clflush_nofence(image,avc_probe::surface);
+                gpu_mfence();
+                unsigned bad=avc_probe::check_picture(image,pic);
+                if(bad){
+                    gpu_log_hex("VCS0 compressed mismatched bytes",bad);
+                    gpu_log_hex("VCS0 compressed first Y",image[0]);
+                    gpu_log_hex("VCS0 compressed first U",image[pic.pitch()*pic.uv()]);
+                    result=17;break;
+                }
+                if(!pic.frame)print((char*)"VCS0 compressed IDR passed");
+            }
+            if(result)gpu_log_hex("VCS0 failed frame index",pic.frame);
+            else print((char*)"VCS0 three predicted frames passed");
+        }
+        gpu_log_hex("VCS0 submitted head",ring.regs[GPU_RING_HEAD/4]);
+        gpu_log_hex("VCS0 submitted tail",ring.regs[GPU_RING_TAIL/4]);
+        if(result){
+            gpu_log_hex("VCS0 IPEHR",ring.regs[GPU_RING_IPEHR/4]);
+            gpu_log_hex("VCS0 ACTHD",ring.regs[GPU_RING_ACTHD/4]);
+        }
+        // Stop fetching before disabling. Never recycle the pages or
+        // reset the entire GT if this independent diagnostic stalls.
+        stopped=vcs_stop(ring);
+        if(!stopped)print((char*)"VCS0 stop unconfirmed, pages retained");
+    }
+    regs[request]=bit<<16;
+    unsigned release=1000000;
+    while (release && (regs[ack]&bit)) --release;
+    if (!release) print((char*)"VCS0 media wake release timeout");
+    if (!spins || ctl==~0u || head==~0u || tail==~0u) {
+        print((char*)"VCS0 media register probe failed");
+        return;
+    }
+    gpu_log_hex("VCS0 ring control",ctl);
+    gpu_log_hex("VCS0 ring head",head);
+    gpu_log_hex("VCS0 ring tail",tail);
+    if(result)gpu_log_hex("VCS0 test failed or skipped at step",result);
+    else if(stopped && release){
+        vcs_memory=memory;
+        print((char*)"VCS0 AVC 720p and 1080p IDR/P PASSED, ring disabled");
+    }
+}
+
+#include "gpu_avc_runtime.h"
+
 // Never calls hcf(): any failure leaves the CPU path in charge.
 static bool gpu_bringup_impl(const uint32_t* colors) {
     g_gpu_ready = false;
@@ -1776,6 +1920,7 @@ static bool gpu_bringup_impl(const uint32_t* colors) {
     }
     if (g_gpu_ready && GPU_COMPOSE && !gpu_scene_initialize(colors) && g_gpu_ready)
         gpu_status_set("GPU:composition unavailable->CPU");
+    if(g_gpu_ready && !g_gpu_fw_released)gpu_probe_kbl_video();
     // If the compositor will not use the GPU, do not keep it forced awake for nothing.
     if (g_gpu_ready && !g_gpu_compose_ready && (GPU_COMPOSE || !g_gpu_flip_preferred)) gpu_forcewake_put();
     if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");

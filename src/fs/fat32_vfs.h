@@ -28,6 +28,9 @@ struct fat_node {
 };
 struct fat_volume {
     FATFS fs;
+    // One read-only cursor per volume, serialized by storage_guard.
+    FIL reader;
+    fat_node* reading;
     block_device* disk;
     uint64_t start, sectors;
     char drive[4];
@@ -122,9 +125,15 @@ static vnode* fat_lookup(vnode* dir, const char* name) {
     n->vn = {info.fattrib & AM_DIR ? VnodeType::DIRECTORY : VnodeType::FILE, &fat_ops, n, info.fsize};
     n->next = n->volume->nodes; n->volume->nodes = n; return &n->vn;
 }
+static void fat_drop_reader(fat_volume* v) {
+    if (!v->reading) return;
+    v->reading = nullptr;
+    f_close(&v->reader);
+}
 static int fat_open(vnode* vn, file*) {
     storage_guard guard; char path[512]; auto* n = (fat_node*)vn->fs_data;
     if (!fat_path(n, path)) return -1;
+    if (!n->opens && n->volume->reading == n) fat_drop_reader(n->volume);
     ++n->opens; return 0;
 }
 static void fat_close(vnode* vn) {
@@ -132,13 +141,21 @@ static void fat_close(vnode* vn) {
     if (n->opens) --n->opens;
 }
 static uint64_t fat_read(vnode* vn, void* out, uint64_t len, uint64_t offset) {
-    storage_guard guard; char path[512]; FIL f{}; UINT done = 0;
-    if (len > 0xffffffff || !fat_path((fat_node*)vn->fs_data, path) || f_open(&f, path, FA_READ) != FR_OK) return 0;
-    if (offset >= f_size(&f)) { f_close(&f); return 0; }
-    FRESULT rc = f_lseek(&f, offset);
-    if (rc == FR_OK) rc = f_read(&f, out, len, &done);
-    FRESULT closed = f_close(&f);
-    return rc == FR_OK && closed == FR_OK ? done : 0;
+    storage_guard guard; char path[512]; UINT done = 0;
+    auto* n = (fat_node*)vn->fs_data;
+    if (len > 0xffffffff || !fat_path(n, path)) return 0;
+    auto* v = n->volume;
+    FIL* f = &v->reader;
+    if (v->reading != n) {
+        fat_drop_reader(v);
+        if (f_open(f, path, FA_READ) != FR_OK) return 0;
+        v->reading = n;
+    }
+    if (offset >= f_size(f)) return 0;
+    FRESULT rc = f_tell(f) == offset ? FR_OK : f_lseek(f, offset);
+    if (rc == FR_OK) rc = f_read(f, out, len, &done);
+    if (rc != FR_OK || !n->opens || f_tell(f) == f_size(f)) fat_drop_reader(v);
+    return rc == FR_OK ? done : 0;
 }
 // FatFs seek expansion leaves undefined contents. Explicitly zero new bytes
 // before publishing a larger file through the VFS.
@@ -154,7 +171,7 @@ static FRESULT fat_extend(FIL* f, uint64_t size) {
     return rc;
 }
 static uint64_t fat_write(vnode* vn, const void* in, uint64_t len, uint64_t offset) {
-    storage_guard guard; char path[512]; FIL f{}; UINT done = 0;
+    storage_guard guard; fat_drop_reader(((fat_node*)vn->fs_data)->volume); char path[512]; FIL f{}; UINT done = 0;
     ++vn->revision;
     auto* node = (fat_node*)vn->fs_data;
     uint64_t maximum = node->volume->fs.fs_type == FS_EXFAT ? UINT64_MAX : 0xffffffffULL;
@@ -169,7 +186,7 @@ static uint64_t fat_write(vnode* vn, const void* in, uint64_t len, uint64_t offs
     return rc == FR_OK && closed == FR_OK ? done : 0;
 }
 static vnode* fat_create(vnode* dir, const char* name) {
-    storage_guard guard; char path[512]; FIL f{};
+    storage_guard guard; fat_drop_reader(((fat_node*)dir->fs_data)->volume); char path[512]; FIL f{};
     if (!fat_child_path(dir, name, path) || f_open(&f, path, FA_WRITE | FA_CREATE_NEW) != FR_OK) return nullptr;
     if (f_close(&f) != FR_OK) return nullptr;
     vnode* result = fat_lookup(dir, name);
@@ -177,7 +194,7 @@ static vnode* fat_create(vnode* dir, const char* name) {
     return result;
 }
 static vnode* fat_mkdir(vnode* dir, const char* name) {
-    storage_guard guard; char path[512];
+    storage_guard guard; fat_drop_reader(((fat_node*)dir->fs_data)->volume); char path[512];
     if (!fat_child_path(dir, name, path) || f_mkdir(path) != FR_OK) return nullptr;
     return fat_lookup(dir, name);
 }
@@ -236,7 +253,7 @@ static int fat_readdir(vnode* vn, uint64_t index, char* name, uint64_t* size, Vn
     return 1;
 }
 static int fat_remove(vnode* dir, const char* name, VnodeType type) {
-    storage_guard guard; char path[512]; vnode* vn = fat_lookup(dir, name);
+    storage_guard guard; fat_drop_reader(((fat_node*)dir->fs_data)->volume); char path[512]; vnode* vn = fat_lookup(dir, name);
     if (!vn || vn->type != type || ((fat_node*)vn->fs_data)->opens || !fat_child_path(dir, name, path)) return -1;
     if (f_unlink(path) != FR_OK) return -1;
     ((fat_node*)vn->fs_data)->deleted = true; return 0;
@@ -266,7 +283,7 @@ static int fat_statfs(vnode* vn, fs_info* info) {
     strcpy(info->fs_type, fs->fs_type == FS_EXFAT ? "exFAT" : "FAT32"); return 0;
 }
 static int fat_truncate(vnode* vn, uint64_t size) {
-    storage_guard guard; char path[512]; FIL f{};
+    storage_guard guard; fat_drop_reader(((fat_node*)vn->fs_data)->volume); char path[512]; FIL f{};
     ++vn->revision;
     auto* node = (fat_node*)vn->fs_data;
     if ((node->volume->fs.fs_type != FS_EXFAT && size > 0xffffffff) ||
@@ -281,7 +298,7 @@ static int fat_truncate(vnode* vn, uint64_t size) {
     return rc == FR_OK && closed == FR_OK ? 0 : -1;
 }
 static int fat_rename(vnode* dir, const char* name, vnode* destination, const char* new_name) {
-    storage_guard guard; char from[512], to[512];
+    storage_guard guard; fat_drop_reader(((fat_node*)dir->fs_data)->volume); char from[512], to[512];
     auto* parent = (fat_node*)destination->fs_data;
     auto* source = fat_lookup(dir, name);
     if (!source || ((fat_node*)dir->fs_data)->volume != parent->volume ||
@@ -347,6 +364,7 @@ static bool fat_save_independent(const char* first, const char* second) {
     f_close(&a); f_close(&b); return independent;
 }
 static bool fat_recover_save(vnode* dir, fat_save_paths* p) {
+    fat_drop_reader(((fat_node*)dir->fs_data)->volume);
     FIL f{}; fat_save_record record{}; UINT read = 0;
     if (f_open(&f, p->record, FA_READ) != FR_OK) return false;
     bool valid=false;
@@ -402,7 +420,7 @@ static void fat_recover_saves(vnode* dir, const char* path) {
     parent->save_recovery_done = complete && recovered;
 }
 static int fat_replace(vnode* dir, const char* name, const void* data, uint64_t length) {
-    storage_guard guard; auto* parent = (fat_node*)dir->fs_data;
+    storage_guard guard; fat_drop_reader(((fat_node*)dir->fs_data)->volume); auto* parent = (fat_node*)dir->fs_data;
     fat_save_workspace workspace;
     if (!workspace.data) return -1;
     auto& paths = *workspace.data; FILINFO original{};
@@ -444,7 +462,7 @@ static int fat_replace(vnode* dir, const char* name, const void* data, uint64_t 
 // Reuse the durable save journal with an already-streamed staged file. No
 // unjournaled target->backup window and no second whole-file memory allocation.
 static int fat_publish(vnode* dir,const char* staged,const char* name){
-    storage_guard guard;auto* parent=(fat_node*)dir->fs_data;
+    storage_guard guard; fat_drop_reader(((fat_node*)dir->fs_data)->volume);auto* parent=(fat_node*)dir->fs_data;
     fat_save_workspace workspace;if(!workspace.data)return -1;
     auto& paths=*workspace.data;char source[512];FILINFO original{};
     vnode* input=fat_lookup(dir,staged);vnode* target=fat_lookup(dir,name);
@@ -562,6 +580,7 @@ static void fat_retire_unavailable() {
         auto& v = fat_volumes[i];
         if (!v.mount_point || (!v.failed && v.disk->online)) continue;
         v.failed = true;
+        fat_drop_reader(&v);
         if (vfs_unmount(v.mount_point, &v.root.vn) != 0) continue;
         v.mount_point = nullptr;
         f_mount(nullptr, v.drive, 0);

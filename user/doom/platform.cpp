@@ -46,10 +46,6 @@ extern "C" void DG_Init(){
 extern "C" void DG_DrawFrame(){
     poll_events();doom_sound_pump();
     for(unsigned i=0;i<640*400;++i)pixels[i]=DG_ScreenBuffer[i]|0xff000000u;
-    if(gamestate==GS_LEVEL&&!menuactive&&!pointer.captured){
-        NativeSurface surface{pixels,640,400};surface.rect(0,376,640,24,0xff18202a);
-        surface.text(8,381,"Click to capture mouse. Esc releases it.",0xffd0d6dd);
-    }
     if(const char*notice=doom_sound_notice()){
         NativeSurface surface{pixels,640,400};surface.rect(0,0,640,24,0xff18202a);
         surface.text(8,4,notice,0xffffd7a0,632,12);

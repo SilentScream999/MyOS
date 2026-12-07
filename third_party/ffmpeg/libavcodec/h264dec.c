@@ -587,8 +587,12 @@ static void debug_green_metadata(const H264SEIGreenMetaData *gm, void *logctx)
     }
 }
 
+#ifdef WYZ_AVC
+#include "../../../user/video/avc_slice.h"
+#endif
 static int decode_nal_units(H264Context *h, const uint8_t *buf, int buf_size)
 {
+    int wyz_decoded = 0;
     AVCodecContext *const avctx = h->avctx;
     int nals_needed = 0; ///< number of NALs that need decoding before the next frame thread starts
     int idr_cleared=0;
@@ -677,7 +681,12 @@ static int decode_nal_units(H264Context *h, const uint8_t *buf, int buf_size)
                 if (h->avctx->hwaccel) {
                     ret = FF_HW_CALL(avctx, decode_slice, nal->raw_data, nal->raw_size);
                     h->nb_slice_ctx_queued = 0;
-                } else
+                }
+#ifdef WYZ_AVC
+                else if ((wyz_decoded = wyz_picture(h, nal)) != 0)
+                    ret = wyz_decoded < 0 ? AVERROR_INVALIDDATA : 0;
+#endif
+                else
                     ret = ff_h264_execute_decode_slices(h);
                 if (ret < 0 && (h->avctx->err_recognition & AV_EF_EXPLODE))
                     goto end;
@@ -783,7 +792,7 @@ end:
      * past end by one (callers fault) and resync_mb_y != 0
      * causes problems for the first MB line, too.
      */
-    if (!FIELD_PICTURE(h) && h->current_slice && h->enable_er) {
+    if (wyz_decoded != 2 && !FIELD_PICTURE(h) && h->current_slice && h->enable_er) {
 
         H264SliceContext *sl = h->slice_ctx;
         int use_last_pic = h->last_pic_for_ec.f->buf[0] && !sl->ref_count[0];

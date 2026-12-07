@@ -2,8 +2,12 @@ WyzarOS Video Player 0.1
 
 Open local MP4 videos from Explorer, the Start menu or Ctrl+O.
 Supported: 8-bit H.264 YUV 4:2:0 up to 1920x1080, optional mono/stereo AAC
-at 8-48 kHz. Baseline/Main/High and reordered B-frames are decoded in software.
-Begin with 480p/720p. Hardware throughput must be measured on the target PC.
+at 8-48 kHz. Compatible Baseline, Main and High I/P clips automatically try
+Intel decoding on the ThinkPad E470. B-frames use software decoding.
+After an offscreen test, the Intel render engine can convert and scale video
+from either decoder. Fullscreen controls temporarily use software rendering.
+In /home/video-status.txt, vcs_frames counts hardware-decoded pictures and
+rcs_completed counts GPU images published to the window.
 
 Space: play/pause. Left/Right: seek five seconds. M: app mute. S: stop.
 Click the seek bar for another position, or the volume bar for app volume.

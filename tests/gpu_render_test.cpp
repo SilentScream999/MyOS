@@ -148,6 +148,30 @@ static void reset_handshake_test() {
 static void texture_state_test() {
     {
         uint32_t batch[1024]{};
+        GpuTextureDraw video{{0x50000000,1920,1080,1920},{0x50800000,640,360,2560},
+                             {0,0,640,360},{0,0,640,360}};
+        video.linear=true;video.sample={0,0,1920,1080};
+        for(unsigned m=1;m<=4;++m){
+            video.video_matrix=m;
+            assert(gpu_build_texture_batch(batch,0x100000,video));
+            assert(batch[210]==1216&&((batch[212]>>18)&255)==4);
+            assert(batch[514]==1536&&batch[515]==1600);
+            for(unsigned n=1;n<=3;++n){
+                auto* s=batch+batch[512+n]/4;
+                assert(((s[0]>>18)&511)==0x140);
+                assert(s[3]==(n==1?1919:959));
+                assert(s[8]==0x50000000u+(n==1?0:1920*1080+(n-2)*960*540));
+            }
+            auto* code=batch+batch[210]/4;
+            assert(code[35]==gpu_float_bits(m>2?1.f:298.f/256.f));
+            assert(code[39]==gpu_float_bits((m==1?409:m==2?459:m==3?359:403)/256.f));
+            assert(code[75]==0x90031000);
+        }
+        video.video_matrix=5;assert(!gpu_build_texture_batch(batch,0x100000,video));
+        video.video_matrix=1;video.source.pitch=1919;assert(!gpu_build_texture_batch(batch,0x100000,video));
+    }
+    {
+        uint32_t batch[1024]{};
         GpuTextureDraw glass{{0x10000000,32,32,128},{0x2000000,8,8,64},{0,0,8,8},{0,0,8,8}};
         glass.sample={3,2,19,18};glass.linear=true;
         assert(gpu_build_texture_batch(batch,0x100000,glass));

@@ -148,6 +148,8 @@ test-gpu-render:
 	mkdir -p .storage-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/gpu_render_test.cpp -o .storage-test/gpu-render-test
 	.storage-test/gpu-render-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/gpu_video_present_test.cpp -o .storage-test/gpu-video-present-test
+	.storage-test/gpu-video-present-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gpu_pci_power_trace_test.cpp -o .storage-test/gpu-pci-power-test
 	.storage-test/gpu-pci-power-test
 
@@ -406,6 +408,8 @@ test-cpu-snapshot:
 
 test-gpu:
 	mkdir -p .storage-test
+	$(CXX) -std=c++20 -O2 -I. tests/gpu_vcs_test.cpp -o .storage-test/gpu-vcs-test
+	.storage-test/gpu-vcs-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. -Isrc/gui -Isrc/drivers tests/gpu_compositor_test.cpp src/gui/gpu_opaque_coverage.cpp -o .storage-test/gpu-compositor-test
 	.storage-test/gpu-compositor-test
 	$(CXX) -std=c++20 -O2 -g -no-pie -fsanitize=address,undefined -I. tests/window_glass_test.cpp src/gui/window_glass.cpp -o .storage-test/window-glass-test

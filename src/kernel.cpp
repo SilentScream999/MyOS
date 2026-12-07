@@ -381,6 +381,7 @@ static void log_menu_opens(uint64_t now){
 }
 
 static void process_exit_ui(pid_t pid) {
+    vcs_runtime::reap(pid);
     hda::task_departed(pid);
     bool foreground = pid == g_terminal_foreground_pid;
     wm_destroy_task_windows(pid);
@@ -1118,6 +1119,7 @@ void compositor_thread_main() {
 #endif
         uint64_t frame_present_count=g_gpu_present_count;
         bool software_presented=false;
+        vcs_runtime::reap(0);
         bool monitor_gpu=GPU_RCS_ALPHA&&g_tick_count<__atomic_load_n(&gpu_monitor_until,__ATOMIC_ACQUIRE);
         if(GPU_RCS_ALPHA){
             g_gpu_timeline={};
@@ -1144,6 +1146,7 @@ void compositor_thread_main() {
         gpu_test_repair_scene();
 #endif
         wm_collect_retired_surfaces();
+        gpu_video::service();
         wm_flush_log_updates();
         wm_titlebar_hover_damage();
         uint64_t frame_interval = (tsc_hz / 60);

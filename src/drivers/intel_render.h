@@ -565,7 +565,7 @@ static bool render_texture(const GpuTextureDraw& draw,bool solid_probe=false,
     GpuPerfTimer timer(g_gpu_perf.rcs_wait);++g_gpu_perf.rcs_draws;
     auto submitted=draw;
     // Glass samples GPU-written targets, including the alternating scanouts.
-    submitted.cache_source=!draw.linear && g_render_cached_sources;
+    submitted.cache_source=!draw.linear && !draw.gpu_written && g_render_cached_sources;
     if(g_render_l3_alpha&&draw.blend&&g_gpu_direct_back>=0&&
        draw.destination.address==RENDER_SCANOUT_VA[g_gpu_direct_back])
         submitted.l3_destination=true;
@@ -847,6 +847,7 @@ static bool render_upload_source(const void* source,uint64_t bytes,uint64_t revi
     return true;
 }
 
+namespace gpu_video {static uint32_t mapped_source(const void*,uint64_t);}
 static bool gpu_render_scene(const GpuScenePlan& plan) {
     if(!g_render_ready || !g_gpu_ready || plan.client_count>GpuScenePlan::max_clients ||
        plan.count>GpuScenePlan::capacity)return false;
@@ -857,16 +858,20 @@ static bool gpu_render_scene(const GpuScenePlan& plan) {
         const auto& c=plan.clients[copy.source];
         gpu_trace_stage("MAP");
         uint64_t bytes=(uint64_t)c.pitch*c.height;
-        if(uploaded_source!=copy.source){
+        // Opaque video snapshots already live in this context. Keep the
+        // regular upload path for alpha coverage and nonvideo sources.
+        uint32_t direct=c.premultiplied?0:gpu_video::mapped_source(c.pixels,c.revision);
+        if(!direct&&uploaded_source!=copy.source){
             if(!render_upload_source(c.pixels,bytes,c.revision))return false;
             uploaded_source=copy.source;
         }
         auto& upload=g_render_uploads[g_render_upload_slot];
-        GpuTextureDraw draw{{render_source_address(g_render_upload_slot),c.width,c.height,c.pitch},
+        GpuTextureDraw draw{{direct?direct:render_source_address(g_render_upload_slot),c.width,c.height,c.pitch},
             {g_gpu_direct_back<0?RENDER_MASTER_VA:RENDER_SCANOUT_VA[g_gpu_direct_back],
              (uint32_t)fb->width,(uint32_t)fb->height,(uint32_t)fb->pitch},
             {c.client.x1,c.client.y1,c.client.x2,c.client.y2},
             {copy.destination.x1,copy.destination.y1,copy.destination.x2,copy.destination.y2},c.premultiplied};
+        draw.gpu_written=direct!=0;
         if(!gpu_texture_draw_valid(draw))return render_stop("GPU: invalid RCS draw","DRAW");
         GpuRenderRect rects[GPU_RENDER_MAX_RECTS]{draw.clip};
         unsigned count=1;
@@ -1277,6 +1282,10 @@ static bool render_probe_alpha_destination(){
     print((char*)(g_render_l3_alpha?"GPU: scanout alpha selected L3":"GPU: scanout alpha selected UC"));
     return true;
 }
+#include "gpu_video_present.h"
+static int64_t sys_video_present(int id,uint64_t addr,uint64_t size){
+    return gpu_video::publish(id,addr,size);
+}
 static bool gpu_render_initialize() {
     if(!GPU_RENDER || !g_gpu_render_gfx ||
        (uint64_t)fb->pitch*fb->height>RENDER_SOURCE_VA-RENDER_MASTER_VA)return false;
@@ -1456,6 +1465,10 @@ static bool gpu_render_initialize() {
         g_render_isolated_probe=false;
         if(!ok)return false;
     }
+    g_render_isolated_probe=true;
+    bool video_ok=gpu_video::probe();
+    g_render_isolated_probe=false;
+    if(!video_ok)return false;
     g_render_ready=true;
     print((char*)"GPU: RCS textured copy, scaling and premultiplied alpha readback PASSED");
     if(GPU_RCS_ALPHA)print((char*)"GPU: RCS interior alpha gap readback PASSED");

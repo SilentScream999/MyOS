@@ -144,6 +144,10 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_WIN_INPUT 231u // (owned window, GameInput*, sizeof(GameInput))
 #define SYS_WIN_POINTER 232u // (owned window, RelativeInput*, size, mode)
 #define SYS_WIN_FULLSCREEN 233u // owned window; 0 query, 1 enter, 2 exit, 3 hide cursor, 4 show; returns active state
+#define SYS_VIDEO_PRESENT 235u
+static int64_t sys_video_present(int,uint64_t,uint64_t);
+#define SYS_AVC_DECODE 234u
+static int64_t sys_avc_decode(uint64_t,uint64_t,uint64_t);
 static GpuInfo gpu_info_snapshot();
 #define SYS_CHDIR   80u
 #define SYS_MKDIR   83u
@@ -746,6 +750,8 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
     switch (nr) {
         case SYS_AUDIO: return (uint64_t)hda::control(a1, a2, a3);
         case SYS_FIRMWARE_DIAG: return firmware_diag::control(a1,a2,a3,a4,a5);
+        case SYS_VIDEO_PRESENT: return sys_video_present((int)a1,a2,a3);
+        case SYS_AVC_DECODE: return sys_avc_decode(a1,a2,a3);
         case SYS_READ:   return sys_read(a1, a2, a3);
         case SYS_WRITE:  return sys_write(a1, a2, a3);
         case SYS_OPEN:   return sys_open(a1, a2);
@@ -922,6 +928,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
                 slot.capacity=bytes;
             }
             memcpy(slot.pixels,win->buffer,bytes);
+            slot.video=nullptr;
             slot.width=win->canvas_width;slot.height=win->canvas_height;
             {
                 // Retirement stamp and publication must observe the same

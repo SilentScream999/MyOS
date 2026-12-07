@@ -25,6 +25,12 @@ void media_close(Media*);
 // 1 video, 2 planar float audio, 0 end, -1 unsupported/damaged data.
 int media_step(Media*,MediaFrame*);
 int media_has_audio(Media*);
+void media_report_lag(Media*,int64_t);
+typedef struct MediaGpuTiming {
+    uint64_t max_submit_ms,max_collect_ms,split_jobs,work_ms,wait_sleeps,wait_ms;
+} MediaGpuTiming;
+MediaGpuTiming media_gpu_timing(void);
+void media_gpu_stats(Media*,unsigned*,unsigned*,int*);
 int64_t media_duration(Media*);
 int media_seek(Media*,int64_t ms);
 void media_skip_nonref(Media*,int enabled);

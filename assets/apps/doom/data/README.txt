@@ -12,7 +12,8 @@ freedoom2.wad in /home/doom/. No commercial WAD is included in this package.
 
 Arrow keys move/turn; WASD moves/strafes; Ctrl fires; Space/E uses doors;
 Shift runs; 1-7 selects weapons; Esc opens the menu; Enter confirms;
-F2 saves; F3 loads. The mouse turns/fires inside the window without capture.
+F2 saves; F3 loads. Click during a level to capture the mouse for turning/firing.
+Esc releases the mouse and opens the menu. Focus loss also releases capture.
 Sound effects and MUS/MIDI music play together. Installed builds use sampled
 General MIDI through TinySoundFont and /share/doom/TimGM6mb.sf2 (GPL-2.0).
 When that shared bank is unavailable, music uses your WAD's GENMIDI instruments

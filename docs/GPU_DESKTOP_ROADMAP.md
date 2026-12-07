@@ -4,7 +4,76 @@ Updated 2026-12-05. Supported Intel composition, page flips and RCS scaling
 probe by default after owner validation. GPU_RENDER=0 selects blitter composition.
 General platform priorities are in [NEXT_STEPS](NEXT_STEPS.md).
 
+The 2026-12-07 follow-up adds a staged
+[hardware-video-decoding investigation](NEXT_STEPS.md#larger-videos-and-hardware-decoding).
+The native H.264/AAC player already works in software. Intel media-engine
+submission, decoded surfaces and recovery are separate from the existing
+BCS/RCS composition paths; begin with a validated 1080p H.264 clip and retain
+software fallback before expanding resolution or codec coverage.
+
 ## Current checkpoint and next options
+
+The E470 boot log from the first probe build confirms device 0x5916.
+VCS0 control, head and tail all read zero after reset. The media wake
+handshake completed without a logged timeout and the compositor readback
+and page-flip readiness checks subsequently passed. This is consistent with
+a disabled, empty ring. A zero read alone cannot prove engine execution.
+The next test must observe a completion value written by VCS0 itself.
+
+The next E470 build runs a boot-only command test on 0x5916 after graphics
+bring-up. It requires zero initial control, head and tail and reserves a
+private 32 KiB ring and 4 KiB completion page. Each MI_FLUSH_DW writes a
+distinct marker (0x56435331 then 0x56435332). The test checks each value
+before continuing, stops the ring and releases media wake. Pages stay pinned
+even on timeout. Look for `VCS0 two fence writes PASSED, ring disabled` in
+Boot Log or /dev/klog. Steps 1–4 indicate ring startup failure, 5/8 emission,
+6/9 timeout, 7/10 incorrect value and 11 unexpected initial ring state.
+The host model in make test-gpu checks packet encoding and error handling.
+The E470 hardware run passed both writes and ring shutdown. The final marker
+was 0x56435332 and submitted head and tail both reached 0x20 (32 bytes).
+Subsequent RCS and direct scanout readbacks passed.
+The next build follows those writes with one fixed 16x16 Baseline IDR
+containing an I_PCM macroblock. It uses the Kaby Lake MFX long-format
+interface and a private Y-tiled NV12 surface. The host video suite wraps
+the same slice in Annex B headers and verifies all 384 bytes using FFmpeg.
+On the E470 look for `VCS0 AVC 16x16 I_PCM readback PASSED, ring disabled`
+in Boot Log. Step 12 indicates emission failure, 13 a missing or incorrect
+completion, and 14 a pixel mismatch. The earlier two-fence success message
+applies to the previous build. The E470 (0x5916) passed hardware readback
+with zero mismatches across all 384 visible bytes. First Y was 0x10 and U
+was 0x40. Submitted head and tail both reached 0x500, the ring was disabled,
+and subsequent compositor and render-engine readbacks passed.
+
+The current E470 diagnostic repeats I_PCM and then submits two four-picture
+sequences (720p and 1080p, coded at 1920x1088). Each starts with a CAVLC
+I16x16 DC residual followed by predicted blocks, then three P-skip pictures.
+Two alternating Y-tiled surfaces hold the destination and previous reference.
+Each destination is cleared before reuse. The check covers the coded rows,
+including the eight rows cropped for 1080p display. Host FFmpeg checks both
+cropped and uncropped streams. The E470 (0x5916) passed both sequences
+on hardware. All eight pictures matched, submitted head and tail reached
+0x2CF0, the ring shut down and subsequent graphics readbacks passed.
+
+Look for `VCS0 AVC 720p and 1080p IDR/P PASSED, ring disabled`.
+Steps 15, 16 and 17 report submission, completion and pixel failures
+respectively. Frame zero is the IDR. The test pins about 7.3 MiB of private
+video memory for the original boot test. The runtime now reserves about
+8.3 MiB including its larger input buffer. The fixed test measures correctness.
+The E470 played the 8-second ThinkPad-1080p.mp4 from Kingston storage in
+8,000 ms after the shared read cache was added. Both verification pictures
+matched, 238 pictures used VCS0, all 240 were published, peak A/V lag was
+2 ms and maximum VCS submission was 14 ms. The updated scheduler and
+FAT cursor, Main/High single-reference I/P path and sustained 1080p60 need
+fresh hardware measurements. Check startup, publications, lag and fallback
+on each clip. B pictures and multiple references remain future GPU work.
+See [Video Player](VIDEO_PLAYER.md).
+Test lower resolutions as well as 1080p30 and 1080p60.
+
+Suggested order after decode is GPU color conversion and scaling to avoid
+CPU copies, a hardware cursor for responsive input, completion and vblank
+interrupts to reduce polling, then shared GPU buffers with explicit ownership
+and presentation acknowledgments for clients. These interfaces also support
+a first Mesa/OpenGL window.
 
 The latest recorded i7-7500U run for build `a38c068` had zero missed refreshes
 across 2,505 flip intervals in 42.1 seconds of reporting windows. CPU mode held

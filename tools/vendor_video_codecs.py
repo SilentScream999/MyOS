@@ -32,6 +32,10 @@ def main():
     for name in sorted(dependencies):
         src=(ff/name).resolve();rel=src.relative_to(ff.resolve())
         if not src.is_file():raise RuntimeError(f'Missing {src}')
+        # The pinned decoder has a local slice dispatch hook. Preserve it
+        # when refreshing generated files and the other upstream units.
+        if rel.as_posix()=='libavcodec/h264dec.c' and (out/rel).exists():
+            if 'wyz_picture(' in (out/rel).read_text():continue
         copy(src,out/rel)
     for name in ('COPYING.LGPLv2.1','LICENSE.md','RELEASE'):
         copy(ff/name,out/name)

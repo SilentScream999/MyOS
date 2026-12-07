@@ -11,6 +11,7 @@ extern "C" int snprintf(char*,size_t,const char*,...);
 #include "user/audio_resampler.h"
 #include "src/gui/game_input.h"
 #include "media.h"
+#include "src/core/video_present.h"
 #include "pixels.h"
 #include "view.h"
 #include "user/native_controls.h"
@@ -28,17 +29,32 @@ static uint64_t wall_base,paused_at,submitted;
 static Media*media,*audio_media;
 struct MediaCursor{int64_t at;};
 static MediaCursor video_cursor{},audio_cursor{};
-struct ReadBlock{int64_t base=-1;unsigned size=0;uint64_t used=0;uint8_t data[65536];};
-static ReadBlock read_blocks[8];
+struct ReadBlock{int64_t base;unsigned size=0;uint64_t used=0;uint8_t data[65536];};
+// Zero-initialized storage stays in BSS. load() invalidates every tag.
+static constexpr unsigned cache_blocks=128;
+static uint64_t load_begin,startup_ms,startup_bytes;
+static ReadBlock read_blocks[cache_blocks];
+static bool prefetch_failed;
+static uint64_t prefetched_bytes;
 static uint64_t read_serial;
 static AudioResampler resampler;
 static int16_t pcm[98320];
 static unsigned pending,sent;
 static const int max_source_w=1920,max_source_h=1080;
 struct VideoFrame{int64_t ms;int w,h,full_range,bt709;uint8_t pixels[max_source_w*max_source_h*3/2];};
-static VideoFrame frames[8];
+// Eight future pictures plus the last displayed I420 picture for redraws.
+static VideoFrame frames[9];
+static const VideoFrame* current_yuv;
+static bool gpu_color,rgba_valid;
+static uint64_t color_base,color_queued,color_busy,color_retry_at,color_blocked_since;
+static int color_error;
+static void ensure_rgba();
 static unsigned head,count;
-static uint32_t displayed[max_source_w*max_source_h];
+// Keep the visible image stable while preparing the next queued picture.
+static uint32_t rgba[2][max_source_w*max_source_h];
+static uint32_t *displayed=rgba[0],*staging=rgba[1];
+static VideoFrame* prepared;
+static uint64_t prepared_frames,overlap_publishes;
 static int display_width,display_height;
 static bool fullscreen,controls_visible=true,opening,has_error,resize_pending;
 static uint64_t interaction_at,last_click_at;
@@ -61,32 +77,148 @@ static void poll();
 static void render();
 static void present();
 static void accept_resize();
+// A new picture is already paced by its media timestamp. Only throttle
+// control-only redraws, otherwise render time is added to every frame period.
+static bool render_due(){
+    if(!dirty)return false;
+    uint64_t now=video_clock_ms();
+    if(color_retry_at&&started&&!paused&&!ended&&gpu_color){
+        if(now<color_retry_at)return false;
+        if(now-color_blocked_since>=50){
+            // A wedged or monopolized queue must not stall playback.
+            gpu_color=false;color_error=-2;
+        }else if((int64_t)native_call(235,window,0,2)==0){
+            color_retry_at=now+2;return false;
+        }
+    }
+    return (started&&published_pts!=video_last_pts)||now-render_clock>=16;
+}
 static void service_io(){
     poll();accept_resize();
-    if(started&&!paused&&media&&!exiting){present();if(dirty&&video_clock_ms()-render_clock>=16)render();}
+    if(started&&!paused&&media&&!exiting){present();if(render_due())render();}
 }
+#ifndef VIDEO_PLAYER_TEST
+#include "src/core/process_info.h"
+struct CpuSample {uint64_t busy,elapsed;};
+static CpuSample cpu_start,cpu_end;
+static CpuSample sample_cpu(){
+    static ProcessInfo info[256];
+    ProcessTotals totals{};
+    unsigned pid=native_call(39);
+    int64_t n=native_call(218,(uint64_t)info,256,(uint64_t)&totals);
+    for(int i=0;i<n&&i<256;++i)if(info[i].pid==pid)
+        return {info[i].cpu_cycles,totals.elapsed_cycles};
+    return {};
+}
+#endif
 static void write_status(){
+    MediaGpuTiming timing{};
+    int cpu_permille=-1;
+    int64_t completed=0;
+    if(color_queued){
+        int64_t total=native_call(235,window,0,1);
+        completed=total>=(int64_t)color_base?total-color_base:-1;
+    }
+    unsigned gpu_used=0,gpu_verified=0;int gpu_failure=0;
+#ifndef VIDEO_PLAYER_TEST
+    if(!cpu_end.elapsed)cpu_end=sample_cpu();
+    CpuSample end=cpu_end;
+    if(cpu_start.elapsed&&end.elapsed>cpu_start.elapsed&&end.busy>=cpu_start.busy)
+        cpu_permille=(end.busy-cpu_start.busy)*1000/(end.elapsed-cpu_start.elapsed);
+    timing=media_gpu_timing();
+    media_gpu_stats(media,&gpu_used,&gpu_verified,&gpu_failure);
+#endif
     char text[1536];int n=snprintf(text,sizeof(text),
         "WyzarOS video continuity report\nfile=%s\nsource=%dx%d\nobserved_frame_step_ms=%d\nposition_ms=%lld\n"
         "decoded=%llu\nselected=%llu\npublished=%llu\nlate_drops=%llu\naudio_starvations=%llu\n"
         "max_decode_ms=%llu\nmax_convert_ms=%llu\nmax_render_ms=%llu\nmax_present_gap_ms=%llu\nmax_publish_gap_ms=%llu\nmax_av_lag_ms=%llu\n"
-        "read_misses=%llu\nread_hits=%llu\nread_bytes=%llu\nmax_read_ms=%llu\n",
+        "read_misses=%llu\nread_hits=%llu\nread_bytes=%llu\nmax_read_ms=%llu\nprefetch_bytes=%llu\nstartup_ms=%llu\nstartup_bytes=%llu\n"
+        "vcs_frames=%u\nvcs_verified_mask=%u\nvcs_fallback=%d\nmax_vcs_submit_ms=%llu\n"
+        "max_vcs_collect_ms=%llu\nvcs_split_jobs=%llu\nvcs_work_ms=%llu\nprepared_frames=%llu\noverlap_publishes=%llu\n"
+        "vcs_wait_sleeps=%llu\nvcs_wait_ms=%llu\nplayer_cpu_permille=%d\n"
+        "rcs_queued=%llu\nrcs_completed=%lld\nrcs_busy=%llu\nrcs_error=%d\n",
         path,source_width,source_height,source_step_ms,(long long)position,
         (unsigned long long)video_frames_decoded,(unsigned long long)video_frames_presented,(unsigned long long)video_frames_published,
         (unsigned long long)video_frames_dropped,(unsigned long long)video_audio_starvations,
         (unsigned long long)video_max_decode_ms,(unsigned long long)video_max_convert_ms,(unsigned long long)video_max_render_ms,
         (unsigned long long)video_max_present_gap_ms,(unsigned long long)video_max_publish_gap_ms,
         (unsigned long long)video_max_av_lag_ms,
-        (unsigned long long)video_read_misses,(unsigned long long)video_read_hits,(unsigned long long)video_read_bytes,(unsigned long long)video_max_read_ms);
+        (unsigned long long)video_read_misses,(unsigned long long)video_read_hits,(unsigned long long)video_read_bytes,(unsigned long long)video_max_read_ms,(unsigned long long)prefetched_bytes,
+        (unsigned long long)startup_ms,(unsigned long long)startup_bytes,
+        gpu_used,gpu_verified,gpu_failure,(unsigned long long)timing.max_submit_ms,
+        (unsigned long long)timing.max_collect_ms,(unsigned long long)timing.split_jobs,
+        (unsigned long long)timing.work_ms,(unsigned long long)prepared_frames,(unsigned long long)overlap_publishes,
+        (unsigned long long)timing.wait_sleeps,(unsigned long long)timing.wait_ms,cpu_permille,
+        (unsigned long long)color_queued,(long long)completed,(unsigned long long)color_busy,color_error);
     if(n>0&&n<(int)sizeof(text))native_call(138,(uint64_t)"/home/video-status.txt",(uint64_t)text,n);
 }
 extern "C" void doom_io_service(){poll();}
 extern "C" void doom_platform_exit(int code){native_call(60,code);for(;;){}}
 static void note(const char*s){native_copy(message,sizeof(message),s);dirty=true;}
 static void close_stream(){if(stream){while(NativeAudio::control(NativeAudio::Close)==-2)native_call(35,1);}stream=false;}
-static void reset_playback(){close_stream();pending=sent=head=count=0;submitted=0;resampler={};started=video_eof=ended=audio_starved=picture_ready=false;audio_eof=!audio_media;video_last_present_ms=published_at=0;published_pts=-1;source_previous_pts=-1;}
+static void reset_playback(){ensure_rgba();current_yuv=nullptr;prepared=nullptr;close_stream();pending=sent=head=count=0;submitted=0;resampler={};started=video_eof=ended=audio_starved=picture_ready=false;audio_eof=!audio_media;video_last_present_ms=published_at=0;published_pts=-1;source_previous_pts=-1;}
 static void close_media(){close_stream();if(media)write_status();reset_playback();media_close(media);media_close(audio_media);media=audio_media=nullptr;if(fd>=0)sys_close(fd);fd=-1;paused=false;}
 static void fail(const char*s){char saved[192];native_copy(saved,sizeof(saved),s);close_media();opening=false;has_error=true;note(saved);}
+static ReadBlock* cached(int64_t base){
+    for(auto&b:read_blocks)if(b.base==base)return &b;
+    return nullptr;
+}
+static unsigned block_bytes(int64_t base){
+    return file_size-base<65536?file_size-base:65536;
+}
+// A speculative fill performs one bounded read. Demand resumes partial blocks
+// at their exact offset, even if the other cursor has since moved the fd.
+static int fill_block(ReadBlock*&block,int64_t base,bool speculative){
+    uint64_t begin=video_clock_ms();
+    if(!block){
+        ++video_read_misses;
+        block=&read_blocks[0];
+        for(auto&b:read_blocks)if(b.base<0||b.used<block->used)block=&b;
+        block->base=base;block->size=0;
+    }
+    block->used=++read_serial;
+    int64_t at=base+block->size;
+    if(sys_lseek(fd,at,0)!=at)return -5;
+    unsigned want=block_bytes(base);
+    while(block->size<want){
+        unsigned chunk=want-block->size;if(chunk>16384)chunk=16384;
+        int64_t n=(int64_t)sys_read(fd,(char*)block->data+block->size,chunk);
+        if(n<=0||n>chunk)return -5;
+        block->size+=n;video_read_bytes+=n;
+        if(speculative)prefetched_bytes+=n;
+        service_io();if(exiting)return -1;
+        if(speculative)break;
+        if(started&&block->size<want)native_call(35,1);
+    }
+    uint64_t cost=video_clock_ms()-begin;if(cost>video_max_read_ms)video_max_read_ms=cost;
+    return 0;
+}
+// Start with roughly one second on fast media. Keep extra runway on
+// slow storage, then maintain a bounded rolling window for all file sizes.
+static bool read_ahead(bool startup){
+    if(fd<0||prefetch_failed||video_cursor.at>=file_size)return false;
+    int64_t base=video_cursor.at&~int64_t(65535);
+    unsigned blocks=cache_blocks/2;
+    if(startup&&duration>0&&video_max_read_ms<40){
+        int64_t bytes_per_ms=file_size/duration;
+        if(bytes_per_ms<4096){
+            unsigned target=(bytes_per_ms*1000+65535)/65536;
+            blocks=target<8?8:target;
+        }
+    }
+    for(unsigned i=0;i<blocks&&base<file_size;++i){
+        ReadBlock*b=cached(base);
+        if(!b||b->size<block_bytes(base)){
+            unsigned before=b?b->size:0;
+            if(fill_block(b,base,!startup)<0){prefetch_failed=true;return false;}
+            if(startup)prefetched_bytes+=b->size-before;
+            return true;
+        }
+        if(file_size-base<=65536)break;
+        base+=65536;
+    }
+    return false;
+}
 static int read_media(void*opaque,uint8_t*buf,int size){
     poll();if(exiting)return -1;
     auto*c=(MediaCursor*)opaque;if(size<=0||c->at<0)return -5;
@@ -95,22 +227,11 @@ static int read_media(void*opaque,uint8_t*buf,int size){
     unsigned done=0;
     while(done<(unsigned)size){
         int64_t base=c->at&~int64_t(65535);ReadBlock*block=nullptr;
-        for(auto&b:read_blocks)if(b.base==base){block=&b;++video_read_hits;break;}
-        if(!block){
-            uint64_t begin=video_clock_ms();++video_read_misses;
-            block=&read_blocks[0];for(auto&b:read_blocks)if(b.base<0||b.used<block->used)block=&b;
-            block->base=-1;block->size=0;
-            if(sys_lseek(fd,base,0)!=base)return -5;
-            unsigned want=file_size-base<65536?file_size-base:65536;
-            while(block->size<want){unsigned chunk=want-block->size;if(chunk>16384)chunk=16384;
-                int64_t n=(int64_t)sys_read(fd,(char*)block->data+block->size,chunk);
-                if(n<=0||n>chunk)return -5;block->size+=n;video_read_bytes+=n;service_io();if(exiting)return -1;
-                // Bound one kernel storage operation so its gate cannot keep
-                // the audio worker from refilling the ~85 ms hardware ring.
-                if(block->size<want)native_call(35,1);}
-            block->base=base;
-            uint64_t cost=video_clock_ms()-begin;if(cost>video_max_read_ms)video_max_read_ms=cost;
-        }
+        block=cached(base);
+        unsigned need=(unsigned)(c->at-base)+size-done;
+        if(need>block_bytes(base))need=block_bytes(base);
+        if(block&&block->size>=need)++video_read_hits;
+        else {int r=fill_block(block,base,false);if(r<0)return r;}
         unsigned offset=c->at-base,n=block->size-offset;if(n>(unsigned)size-done)n=size-done;
         if(!n)return -5;memcpy(buf+done,block->data+offset,n);c->at+=n;done+=n;block->used=++read_serial;
     }
@@ -130,14 +251,23 @@ static void load(const char*candidate){
     char next[256];native_copy(next,sizeof(next),candidate);
     file_info info{};if(sys_stat(next,&info)||info.type!=1||!info.size){note("Cannot read that video file.");return;}
     close_media();fd=(int64_t)sys_open(next,0);if(fd<0){note("Cannot open that video file.");return;}
+#ifndef VIDEO_PLAYER_TEST
+    cpu_start=cpu_end={};
+#endif
+    gpu_color=native_call(235,window,0,0)==1;
+    color_base=gpu_color?native_call(235,window,0,1):0;
+    color_retry_at=color_blocked_since=0;
+    color_error=gpu_color?0:-1;color_queued=color_busy=0;
+    load_begin=video_clock_ms();startup_ms=startup_bytes=0;
     file_size=info.size;native_copy(path,sizeof(path),next);opening=true;has_error=false;note("Opening video...");render();
-    video_cursor=audio_cursor={};read_serial=0;for(auto&b:read_blocks){b.base=-1;b.size=0;b.used=0;}
+    prefetch_failed=false;prefetched_bytes=0;video_cursor=audio_cursor={};read_serial=0;for(auto&b:read_blocks){b.base=-1;b.size=0;b.used=0;}
     video_read_misses=video_read_hits=video_read_bytes=video_max_read_ms=0;
     media=media_open_tracks(&video_cursor,read_media,seek_media,cancel_media,1);
     if(!media){fail(media_error());return;}
     if(media_has_audio(media)){audio_media=media_open_tracks(&audio_cursor,read_media,seek_media,cancel_media,2);if(!audio_media){fail(media_error());return;}}
     audio_eof=!audio_media;
     duration=media_duration(media);position=seek_target=clock_base=0;
+    prepared_frames=overlap_publishes=0;
     video_frames_decoded=video_frames_presented=video_frames_dropped=0;
     video_audio_starvations=video_max_decode_ms=video_max_convert_ms=video_max_present_gap_ms=video_last_present_ms=0;
     video_max_render_ms=video_frames_published=video_max_publish_gap_ms=video_max_av_lag_ms=published_at=0;
@@ -172,7 +302,7 @@ static void convert(VideoFrame&dst,const MediaFrame&f){
     for(unsigned p=0;p<3;++p){unsigned w=p?cw:f.width,h=p?ch:f.height;
         for(unsigned y=0;y<h;++y)memcpy(planes[p]+y*w,f.planes[p]+y*f.stride[p],w);}
 }
-static void show_frame(const VideoFrame&f){
+static void convert_rgba(const VideoFrame&f,uint32_t* output){
     uint64_t begin=video_clock_ms();unsigned cw=(f.w+1)/2,ch=(f.h+1)/2;
     const uint8_t*yp=f.pixels,*up=yp+f.w*f.h,*vp=up+cw*ch;
     int ym=f.full_range?256:298,yo=f.full_range?0:16;
@@ -180,10 +310,23 @@ static void show_frame(const VideoFrame&f){
     int gu=f.bt709?(f.full_range?48:55):(f.full_range?88:100);
     int gv=f.bt709?(f.full_range?120:136):(f.full_range?183:208);
     int bu=f.bt709?(f.full_range?475:541):(f.full_range?454:516);
-    for(int y=0;y<f.h;++y)video_convert_row(displayed+y*f.w,f.w,nullptr,yp+y*f.w,up+(y/2)*cw,vp+(y/2)*cw,yo,ym,rv,gu,gv,bu);
-    display_width=f.w;display_height=f.h;
-    if(opening){opening=false;note("Playing");}
+    for(int y=0;y<f.h;++y)video_convert_row(output+y*f.w,f.w,nullptr,yp+y*f.w,up+(y/2)*cw,vp+(y/2)*cw,yo,ym,rv,gu,gv,bu);
     uint64_t cost=video_clock_ms()-begin;if(cost>video_max_convert_ms)video_max_convert_ms=cost;
+}
+static bool gpu_picture(const VideoFrame&f){
+    return gpu_color&&!((f.w|f.h)&1)&&surface.w<=1920&&surface.h<=1080&&
+           !paused&&!ended&&(!fullscreen||!controls_visible);
+}
+static void ensure_rgba(){
+    if(!rgba_valid&&current_yuv){convert_rgba(*current_yuv,displayed);rgba_valid=true;}
+}
+static void show_frame(const VideoFrame&f){
+    current_yuv=&f;rgba_valid=false;
+    if(prepared==&f){
+        auto* old=displayed;displayed=staging;staging=old;rgba_valid=true;
+    }else if(!gpu_picture(f))ensure_rgba();
+    display_width=f.w;display_height=f.h;
+    if(opening){opening=false;note(started?"Playing":"Buffering...");}
 }
 static bool emit(int16_t l,int16_t r){if(pending+2>sizeof(pcm)/2)return false;pcm[pending++]=l;pcm[pending++]=r;return true;}
 static int16_t sample(float v){if(!(v==v))return 0;if(v>=1)return 32767;if(v<=-1)return -32768;return(int16_t)(v*32768);}
@@ -204,13 +347,45 @@ static bool audio_frame(const MediaFrame&f){
 static void present(){
     position=current_position();video_clock_position=position;
     while(count&&frames[head].ms<=position){
-        VideoFrame&f=frames[head];bool newer=count>1&&frames[(head+1)%8].ms<=position;
+        VideoFrame&f=frames[head];bool newer=count>1&&frames[(head+1)%9].ms<=position;
         if(!newer){show_frame(f);video_last_pts=f.ms;++video_frames_presented;dirty=true;
             if(started&&position>f.ms&&(uint64_t)(position-f.ms)>video_max_av_lag_ms)video_max_av_lag_ms=position-f.ms;
             uint64_t now=video_clock_ms();if(video_last_present_ms&&now-video_last_present_ms>video_max_present_gap_ms)video_max_present_gap_ms=now-video_last_present_ms;video_last_present_ms=now;}
         else ++video_frames_dropped;
-        head=(head+1)%8;--count;
+        prepared=nullptr;
+        head=(head+1)%9;--count;
     }
+}
+// Called inside FFmpeg between VCS dispatch and collection. Only touch
+// committed queue entries, never re-enter the decoder or change streams.
+extern "C" void video_overlap(){
+    if(!media||paused||exiting)return;
+    if(started)present();
+    if(started&&render_due()){
+        render();
+        if(!dirty)++overlap_publishes;
+    }
+    if(count&&!prepared&&!gpu_picture(frames[head])){
+        prepared=&frames[head];
+        convert_rgba(*prepared,staging);
+        ++prepared_frames;
+        if(started){
+            present();
+            if(render_due()){
+                render();
+                if(!dirty)++overlap_publishes;
+            }
+        }
+    }
+}
+static void start_clock(){
+#ifndef VIDEO_PLAYER_TEST
+    cpu_end={};cpu_start=sample_cpu();
+#endif
+    wall_base=video_clock_ms();clock_base=seek_target;started=true;
+    if(!startup_bytes){startup_ms=wall_base-load_begin;startup_bytes=video_read_bytes;}
+    video_last_present_ms=published_at=0;
+    note("Playing");
 }
 static void tick(){
     if(!media||paused||ended)return;
@@ -236,14 +411,17 @@ static void tick(){
         if(queued==-2)break;
         if(queued<0){fail("Audio output failed.");return;}
         if(!started&&((picture_ready&&count>=6)||video_eof)&&(queued>=48000||audio_eof)){
+            // Keep the mixer paused until a bounded read-ahead window is ready.
+            if(!video_eof&&read_ahead(true))return;
             NativeAudio::control(NativeAudio::Queued,1);NativeAudio::control(NativeAudio::Pause,0);
-            started=true;clock_base=seek_target;wall_base=video_clock_ms();
-            video_last_present_ms=published_at=0; // Startup still-picture time is not a playback gap.
+            start_clock();
         }
         if(started&&!audio_eof){bool empty=queued==0;if(empty&&!audio_starved)++video_audio_starvations;audio_starved=empty;}
         if(audio_eof){
             if(!queued){position=current_position();close_stream();clock_base=position;wall_base=video_clock_ms();}break;
         }
+        // Let video rebuild its queue before topping off healthy audio.
+        if(started&&count<4&&queued>=38400)break;
         if(queued>=57600)break; // 300 ms target, 200 ms reserve before video work.
         MediaFrame f{};int r=media_step(audio_media,&f);
         if(r<0){fail(media_error());return;}
@@ -269,12 +447,34 @@ static void tick(){
         source_previous_pts=f.ms;
         position=current_position();
         if(f.ms<seek_target){++video_frames_dropped;continue;}
-        convert(frames[(head+count)%8],f);++count;
+        if(started)media_report_lag(media,position-f.ms);
+        convert(frames[(head+count)%9],f);++count;
         picture_ready=true;
-        if((!audio_media||(audio_eof&&!stream))&&!started){started=true;clock_base=seek_target;wall_base=video_clock_ms();}
         present();
     }
+    if(!started&&!stream&&audio_eof&&(count>=6||video_eof)){
+        if(!video_eof&&read_ahead(true))return;
+        start_clock();
+    }
+    if(started&&!video_eof&&count>=5&&video_clock_ms()-start<12&&
+       (!stream||audio_eof||NativeAudio::control(NativeAudio::Queued)>=48000))
+        read_ahead(false);
     if(video_eof&&audio_eof&&!count&&!stream&&(!duration||position>=duration)){ended=true;note("Finished. Press Play to watch again.");write_status();}
+}
+// When both queues are healthy and no storage progress was made, wake
+// just before the next picture instead of repeatedly scanning the cache.
+static unsigned playback_delay(uint64_t start,uint64_t bytes_before){
+    uint64_t now=video_clock_ms();
+    if(now==start&&started&&count==8&&(!dirty||color_retry_at>now)&&video_read_bytes==bytes_before&&
+       (!stream||audio_eof||NativeAudio::control(NativeAudio::Queued)>=48000)){
+        int64_t until=frames[head].ms-current_position();
+        if(until>2){
+            unsigned delay=until>9?8:(unsigned)until-1;
+            if(color_retry_at>now&&color_retry_at-now<delay)delay=color_retry_at-now;
+            return delay;
+        }
+    }
+    return now==start?1:0;
 }
 #include "interface.h"
 extern "C" void video_main(){
@@ -295,9 +495,12 @@ extern "C" void video_main(){
             if(r==NativeFileDialog::CANCEL){picker.hide();if(picker_resume&&paused)toggle_pause();picker_resume=false;show_controls();dirty=true;}
             else if(r==NativeFileDialog::ACCEPT){char selected[256];native_copy(selected,sizeof(selected),picker.result);picker.hide();load(selected);}}
             picker.tick(frame);if(picker.dirty)picker.render();}
+        uint64_t loop_start=video_clock_ms(),bytes_before=video_read_bytes;
         if(!picker.window)tick();
-        uint64_t now=video_clock_ms();if(now-render_clock>=16&&dirty)render();
-        ++frame;native_call(35,media&&!paused&&!ended?2:24);
+        if(render_due())render();
+        ++frame;
+        if(!media||paused||ended||picker.window)native_call(35,24);
+        else if(unsigned delay=playback_delay(loop_start,bytes_before))native_call(35,delay);
     }
     picker.hide();close_media();native_call(60,0);for(;;){}
 }

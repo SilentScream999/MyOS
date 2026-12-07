@@ -1,5 +1,52 @@
 // Native MP4 decoding through the pinned, minimal FFmpeg build (LGPL-2.1+).
 #include "media.h"
+#include "avc_state.h"
+extern long doom_call(unsigned long,unsigned long,unsigned long,unsigned long,unsigned long,unsigned long);
+extern uint64_t video_clock_ms(void);
+// One video cursor per player process. The capability query starts a new clip.
+extern void video_overlap(void);
+static int split_avc;
+static MediaGpuTiming timing;
+MediaGpuTiming media_gpu_timing(void){return timing;}
+static int64_t submit_avc(WyzAvc* j){
+    if(!j){
+        timing=(MediaGpuTiming){0};
+        split_avc=doom_call(234,0,1,0,0,0)==1;
+        return split_avc?1:doom_call(234,0,0,0,0,0);
+    }
+    uint64_t start=video_clock_ms(),work=0;
+    int64_t result;
+    if(split_avc){
+        WyzAvcBegin begin={*j,0};
+        result=doom_call(234,(uintptr_t)&begin,sizeof(begin),0,0,0);
+        if(result>0){
+            WyzAvcCollect collect={(uint64_t)result,j->pixels};
+            uint64_t posted=video_clock_ms();
+            video_overlap();
+            uint64_t before=video_clock_ms();
+            work=before-posted;
+            // Poll once per tick while VCS is busy. Bound retries and leave
+            // the engine timeout and reset policy with the blocking collector.
+            unsigned retries=0;
+            do{
+                result=doom_call(234,(uintptr_t)&collect,sizeof(collect),retries<16,0,0);
+                if(result!=WYZ_AVC_PENDING)break;
+                uint64_t wait=video_clock_ms();
+                doom_call(35,1,0,0,0,0);
+                timing.wait_ms+=video_clock_ms()-wait;
+                ++timing.wait_sleeps;
+                ++retries;
+            }while(retries<=16);
+            uint64_t cost=video_clock_ms()-before;
+            if(cost>timing.max_collect_ms)timing.max_collect_ms=cost;
+            ++timing.split_jobs;
+            timing.work_ms+=work;
+        }
+    }else result=doom_call(234,(uintptr_t)j,sizeof(*j),0,0,0);
+    uint64_t elapsed=video_clock_ms()-start-work;
+    if(elapsed>timing.max_submit_ms)timing.max_submit_ms=elapsed;
+    return result;
+}
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
@@ -16,7 +63,18 @@ struct Media {
     AVFrame *frame;
     int vi,ai,eof,flushed_video,flushed_audio,packet_pending;
     int64_t origin;
+    WyzAvcState gpu;
+    unsigned late_frames;
 };
+// FFmpeg retains each decoded reference, so the next slice can resume in software.
+void media_report_lag(Media*m,int64_t lag){
+    if(!m->gpu.used||m->gpu.failure)return;
+    if(lag<=100)m->late_frames=0;
+    else if(++m->late_frames>=3)m->gpu.failure=-10;
+}
+void media_gpu_stats(Media*m,unsigned*used,unsigned*verified,int*failure){
+    *used=m->gpu.used;*verified=m->gpu.verified;*failure=m->gpu.failure;
+}
 static const char* error="Cannot open this video.";
 const char* media_error(void){return error;}
 static void quiet(void*a,int b,const char*c,va_list d){(void)a;(void)b;(void)c;(void)d;}
@@ -26,7 +84,9 @@ static AVCodecContext* decoder(AVStream*s){
     AVCodecContext*ctx=avcodec_alloc_context3(c);
     if(!ctx)return NULL;
     ctx->thread_count=1;
-    ctx->max_pixels=1920*1080;
+    // H.264 codes whole macroblocks. A visible 1080-line picture can have
+    // 1088 coded lines. Keep the separate visible-frame checks below.
+    ctx->max_pixels=1920*1088;
     if(avcodec_parameters_to_context(ctx,s->codecpar)<0||avcodec_open2(ctx,c,NULL)<0){avcodec_free_context(&ctx);return NULL;}
     return ctx;
 }
@@ -36,7 +96,7 @@ void media_close(Media*m){
     av_packet_free(&m->packet);av_frame_free(&m->frame);
     avformat_close_input(&m->format);
     if(m->io){av_freep(&m->io->buffer);avio_context_free(&m->io);}
-    av_free(m);
+    av_free(m->gpu.pixels);av_free(m);
 }
 Media*media_open(void*opaque,MediaRead read,MediaSeek seek,MediaCancel cancel){return media_open_tracks(opaque,read,seek,cancel,3);}
 Media*media_open_tracks(void*opaque,MediaRead read,MediaSeek seek,MediaCancel cancel,unsigned mask){
@@ -68,6 +128,11 @@ Media*media_open_tracks(void*opaque,MediaRead read,MediaSeek seek,MediaCancel ca
     }
     if(m->vi<0){error="This MP4 contains no H.264 video track.";goto fail;}
     if(mask&1)m->video=decoder(m->format->streams[m->vi]);
+    if(m->video&&submit_avc(NULL)==1){
+        m->gpu.pixels=av_malloc(1920*1088*3/2);
+        if(m->gpu.pixels){m->gpu.submit=submit_avc;m->video->opaque=&m->gpu;}
+        else m->gpu.failure=-8;
+    }else m->gpu.failure=-1;
     if((mask&2)&&m->ai>=0)m->audio=decoder(m->format->streams[m->ai]);
     for(unsigned i=0;i<m->format->nb_streams;++i)
         if(!((m->video&&(int)i==m->vi)||(m->audio&&(int)i==m->ai)))m->format->streams[i]->discard=AVDISCARD_ALL;
@@ -141,6 +206,7 @@ int media_step(Media*m,MediaFrame*out){
 int media_seek(Media*m,int64_t ms){
     if(!m||ms<0||ms>INT64_MAX/1000-m->origin)return -1;
     if(av_seek_frame(m->format,-1,(ms+m->origin)*1000,AVSEEK_FLAG_BACKWARD)<0)return -1;
+    m->late_frames=0;m->gpu.token=0;m->gpu.reference=NULL;
     if(m->video)avcodec_flush_buffers(m->video);if(m->audio)avcodec_flush_buffers(m->audio);
     av_packet_unref(m->packet);av_frame_unref(m->frame);
     m->receiving=NULL;m->packet_pending=m->eof=m->flushed_audio=m->flushed_video=0;return 0;
