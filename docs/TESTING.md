@@ -83,6 +83,41 @@ stop/reopen/close cleanup. Its MP3 and WAV are generated test fixtures.
 `python3 tests/qemu_mp3_test.py` checks console playback and resampling to the
 shared 48 kHz format. QEMU does not establish physical laptop routing/mixing.
 
+### Doom relative pointer capture
+
+The full `qemu_doom_test.py` run clicks to capture during play, sends 1,920 raw
+horizontal counts, verifies turning with a stationary desktop pointer, and
+checks Escape release, recapture and desktop-menu release before close/relaunch.
+`WIN_INPUT` clock queries must not consume relative motion. Retest on ThinkPad
+with both windowed and maximized play, release, focus changes and closing.
+
+### MP4 video
+
+`make test-video` uses a host FFmpeg encoder (`VIDEO_FFMPEG=/path/to/ffmpeg`)
+to generate original 480p/720p High-profile H.264 B-frame clips with AAC and a
+video-only clip. ASan/UBSan cover the decoder adapter and callback boundary;
+decoded YUV pixels must exactly match the reference decoder. It also checks
+nonzero AAC output, ordered timestamps, seeking and invalid/unsupported input.
+The vendored decoder objects are the normal optimized build in this host test.
+
+`python3 tests/qemu_video_test.py` runs the actual freestanding player with
+recorded HDA output, verifying displayed frames follow the audio clock, pause,
+keyboard/timeline seeking, app mute, EOF/replay and close/idle cleanup. Run QEMU
+suites sequentially: their common harness uses one fixed QMP port. Hardware
+throughput, 480p/720p smoothness and lip synchronization need physical testing.
+Use `--clip 720` or `--clip silent` for the other native cases, and
+`--clip 720 --shared` to verify Video Player and Music Player together, including
+continued music output after the video app closes.
+Use `--clip 72060` for sustained 720p60. The test reports audio starvation,
+decode/conversion/render costs, cache counters and maximum publication gaps.
+The video harness defaults to two CPUs so the compositor has its own CPU, as
+on the ThinkPad; `--cpus 1` retains a single-CPU stress run. Single-CPU TCG can
+fall behind 720p60 and does not establish physical decoder throughput.
+`make test-video` also runs the actual player loop against a deterministic DMA
+clock with repeated 100 ms video stalls and checks overlapping demux cursors,
+partial/cross-block reads, EOF/seek bounds and the 16 KiB kernel read limit.
+Future queued pictures must never be replaced to reach the next sound packet.
+
 ### Concurrent desktop launches
 
 Run `python3 tests/qemu_doom_loading_test.py` after `make iso`. It copies the
@@ -1538,3 +1573,13 @@ Verified wheel-fix logs: `.storage-test/explorer-wheel-host.log`,
 `.storage-test/explorer-wheel-qemu.log` (explicit QMP wheel-up/wheel-down button
 reports through the USB mouse), and `.storage-test/explorer-wheel-packages.log`.
 The refreshed USB archive passed ZIP CRC verification.
+
+Video UI regression: `tests/run_video_tests.py` checks source-size SIMD pixels,
+bilinear scaling against a scalar reference, odd dimensions and memory bounds
+under ASan/UBSan, responsive control geometry and original-resolution queue
+retention alongside decoder/audio/scheduling coverage.
+`tests/qemu_video_ui_test.py` checks the native empty/opening/picker UI,
+maximize/edge resize, retained 720p source dimensions, true fullscreen with no
+taskbar/title bar, Escape and previous-size restoration, controls auto-hide and
+reveal, and audio cleanup. Screenshots are `.storage-test/video-ui-*.png`.
+Run native QEMU tests sequentially because they share a QMP port.

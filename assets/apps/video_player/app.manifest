@@ -1,0 +1,7 @@
+id=video_player
+name=Video Player
+version=0.1.0
+abi=22
+type=gui
+icon=video_player
+description=Play local H.264/AAC MP4 videos with synchronized shared audio.

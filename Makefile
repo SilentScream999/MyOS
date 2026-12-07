@@ -307,6 +307,7 @@ USER_CFLAGS = $(USER_OPT) -g -ffreestanding -fno-stack-protector -fno-pic -fno-p
 
 # Flag changes must rebuild apps too, rather than leave stale debug binaries
 include user/doom/doom.mk
+include user/video/video.mk
 
 # packaged in a freshly built ISO. Keep the stamp stable for identical flags.
 .PHONY: FORCE_USER_CONFIG
@@ -681,6 +682,8 @@ test-audio:
 
 
 clean:
+	rm -f video_player.elf video_player.wiz
+	rm -rf build/video
 	rm -f doom.elf doom.wiz
 	rm -rf build/doom
 	rm -f user/extract.o extract.elf

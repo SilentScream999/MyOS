@@ -1,0 +1,35 @@
+#ifndef WYZAR_MEDIA_H
+#define WYZAR_MEDIA_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct Media Media;
+typedef struct MediaFrame {
+    int64_t ms;
+    int width,height,rate,channels,samples;
+    const uint8_t *planes[3];
+    int stride[3];
+    const float *audio[2];
+    int full_range,bt709;
+} MediaFrame;
+// Custom bounded reads; no FFmpeg file/network protocols are compiled in.
+typedef int (*MediaRead)(void*,uint8_t*,int);
+typedef int64_t (*MediaSeek)(void*,int64_t,int);
+typedef int (*MediaCancel)(void*);
+Media* media_open(void*,MediaRead,MediaSeek,MediaCancel);
+// Independent cursors let the player refill sound without decoding video or
+// replacing queued pictures. mask: 1 video, 2 audio, 3 both (adapter tests).
+Media* media_open_tracks(void*,MediaRead,MediaSeek,MediaCancel,unsigned mask);
+void media_close(Media*);
+// 1 video, 2 planar float audio, 0 end, -1 unsupported/damaged data.
+int media_step(Media*,MediaFrame*);
+int media_has_audio(Media*);
+int64_t media_duration(Media*);
+int media_seek(Media*,int64_t ms);
+void media_skip_nonref(Media*,int enabled);
+const char* media_error(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

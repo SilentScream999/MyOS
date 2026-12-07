@@ -1,6 +1,69 @@
 # Project handoff
 
-Updated 2026-12-06. Start with the current status below.
+Updated 2026-12-07. Start with the current status below.
+
+Latest owner retest: Video Player's resizing, quality, redesigned UI and
+fullscreen are reported "Flawless" on the ThinkPad. Owner requested pushing
+all current work. The software-decoder limit remains 1920x1080 H.264/AAC;
+larger file sizes stream through bounded caches, subject to metadata limits.
+
+Owner now confirms smooth external-drive MP4 playback after the continuity fix.
+Latest work addresses the reported blurry scaled UI, pixelated maximized video
+and missing fullscreen: native resize, source-resolution YUV queues/conversion,
+SSE2 bilinear display scaling, a redesigned player UI and ABI 22 syscall 233
+for owned fullscreen windows. F/F11/button/double-click toggles; Escape restores
+previous bounds/maximization. Controls and pointer auto-hide while playing.
+QEMU UI coverage passes resizing, source retention, fullscreen chrome/taskbar
+removal, restoration, controls visibility and cleanup; physical UI retest pending.
+Source-detail rendering plus concurrent Music Player exceeds QEMU's startup
+AV-lag threshold at 480p/720p60 (253/473 ms), with zero app audio starvation.
+A 480p settling retry also falls behind. Do not claim these workloads passed;
+the new renderer needs hardware performance verification.
+CPU scanout now respects the overlay cursor-hide snapshot as the GPU path does.
+Final host video/scaler/decoder/schedule tests and syscall-stack checks pass;
+native UI tests include actual scanout cursor removal. ISO and USB image were
+rebuilt with Freedoom retained; package verification and byte-identical ext4
+Video Player installation pass. Logs: `.storage-test/video-host-ui.log`,
+`video-stack-ui.log`, `video-ui-qemu.log`, `video-ui-build.log`.
+
+Previous owner report: MP4 audio occasionally cuts and video repeatedly freezes
+then jumps on ThinkPad, using an external-drive YouTube 720p (probably 60 fps)
+clip. The player now has independent audio/video demux cursors, a shared 512 KiB
+cache, 16 KiB underlying reads with audio-worker yields and cooperative queued
+presentation, ~250 ms startup / 300 ms steady audio buffering, first-picture
+prebuffering, a 60 Hz publish limit, SSE2 decoding/conversion and codec-level
+non-reference skipping when behind. Future pictures are never overwritten to
+find sound. AVX remains disabled because the OS uses FXSAVE. NASM is now a build
+dependency; the current workspace caches it at `.storage-test/tools/nasm`.
+Host tests cover exact SIMD pixels, independent streams and the real player
+loop with repeated 100 ms stalls and no starvation. A two-vCPU native 720p60 run
+(separate compositor, as on hardware) passes controls/continuity with zero audio
+starvation and a 75 ms maximum steady publish gap. Single-vCPU TCG cannot
+establish 720p60 throughput. The owner confirms the continuity fix. Stop/EOF/close write
+`/home/video-status.txt`; no diagnostic writes run during playback or pause.
+
+Latest work adds owner-scoped relative pointer capture (ABI 21, syscall 232).
+Doom captures on a level click; Escape, focus loss and desktop popups release.
+Raw cumulative counts bypass desktop clamping; clock/input reads cannot consume
+them. Full QEMU gameplay/audio/save/relaunch passes capture, 1,920 counts with
+a stationary desktop pointer, Escape, recapture and desktop-menu release.
+
+Native Video Player is installed as `/bin/video_player.wiz`, opens `.mp4` through
+Explorer/common tool routing, and has a picker, pause, seeking, volume/mute and
+replay. It uses a pinned FFmpeg 7.1.6 H.264/AAC/MOV subset and musl 1.2.5
+math/UTC helpers, linked against the native runtime without Linux syscall/TLS
+dependencies. Eight original-resolution YUV frames, a 96 MiB heap and bounded AVIO/PCM queues
+stream files; audio Played counters drive video timestamps. Host tests match
+480p/720p High-profile B-frame pixels to reference and verify AAC, silent video,
+seeking and rejection. Native 480p/720p GUI playback, audio-clock following,
+pause/seeks, mute, EOF/replay and close/idle cleanup pass QEMU, as do video-only
+playback and simultaneous Video Player + Music Player (music survives video close).
+The latest video UI/fullscreen changes and relative capture need owner retesting. See [Video Player](VIDEO_PLAYER.md)
+and [TESTING](TESTING.md).
+
+Owner confirmed SAM/SSAM means Surface Aggregator Module; it is now a roadmap
+candidate. No SAM transport/driver work was requested in this implementation.
+
 The owner accepted sampled E1M1 music: slightly different instruments, but it
 sounds right. Latest work addresses the owner's minute-long Doom loading and
 blocked app launches. A four-line 64 KiB WAD cache and retained libc seek cache

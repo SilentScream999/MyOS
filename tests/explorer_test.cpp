@@ -226,6 +226,11 @@ int main(int argc,char** argv) {
     assert(dialog==NONE&&opened_document=="/home/track.MP3"&&opened_app=="/bin/music_player.wiz");
     choose_open_with();launch_failure=true;handle_event({5,0,0,'\n',0,0});assert(dialog==OPEN_WITH);launch_failure=false;
     handle_event({5,0,0,'m',0,0});assert(dialog==NONE&&opened_app=="/bin/music_player.wiz");
+    put("/home/clip.MP4","fixture");load_directory();choose("clip.MP4");open_selected();
+    assert(opened_app=="/bin/video_player.wiz"&&opened_document=="/home/clip.MP4");
+    choose_open_with();assert(recommended_open_choice()==4&&open_choice==4);
+    handle_event({5,0,0,27,0,0});
+    fs::remove(sandbox/"home/clip.MP4");load_directory();
     put("/home/bundle.ZIP","fixture");load_directory();choose("bundle.ZIP");open_selected();
     assert(dialog==NONE&&opened_document=="/home/bundle.ZIP"&&opened_app=="/bin/archive_manager.wiz");
     launch_failure=true;open_selected();assert(strstr(status_line,"Archive Manager"));launch_failure=false;
@@ -1067,7 +1072,7 @@ static void polish_checks(const char* output){
     choose_open_with();reset_open_default();assert(!preferences.application("note.txt"));handle_event({5,0,0,27,0,0});
     choose_open_with();open_remember=true;previous=get(ExplorerPreferences::path);launch_failure=true;activate_open_choice();launch_failure=false;
     assert(dialog==OPEN_WITH&&open_message[0]&&get(ExplorerPreferences::path)==previous);handle_event({5,0,0,27,0,0});
-    assert(save_association(".md","/home/custom-editor.wiz"));choose("readme.md");choose_open_with();assert(open_choice==4&&open_choice_count()==5);
+    assert(save_association(".md","/home/custom-editor.wiz"));choose("readme.md");choose_open_with();assert(open_choice==builtin_open_count&&open_choice_count()==builtin_open_count+1);
     std::vector<uint32_t> pixels;auto snapshot=[&](const char* suffix){pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};render();
         std::ofstream out(std::string(output)+suffix,std::ios::binary);out<<"P6\n"<<WIDTH<<' '<<HEIGHT<<"\n255\n";
         for(auto pixel:pixels){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};out.write(rgb,3);}};

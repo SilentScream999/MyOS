@@ -30,6 +30,11 @@
 #include "resources.h"
 #include "window_resize.h"
 #include "window_input.h"
+#include "relative_input.h"
+static bool wm_fullscreen_active();
+static uint32_t wm_effective_taskbar_h();
+static bool wm_relative_active();
+static void wm_relative_release();
 #include "window_decorations.h"
 #include "window_overlay.h"
 #include "overlay_renderer.h"
@@ -235,6 +240,8 @@ struct Window {
     struct TitleBarCache* titlebar_cache;
     PublishedFrame frame_publication;
     bool backdrop_blur;
+    bool fullscreen,fullscreen_was_maximized,fullscreen_hide_cursor;
+    ResizeRect fullscreen_restore;
 #if GPU_FRAME_DIAGNOSTICS
     enum class SizeAction : uint8_t { Initial,Edge,Button,DoubleClick,RestoreDrag };
     SizeAction last_size_action;
@@ -250,6 +257,7 @@ static const PublishedPixels& wm_frame_publication(Window* win){
 
 #define MAX_WINDOWS 32
 static Window* g_window_list[MAX_WINDOWS];
+static Window* wm_find_window(int id);
 static int     g_window_order[MAX_WINDOWS];
 static int     g_window_count = 0;
 static Window* g_win_terminal = nullptr;
@@ -258,6 +266,8 @@ static Window* g_win_test = nullptr;
 static Window* g_win_rain = nullptr;
 
 static int      g_focused_win_id = -1;
+static int g_relative_win_id=-1;
+static int64_t g_relative_x=0,g_relative_y=0;
 static uint32_t g_kbd_modifiers = 0;
 
 static inline bool wm_win_push_event(Window* win, const WinEvent& ev) {
@@ -1432,6 +1442,9 @@ static const uint32_t* wm_cursor_sprite(const OverlayCursor& cursor);
 static void wm_capture_overlay(OverlayFrame* frame,const OverlayCursor& cursor) {
     static_assert(OverlayFrame::capacity>=MAX_WINDOWS);
     frame->cursor=cursor;frame->count=0;frame->badge={};
+    Window*focused_cursor=wm_find_window(g_focused_win_id);
+    if(focused_cursor&&focused_cursor->fullscreen_hide_cursor&&wm_fullscreen_active()){frame->cursor.x=-999;frame->cursor.y=-999;}
+    if(wm_relative_active()){frame->cursor.x=-999;frame->cursor.y=-999;}
     if(g_file_exchange.preview_count){int x=cursor.x+18,y=cursor.y+18;
         if(x+DRAG_BADGE_WIDTH>(int)fb->width)x=cursor.x-DRAG_BADGE_WIDTH-12;
         if(y+DRAG_BADGE_HEIGHT>(int)fb->height)y=cursor.y-DRAG_BADGE_HEIGHT-12;
@@ -1606,6 +1619,7 @@ static inline void wm_raise_window(int idx) {
     if (win && !win->minimized && g_focused_win_id == win->id &&
         g_window_order[g_window_count - 1] == idx) return;
     const int previous_focus=g_focused_win_id;
+    if(win&&win->id!=previous_focus)wm_relative_release();
     const bool stats_visible=wm_desktop_stats_visible();
     if (win) { win->minimized=false;g_focused_win_id = win->id; }
     int old_pos = -1;
@@ -1628,7 +1642,7 @@ static inline void wm_raise_window(int idx) {
             }
             if(stats_visible!=wm_desktop_stats_visible())
                 wm_dirty_add(0,fb->width-1,0,59);
-            wm_dirty_add(0,fb->width-1,fb->height-g_taskbar_h,fb->height-1);
+            wm_dirty_add(0,fb->width-1,fb->height-wm_effective_taskbar_h(),fb->height-1);
         }
     }
     g_needs_refresh = true;
@@ -1840,6 +1854,7 @@ static void wm_commit_resize(Window* win) {
 }
 static void wm_toggle_maximize(Window* win) {
     if(!win)return;
+    if(win->fullscreen)return;
     ResizeRect target;
     if(win->maximized){target=win->restore_rect;win->maximized=false;}
     else {
@@ -1849,6 +1864,18 @@ static void wm_toggle_maximize(Window* win) {
         target={0,(int)g_title_h,width,height};
     }
     win->ghost_dragging=false;win->restore_drag_pending=false;win->resize_edges=0;
+    win->ghost_x=target.x;win->ghost_y=target.y;win->ghost_w=target.w;win->ghost_h=target.h;
+    wm_commit_resize(win);
+}
+static void wm_set_fullscreen(Window*win,bool enable){
+    if(!win||win->fullscreen==enable)return;
+    ResizeRect target;
+    if(enable){
+        win->fullscreen_restore={win->x,win->y,win->w,win->h};win->fullscreen_was_maximized=win->maximized;
+        win->fullscreen=true;win->maximized=true;
+        target={0,0,(int)(fb->width>3840?3840:fb->width),(int)(fb->height>2160?2160:fb->height)};
+    }else{target=win->fullscreen_restore;win->fullscreen=false;win->fullscreen_hide_cursor=false;win->maximized=win->fullscreen_was_maximized;}
+    win->ghost_dragging=win->restore_drag_pending=false;win->resize_edges=0;
     win->ghost_x=target.x;win->ghost_y=target.y;win->ghost_w=target.w;win->ghost_h=target.h;
     wm_commit_resize(win);
 }
@@ -1877,11 +1904,15 @@ static void wm_clipboard_paste(int target){
 static inline void wm_dispatch_key(char c, uint32_t scancode, bool is_down, uint32_t mods,bool repeat=false) {
     g_kbd_modifiers = mods;
     if (!is_down) return;
+    // Escape is always an OS-level escape from pointer capture, even if the
+    // application is busy. Continue delivery so it can also open its menu.
+    if(c==27||(mods&WIN_MOD_GUI)||((mods&WIN_MOD_ALT)&&c=='\t'))wm_relative_release();
     if(wm_taskbar_escape(c,mods))return;
     if(wm_clipboard_key(c,scancode,mods,repeat))return;
     if(g_menu_open&&c==27&&!mods){wm_menu_close();return;}
     if(g_desktop_shortcut_hook&&g_desktop_shortcut_hook(c,mods,repeat))return;
     Window* focused = wm_find_window(g_focused_win_id);
+    if(focused&&focused->fullscreen&&c==27)wm_set_fullscreen(focused,false);
     if(focused&&focused->is_system&&focused->type==WIN_TYPE_TERM&&tty_raw_mode&&
         !g_terminal_foreground_pid&&(mods&WIN_MOD_CTRL)&&!(mods&(WIN_MOD_ALT|WIN_MOD_GUI))){
         if(c=='v'||c=='V'){wm_terminal_paste(focused,repeat);return;}
@@ -1927,13 +1958,18 @@ static inline void wm_dispatch_key(char c, uint32_t scancode, bool is_down, uint
 #include "taskbar.h"
 
 static bool wm_taskbar_popup_open(){return g_taskbar_popup!=0;}
+static bool wm_fullscreen_active(){
+    Window*w=wm_find_window(g_focused_win_id);
+    return w&&w->fullscreen&&w->visible&&!w->minimized&&!g_menu_open&&!g_clipboard_open&&!g_taskbar_popup;
+}
+static uint32_t wm_effective_taskbar_h(){return wm_fullscreen_active()?0:g_taskbar_h;}
 
 // Called at catalog publication. Only the shell and window decorations use
 // catalog assets. The old menu bounds were already damaged before the swap.
 static void wm_damage_catalog_ui(const resources::Catalog* previous){
     if(g_menu_open)wm_menu_dirty_rect();
     if(g_taskbar_popup)wm_taskbar_damage(false);
-    wm_dirty_add(0,fb->width-1,fb->height-g_taskbar_h,fb->height-1);
+    wm_dirty_add(0,fb->width-1,fb->height-wm_effective_taskbar_h(),fb->height-1);
     for(int i=0;i<g_window_count;++i){
         const auto* win=g_window_list[i];
         if(!win||!win->visible||win->minimized)continue;
@@ -1951,7 +1987,7 @@ static inline void wm_visible_client(Window* win, VisibleRegion* region) {
     region->count = 0;
     if (!win || !win->visible || win->minimized || !win->buffer || !fb) return;
     int32_t width = (int32_t)fb->width;
-    int32_t height = fb->height > g_taskbar_h ? (int32_t)(fb->height-g_taskbar_h) : 0;
+    int32_t height = fb->height > g_taskbar_h ? (int32_t)(fb->height-wm_effective_taskbar_h()) : 0;
     VisibleRect client = visibility_clip(win->x,win->y,win->w,win->h,0,width,height);
     if (!visibility_valid(client)) return;
     region->rects[region->count++] = client;
@@ -2664,7 +2700,7 @@ static uint64_t wm_retained_animation_layout(){
     if(g_menu_open){int x,y,w,h;wm_menu_geom(&x,&y,&w,&h);hash(x);hash(y);hash(w);hash(h);
         hash(g_decoration_epoch);hash(g_font_scale_100);}
 #endif
-    hash(g_title_h);hash(g_taskbar_h);hash(fb->width);hash(fb->height);
+    hash(g_title_h);hash(wm_effective_taskbar_h());hash(fb->width);hash(fb->height);
     for(int s=0;s<g_window_count;++s){
         const auto* win=g_window_list[g_window_order[s]];
         if(!win){hash(0);continue;}
@@ -2921,7 +2957,7 @@ static bool wm_prepare_retained_animation(Window* animation){
     g_retained_animation_plan.scroll=rain_scroll;
     g_retained_animation_plan.rainbow_colors=g_rainbow_wide;
     if(!gpu_retained_animation_plan(&g_retained_animation_plan,client,
-        {0,0,(int)fb->width,(int)(fb->height-g_taskbar_h)},covers,count))return false;
+        {0,0,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h())},covers,count))return false;
 #if GPU_OPAQUE_RETAIN
     // Published sources cannot be reused during this compositor frame. Scan
     // outside the IRQ guard; mutable/unpublished sources prove no coverage.
@@ -3015,6 +3051,7 @@ static void wm_copy_cached_menu(VisibleRect r){
 // gradients, borders and text. Only this opaque strip is touched; no cached
 // scanout pixels or alpha backgrounds are read back.
 static void wm_draw_taskbar_tray(VisibleRect clip,bool background=true){
+    if(wm_fullscreen_active())return;
     int32_t tb_y=(int32_t)fb->height-(int32_t)g_taskbar_h;
     clip=visibility_intersect(clip,{wm_tray_damage_left(),tb_y,(int)fb->width,(int)fb->height});
     if(!visibility_valid(clip))return;
@@ -3106,14 +3143,14 @@ static bool wm_repair_retained_foreground(VisibleRect r){
     bool tray_clear=!g_menu_open;
     if(g_menu_open&&wm_retained_menu_ready()){
         int x,y,w,h;wm_menu_geom(&x,&y,&w,&h);
-        tray_clear=y+h<=(int)(fb->height-g_taskbar_h);
+        tray_clear=y+h<=(int)(fb->height-wm_effective_taskbar_h());
     }
     bool popup_above_tray=!g_taskbar_popup&&!g_clipboard_open;
     if(g_taskbar_popup||g_clipboard_open){auto panel=wm_shell_popup_panel();
-        popup_above_tray=panel.y+panel.h<=(int)(fb->height-g_taskbar_h);}
+        popup_above_tray=panel.y+panel.h<=(int)(fb->height-wm_effective_taskbar_h());}
     if(tray_clear&&popup_above_tray&&
        r.x1>=wm_tray_damage_left()&&r.x2<=(int)fb->width&&
-       r.y1>=(int)(fb->height-g_taskbar_h)&&r.y2<=(int)fb->height&&visibility_valid(r)){
+       r.y1>=(int)(fb->height-wm_effective_taskbar_h())&&r.y2<=(int)fb->height&&visibility_valid(r)){
         GpuPerfTimer timer(g_gpu_perf.tray_repair_ticks);
         wm_draw_taskbar_tray(r);
         ++g_gpu_perf.tray_repair_rects;
@@ -3130,7 +3167,7 @@ static bool wm_repair_retained_foreground(VisibleRect r){
            r.x2<=panel.x+panel.w&&r.y2<=panel.y+panel.h)return true;
     }
     // Shell bands can contain other decorations with wider repaint rules.
-    if(r.y1<60||r.y2>(int)(fb->height-g_taskbar_h))return false;
+    if(r.y1<60||r.y2>(int)(fb->height-wm_effective_taskbar_h()))return false;
 #if GPU_RETAINED_MENU
     const auto panel=g_retained_menu_panel;
     if(g_retained_menu_key&&wm_retained_menu_ready()&&g_menu_pixel_cache.key==g_retained_menu_key&&
@@ -3217,14 +3254,14 @@ static bool wm_draw_retained_animation([[maybe_unused]] uint64_t repair_menu_key
                     if(client.resize_grip&&plain.y2>client.client.y2-12)plain.y2=client.client.y2-12;
                     if(visibility_valid(plain)){
                         window_shadow_draw(
-                            {g_master_backbuffer,(int)fb->width,(int)(fb->height-g_taskbar_h),(int)fb->pitch,background_row},
+                            {g_master_backbuffer,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h()),(int)fb->pitch,background_row},
                             c.outer,plain,nullptr,0,shadow_repeats[s]);
                         used_background_row=true;
                     }
                     if(clip.y1<plain.y2)clip.y1=plain.y2;
                 }
                 if(visibility_valid(clip))window_shadow_draw(
-                    {g_master_backbuffer,(int)fb->width,(int)(fb->height-g_taskbar_h),(int)fb->pitch},
+                    {g_master_backbuffer,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h()),(int)fb->pitch},
                     c.outer,clip,nullptr,0,shadow_repeats[s]);
             }
         }
@@ -3400,7 +3437,7 @@ static void wm_gpu_geometry_sample(uint64_t signature){
     unsigned above=rainbow<count?count-rainbow-1:0;
     for(unsigned i=0;i<above;++i)layers[i]=entries[rainbow+1+i].layer;
     bool valid=rainbow<count&&gpu_occlusion_metrics(entries[rainbow].layer.client,
-        {0,0,(int)fb->width,(int)(fb->height-g_taskbar_h)},layers,above,metrics);
+        {0,0,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h())},layers,above,metrics);
     for(unsigned i=0;i<count;++i){
         const auto& e=entries[i];char line[512];char* end=line;
         auto text=[&](const char* value){while(*value&&end<line+sizeof(line)-1)*end++=*value++;};
@@ -3835,9 +3872,9 @@ retry_scene:
             int i=frame_order[s];const auto& r=rects[i];
             if(!sources[i].glass || !r.visible)continue;
             auto area=visibility_intersect({r.x1,r.y1+(int)g_title_h,r.x2,r.y2},
-                {0,0,(int)fb->width,(int)(fb->height-g_taskbar_h)});
+                {0,0,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h())});
             if(!visibility_valid(area)||area.y1>(int)max_y||area.y2<=(int)min_y)continue;
-            bool bounded=min_y>=60 && max_y<fb->height-g_taskbar_h &&
+            bool bounded=min_y>=60 && max_y<fb->height-wm_effective_taskbar_h() &&
                 (!g_menu_open||wm_retained_menu_ready());
             if(bounded && (area.x1>(int)max_x || area.x2<=(int)min_x))continue;
             if(s<occluders)occluders=s;
@@ -3928,7 +3965,7 @@ retry_scene:
                     {(int)min_x,(int)min_y,(int)max_x+1,(int)max_y+1});
         }
         if(!fullscreen_fast && !scaled_fast && !g_menu_open && !g_clipboard_open && !g_taskbar_popup &&
-           max_y<fb->height-g_taskbar_h && (!show_desktop_stats||min_y>=60)){
+           max_y<fb->height-wm_effective_taskbar_h() && (!show_desktop_stats||min_y>=60)){
             VisibleRect damage{(int)min_x,(int)min_y,(int)max_x+1,(int)max_y+1};
             gpu_scene_plan(&gpu_plan,damage,true);
             render_plan.client_count=frame_count;
@@ -3937,17 +3974,17 @@ retry_scene:
             retained_fast=gpu_retained_damage(gpu_plan,render_plan,damage,&retained_background);
         }
         if(!fullscreen_fast && !scaled_fast && !retained_fast)gpu_scene_plan(&gpu_plan,{0,(int)min_y,(int)fb->width,
-            (int)(max_y+1 < fb->height-g_taskbar_h ? max_y+1 : fb->height-g_taskbar_h)});
+            (int)(max_y+1 < fb->height-wm_effective_taskbar_h() ? max_y+1 : fb->height-wm_effective_taskbar_h())});
         if(!fullscreen_fast && !scaled_fast && !retained_fast && g_gpu_render_hook){
             gpu_scaled_scene_plan(&render_plan,{0,(int)min_y,(int)fb->width,
-                (int)(max_y+1<fb->height-g_taskbar_h?max_y+1:fb->height-g_taskbar_h)});
+                (int)(max_y+1<fb->height-wm_effective_taskbar_h()?max_y+1:fb->height-wm_effective_taskbar_h())});
             gpu_plan.accelerated|=render_plan.accelerated;
         }
     }
     bool ordered_scene=direct||alpha_scene||(!fullscreen_fast&&!scaled_fast&&!retained_fast&&
         exposed_shadow({0,(int)min_y,(int)fb->width,(int)max_y+1}));
     bool bounded_scene=ordered_scene&&(!g_menu_open||wm_retained_menu_ready())&&
-        (min_y>=60||(GPU_EXACT_REPAIRS&&direct&&!show_desktop_stats))&&max_y<fb->height-g_taskbar_h;
+        (min_y>=60||(GPU_EXACT_REPAIRS&&direct&&!show_desktop_stats))&&max_y<fb->height-wm_effective_taskbar_h();
     if(ordered_scene){
         // Shell/HUD paths still paint full rows. Ordinary client updates clip
         // background, cached chrome, shadows and clients to the real damage.
@@ -4034,7 +4071,7 @@ retry_scene:
         if (g_wallpaper && y < fb->height) {
             wrow = g_wallpaper + (uint64_t)y * fb->width;
         }
-        if (y >= fb->height - g_taskbar_h) continue; // Taskbar area
+        if (y >= fb->height - wm_effective_taskbar_h()) continue; // Taskbar area
 
         // Collect opaque spans for this scanline
         struct Span { int32_t x1, x2; };
@@ -4150,7 +4187,7 @@ retry_scene:
                 covers[cover_count++]={cover.x1,cover.y1,cover.x2,
                     sources[higher].alpha?cover.y1+(int)g_title_h:cover.y2};
             }
-            window_shadow_draw({g_master_backbuffer,(int)fb->width,(int)(fb->height-g_taskbar_h),(int)fb->pitch},
+            window_shadow_draw({g_master_backbuffer,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h()),(int)fb->pitch},
                 {r.x1,r.y1,r.x2,r.y2},{(int)min_x,(int)min_y,(int)max_x+1,(int)max_y+1},covers,cover_count,shadow_repeats[s]);
         }
         if(client_hidden[idx]){++g_scene_occluded_windows;continue;}
@@ -4162,7 +4199,7 @@ retry_scene:
         int32_t bottom = (int32_t)max_y + 1;
         int32_t dr2 = (r.y2 < bottom) ? r.y2 : bottom;
         // Don't draw windows over taskbar area
-        if (dr2 > (int32_t)(fb->height - g_taskbar_h)) dr2 = fb->height - g_taskbar_h;
+        if (dr2 > (int32_t)(fb->height - wm_effective_taskbar_h())) dr2 = fb->height - wm_effective_taskbar_h();
         if (dr1 >= dr2) continue;
 
         // GPU plans already subtract higher opaque windows. Apply the same
@@ -4400,7 +4437,7 @@ retry_scene:
     int32_t tb_y = (int32_t)fb->height - (int32_t)g_taskbar_h;
     int32_t tbr1 = (tb_y > (int32_t)min_y) ? tb_y : (int32_t)min_y;
     int32_t tbr2 = (int32_t)max_y;
-    if (tbr1 <= tbr2) {
+    if (!wm_fullscreen_active() && tbr1 <= tbr2) {
         // Blend icons and text in cached RAM before streaming these fully
         // rebuilt rows to the hidden display surface.
         auto* scanout=g_master_backbuffer;
@@ -4586,6 +4623,9 @@ retry_scene:
     static uint32_t cursor_save_buf[CURSOR_SPRITE_SIZE * CURSOR_SPRITE_SIZE];
     unsigned cursor_edges=wm_cursor_edges(ccx,ccy);
     OverlayFrame overlays;wm_capture_overlay(&overlays,{ccx,ccy,cursor_edges,cmb});
+    // The CPU scene blit must use the same visibility snapshot as overlay
+    // transitions, including fullscreen auto-hide and relative capture.
+    ccx=overlays.cursor.x;ccy=overlays.cursor.y;
     for(int y=0;y<CURSOR_SPRITE_SIZE;++y){
         int sy=ccy+y-CURSOR_SPRITE_ORIGIN;if(sy<0||sy>=(int)fb->height)continue;
         auto* pixels=(uint32_t*)(g_master_backbuffer+(uint64_t)sy*ptch);
@@ -4681,7 +4721,7 @@ static bool wm_compose_scene_repairs(const VisibleRegion& input){
        (g_menu_open&&!wm_retained_menu_ready()))return false;
     static VisibleRegion canonical{},region{};VisibleRect bounds{};
     if(!gpu_scene_repair_region(&canonical,input,{0,0,(int)fb->width,(int)fb->height},&bounds))return false;
-    int bottom=fb->height-g_taskbar_h,top_end=0,bottom_start=fb->height;
+    int bottom=fb->height-wm_effective_taskbar_h(),top_end=0,bottom_start=fb->height;
     region.count=0;
     for(unsigned i=0;i<canonical.count;++i){auto r=canonical.rects[i];
         if(r.y1<60&&r.y2>top_end)top_end=r.y2<60?r.y2:60;

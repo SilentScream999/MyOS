@@ -144,12 +144,36 @@ executable path. They load on demand through the desktop resource worker; they
 are not drawn by changing the user surface's pixel format. See
 [app resources](../docs/IMAGES.md).
 
+ABI 21 adds `WIN_POINTER` (232). `RelativeInput` in `src/gui/relative_input.h`
+contains cumulative signed 64-bit raw x/y device counts, captured flag and button
+mask. Reads do not consume motion. Mode 1 captures only a focused owned client;
+mode 2 releases it; mode 0 reads its state. Destination size/pages are validated.
+Capture hides and freezes the desktop pointer and bypasses desktop hit testing.
+Escape releases capture in the window manager and is still delivered to the app.
+Focus loss, hidden/minimized/destroyed windows and desktop menus also release it.
+An application must explicitly request a new capture after release. Existing
+56-byte `WIN_INPUT` snapshots retain their ABI and do not consume relative counts.
+
 ## Known problems
 
 * **Incomplete authorization.** Owner PID is recorded for cleanup, but window syscalls do not consistently reject another task's window ID. System-window buffer lookup can still expose a kernel address. Treat the API as trusted-prototype code.
 * **User-pointer and mapping cleanup need hardening.** Event output pointers are not fully validated, and destroyed surfaces' user mappings need explicit revocation before treating this as secure isolation.
 * **No present/ack protocol.** A client can write into the surface while the compositor is reading it (no double-buffering).
 * **`SYNC` returns success for nonexistent windows.**
+
+## Fullscreen
+
+ABI 22 adds `WIN_FULLSCREEN` (233), taking an owned window ID and mode:
+0 queries, 1 enters, 2 exits, 3 hides its fullscreen pointer, and 4 shows it.
+The result is the current fullscreen state (0/1), or -1 for invalid arguments,
+ownership, system windows, or cursor requests outside fullscreen.
+
+Fullscreen fills the display, removes the title bar and taskbar, and notifies
+native-resize clients to acquire a surface at the new dimensions. Apps should
+redraw their controls at the new pixel size. Leaving restores the prior bounds
+and maximized state. Escape also exits through the window manager, even if the
+application is busy. Taskbar and pointer suppression apply only while the
+fullscreen window is focused and desktop popups are closed.
 
 ## Basic usage
 

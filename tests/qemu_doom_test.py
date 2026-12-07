@@ -19,7 +19,7 @@ from audio_service_probe import AudioServiceProbe
 from run_explorer_tests import save_png
 
 class DoomProbe:
-    def __init__(self, probe):
+    def __init__(self, probe, executable='/bin/doom.wiz', elf='doom.elf'):
         self.p=probe
         source=(smoke.ROOT/'src/core/task.h').read_text()
         start=source.index('enum class TaskState');enum=source[start:source.index('};',start)+2]
@@ -35,12 +35,12 @@ class DoomProbe:
         head=probe.number('g_task_list');t=head
         for _ in range(256):
             name=probe.read(t+offsets['executable'],256).to_bytes(256,'little').split(b'\0')[0]
-            if name==b'/bin/doom.wiz':break
+            if name==executable.encode():break
             t=probe.read(t+offsets['next'],8)
             if t==head:raise AssertionError('Doom process exited before gameplay')
         self.task=t;self.cr3=probe.read(t+offsets['cr3'],8)
         self.symbols={line.split()[-1]:int(line.split()[0],16) for line in subprocess.check_output(
-            ['nm','-n','-C','doom.elf'],cwd=smoke.ROOT,text=True).splitlines() if len(line.split())>=3}
+            ['nm','-n','-C',elf],cwd=smoke.ROOT,text=True).splitlines() if len(line.split())>=3}
     def read(self,address,size):
         if (address&4095)+size>4096:
             first=4096-(address&4095)
@@ -151,8 +151,19 @@ def main():
         assert not game.read(game.symbols['gamekeydown']+0xad*4,4),'Focus loss left movement held'
         time.sleep(2)
         move(705,747);q.monitor('mouse_button 1');time.sleep(.1);q.monitor('mouse_button 0');time.sleep(.3)
-        move(300,180);angle=game.value('viewangle');move(350,180);time.sleep(.25)
-        assert game.value('viewangle')!=angle,'Client pointer motion did not turn player'
+        move(300,180);q.monitor('mouse_button 1');time.sleep(.1);q.monitor('mouse_button 0');time.sleep(.15)
+        assert probe.number('g_relative_win_id',4)==probe.number('g_focused_win_id',4),'Click did not capture pointer'
+        angle=game.value('viewangle');pointer=(probe.number('g_mouse_x',4),probe.number('g_mouse_y',4))
+        for _ in range(24):q.monitor('mouse_move 80 0');time.sleep(.02)
+        time.sleep(.2)
+        assert game.value('viewangle')!=angle,'Relative pointer motion did not turn player'
+        assert (probe.number('g_mouse_x',4),probe.number('g_mouse_y',4))==pointer,'Captured pointer reached desktop edges'
+        assert probe.number('g_relative_x')>=1920,'Raw relative counts were clamped or consumed by clock snapshots'
+        key('esc');assert probe.number('g_relative_win_id',4)==0xffffffff,'Escape did not release pointer'
+        key('esc');q.monitor('mouse_button 1');time.sleep(.1);q.monitor('mouse_button 0');time.sleep(.2)
+        assert probe.number('g_relative_win_id',4)!=0xffffffff,'Recapture failed'
+        key('meta_l');assert probe.number('g_relative_win_id',4)==0xffffffff,'Desktop menu did not release pointer'
+        key('meta_l')
         q.capture('doom-play')
         save_png(smoke.OUT/'doom-play.ppm', smoke.OUT/'doom-play.png')
         assert probe.number('hda::pcm_owner', 4)>0, 'Doom did not retain PCM output'

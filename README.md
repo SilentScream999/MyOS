@@ -31,7 +31,7 @@ See [power diagnostics, current limits and the hardware test procedure](docs/POW
 
 ## Build and run
 
-Use WSL/Linux with `make`, `clang`, `clang++`, `ld.lld`, `xorriso`,
+Use WSL/Linux with `make`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,
 `qemu-system-x86_64`, OVMF and e2fsprogs (`mke2fs`, `e2fsck`, `debugfs`).
 The `limine/` directory must contain the binary release files and installer;
 if missing, obtain the project's pinned release:
@@ -90,13 +90,19 @@ options; header dependencies are tracked automatically.
 
 ## What works
 
-- Native Doomgeneric port with software rendering, held keyboard and client-area
-  mouse controls, mixed PCM effects/General MIDI music and save/load support.
+- Native Doomgeneric port with software rendering, held keyboard and relative
+  mouse capture, mixed PCM effects/General MIDI music and save/load support.
   A sampled GM bank is bundled, with an OPL fallback. Supply a compatible
   IWAD through the file picker or optional build flag. Host/QEMU checks cover
   the port; the owner confirms smooth fullscreen play and the effects dropout
   fix and sampled music on ThinkPad. Cached WAD reads and concurrent desktop
-  loading pass QEMU checks; physical startup retesting remains. See [Doom](docs/DOOM.md).
+  loading are owner-confirmed on ThinkPad. Click during play to capture the
+  pointer; Esc releases it. See [Doom](docs/DOOM.md).
+
+- Native [Video Player](docs/VIDEO_PLAYER.md) for local H.264/AAC MP4 files,
+  shared audio, filtered aspect-ratio display, sharp resizable controls, true
+  fullscreen (F/F11, Escape to restore), pause, seeking, app volume/mute and replay.
+  Software decoding supports 8-bit 4:2:0 video; begin with 480p/720p clips.
 
 - MP3 file playback (`play /path/song.mp3`), shared mute/volume and multimedia-key
   controls, plus analog HDA diagnostics and short stereo test tones (`audio`,

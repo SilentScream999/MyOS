@@ -8,3 +8,4 @@ music_player
 file_search
 archive_manager
 doom
+video_player

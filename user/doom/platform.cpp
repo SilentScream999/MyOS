@@ -3,6 +3,7 @@
 #define NATIVE_HOST_TEST
 #include "user/native_file_dialog.h"
 #include "src/gui/game_input.h"
+#include "src/gui/relative_input.h"
 #include "iwad.h"
 #include "doomgeneric.h"
 extern "C" {
@@ -22,8 +23,9 @@ static char wad_path[256];
 static char save_dir[256];
 static GameInput input{};
 static bool previous[256];
-static bool had_mouse;
-static int mouse_x,mouse_y;
+static RelativeInput pointer{};
+static int64_t mouse_x;
+static bool click_held;
 static unsigned mouse_buttons;
 static void poll_events(){NativeEvent e{};for(unsigned i=0;i<64&&native_call(205,window,(uint64_t)&e);++i)if(e.type==7)doom_platform_exit(0);}
 static bool snapshot(){if(native_call(231,window,(uint64_t)&input,sizeof(input))){doom_log("Doom requires WyzarOS ABI 20.\n");doom_platform_exit(1);}return input.focused;}
@@ -44,6 +46,10 @@ extern "C" void DG_Init(){
 extern "C" void DG_DrawFrame(){
     poll_events();doom_sound_pump();
     for(unsigned i=0;i<640*400;++i)pixels[i]=DG_ScreenBuffer[i]|0xff000000u;
+    if(gamestate==GS_LEVEL&&!menuactive&&!pointer.captured){
+        NativeSurface surface{pixels,640,400};surface.rect(0,376,640,24,0xff18202a);
+        surface.text(8,381,"Click to capture mouse. Esc releases it.",0xffd0d6dd);
+    }
     if(const char*notice=doom_sound_notice()){
         NativeSurface surface{pixels,640,400};surface.rect(0,0,640,24,0xff18202a);
         surface.text(8,4,notice,0xffffd7a0,632,12);
@@ -83,13 +89,22 @@ extern "C" int DG_GetKey(int*pressed,unsigned char*key){
         if(now['a']){now[KEY_STRAFE_L]=true;now['a']=false;}if(now['d']){now[KEY_STRAFE_R]=true;now['d']=false;}
         if(now['e']){now[KEY_USE]=true;now['e']=false;}
     }
-    // Mouse aiming is deliberately confined to the client; leaving it drops
-    // buttons and resets the motion baseline. The desktop pointer stays usable.
-    bool mouse=input.focused&&input.x>=0&&input.x<640&&input.y>=0&&input.y<400;
-    unsigned buttons=mouse?input.buttons:0;
-    int dx=mouse&&had_mouse?input.x-mouse_x:0;
+    bool was_captured=pointer.captured;
+    native_call(232,window,(uint64_t)&pointer,sizeof(pointer),0);
+    bool playing=input.focused&&gamestate==GS_LEVEL&&!menuactive&&!now[KEY_ESCAPE];
+    bool click=bool(input.buttons&1);
+    if(pointer.captured&&!playing)native_call(232,window,(uint64_t)&pointer,sizeof(pointer),2);
+    if(playing&&!pointer.captured&&click&&!click_held){
+        native_call(232,window,(uint64_t)&pointer,sizeof(pointer),1);
+        mouse_x=pointer.x;was_captured=false;
+    }
+    int64_t motion=pointer.captured&&was_captured?pointer.x-mouse_x:0;
+    // Bound conversion into Doom's fixed-point event without losing ordinary counts.
+    if(motion>8191)motion=8191;if(motion< -8191)motion=-8191;
+    int dx=(int)motion;
+    unsigned buttons=pointer.captured?pointer.buttons:0;
     if(dx||buttons!=mouse_buttons){event_t e{};e.type=ev_mouse;e.data1=buttons;e.data2=dx*4;e.data3=0;D_PostEvent(&e);}
-    mouse_buttons=buttons;mouse_x=input.x;mouse_y=input.y;had_mouse=mouse;
+    mouse_buttons=buttons;mouse_x=pointer.x;click_held=click;
     for(unsigned k=1;k<256;++k)if(now[k]!=previous[k]){previous[k]=now[k];*pressed=now[k];*key=k;return 1;}
     return 0;
 }

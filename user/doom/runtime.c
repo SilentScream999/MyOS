@@ -35,7 +35,10 @@ char*strstr(const char*s,const char*t){size_t n=strlen(t);for(;*s;++s)if(!strncm
 
 /* Bounded reusable arena: loader-owned BSS is reclaimed with the process. */
 typedef struct Block { size_t size; struct Block *next; int free; } Block;
-static union { max_align_t alignment; unsigned char bytes[24*1024*1024]; } heap;
+#ifndef DOOM_HEAP_BYTES
+#define DOOM_HEAP_BYTES (24*1024*1024)
+#endif
+static union { max_align_t alignment; unsigned char bytes[DOOM_HEAP_BYTES]; } heap;
 static Block *blocks;
 void *doom_heap_base(void){return heap.bytes;}
 void *malloc(size_t n){

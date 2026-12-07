@@ -142,6 +142,8 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_GPU_INFO 228u
 #define SYS_FILE_OPERATION 229u // 0=snapshot,1=validate,2=guarded consume,3=publish staged file
 #define SYS_WIN_INPUT 231u // (owned window, GameInput*, sizeof(GameInput))
+#define SYS_WIN_POINTER 232u // (owned window, RelativeInput*, size, mode)
+#define SYS_WIN_FULLSCREEN 233u // owned window; 0 query, 1 enter, 2 exit, 3 hide cursor, 4 show; returns active state
 static GpuInfo gpu_info_snapshot();
 #define SYS_CHDIR   80u
 #define SYS_MKDIR   83u
@@ -822,6 +824,32 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             TtyIrqGuard guard;auto info=game_input_snapshot(win);
             copy_string_to_user(a2,(const char*)&info,sizeof(info));return 0;
         }
+        case SYS_WIN_POINTER: {
+            Window*win=wm_find_window((int)a1);
+            if(!win||!g_current_task||win->is_system||win->owner_pid!=g_current_task->pid||
+               a3!=sizeof(RelativeInput)||a4>2||!a2||a2>=USERSPACE_END||a3>USERSPACE_END-a2)return (uint64_t)-1;
+            // Match snapshot validation: every destination page must be writable.
+            for(uint64_t page=a2&~4095ULL;page<=((a2+a3-1)&~4095ULL);page+=4096){
+                uint64_t table=read_cr3()&PTE_ADDR_MASK;
+                for(int shift=39;shift>=12;shift-=9){
+                    uint64_t entry=((uint64_t*)(HHDM+table))[(page>>shift)&511];
+                    if((entry&(PRESENT|USER|WRITABLE))!=(PRESENT|USER|WRITABLE))return (uint64_t)-1;
+                    if(shift==12||((shift==30||shift==21)&&(entry&HUGE)))break;
+                    table=entry&PTE_ADDR_MASK;
+                }
+            }
+            TtyIrqGuard guard;
+            bool active=wm_relative_active();
+            if(a4==2&&g_relative_win_id==win->id){wm_relative_release();active=false;}
+            if(a4==1){
+                if(!game_input_snapshot(win).focused)return (uint64_t)-2;
+                if(!active){g_relative_win_id=win->id;g_relative_x=g_relative_y=0;g_needs_refresh=true;}
+                active=g_relative_win_id==win->id;
+            }
+            RelativeInput info{};
+            if(active&&g_relative_win_id==win->id)info={g_relative_x,g_relative_y,1,g_mouse_buttons};
+            copy_string_to_user(a2,(const char*)&info,sizeof(info));return 0;
+        }
         case SYS_GPU_INFO: {
             if(!a1||a1>=USERSPACE_END||sizeof(GpuInfo)>USERSPACE_END-a1)return (uint64_t)-1;
             auto info=gpu_info_snapshot();
@@ -920,6 +948,14 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             Window* win=wm_find_window((int)a1);
             if(a2>3840||a3>2160||!wm_enable_native_resize(win,(int)a2,(int)a3))return 0;
             return win->user_va;
+        }
+        case SYS_WIN_FULLSCREEN: {
+            Window*win=wm_find_window((int)a1);
+            if(!win||!g_current_task||win->is_system||win->owner_pid!=g_current_task->pid||a2>4)return (uint64_t)-1;
+            TtyIrqGuard guard;
+            if(a2==1||a2==2)wm_set_fullscreen(win,a2==1);
+            if(a2>=3){if(!win->fullscreen)return (uint64_t)-1;win->fullscreen_hide_cursor=a2==3;g_needs_refresh=true;}
+            return win->fullscreen?1:0;
         }
         case SYS_WIN_ACCEPT_RESIZE: {
             Window* win=wm_find_window((int)a1);

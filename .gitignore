@@ -5,6 +5,8 @@
 /build/packages/
 /build/console.elf
 /build/doom/
+/build/video/
+/video_player.elf
 /doom.elf
 wyzar-usb.img*
 *.tmp

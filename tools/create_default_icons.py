@@ -87,6 +87,15 @@ def desktop_symbol(name, x, y):
             color = (255, 229, 155)
         if inside(x, y, [(7, 53), (57.3, 53), (57, 55), (7, 55)]):
             color = (220, 151, 36)
+    elif name == 'video_player':
+        if 5 <= x <= 59 and 10 <= y <= 54:
+            color = (65, 71, 96)
+        if 11 <= x <= 53 and 14 <= y <= 50:
+            color = (29, 34, 54)
+        if any(a <= y <= a+5 for a in (14,25,36,47)) and (6 <= x <= 9 or 55 <= x <= 58):
+            color = (205, 214, 231)
+        if inside(x, y, [(25,21),(25,43),(43,32)]):
+            color = (215, 186, 255)
     elif name == 'music_player':
         # A navy record with silver rim and warm play badge. Use the same
         # full-canvas, shaded silhouettes as the other native app icons.
@@ -191,7 +200,7 @@ def icon(name, size):
             for sy in range(4):
                 for sx in range(4):
                     x, y = (px+(sx+.5)/4)*64/size, (py+(sy+.5)/4)*64/size
-                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings', 'file_search', 'archive_manager'):
+                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager'):
                         color = desktop_symbol(name, x, y)
                         if color is not None:
                             for i in range(3): sums[i] += color[i]
@@ -233,7 +242,7 @@ def icon(name, size):
 
 
 def main():
-    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'settings', 'file_search', 'archive_manager')
+    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=names, help='Regenerate one icon family')
     args = parser.parse_args()

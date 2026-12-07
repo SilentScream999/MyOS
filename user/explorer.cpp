@@ -617,6 +617,7 @@ static void open_selected() {
     if(text_document(path)){open_with_notepad();return;}
     if(image_document(path)){open_with_viewer();return;}
     if(native_music_file(path)){open_with_music();return;}
+    if(tool_extension(path,".mp4")){if(tool_open(path)<=0)status("Could not open Video Player.");return;}
     if(tool_extension(path,".zip")){
         if(tool_open(path)<=0)status("Could not open Archive Manager. Check /bin/archive_manager.wiz.");
         else status("ZIP opened in Archive Manager.");return;
@@ -629,11 +630,12 @@ static void open_selected() {
     else dialog_text[n]=0;
     native_copy(dialog_target,sizeof(dialog_target),primary_entry().name);dialog=PREVIEW;dirty=true;
 }
-static constexpr const char* open_apps[]={"/bin/notepad.wiz","/bin/image_viewer.wiz","/bin/music_player.wiz","/bin/archive_manager.wiz"};
-static constexpr const char* open_names[]={"Notepad","Image Viewer","Music Player","Archive Manager"};
-static const char* open_application(int choice){return choice<4?open_apps[choice]:open_custom;}
-static int open_choice_count(){return open_custom[0]?5:4;}
-static int recommended_open_choice(){return image_document(primary_entry().name)?1:native_music_file(primary_entry().name)?2:tool_extension(primary_entry().name,".zip")?3:0;}
+static constexpr const char* open_apps[]={"/bin/notepad.wiz","/bin/image_viewer.wiz","/bin/music_player.wiz","/bin/archive_manager.wiz","/bin/video_player.wiz"};
+static constexpr const char* open_names[]={"Notepad","Image Viewer","Music Player","Archive Manager","Video Player"};
+static constexpr int builtin_open_count=sizeof(open_apps)/sizeof(open_apps[0]);
+static const char* open_application(int choice){return choice<builtin_open_count?open_apps[choice]:open_custom;}
+static int open_choice_count(){return builtin_open_count+bool(open_custom[0]);}
+static int recommended_open_choice(){return image_document(primary_entry().name)?1:native_music_file(primary_entry().name)?2:tool_extension(primary_entry().name,".zip")?3:tool_extension(primary_entry().name,".mp4")?4:0;}
 static bool launch_open_application(const char* app,bool remember=false){
     char path[256];if(!selected_path(path)||primary_entry().type!=1)return false;
     if((int64_t)native_call(216,(uint64_t)app,(uint64_t)path)<=0){
@@ -654,7 +656,7 @@ static void advance_application_picker(){
         if(result==NativeFileDialog::CANCEL){application_picker.hide();dirty=true;break;}
         if(result==NativeFileDialog::ACCEPT){
             if(!app_name_supported(application_picker.result)){application_picker.tell("Choose a Wyzar app (.wiz) or an executable (.elf).");continue;}
-            native_copy(open_custom,256,application_picker.result);open_choice=4;open_focus=0;open_message[0]=0;reveal_open_choice();application_picker.hide();dirty=true;break;
+            native_copy(open_custom,256,application_picker.result);open_choice=builtin_open_count;open_focus=0;open_message[0]=0;reveal_open_choice();application_picker.hide();dirty=true;break;
         }
     }
     if(application_picker.window){application_picker.tick((unsigned)frame);if(application_picker.dirty)application_picker.render();}
@@ -668,8 +670,8 @@ static void choose_open_with() {
     if(selected<0||primary_entry().type!=1)return;
     load_preferences(false);open_custom[0]=open_extension[0]=open_message[0]=0;open_choice=recommended_open_choice();
     if(!ExplorerPreferences::extension(primary_entry().name,open_extension))open_extension[0]=0;
-    if(const char* app=preferences.application(primary_entry().name)){int found=-1;for(int i=0;i<4;++i)if(tool_equal(app,open_apps[i]))found=i;
-        if(found>=0)open_choice=found;else {native_copy(open_custom,256,app);open_choice=4;}}
+    if(const char* app=preferences.application(primary_entry().name)){int found=-1;for(int i=0;i<builtin_open_count;++i)if(tool_equal(app,open_apps[i]))found=i;
+        if(found>=0)open_choice=found;else {native_copy(open_custom,256,app);open_choice=builtin_open_count;}}
     open_remember=false;open_hover=-1;open_focus=open_first=0;open_last_choice=-1;
     dialog=OPEN_WITH;context_open=toolbar_more=address_edit=search_edit=false;reveal_open_choice();dirty=true;
 }
@@ -1730,8 +1732,8 @@ static void draw_open_with(){
         else if(at==2)native_draw_icon(surface,NativeIcon::Music,r.x+10,icon_y,24,BLUE);
         else if(at==3)native_draw_icon(surface,NativeIcon::Archive,r.x+10,icon_y,24,BLUE);
         else surface.wizard(r.x+10,icon_y,24);
-        const char* name=at<4?open_names[at]:open_custom;if(at==4)for(const char* p=name;*p;++p)if(*p=='/')name=p+1;
-        const char* descriptions[]={"Text documents","PNG and JPEG images","MP3 audio","ZIP archives","Your chosen application"};
+        const char* name=at<builtin_open_count?open_names[at]:open_custom;if(at==builtin_open_count)for(const char* p=name;*p;++p)if(*p=='/')name=p+1;
+        const char* descriptions[]={"Text documents","PNG and JPEG images","MP3 audio","ZIP archives","H.264/AAC MP4 video","Your chosen application"};
         surface.text(r.x+46,r.y+(layout.row_height>=40?5:(r.h-14)/2),name,INK,r.x+r.w-28,14);
         if(layout.row_height>=40)surface.text(r.x+46,r.y+23,descriptions[at],MUTED,r.x+r.w-28,10);
         if(selected_app)native_draw_icon(surface,NativeIcon::Forward,r.x+r.w-23,r.y+(r.h-14)/2,14,BLUE);

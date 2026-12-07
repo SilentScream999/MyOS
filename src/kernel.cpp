@@ -85,7 +85,7 @@ static bool begin_direct_scanout(DamageList& damage,VisibleRegion* exact_damage=
         for(int i=0;i<g_window_count;++i){
             auto* win=g_window_list[i];
             if(!wm_glass_needs_backdrop(win))continue;
-            auto pane=visibility_clip(win->x,win->y,win->w,win->h,0,fb->width,fb->height-g_taskbar_h);
+            auto pane=visibility_clip(win->x,win->y,win->w,win->h,0,fb->width,fb->height-wm_effective_taskbar_h());
             if(!g_cpu_glass_scanout_hook||!gpu_glass_stage_fits(pane,remaining))
                 return reject_scanout(Check::Policy);
         }
@@ -117,7 +117,7 @@ static bool begin_direct_scanout(DamageList& damage,VisibleRegion* exact_damage=
             TtyIrqGuard guard;
             stats_visible=wm_desktop_stats_visible();
         }
-        gpu_exact_frame_damage(changed,damage,fb->width,fb->height,g_taskbar_h,popup,stats_visible,tray_left);
+        gpu_exact_frame_damage(changed,damage,fb->width,fb->height,wm_effective_taskbar_h(),popup,stats_visible,tray_left);
         for(unsigned buffer=0;buffer<2;++buffer)for(unsigned i=0;i<changed.count;++i){
             if(!visibility_add_exact(&g_gpu_scanout_exact_damage[buffer],changed.rects[i])){
                 g_gpu_scanout_exact_damage[buffer].count=1;
@@ -128,7 +128,7 @@ static bool begin_direct_scanout(DamageList& damage,VisibleRegion* exact_damage=
 #endif
     {
     DamageList changed{};
-    gpu_frame_damage(changed,damage,fb->width,fb->height,g_taskbar_h,
+    gpu_frame_damage(changed,damage,fb->width,fb->height,wm_effective_taskbar_h(),
                      popup);
     for(unsigned buffer=0;buffer<2;++buffer){
         for(unsigned i=0;i<changed.n;++i){
@@ -169,11 +169,11 @@ static bool begin_direct_scanout(DamageList& damage,VisibleRegion* exact_damage=
                 stats_visible=wm_desktop_stats_visible();
             }
             gpu_exact_frame_damage(g_gpu_scanout_exact_damage[back],overlay,
-                fb->width,fb->height,g_taskbar_h,popup,stats_visible,tray_left);
+                fb->width,fb->height,wm_effective_taskbar_h(),popup,stats_visible,tray_left);
         }
         else
 #endif
-        gpu_frame_damage(g_gpu_scanout_damage[back],overlay,fb->width,fb->height,g_taskbar_h,popup);
+        gpu_frame_damage(g_gpu_scanout_damage[back],overlay,fb->width,fb->height,wm_effective_taskbar_h(),popup);
     }
     // Overflow merges can grow into shell rows. Normalize the final list too.
     damage_clear(&damage);
@@ -189,7 +189,7 @@ static bool begin_direct_scanout(DamageList& damage,VisibleRegion* exact_damage=
         }
     }else
 #endif
-    gpu_frame_damage(damage,g_gpu_scanout_damage[back],fb->width,fb->height,g_taskbar_h,
+    gpu_frame_damage(damage,g_gpu_scanout_damage[back],fb->width,fb->height,wm_effective_taskbar_h(),
                      popup);
     g_gpu_perf.repair_rects+=damage.n;
     for(unsigned i=0;i<damage.n;++i)g_gpu_perf.repair_pixels+=dmg_area(damage.r[i]);
@@ -650,6 +650,17 @@ uint32_t g_term_buf_height = 0;   // virtual backbuffer pixel height
 int32_t g_mouse_x = 400;
 int32_t g_mouse_y = 300;
 uint8_t g_mouse_buttons = 0;
+static void wm_relative_release(){
+    if(g_relative_win_id<0)return;
+    g_relative_win_id=-1;g_relative_x=g_relative_y=0;g_needs_refresh=true;
+}
+static bool wm_relative_active(){
+    if(g_relative_win_id<0)return false;
+    Window*w=wm_find_window(g_relative_win_id);
+    if(!w||!w->visible||w->minimized||g_focused_win_id!=w->id||
+       g_menu_open||g_clipboard_open||g_taskbar_popup){wm_relative_release();return false;}
+    return true;
+}
 static GameInput game_input_snapshot(Window*win){
     GameInput input{};input.tick_ms=g_tick_count;
     input.focused=win->visible&&!win->minimized&&g_focused_win_id==win->id&&
@@ -802,6 +813,7 @@ static void setup_pat() {
 uint64_t g_last_frame_ticks = 0;
 
 extern "C" void mouse_process_scroll(int8_t scroll_dy) {
+    if(wm_relative_active())return; // Captured games must not scroll desktop clients.
     if(g_taskbar_popup){wm_taskbar_scroll(scroll_dy);return;}
     if(g_clipboard_open){wm_clipboard_scroll(scroll_dy);return;}
     if (!fb) return;
@@ -831,6 +843,11 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
 
     g_mouse_prev_buttons = (uint8_t)g_mouse_buttons;
     g_mouse_buttons      = buttons;
+    if(wm_relative_active()){
+        // Accumulate before desktop clamping. Relative motion cannot hit an edge.
+        g_relative_x+=dx;g_relative_y+=dy;
+        return;
+    }
     bool btn_held     = (g_mouse_buttons  & 1);
     bool btn_was_held = (g_mouse_prev_buttons & 1);
     bool mouse_press  = btn_held && !btn_was_held;
@@ -864,7 +881,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
         int32_t mx = g_mouse_x, my = g_mouse_y;
         
         // Taskbar / Start button
-        if (my >= (int32_t)fb->height - (int32_t)g_taskbar_h) {
+        if (!wm_fullscreen_active() && my >= (int32_t)fb->height - (int32_t)g_taskbar_h) {
             if (mx >= 6 && mx <= (int32_t)(6 + g_sb_w)) {
                 // Start button toggles the menu
                 if (g_menu_open) wm_menu_close();
@@ -1273,7 +1290,7 @@ void compositor_thread_main() {
                     for(int i=0;i<g_window_count;++i){
                         auto* w=g_window_list[i];
                         if(!wm_glass_needs_backdrop(w))continue;
-                        auto area=visibility_clip(w->x,w->y,w->w,w->h,0,fb->width,fb->height-g_taskbar_h);
+                        auto area=visibility_clip(w->x,w->y,w->w,w->h,0,fb->width,fb->height-wm_effective_taskbar_h());
                         if(visibility_valid(area))damage_coalesce_glass(frame_dmg,{(unsigned)area.x1,
                             (unsigned)area.y1,(unsigned)area.x2-1,(unsigned)area.y2-1});
                     }

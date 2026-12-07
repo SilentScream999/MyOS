@@ -1,16 +1,17 @@
 # Possible next moves
 
-Updated 2026-12-06. These are options, not a committed execution order or delivery
+Updated 2026-12-07. These are options, not a committed execution order or delivery
 schedule. Implemented behavior belongs in the feature guides linked from
 [README](../README.md); current architecture is in [AI_HANDOFF](AI_HANDOFF.md).
 
 ## Current checkpoint
 
 - A native Doomgeneric port is implemented with software rendering, keyboard and
-  client-area mouse input, PCM effects/music and a separate IWAD. The owner
+  relative mouse capture, PCM effects/music and a separate IWAD. The owner
   confirms smooth fullscreen play, effects continuity and sampled GM music.
-  Faster startup and concurrent app launches now pass host/QEMU checks;
-  ThinkPad startup timing and responsiveness need the next hardware check.
+  Faster startup, concurrent app launches and shared audio are owner-confirmed.
+  MP4 continuity, sharp resizing and fullscreen are owner-confirmed on ThinkPad;
+  relative capture still needs physical retesting.
   See [Doom](DOOM.md) for game data, controls and remaining scope.
 
 - Multicore compositor placement, per-logical-CPU/topology reporting and Task
@@ -61,18 +62,17 @@ targets, not measured WyzarOS hardware throughput.
 
 ## Candidate projects
 
-The owner accepted E1M1 music and confirmed faster loading/concurrent launches
-on hardware. Shared OS mixing is now implemented and passes a real Doom +
-Music Player QEMU test with independent controls and cleanup. Case-insensitive
-local IWAD discovery also passes. These newest audio/WAD changes await the
-owner's ThinkPad retest.
+The owner accepted E1M1 music, faster loading/concurrent launches and shared
+audio/local IWAD discovery. Relative pointer capture and the first native
+H.264/AAC MP4 player are implemented; physical retesting is the next checkpoint.
 
 | Next move | First useful milestone | Scope / dependencies |
 |---|---|---|
-| Doom follow-up | Retest shared audio and mixed-case IWAD selection on ThinkPad, then relative mouse capture | Owner accepts fullscreen play, sampled GM music and the startup/concurrent-launch fix. Shared mixing and local Doom.WAD priority pass QEMU. See [Doom](DOOM.md). |
-| Add MP4 playback | Local H.264/AAC video with software decoding and synchronized PCM sound | Medium project: demuxing, decoder/runtime port, YUV-to-RGB conversion, timestamps and bounded queues. Start with known 480p/720p clips and measure throughput. |
+| Doom follow-up | Retest relative mouse capture on ThinkPad | Click during a level captures; Esc, focus loss and desktop menus release. Owner accepts fullscreen play, sampled GM music, concurrent loading and shared audio. See [Doom](DOOM.md). |
+| MP4 playback follow-up | Measure larger sources and plan higher-resolution decoding | Owner confirms smooth external-drive playback and flawless resized/fullscreen UI on ThinkPad. H.264/AAC playback is capped at 1920x1080; measure 1080p bitrate/frame-rate limits before increasing resolution. Stop/close writes `/home/video-status.txt`. Other codecs, subtitles and hardware decoding remain separate. See [Video Player](VIDEO_PLAYER.md). |
 | Add networking | Wired networking in QEMU with address configuration, ping and a basic TCP client | Large staged project: NIC driver, packet buffers, network stack and socket API. Start with one virtual NIC; add physical Ethernet, DHCP/DNS and Wi-Fi support in later stages. |
 | Add Bluetooth | Discover and pair a device through one supported USB Bluetooth adapter, then support a keyboard or mouse | Large hardware/protocol project: USB HCI transport, controller initialization, discovery, pairing/bond storage, L2CAP and the selected HID profile. Bluetooth audio and broader Classic/BLE profile coverage are separate milestones. |
+| Add SAM/SSAM support | Identify supported Surface Aggregator Module hardware and establish controller communication, then expose one useful device function | Owner-requested backlog item, 2026-12-07. Stage transport, protocol/event handling and device enumeration before battery, keyboard/touchpad or other model-specific integrations. Confirm hardware/model coverage before implementation. |
 | Explore accelerated Mesa | An Intel Iris-rendered textured scene presented in a native window | Large, uncertain port. Start with a bounded feasibility sprint, not a fixed delivery promise. Pin a Mesa version and inventory the runtime/kernel interfaces it actually needs. |
 | Port software Mesa | A software-rendered OpenGL demo in a native window | Medium-large runtime/platform port. Investigate Softpipe first; LLVMpipe adds LLVM/JIT and threading dependencies. This is an optional route, not a prerequisite for accelerated Mesa. |
 | Hardware cursor | Cursor-plane pointer updates with software fallback | Medium hardware project: inspect active firmware display state, gate supported layouts and preserve rollback. |

@@ -1,7 +1,7 @@
 # Doom
 
 The native Doomgeneric port is `/bin/doom.wiz`. Launch it from Start or run
-`run /bin/doom.wiz`. It requires WyzarOS ABI 20 and a separate compatible IWAD.
+`run /bin/doom.wiz`. It requires WyzarOS ABI 21 and a separate compatible IWAD.
 The engine uses software rendering into a 640×400 native window; desktop resizing
 and maximizing scale that canvas through the existing compositor.
 
@@ -43,11 +43,13 @@ Ctrl fires, Space or E uses doors, Shift runs and 1–7 select weapons. Esc open
 the menu, Enter confirms, Tab opens the map, F2 saves and F3 loads. WASD/E aliases
 apply during play; menus retain ordinary letters for save descriptions.
 
-The left mouse button fires and horizontal pointer movement turns while the
-pointer is inside the client. There is no pointer grab or relative-mouse mode
-yet; keyboard turning remains available at the screen edge. Focus loss and shell
-popups return released controls in the input snapshot. A still-held key can
-resume when focus returns. Minimized games continue simulating.
+Click the game during a level to capture the mouse. Horizontal relative motion
+turns without a desktop edge limit; the left button fires. Esc releases capture
+and opens the menu. Click again during play to recapture. Focus loss, minimized
+or closed windows and desktop popups also release capture. The desktop pointer
+is hidden and stays at its previous position while captured. Keyboard turning
+remains available. A still-held key can resume when focus returns. Minimized
+games continue simulating.
 
 Saves are stored in `/home/doom/saves/<IWAD filename>/`. The staged save is
 flushed and closed before safe publication through FILE_OPERATION. An I/O
