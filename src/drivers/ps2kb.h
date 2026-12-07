@@ -9,6 +9,7 @@
 #include "wm.h"
 #include "audio_hotkeys.h"
 #include "fn_trace.h"
+#include "game_keys.h"
 
 // ── Scancode Set 1 ───────────────────────────────────────────────────────────
 static const char ps2_set1_map[] = {
@@ -71,6 +72,7 @@ void ps2kb_irq_handler() {
 
     bool was_e0   = ps2_e0_prefix;
     ps2_e0_prefix = false;
+    game_keys_ps2(scancode,was_e0);
     if(was_e0&&((scancode&0x7f)==0x5b||(scancode&0x7f)==0x5c)){
         uint8_t bit=1u<<((scancode&0x7f)-0x5b);
         if(scancode&0x80)ps2_gui_held&=~bit;else ps2_gui_held|=bit;

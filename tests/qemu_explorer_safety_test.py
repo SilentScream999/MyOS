@@ -20,7 +20,7 @@ OFFSET=(2048+262144)*512
 def run(*args, **kwargs):
     return subprocess.run(*args, cwd=ROOT, check=True, **kwargs)
 
-def provision(bootlog_only=False):
+def provision(bootlog_only=False,replace_only=False,exfat=False):
     image=OUT/'explorer-safety-run.img'
     shutil.copyfile(OUT/'explorer-hardening-seed.img',image)
     obj=OUT/'explorer-safety-probe.o';elf=OUT/'explorer-safety-probe.elf'
@@ -36,13 +36,19 @@ def provision(bootlog_only=False):
     if bootlog_only:
         marker=OUT/'bootlog-copy-test-marker';marker.write_text('1')
         fixtures+=f'put /home/bootlog-copy-test {marker}\n'
+    if replace_only:
+        marker=OUT/'replace-copy-test-marker';marker.write_text('1')
+        fixtures+=f'put /home/replace-copy-test {marker}\n'
     manifest.write_text(fixtures)
     run([str(OUT/'ext4-image-tool'),str(partition),str(manifest)])
     with image.open('r+b') as dst,partition.open('rb') as src:
         dst.seek(OFFSET);shutil.copyfileobj(src,dst)
     removable=OUT/'explorer-safety-fat.img'
     with removable.open('wb') as disk:disk.truncate(64*1024*1024)
-    run(['mkfs.fat','-F','32','-n','SAFETYUSB',str(removable)],stdout=subprocess.DEVNULL)
+    if exfat:
+        run(['make','-s','.storage-test/format-fat-fixture'])
+        run([str(OUT/'format-fat-fixture'),str(removable),'exfat'])
+    else:run(['mkfs.fat','-F','32','-n','SAFETYUSB',str(removable)],stdout=subprocess.DEVNULL)
     layout=OUT/'explorer-safety-layout.cpp';binary=OUT/'explorer-safety-layout'
     layout.write_text('#define private public\n#include "src/core/text_clipboard.h"\n#undef private\n'
                       '#include <cstddef>\n#include <cstdio>\nint main(){printf("%zu %zu %zu",'
@@ -148,12 +154,47 @@ class Guest:
         assert 'File Explorer' in self.windows(),self.windows()
     def capture(self,label):
         path=OUT/f'explorer-safety-{label}.ppm';self.q.command('screendump',{'filename':str(path)});save_png(path,path.with_suffix('.png'))
+    def stack_report(self,executable):
+        # Derive PCB offsets from this build rather than guessing a layout.
+        source=(ROOT/'src/core/task.h').read_text()
+        start=source.index('enum class TaskState');enum=source[start:source.index('};',start)+2]
+        task='struct Task {'+source.split('struct Task {',1)[1].split('\n};',1)[0]+'\n};'
+        task=task.replace('pid_t','uint32_t').replace('file*','void*')
+        maxfds=source.split('#define MAX_FDS ',1)[1].splitlines()[0]
+        fields=('next','executable','stack_base','stack_size')
+        helper=OUT/'replace-stack-layout.cpp';binary=OUT/'replace-stack-layout'
+        helper.write_text('#include <cstdint>\n#include <cstddef>\n#include <cstdio>\n#define MAX_FDS '+maxfds+'\n'+enum+'\n'+task+
+            '\nint main(){printf("%zu %zu %zu %zu",'+','.join('offsetof(Task,'+field+')' for field in fields)+');}\n')
+        run(['clang++',str(helper),'-o',str(binary)])
+        offsets=dict(zip(fields,map(int,subprocess.check_output([str(binary)],text=True).split())))
+        head=self.scalar('g_task_list',8);current=head
+        for _ in range(256):
+            name=self.memory(current+offsets['executable'],256).split(b'\0')[0].decode()
+            if name==executable:
+                base=int.from_bytes(self.memory(current+offsets['stack_base'],8),'little')
+                size=int.from_bytes(self.memory(current+offsets['stack_size'],8),'little')
+                stack=self.memory(base,size)
+                assert int.from_bytes(stack[:8],'little')==0x57595a415253544b,executable+' stack guard corrupted'
+                prefix=next((i for i in range(8,size) if stack[i]),size)
+                print(f'{executable}: stack guard intact; {prefix-8} zero bytes above guard in {size}-byte stack',flush=True)
+                return
+            current=int.from_bytes(self.memory(current+offsets['next'],8),'little')
+            if current==head:break
+        raise AssertionError('Missing task '+executable)
     def close(self):self.q.close()
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--bootlog-only',action='store_true');args=parser.parse_args()
-    image,partition,removable,offsets=provision(args.bootlog_only);guest=Guest(image,removable,offsets)
+    parser=argparse.ArgumentParser();parser.add_argument('--bootlog-only',action='store_true');parser.add_argument('--replace-only',action='store_true');parser.add_argument('--exfat',action='store_true');args=parser.parse_args()
+    image,partition,removable,offsets=provision(args.bootlog_only,args.replace_only,args.exfat);guest=Guest(image,removable,offsets)
     try:
+        if args.replace_only:
+            guest.boot();guest.probe();value=guest.wait_signal('safety:replace-ready:');usb=value.split('safety:replace-ready:',1)[1];guest.explorer()
+            guest.go('/home/replace-source');guest.row();guest.key('ctrl-c');guest.go(usb);guest.key('ctrl-v',1)
+            guest.capture('replace-conflict');guest.key('r',.5);guest.wait_idle();guest.probe();guest.wait_signal('safety:replace-passed')
+            log=guest.q.capture('replace-checked');assert 'Kernel stack overflow' not in log,log[-3000:]
+            guest.stack_report('/bin/explorer.wiz')
+            guest.capture('replace-passed');print('PASS GUI Replace and 32 staged replacements on '+('exFAT' if args.exfat else 'FAT32')+' with intact kernel stack canaries',flush=True)
+            return
         if args.bootlog_only:
             guest.boot();guest.probe();value=guest.wait_signal('safety:bootlog-ready:');row=int(value.rsplit(':',1)[1]);guest.explorer()
             guest.go('/');guest.key('down')
@@ -183,6 +224,9 @@ def main():
         print('GUI overall move, recursive deletion, Retry/Skip, USB disconnect/reconnect exercised',flush=True)
         guest.go('/home/safety/keep');guest.row();guest.delete();guest.probe();guest.wait_signal('safety:verified')
         guest.capture('before-reboot')
+    except Exception:
+        guest.q.capture('explorer-safety-failure');guest.capture('failure')
+        raise
     finally:guest.close()
     # Abrupt guest exit leaves the journal active; the next boot must recover it
     # and the durable Trash record without a host filesystem repair first.

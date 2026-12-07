@@ -147,6 +147,18 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
         put('share/stb-image-license.txt', (ROOT / 'third_party/stb/LICENSE').read_bytes())
         put('share/miniz-license.txt', (ROOT / 'third_party/miniz/LICENSE').read_bytes())
         put('share/minimp3-license.txt', (ROOT / 'third_party/minimp3/LICENSE').read_bytes())
+        put('share/doomgeneric-license.txt', (ROOT / 'third_party/doomgeneric/LICENSE').read_bytes())
+        put('share/opal-license.txt', (ROOT / 'third_party/opal/LICENSE.txt').read_bytes())
+        put('share/tinysoundfont-license.txt', (ROOT / 'third_party/tinysoundfont/LICENSE').read_bytes())
+        # The initrd build stages the selected optional IWAD and its license.
+        # Install the same data into the persistent root used by normal boots;
+        # an ISO-only copy is hidden once that root is mounted.
+        doom_data = root / 'initrd_root/share/doom'
+        if doom_data.is_dir():
+            lines.append('mkdir /share/doom')
+            for asset in sorted(doom_data.iterdir()):
+                if asset.is_file() and (asset.suffix.lower() in ('.wad', '.sf2') or asset.name in ('IWAD-LICENSE.txt', 'TimGM6mb-COPYRIGHT.txt', 'TimGM6mb-COPYING.txt')):
+                    put('share/doom/' + asset.name, asset.read_bytes())
         # Seed replaceable default artwork without overwriting installed themes.
         for asset in sorted((ROOT / 'assets/icons/hicolor').rglob('*.png')):
             relative = asset.relative_to(ROOT / 'assets/icons').as_posix()

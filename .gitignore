@@ -4,6 +4,8 @@
 /initrd_root/bin/gpu_test.elf
 /build/packages/
 /build/console.elf
+/build/doom/
+/doom.elf
 wyzar-usb.img*
 *.tmp
 __pycache__/

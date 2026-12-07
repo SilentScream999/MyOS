@@ -8,7 +8,14 @@ static bool pcm_paused = false;
 static unsigned pcm_percent=100;
 static bool pcm_muted=false;
 static uint64_t pcm_gain_revision=1,pcm_gain_applied=0,pcm_gain_failed=0;
-static bool pcm_abandoned = false;
+static bool pcm_device_open=false;
+static unsigned pcm_kind=0;
+static PcmMixer pcm_clients{};
+static int16_t mix_output[PcmMixer::frames*2];
+static void client_debug(){
+    pcm_owner=pcm_clients.first();auto*c=pcm_clients.find(pcm_owner);
+    pcm_paused=c&&c->paused;pcm_percent=c?c->percent:100;pcm_muted=c&&c->muted;
+}
 static Task* service_thread = nullptr;
 static bool service_waiting=false,service_pending=true;
 static uint64_t service_iterations=0,volume_failed_revision=0;
@@ -22,7 +29,7 @@ static void wake_service(){
 }
 static void task_departed(pid_t pid){
     TtyIrqGuard guard;
-    if(pcm_owner && pcm_owner==pid){pcm_abandoned=true;audio_events::notify();}
+    if(auto*c=pcm_clients.find(pid)){c->abandoned=true;audio_events::notify();}
     if(g_fn_trace_owner==pid){g_fn_trace.deadline=0;audio_events::notify();}
 }
 static HdaPcmRing pcm{};
@@ -40,7 +47,7 @@ static bool firmware_identity() {
 }
 static bool apply_volume() {
     AudioVolume desired;uint64_t revision,gain_revision;
-    {TtyIrqGuard guard;desired=pcm_owner?volume.combined(pcm_percent,pcm_muted):volume;
+    {TtyIrqGuard guard;desired=volume;
         revision=g_audio_mixer.revision;gain_revision=pcm_gain_revision;}
     if (!live_route.count) {g_audio_mixer.applied=revision;pcm_gain_applied=gain_revision;return true;}
     unsigned dac = live_route.nodes[live_route.count - 1], pin = live_route.nodes[0];
@@ -69,7 +76,7 @@ static bool consume_volume_keys() {
         control_log_hex("Audio: deferred multimedia make code", key);
         {TtyIrqGuard guard;g_audio_mixer.key(key);} changed = true;
     }
-    if (g_audio_mixer.applied==g_audio_mixer.revision && pcm_gain_applied==pcm_gain_revision) return true;
+    if (g_audio_mixer.applied==g_audio_mixer.revision){pcm_gain_applied=pcm_gain_revision;return true;}
     if(changed){control_log_hex("Audio: volume percent", volume.percent);control_log_hex("Audio: muted", volume.muted);}
     return apply_volume();
 }
@@ -83,7 +90,8 @@ static void pcm_disconnect() {
         set(live_route.nodes[live_route.count - 1], 0x706, 0);
         set(live_route.nodes[0], 0x707, 0);
     }
-    live_route = {}; pcm_owner = 0;pcm_abandoned=false;pcm_paused=false;
+    live_route = {}; pcm_owner = 0;pcm_paused=false;
+    pcm_device_open=false;pcm_kind=0;pcm_clients.reset_timeline();
     pcm_percent=100;pcm_muted=false;pcm_gain_applied=pcm_gain_revision;
 }
 static bool pcm_service() {
@@ -102,6 +110,7 @@ static bool pcm_service() {
         pcm_stop(true); return false;
     }
     if (pcm.consumed != previous) pcm_progress_tick = g_tick_count;
+    {TtyIrqGuard guard;pcm_clients.advance(pcm.consumed);}
     if (g_tick_count - pcm_progress_tick > 500) {
         print((char*)"Audio: PCM DMA stalled"); pcm_stop(true); return false;
     }
@@ -117,7 +126,7 @@ static bool pcm_service() {
     return !pcm_fault;
 }
 static bool pcm_start() {
-    if (pcm_paused || pcm_running || !pcm.written || (pcm.consumed && pcm.consumed >= pcm.written)) return !pcm_fault;
+    if (pcm_running || !pcm.written || (pcm.consumed && pcm.consumed >= pcm.written)) return !pcm_fault;
     pcm.tick = pcm_progress_tick = g_tick_count;
     w8(stream + 3, 0x1c); fence(); w8(stream, 2);
     if (!wait([] { return r8(stream); }, 2, 2)) { pcm_fault = true; return false; }
@@ -137,7 +146,12 @@ static bool pcm_buffer_valid(uint64_t address, uint64_t bytes) {
     return true;
 }
 static int64_t pcm_open(unsigned kind, unsigned requested_rate) {
-    if (pcm_owner || !g_current_task) return -2;
+    if (!g_current_task||pcm_clients.find(g_current_task->pid)) return -2;
+    if(pcm_device_open){
+        if(pcm_fault)return -1;if(kind&&kind!=pcm_kind)return -3;
+        TtyIrqGuard guard;if(!pcm_clients.open(g_current_task->pid))return -2;
+        client_debug();klog_print("Audio: PCM stream opened\n");return requested_rate?48000:0;
+    }
     if (!kind) {
         // Prefer plugged headphones when pin presence detection is advertised.
         kind = available & 2 ? 1 : available & 4 ? 2 : 3;
@@ -148,8 +162,8 @@ static int64_t pcm_open(unsigned kind, unsigned requested_rate) {
     }
     HdaRoute route{};
     if (kind > 3 || !(available & (1u << kind)) || !hda_select_output_route(widgets, kind, route)) return -3;
-    unsigned rate = requested_rate == 44100 && (widgets[route.nodes[route.count - 1]].pcm_rates & (1u << 5)) ? 44100 : 48000;
-    unsigned stream_format = rate == 44100 ? 0x4011 : format;
+    unsigned rate = 48000; // All clients negotiate this common mixing format.
+    unsigned stream_format = format;
     if (firmware_identity() && thinkpad_audio::control(true, 1) < 0) {
         print((char*)"Audio: firmware unmute failed; inspect ThinkPad audio diagnostics"); return -1;
     }
@@ -172,72 +186,104 @@ static int64_t pcm_open(unsigned kind, unsigned requested_rate) {
     w32(stream + 8, pcm.capacity); w16(stream + 0xc, descriptors - 1); w16(stream + 0x12, stream_format);
     w8(stream + 2, 0x10); w8(stream + 3, 0x1c);
     pcm = {}; pcm_fault = false; pcm_running = false; pcm_paused = false;
-    live_route = route; pcm_owner = g_current_task->pid;pcm_abandoned=false;
+    live_route = route; pcm_owner = g_current_task->pid;
     pcm_percent=100;pcm_muted=false;++pcm_gain_revision;
+    pcm_device_open=true;pcm_kind=kind;
+    g_audio_mixer.applied=0; // Route setup resets amps; reapply the master gain.
+    {TtyIrqGuard guard;pcm_clients.reset_timeline();pcm_clients.open(g_current_task->pid);client_debug();}
     print((char*)"Audio: PCM stream opened");
     log_hex("Audio: PCM sample rate Hz", rate);
     log_hex("Audio: PCM DMA ring bytes", pcm.capacity);
     return requested_rate ? rate : 0;
 }
 static int64_t pcm_write(uint64_t address, unsigned bytes, bool nonblocking = false) {
+    if(!g_current_task)return -1;
     if (!pcm_buffer_valid(address, bytes)) return -4;
     unsigned done = 0;
     while (done < bytes) {
-        if (g_current_task->interrupt_requested || !pcm_service() || !consume_volume_keys()) return -1;
-        if (!pcm_running && !pcm_paused && pcm.consumed >= pcm.written && pcm.consumed) {
-            print((char*)"Audio: PCM underrun; playback stopped"); pcm_fault = true; return -1;
-        }
-        unsigned free = pcm.space();
-        unsigned offset = pcm.written % pcm.capacity;
-        unsigned count = bytes - done;
-        if (count > free) count = free;
-        if (count > pcm.capacity - offset) count = pcm.capacity - offset;
-        if (!count) { if(nonblocking)return done; sleep_ms(2); continue; }
-        auto* destination = (int16_t*)(HHDM + pcm_phys + offset);
-        const auto* source = (const int16_t*)(address + done);
-        if (!(widgets[live_route.nodes[live_route.count - 1]].caps & 4)) {
-            auto desired=volume.combined(pcm_percent,pcm_muted);
-            for (unsigned i = 0; i < count / 2; ++i) destination[i] = desired.muted?0:(int32_t)source[i] * desired.percent / 100;
-        } else memcpy(destination, source, count);
-        dma_flush(HHDM + pcm_phys + offset, count);
-        pcm.written += count; done += count;
-        if (pcm.written >= pcm.prefill && !pcm_start()) return -1;
+        if(g_current_task->interrupt_requested||pcm_fault)return done?done:-1;
+        unsigned count;
+        {TtyIrqGuard guard;auto*c=pcm_clients.find(g_current_task->pid);if(!c)return done?done:pcm_clients.count()?-2:-1;
+            count=pcm_clients.write(*c,(const int16_t*)(address+done),bytes-done);
+            if(c->written-c->mixed>=32768)c->started=true;
+            if(count)audio_events::notify();}
+        done+=count;if(!count){if(nonblocking)return done;sleep_ms(2);}
     }
     return done;
+}
+static void mix_service(){
+    if(!pcm_device_open||!pcm_service())return;
+    // At most ~85 ms is committed to hardware. Controls affect subsequent
+    // blocks; a paused/closed stream has only this bounded already-mixed tail.
+    while(pcm.space()>=PcmMixer::bytes){
+        if(pcm.written>pcm.consumed&&pcm.written-pcm.consumed>=16384)break;
+        if(pcm.written<pcm.consumed)pcm.written=pcm.consumed;
+        unsigned n;
+        {TtyIrqGuard guard;n=pcm_clients.mix(mix_output,pcm.written);}
+        if(!n)break;
+        if(!(widgets[live_route.nodes[live_route.count-1]].caps&4)){
+            AudioVolume master;{TtyIrqGuard guard;master=volume;}
+            for(unsigned i=0;i<n/2;++i)mix_output[i]=master.muted?0:(int32_t)mix_output[i]*(int32_t)master.percent/100;
+        }
+        unsigned offset=pcm.written%pcm.capacity,first=pcm.capacity-offset;if(first>n)first=n;
+        memcpy((void*)(HHDM+pcm_phys+offset),mix_output,first);dma_flush(HHDM+pcm_phys+offset,first);
+        if(first<n){memcpy((void*)(HHDM+pcm_phys),(char*)mix_output+first,n-first);dma_flush(HHDM+pcm_phys,n-first);}
+        pcm.written+=n;
+    }
+    pcm_start();
 }
 // Shared controls: 6=status, 7=open(kind), 8=write(ptr,bytes), 9=drain,
 // 10=close, 11=volume(0..100), 12=mute(0=off,1=on,2=toggle),
 // 13=try-write(ptr,bytes), 14=pause(1)/resume(0), 15=queued(start=0/1),
 // 16=played bytes, 17=stream volume(arg=0..100,bytes=mute 0/1).
-// Interactive operations retain opening-PID ownership.
+// Each PID owns one independent software stream. Only the service touches DMA.
 static int64_t control(uint64_t action, uint64_t arg, uint64_t bytes = 0) {
     if (action <= 5) {
-        if (pcm_owner && (action == 1 || action == 2)) return -2;
+        if ((pcm_clients.count()||pcm_running) && (action == 1 || action == 2)) return -2;
         return control_legacy(action, arg);
     }
     if (action > 17 || (action == 11 && arg > 100) || (action == 12 && arg > 2) ||
         (action == 17 && (arg>100 || bytes>1)) ||
         ((action == 14 || action == 15) && arg > 1) || (action == 16 && arg)) return -4;
     if (action == 6) return volume.percent | ((uint64_t)volume.muted << 8);
-    if(action == 17) {
+    if((action==8||action==13)&&bytes>65536)return -4;
+    if(action==7){
+        if(arg>3||(bytes&&bytes!=44100&&bytes!=48000))return -4;
+        // Joining an existing device is purely a queue allocation. It must
+        // not fail just because the hardware worker is filling a DMA block.
         TtyIrqGuard guard;
-        if(!pcm_owner)return -1;
-        if(!g_current_task || pcm_owner!=g_current_task->pid)return -2;
-        if(pcm_percent!=arg || pcm_muted!=bool(bytes)) {
-            pcm_percent=arg;pcm_muted=bool(bytes);++pcm_gain_revision;audio_events::notify();
+        if(pcm_device_open&&!pcm_fault&&pcm_clients.count())return pcm_open(arg,bytes);
+    }
+    if(action == 8 || action == 13)return pcm_write(arg,bytes,action==13);
+    if(action == 9){
+        for(;;){
+            {TtyIrqGuard guard;auto*c=g_current_task?pcm_clients.find(g_current_task->pid):nullptr;
+                if(!c)return pcm_clients.count()?-2:-1;
+                if(pcm_fault||c->paused||g_current_task->interrupt_requested)return -1;
+                c->started=true;if(!c->queued()){klog_print("Audio: PCM drain completed\n");return 0;}audio_events::notify();}
+            sleep_ms(2);
         }
-        return 0;
+    }
+    if(action==10||action==14||action==17||(action==15&&arg)){
+        TtyIrqGuard guard;
+        auto*c=g_current_task?pcm_clients.find(g_current_task->pid):nullptr;if(!c)return pcm_clients.count()?-2:-1;
+        if(action==10)pcm_clients.close(c->owner);
+        else if(pcm_fault)return -1;
+        else if(action==14)c->paused=arg;
+        else if(action==17){c->percent=arg;c->muted=bytes;++pcm_gain_revision;}
+        else c->started=true;
+        int64_t result=action==15?(int64_t)c->queued():0;
+        client_debug();audio_events::notify();return result;
     }
     if(action == 16 || (action == 15 && !arg)) {
         // Read the service's latest counters without acquiring hardware or
         // waking its worker. A paused player's elapsed-time UI must not turn
         // an event-driven audio service back into a periodic poller.
         TtyIrqGuard guard;
-        if(!pcm_owner)return -1;
-        if(!g_current_task || pcm_owner!=g_current_task->pid)return -2;
+        auto*c=g_current_task?pcm_clients.find(g_current_task->pid):nullptr;
+        if(!c)return pcm_clients.count()?-2:-1;
         if(pcm_fault)return -1;
-        return action==16 ? (int64_t)(pcm.consumed<pcm.written?pcm.consumed:pcm.written) :
-            (int64_t)(pcm.written>pcm.consumed?pcm.written-pcm.consumed:0);
+        return action==16?(int64_t)c->played:(int64_t)c->queued();
     }
     if (!attempted && control_legacy(0, 0) < 0) return -1;
     { TtyIrqGuard guard; if (busy) return -2; busy = true; }
@@ -248,45 +294,22 @@ static int64_t control(uint64_t action, uint64_t arg, uint64_t bytes = 0) {
         else g_audio_mixer.mute(arg);}
         result = apply_volume() ? 0 : -1;
     } else if (ready && action == 7) result = arg <= 3 && (!bytes || bytes == 44100 || bytes == 48000) ? pcm_open(arg, bytes) : -4;
-    else if (pcm_owner && g_current_task && pcm_owner == g_current_task->pid) {
-        if (action == 8 || action == 13) result = bytes <= 65536 ? pcm_write(arg, bytes, action == 13) : -4;
-        else if (action == 9) {
-            result = !pcm_paused && pcm_start() ? 0 : -1;
-            while (result == 0 && pcm_running) {
-                if (g_current_task->interrupt_requested || !pcm_service() || !consume_volume_keys()) result = -1;
-                if (pcm_running && result == 0) sleep_ms(2);
-            }
-            pcm_stop(result < 0); result = pcm_fault ? -1 : result;
-            log_hex("Audio: PCM bytes submitted", pcm.written);
-            print((char*)(result ? "Audio: PCM drain failed" : "Audio: PCM drain completed"));
-        } else if (action == 10) { pcm_disconnect(); result = 0; }
-        else if (action == 14) {
-            // Preserve the DMA position and queued samples across pause.
-            if(pcm_service()) {
-                if(arg) { pcm_stop(); pcm_paused=true; }
-                else { pcm_paused=false; pcm_start(); }
-                result=pcm_fault?-1:0;
-            }
-        } else if(action == 15) {
-            if(pcm_service() && pcm_start())
-                result=(int64_t)(pcm.written>pcm.consumed?pcm.written-pcm.consumed:0);
-        }
-    } else if (pcm_owner) result = -2;
     { TtyIrqGuard guard; busy = false;audio_events::notify(); }
     return result;
 }
 static void poll_hotkeys() {
     { TtyIrqGuard guard; if (busy) return; busy = true; }
-    if (pcm_owner) {
-        bool alive = false;
-        { TtyIrqGuard guard;
-          Task* task = g_task_list;
-          if (task) do { if (!pcm_abandoned && task->pid == pcm_owner && task->state != TaskState::DEAD && !task->interrupt_requested) alive = true; task = task->next; } while (task != g_task_list);
-        }
-        if (!alive) pcm_disconnect();
-        else pcm_service();
-    }
+    {TtyIrqGuard guard;
+        for(auto&c:pcm_clients.streams)if(c.owner){bool alive=false;Task*t=g_task_list;
+            if(t)do{if(t->pid==c.owner&&t->state!=TaskState::DEAD&&!t->interrupt_requested)alive=true;t=t->next;}while(t!=g_task_list);
+            if(c.abandoned||!alive)pcm_clients.close(c.owner);
+        }client_debug();}
     bool volume_ok=consume_volume_keys();
+    if(pcm_device_open){
+        if(!pcm_clients.count())pcm_disconnect();
+        else if(!volume_ok)pcm_stop(true); // Never leave stale DMA replaying after codec failure.
+        else mix_service();
+    }
     volume_failed_revision=volume_ok?0:g_audio_mixer.revision;
     pcm_gain_failed=volume_ok?0:pcm_gain_revision;
     fn_probe::poll();
@@ -302,7 +325,7 @@ static uint64_t service_deadline(uint64_t now){
        g_audio_hotkeys.count || (g_audio_mixer.revision!=g_audio_mixer.applied &&
                                 g_audio_mixer.revision!=volume_failed_revision) ||
        (pcm_owner && pcm_gain_revision!=pcm_gain_applied && pcm_gain_revision!=pcm_gain_failed))return now;
-    uint64_t next=pcm_running?now+2:0;
+    uint64_t next=(pcm_running||(!pcm_fault&&pcm_clients.available()))?now+2:0;
     auto take=[&](uint64_t at){if(at && (!next || at<next))next=at;};
     if(g_audio_hotkeys.repeating)take(g_audio_hotkeys.repeat_at);
     take(usb_media_deadline());

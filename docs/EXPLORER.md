@@ -258,7 +258,9 @@ snapshot. See [Archive Manager](ARCHIVE_MANAGER.md) for reading/extraction limit
   address field with Ctrl+V for a single path. Multiple paths are separated by
   newlines. This does not replace Explorer's file-copy selection.
 - Other files open a read-only text preview of up to 4 KiB. Binary files show a
-  message that no viewer is installed; image preview is future work.
+  message that no viewer is installed for their type. PNG/JPEG files already
+  open in Image Viewer; inline Explorer thumbnails/preview panes remain
+  separate follow-ups.
 - New folder, New file and Rename use a name dialog. Enter confirms; Escape cancels.
 - Copy/Cut and Paste process all selected items across folders. File copies are
   staged under an exclusive hidden temporary name and synchronized before publication.
@@ -471,3 +473,23 @@ badge bounds participate in damage tracking, including stationary Copy/Move
 changes and source closure. Cursor-only save/restore shortcuts are bypassed while
 the badge is present; the master scene stays free of preview pixels. Physical
 GPU validation remains separate from host/QEMU coverage.
+
+## Replace crash investigation (2026-12-06)
+
+The owner reported a kernel-stack overflow in `/bin/explorer.wiz` when replacing
+an existing `audio-status.txt` on the ThinkPad's external exFAT drive. The photo
+also shows repeated audio underruns; audio remains a separate unresolved issue.
+
+The debug kernel's shared syscall dispatcher reserved 7,384 stack bytes on
+every syscall, including file publication, before nested FAT/exFAT and USB work.
+Bulky syscall locals now live in separate non-inlined handlers. With the normal
+build flags, the dispatcher uses 648 bytes and the file-operation handler uses
+616 bytes. User-task kernel stacks remain 16 KiB; stack-canary checks remain on.
+`make test-syscall-stack` caps each of these two frames at 1,024 bytes.
+
+QEMU regressions complete the GUI conflict dialog's Replace action and 32
+subsequent staged replacements on each of exFAT and FAT32, with expected file
+bytes and an intact Explorer kernel-stack guard. FAT32/exFAT host tests also
+verify sector-write failure recovery. The owner subsequently confirmed the
+requested Replace retest worked on the ThinkPad. Broader filesystem/device
+coverage remains separate from this specific crash fix.

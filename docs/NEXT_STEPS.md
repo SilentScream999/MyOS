@@ -6,6 +6,13 @@ schedule. Implemented behavior belongs in the feature guides linked from
 
 ## Current checkpoint
 
+- A native Doomgeneric port is implemented with software rendering, keyboard and
+  client-area mouse input, PCM effects/music and a separate IWAD. The owner
+  confirms smooth fullscreen play, effects continuity and sampled GM music.
+  Faster startup and concurrent app launches now pass host/QEMU checks;
+  ThinkPad startup timing and responsiveness need the next hardware check.
+  See [Doom](DOOM.md) for game data, controls and remaining scope.
+
 - Multicore compositor placement, per-logical-CPU/topology reporting and Task
   Manager performance views are implemented. General application scheduling
   across cores remains future work; see [MULTICORE_PLAN](MULTICORE_PLAN.md).
@@ -20,6 +27,8 @@ schedule. Implemented behavior belongs in the feature guides linked from
   sorting/Hidden settings and default apps are implemented; Open with uses
   the shared content-sized dialog style.
   See [EXPLORER](EXPLORER.md) for limits and partial-operation semantics.
+- The tray audio icon uses bounded sizing for different taskbar sizes. Its
+  scaling fix and audio checks passed owner hardware testing on 2026-12-06.
 - Music Player includes seeking and repeat-one. Settings exposes system volume
   and mute. Playlists and additional audio formats remain future work.
 - The i7-7500U accelerated build `a38c068` recorded zero missed refreshes across
@@ -27,13 +36,16 @@ schedule. Implemented behavior belongs in the feature guides linked from
   60 FPS in all 20 recorded samples, including enlarged/maximized Glass over
   Rainbow. These results cover that run, not all hardware or workloads.
   See [GPU_STALL_FINDINGS](GPU_STALL_FINDINGS.md).
-- Image Viewer filtering changes are in progress: area filtering for reduction,
-  bilinear enlargement and original pixels at 100%. The owner plans to test
-  them on hardware; do not record that verification as complete.
+- Image Viewer filtering code is implemented: area filtering for reduction,
+  bilinear enlargement and original pixels at 100%. Owner Image Viewer
+  hardware testing passed on 2026-12-06.
 - Notepad now includes find/replace, logical line numbers, go-to-line and page
   navigation. Explorer has an integrated recursive search bar and ZIP creation
   for single/multiple files and folders. File Search and a stored/Deflate ZIP
-  Archive Manager are implemented;
+  Archive Manager are implemented. ZIP64 (while retaining normal ZIP32), archive
+  Details/Test, grouped Notepad undo/redo and shared content-sized popups are
+  complete. Ext4/RAMFS file/folder timestamps and parent-directory mtime updates
+  are also implemented. These must not reappear as pending feature work;
   see [Notepad](NOTEPAD.md), [search](FILE_SEARCH.md) and
   [archives](ARCHIVE_MANAGER.md) for current bounds and verification.
 
@@ -49,9 +61,15 @@ targets, not measured WyzarOS hardware throughput.
 
 ## Candidate projects
 
+The owner accepted E1M1 music and confirmed faster loading/concurrent launches
+on hardware. Shared OS mixing is now implemented and passes a real Doom +
+Music Player QEMU test with independent controls and cleanup. Case-insensitive
+local IWAD discovery also passes. These newest audio/WAD changes await the
+owner's ThinkPad retest.
+
 | Next move | First useful milestone | Scope / dependencies |
 |---|---|---|
-| Port Doom | Software-rendered Doom in a native window, with keyboard/mouse, timing and PCM sound | Focused port; no Mesa dependency. Choose a source port and runtime adapter, and test with a redistributable or owner-provided WAD. |
+| Doom follow-up | Retest shared audio and mixed-case IWAD selection on ThinkPad, then relative mouse capture | Owner accepts fullscreen play, sampled GM music and the startup/concurrent-launch fix. Shared mixing and local Doom.WAD priority pass QEMU. See [Doom](DOOM.md). |
 | Add MP4 playback | Local H.264/AAC video with software decoding and synchronized PCM sound | Medium project: demuxing, decoder/runtime port, YUV-to-RGB conversion, timestamps and bounded queues. Start with known 480p/720p clips and measure throughput. |
 | Add networking | Wired networking in QEMU with address configuration, ping and a basic TCP client | Large staged project: NIC driver, packet buffers, network stack and socket API. Start with one virtual NIC; add physical Ethernet, DHCP/DNS and Wi-Fi support in later stages. |
 | Add Bluetooth | Discover and pair a device through one supported USB Bluetooth adapter, then support a keyboard or mouse | Large hardware/protocol project: USB HCI transport, controller initialization, discovery, pairing/bond storage, L2CAP and the selected HID profile. Bluetooth audio and broader Classic/BLE profile coverage are separate milestones. |
@@ -63,9 +81,10 @@ targets, not measured WyzarOS hardware throughput.
 | Harden apps and syscalls | Malformed ELF rejection without leaks, then pointer/window ownership enforcement | Several focused stages; see application hardening below. |
 | Runtime clock settings | Persistent fixed UTC offset and tray updates without rebuilding | Small-medium first step; named zones/DST and UTC filesystem timestamps follow. |
 | Wallpaper settings | Choose a PNG/JPEG in Settings, apply it immediately and retain the choice across reboot | Small-medium project building on existing decoding and `/etc/desktop.cfg`. Add preview, Fill/Fit/Stretch/Center modes and an Explorer Set as wallpaper action; load outside rendering and retain the current wallpaper if decoding or saving fails. Current selection takes effect on reboot and stretches to the display. |
+| Laptop battery status | Tray battery icon and popup with charge percentage, charging/discharging state and AC connection | Read system-battery and AC-adapter information through supported ACPI interfaces and update outside rendering. Show the icon only when a system battery is detected; desktops without one have no battery icon. Handle battery removal and unavailable readings without inventing percentages. Add low-battery warnings; show remaining-time estimates only when reliable data is available. |
 | Broader CPU power management | Capability-based support and verified AC/battery profiles | Large hardware-dependent work; current startup correction is not a general governor. |
 | Music Player improvements | Playlists, more audio formats or persistent mixer settings | Small-medium per feature; seeking and repeat-one already exist. |
-| Finish Image Viewer filtering | Correct reduction/enlargement with acceptable large-image responsiveness | Small pending change; owner hardware testing is planned. |
+| General multicore scheduling | Run ordinary applications across CPUs, then expose a userspace thread API | Finer subsystem locking, application scheduling/load balancing and separate process/thread lifetime rules remain after the implemented compositor migration. See [MULTICORE_PLAN](MULTICORE_PLAN.md). |
 | Maintain documentation | Keep handoff, feature guides, test evidence and pending work consistent | Ongoing; separate implemented behavior from proposals and physical verification. |
 
 The first Mesa experiment can render offscreen and copy into existing window
@@ -83,16 +102,18 @@ separate media-engine work; it is not required for the initial player.
 ## Useful application candidates
 
 These extend the existing Explorer, Notepad, Image Viewer, Music Player, Settings
-and Task Manager. They are optional projects, not requirements for the next release.
+and Task Manager. The owner endorsed these suggestions for the backlog on
+2026-12-06; they are planned options with no fixed execution order or next-release
+commitment.
 
 | App / extension | First useful milestone | Dependencies / limits |
 |---|---|---|
 | Calculator | Keyboard-friendly arithmetic, parentheses, history and copy/paste | Small standalone app; define numeric precision and error behavior. |
 | Screenshot tool | Save the desktop or a selected region as PNG, with a save dialog | Add a bounded desktop capture API and PNG encoding; define whether capture includes the pointer. |
 | Archive Manager expansion | Sorting/filtering, UTF-8 and larger entry counts | Details, cancellable Test archive, folder navigation, selected extraction, verified member opening/export, destination folder selection and streaming ZIP64 reading/creation are implemented. Temporary previews retain smaller RAM bounds. See the desktop-app backlog below. |
-| File Search expansion | Search file contents or add optional wildcard matching | Cancellable recursive filename search, Explorer integration, paths and result opening are implemented. |
+| File Search expansion | Content/type/wildcard/size/date filters and larger standalone result sets | Explorer integration is implemented. Standalone File Search still retains at most 1,024 matches; bounded paging/streaming is a separate follow-up. Share matching and default-app routing across entry points. |
 | System information / diagnostics | Read-only hardware, driver and storage summary with exportable diagnostics | Extend existing telemetry; show unavailable values explicitly. Complements Task Manager's live performance views. |
-| Settings expansion | Wallpaper, clock, input preferences, file associations and saved audio settings | Add features incrementally with persistent settings and explicit runtime apply behavior. |
+| Settings expansion | Wallpaper, clock, input preferences and saved audio settings | Add persistent settings with explicit runtime apply behavior. Explorer extension defaults already work; a central association editor and adoption by other launch paths remain follow-ups. |
 | PDF reader | Open local PDFs, navigate pages and zoom | Larger renderer/runtime port; bound document memory and keep parsing outside the compositor. |
 | Paint | Pencil, shapes, color selection and PNG save with basic undo | Reuse image decoding and native surfaces; add encoding, an editable canvas and bounded undo history. |
 | Notepad expansion | Larger documents, line-ending controls and Unicode text | Find/replace, logical line numbers, go-to-line, Page Up/Down and 32-step grouped undo/redo are implemented. The existing 64 KiB/ASCII bounds remain. |
@@ -133,8 +154,9 @@ Remaining work, in suggested order rather than a delivery promise:
 | Explorer Properties metadata | Additional dates/attributes and allocated space | Recursive logical sizes, file/subfolder counts, progress, cancellation and partial-result reporting are implemented. Creation-date display, allocated-size accounting and richer metadata remain follow-ups. |
 | Explorer large listings | Faster page acquisition and a userspace heap API | Globally sorted 512-row pages, whole-result selection and operation preparation now work beyond 512 selections. A shared 24 MiB BSS slab arena bounds memory; true on-demand allocation and a directory-iterator API remain follow-ups. Each page currently rescans its source. |
 | Explorer browsing | Thumbnails, icon/list views, tabs and taskbar activation while dragging | Cross-window transfers, sidebar/favourite/device targets, hover-to-open, destination edge scrolling and a drag preview are implemented. Automatic page changes and covered/minimized window activation remain follow-ups. Bound thumbnail decoding/cache and retain keyboard access. |
-| Explorer preferences | Per-folder views and richer association management | Favourites, global starting sort/direction/Hidden settings and up to 32 extension defaults now persist. Open with supports built-in/custom apps, open once, remembered choice and reset. Per-folder settings and a separate associations editor remain follow-ups. |
-| Search filters | File type, wildcards, size/date and optional content matching | Both Explorer and standalone File Search should share matching semantics; content scanning needs encoding/binary limits and cancellation. |
+| Explorer preferences | Per-folder views and shared association management | Favourites, global starting sort/direction/Hidden settings and up to 32 extension defaults now persist. Open with supports built-in/custom apps, open once, remembered choice and reset. A central editor and shared default-app routing for File Search/other openers remain follow-ups. |
+| Terminal usability | Output selection and copy, then richer text interaction | Input editing/clipboard support already exists; selecting terminal output is separate work. |
+| Search filters | File type, wildcards, size/date and optional content matching | Both Explorer and standalone File Search should share matching semantics; content scanning needs encoding/binary limits and cancellation. Standalone results beyond 1,024 require their own bounded paging/streaming work. |
 | Notepad editing | Larger documents, selectable line endings and a configurable wrap mode | Bounded 32-step grouped undo/redo, saved-version tracking and visual wrapping are implemented. Current 64 KiB/ASCII limits remain; preserve atomic saves and incremental paint budgets. Unicode is shared work above. |
 
 ## GPU follow-up and validation
@@ -161,9 +183,10 @@ pointers, enforce window ownership and revoke live mappings on teardown.
 Normal task reap already releases loader-owned pages and private page tables.
 Keep the API's trusted-app boundary explicit until isolation is complete.
 
-Further app work includes Unicode, terminal output selection, configurable file
-associations and broader undo. Recursive copying, cross-volume moves and Trash
-restore are implemented; do not list them as new work. A general application SDK,
+Further app work includes Unicode, terminal output selection, shared default-app
+routing/association management and extending undo to additional editors. Explorer
+file associations and Notepad grouped undo/redo are already implemented. Recursive
+copying, cross-volume moves and Trash restore are implemented; do not list them as new work. A general application SDK,
 argument/environment passing and dynamic linking remain separate projects.
 
 ## Storage and clock semantics
@@ -192,21 +215,28 @@ should preserve that distinction and avoid rewriting historical timestamps.
 
 ## Audio, power and combined hardware checks
 
-- Retest fresh-boot E470 Fn keys without first running an audio command, including
+Owner report, 2026-12-06: Image Viewer testing, audio testing (including the
+tray icon follow-up) and combined physical boot passed. These checks are closed
+for the tested setup. The report does not specify a complete device/scenario
+matrix; broader coverage below is optional regression work, not a failed test.
+
+- Extended audio regression coverage can include fresh-boot E470 Fn keys without
+  first running an audio command, including
   hold/release, FnLock and popup state. The firmware profile is narrowly gated;
   general ACPI HKEY/GPE dispatch and live jack routing remain future work.
 - Dareu USB media keys are owner-confirmed. Broader tests include multiple
   keyboards, hub hotplug and unplugging a held volume key. Verify idle audio CPU
   after startup and after playback stops; the service sleeps on events when idle.
-- Add mixing, more formats and persistent volume settings as separate features.
-  Verify the tray speaker icon at different resolutions and mute/volume states.
+- Shared OS mixing is implemented; more formats and persistent volume settings remain separate features.
 - Expand CPU support only with capability checks and per-system AC/battery,
   idle/load, thermal and responsiveness evidence; see
   [POWER_DIAGNOSTICS](POWER_DIAGNOSTICS.md) and README's support boundary.
-- Retest boot/root selection, first-boot capacity setup, input during storage
+- Beyond the passed combined physical boot check, broader regression coverage
+  includes root selection, first-boot capacity setup, input during storage
   activity, file operations across reboot, app lifecycle and shutdown/restart
   with the boot disk present and removed. Include Intel laptop and Surface/USB-C
   setups; preserve saved files before reflashing.
 
 Record physical results separately from host/QEMU tests. The latest GPU laptop
-success does not close unrelated storage, input, audio or power verification.
+success and owner-confirmed checks do not establish coverage of every device
+or storage, input and power scenario.

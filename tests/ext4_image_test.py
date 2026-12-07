@@ -34,6 +34,10 @@ def main():
         packages.mkdir(parents=True)
         for name in bundled_packages() + helper_packages():
             (packages / name).write_bytes(b'first-' + name.encode())
+        doom_data = root / 'initrd_root/share/doom'
+        doom_data.mkdir(parents=True)
+        (doom_data / 'freedoom1.wad').write_bytes(b'first optional IWAD')
+        (doom_data / 'IWAD-LICENSE.txt').write_bytes(b'IWAD license')
 
         partition = work / 'partition.img'
         partition.write_bytes(install_ext4(None, root))
@@ -71,6 +75,9 @@ def main():
                 result.append((low if low<0x80000000 else low-0x100000000)+(extra&3)*0x100000000)
             return result
         personal_times=timestamps('/home/saved.txt')
+        assert read('/share/doom/freedoom1.wad') == b'first optional IWAD'
+        assert read('/share/doom/IWAD-LICENSE.txt') == b'IWAD license'
+        assert read('/share/doomgeneric-license.txt') == (ROOT / 'third_party/doomgeneric/LICENSE').read_bytes()
         assert all(value>0 for value in personal_times)
         assert all(value>0 for value in timestamps('/bin/explorer.wiz'))
         for name in bundled_packages():
@@ -87,10 +94,13 @@ def main():
         data = partition.read_bytes()
         for name in bundled_packages() + helper_packages():
             (packages / name).write_bytes(b'updated-' + name.encode())
+        (doom_data / 'freedoom1.wad').write_bytes(b'updated optional IWAD')
 
         partition.write_bytes(install_ext4(data, root))
         assert timestamps('/home/saved.txt')==personal_times
         assert read('/bin/init.elf') == b'new shell'
+        assert read('/share/doom/freedoom1.wad') == b'updated optional IWAD'
+        assert read('/share/doom/IWAD-LICENSE.txt') == b'IWAD license'
         for name in helper_packages():
             assert read('/share/system/' + name) == b'updated-' + name.encode(), name
         for name in bundled_packages():

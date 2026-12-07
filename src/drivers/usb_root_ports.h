@@ -73,6 +73,7 @@ static void usb_detach_branch(XHCIController* hc, uint8_t root, USBDevice* hub =
     for (int k = 0; k < keyboard_count; ++k)
         if (keyboards[k]->hc != hc || !usb_in_branch(keyboards[k], root, hub, port))
             keyboards[keep++] = keyboards[k];
+        else game_keys_remove((uintptr_t)keyboards[k]);
     keyboard_count = keep;
     keep = 0;
     for (int m = 0; m < mouse_count; ++m)

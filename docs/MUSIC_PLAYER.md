@@ -19,7 +19,7 @@ repeat-one. Restart, stop and repeat sit beside the centered Play/Pause control.
 
 The app supports MPEG Layer III mono/stereo at 8–48 kHz. It streams files through
 a 64 KiB input buffer, skips ID3v2 metadata, and uses the existing minimp3 decoder
-and continuous windowed-sinc resampler. Native 44.1/48 kHz playback bypasses
+and continuous windowed-sinc resampler. Native 48 kHz playback bypasses
 conversion when supported by the output. There is no whole-song allocation.
 The seek index has bounded memory and restores decoder history before playing
 from the chosen sample. The player shows elapsed/total time and audio format;
@@ -34,18 +34,22 @@ icons use compact artwork while retaining their existing click targets.
 The tray speaker scales with taskbar height (22 pixels at a 60-pixel taskbar,
 44 at 120) with a 12-pixel minimum; the fixed-size popup keeps its 22-pixel icon.
 
-The app owns the regular SYS_AUDIO PCM stream. ABI 12 adds partial nonblocking
-writes, pause/resume preserving DMA position, queued-byte queries/start and
+The app owns a per-PID SYS_AUDIO PCM stream. ABI 12 adds partial nonblocking
+writes, pause/resume preserving queued audio, queued-byte queries/start and
 consumed-byte queries. These keep decoding/submission incremental so window and
 picker events remain responsive. The audio service continues DMA and multimedia
 keys independently; a paused stream has no periodic DMA deadline. The existing
-`play <path.mp3>` console player remains available. One stream can own the
-output at a time; a busy output is reported with a retry instruction.
+`play <path.mp3>` console player remains available. Up to eight apps share the
+OS output, so Music Player and Doom can play together. Brief device setup or
+full-slot contention is retried on later UI ticks without discarding a frame.
 
 ABI 13 adds owner-scoped stream volume/mute (SYS_AUDIO action 17). The worker
-combines app and master levels without modifying the shared mixer, and applies
-hardware DAC attenuation where supported. Codecs without DAC gain use software
-scaling for newly queued PCM; volume changes there can lag by the buffered audio.
+applies each app's gain/mute in software before summing; master attenuation is
+applied once at the hardware DAC where supported, or at the final software output.
+App pause, volume and mute take effect after the already-mixed hardware tail
+(about 90 ms including one mixing block). Other apps continue; elapsed time counts only this
+stream's actual played samples. A fully paused/idle system stops periodic audio
+service after its tail drains.
 Stream settings reset at open, and the player reapplies its retained app level.
 Mouse-move events report held buttons so a release outside the client cancels
 the slider drag on reentry.

@@ -24,6 +24,12 @@ static void exec_trampoline() {
     if (!g_current_task || !g_current_task->user_entry) hcf();
     enter_usermode(g_current_task->user_entry, g_current_task->user_stack);
 }
+// Yield only outside allocator/page-table/filesystem critical sections. Each
+// loader owns its file and unpublished address space until the task is ready.
+static void exec_load_checkpoint(){
+    uint64_t flags;__asm__ volatile("pushfq; popq %0":"=r"(flags)::"memory");
+    if(g_scheduler_ready&&(flags&(1u<<9)))yield();
+}
 
 // ── execve_memory ─────────────────────────────────────────────────────────────
 // Load an ELF executable from a memory buffer, create a new process around it,
@@ -65,11 +71,12 @@ static Task* execve_memory(const uint8_t* elf_data) {
                     map_page_in(new_cr3,p,phys,0x04|0x02|USER_PAGE_OWNED);
                 }
                 auto* destination=(uint8_t*)(HHDM+phys);
-                memset(destination,0,PAGE_SIZE);
+                // alloc_phys_page already zeroes the entire page, including BSS.
                 uint64_t begin=p>vaddr?p:vaddr;
                 uint64_t end=p+PAGE_SIZE;
                 if(end>vaddr+filesz)end=vaddr+filesz;
                 if(end>begin)memcpy(destination+(begin-p),elf_data+offset+(begin-vaddr),end-begin);
+                if(((p-start_page)/PAGE_SIZE+1)%64==0)exec_load_checkpoint();
             }
         }
     }
@@ -87,7 +94,7 @@ static Task* execve_memory(const uint8_t* elf_data) {
             phys=alloc_phys_page();
             map_page_in(new_cr3,p,phys,0x04|0x02|USER_PAGE_OWNED);
         }
-        memset((void*)(HHDM+phys),0,PAGE_SIZE);
+        // alloc_phys_page guarantees a zeroed stack page.
     }
     
     // ── Create the PCB ────────────────────────────────────────────────────────
@@ -159,7 +166,15 @@ static Task* execve_path(const char* path) {
         return nullptr;
     }
 
-    uint64_t read_bytes = vfs_read(&f, buf, sz);
+    // Bound each filesystem-lock hold. A different launch can read its small
+    // executable between these chunks instead of waiting behind the whole ELF.
+    uint64_t read_bytes=0,revision=f.vn->revision;
+    while(read_bytes<sz){
+        uint64_t amount=sz-read_bytes;if(amount>65536)amount=65536;
+        uint64_t got=vfs_read(&f,buf+read_bytes,amount);
+        if(!got||got>amount||f.vn->revision!=revision)break;read_bytes+=got;
+        exec_load_checkpoint();
+    }
     vfs_close(&f);
 
     if (read_bytes != sz) {

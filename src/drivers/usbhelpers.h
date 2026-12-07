@@ -399,6 +399,7 @@ static bool hub_get_port_status(USBDevice &hub, uint16_t port, uint8_t* status4)
 }
 
 /* ── Keyboard / mouse / hub arrays ────────────────────────── */
+#include "game_keys.h"
 #define MAX_KEYBOARDS 8
 static  USBDevice*    keyboards[MAX_KEYBOARDS];
 static  int           keyboard_count = 0;
@@ -1621,6 +1622,7 @@ static void setupUSB(XHCIController* hc) {
 	int new_kbd = 0;
 	for (int k = 0; k < keyboard_count; k++) {
 		if (keyboards[k] && keyboards[k]->hc != hc) keyboards[new_kbd++] = keyboards[k];
+        else if(keyboards[k])game_keys_remove((uintptr_t)keyboards[k]);
 	}
 	keyboard_count = new_kbd;
 	

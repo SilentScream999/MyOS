@@ -69,6 +69,8 @@
 #include "drivers/hda.h"
 #include "firmware_diag.h"
 #include "file_operations.h"
+#include "gui/game_input.h"
+static GameInput game_input_snapshot(Window*);
 
 // ── MSR addresses ─────────────────────────────────────────────────────────────
 
@@ -139,6 +141,7 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_CPU_TOPOLOGY 227u // CpuTopology*: physical-core grouping of online logical CPUs
 #define SYS_GPU_INFO 228u
 #define SYS_FILE_OPERATION 229u // 0=snapshot,1=validate,2=guarded consume,3=publish staged file
+#define SYS_WIN_INPUT 231u // (owned window, GameInput*, sizeof(GameInput))
 static GpuInfo gpu_info_snapshot();
 #define SYS_CHDIR   80u
 #define SYS_MKDIR   83u
@@ -624,6 +627,119 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     }
     return result;
 }
+// Keep bulky per-syscall locals off unrelated syscall paths. At -O0 the
+// shared switch otherwise reserves all of them on every 16 KiB task stack.
+static __attribute__((noinline)) uint64_t sys_dispatch_file_operation(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
+    char path[256];
+    if(a1==3){char target[256];
+        return get_user_path(a2,path,256)&&get_user_path(a3,target,256)?vfs_publish(path,target):(uint64_t)-1;}
+    if(a1>2||!g_current_task||a2>=MAX_FDS||!a4||a4>=USERSPACE_END||sizeof(FileSnapshot)>USERSPACE_END-a4||
+        !get_user_path(a3,path,256))return (uint64_t)-1;
+    file* f=g_current_task->fd_table[a2];if(!f)return (uint64_t)-1;
+    if(a1==0)return vfs_file_snapshot(f,path,(FileSnapshot*)a4);
+    FileSnapshot expected=*(const FileSnapshot*)a4;
+    if(a1==1)return vfs_snapshot_matches(f,path,expected)?0:(uint64_t)-1;
+    int result=vfs_consume_snapshot(f,path,expected);
+    if(result!=-1){g_current_task->fd_table[a2]=nullptr;kfree(f);}return result;
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_rename(uint64_t nr, uint64_t a1, uint64_t a2) {
+    char path[256], destination[256];
+    if (!get_user_path(a1, path, sizeof(path)) || !get_user_path(a2, destination, sizeof(destination))) return (uint64_t)-1;
+    return nr == SYS_EXCHANGE ? vfs_exchange(path, destination) : vfs_rename(path, destination);
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_replace(uint64_t a1, uint64_t a2, uint64_t a3) {
+    char path[256];
+    if (!get_user_path(a1, path, sizeof(path))) return (uint64_t)-1;
+    return vfs_replace(path, (const void*)a2, a3);
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_launch(uint64_t a1, uint64_t a2, uint64_t a3) {
+    char path[256];if(a2>1||!get_user_path(a1,path,sizeof(path))||
+        (a3&&(a3>=USERSPACE_END||sizeof(uint64_t)>USERSPACE_END-a3)))return (uint64_t)-1;
+    bool gui=false;int64_t pid=launch_program(path,a2==1,&gui);
+    if(pid>0&&a3)*(uint64_t*)a3=gui?1:0;return pid;
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_open_with(uint64_t a1, uint64_t a2, uint64_t a3) {
+    char app[256],document[256];
+    if(a3>1||!get_user_path(a1,app,sizeof(app))||!get_user_path(a2,document,sizeof(document)))return (uint64_t)-1;
+    bool gui=false;return launch_program(app,a3==0,&gui,document);
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_cpu_info(uint64_t a1) {
+    if(!a1 || a1>=USERSPACE_END || sizeof(CpuSnapshot)>USERSPACE_END-a1)return (uint64_t)-1;
+    TtyIrqGuard guard;
+    CpuSnapshot snapshot{};snapshot.tick_ms=g_tick_count;
+    for(unsigned i=0;i<32;++i){
+        auto* cpu=__atomic_load_n(&g_cpu_registry[i],__ATOMIC_ACQUIRE);
+        if(cpu)snapshot.cpus[snapshot.count++]=cpu_info_snapshot(*cpu);
+    }
+    copy_string_to_user(a1,(const char*)&snapshot,sizeof(snapshot));return 0;
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_cpu_topology(uint64_t a1) {
+    if(!a1 || a1>=USERSPACE_END || sizeof(CpuTopology)>USERSPACE_END-a1)return (uint64_t)-1;
+    TtyIrqGuard guard;
+    CpuTopology topology=cpu_topology_snapshot();
+#if SMP_SELF_TEST
+    g_test_cpu_topology=topology;
+#endif
+    copy_string_to_user(a1,(const char*)&topology,sizeof(topology));return 0;
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_process_info(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    uint64_t capacity=a2&~PROCESS_INFO_WITH_PLACEMENT;
+    bool placed=(a2&PROCESS_INFO_WITH_PLACEMENT)!=0;
+    if(capacity>256 || (capacity && (!a1 || a1>=USERSPACE_END || capacity*sizeof(ProcessInfo)>USERSPACE_END-a1)) ||
+       !a3 || a3>=USERSPACE_END || sizeof(ProcessTotals)>USERSPACE_END-a3 ||
+       (a4 && (a4>=USERSPACE_END || sizeof(ProcessMetadata)>USERSPACE_END-a4)) ||
+       (placed && (!a5 || a5>=USERSPACE_END || sizeof(ProcessPlacement)>USERSPACE_END-a5))) return (uint64_t)-1;
+    TtyIrqGuard guard;
+    uint64_t now=scheduler_cycles();scheduler_account_cpu(now);
+    ProcessTotals totals{now-g_cpu_started_at,g_idle_tsc_accum};
+    copy_string_to_user(a3,(const char*)&totals,sizeof(totals));
+    ProcessMetadata metadata{};metadata.tick_ms=g_tick_count;
+    ProcessPlacement placement{};
+    uint64_t count=0;Task* t=g_task_list;
+    if(t) do {
+        if(count<capacity) {
+            ProcessInfo info{};info.pid=t->pid;info.state=(uint32_t)t->state;info.cpu_cycles=t->cpu_cycles;
+            placement.cpu[count]=t->pinned_cpu;
+            const char* name=t->executable[0]?t->executable:"Kernel worker";
+            unsigned i=0;for(;name[i]&&i<255;++i)info.name[i]=name[i];
+            copy_string_to_user(a1+count*sizeof(info),(const char*)&info,sizeof(info));
+            if(a4)metadata.kinds[count]=!t->user_entry?PROCESS_KERNEL:
+                (t->gui_app||t->console||t->pid==g_terminal_foreground_pid)?PROCESS_PROGRAM:PROCESS_BACKGROUND;
+        }
+        ++count;t=t->next;
+    } while(t!=g_task_list);
+    if(a4)copy_string_to_user(a4,(const char*)&metadata,sizeof(metadata));
+    if(placed)copy_string_to_user(a5,(const char*)&placement,sizeof(placement));
+    return count;
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_storage_state(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
+    if (a1 == 0) return vfs_storage_generation;
+    if(a1==2||a1==3){
+        if(!a3||a3>=USERSPACE_END||a4<256||256>USERSPACE_END-a3)return (uint64_t)-1;
+        if(a1==3)return vfs_mount_path(a2,(char*)a3);
+        char source[256];if(!get_user_path(a2,source,256))return (uint64_t)-1;
+        return vfs_volume_path(source,(char*)a3);
+    }
+    char path[256];
+    if (a1 != 1 || !get_user_path(a2, path, sizeof(path))) return (uint64_t)-1;
+    vnode* vn = vfs_namei(path);
+    return vn && vn->ops && vn->ops->eject ? 1 : 0;
+}
+
+static __attribute__((noinline)) uint64_t sys_dispatch_eject(uint64_t a1) {
+    char path[256];
+    if (!get_user_path(a1, path, sizeof(path))) return (uint64_t)-1;
+    return vfs_eject(path);
+}
+
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     switch (nr) {
         case SYS_AUDIO: return (uint64_t)hda::control(a1, a2, a3);
@@ -632,34 +748,14 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_WRITE:  return sys_write(a1, a2, a3);
         case SYS_OPEN:   return sys_open(a1, a2);
         case SYS_CLOSE:  return sys_close(a1);
-        case SYS_FILE_OPERATION: {
-            char path[256];
-            if(a1==3){char target[256];
-                return get_user_path(a2,path,256)&&get_user_path(a3,target,256)?vfs_publish(path,target):(uint64_t)-1;}
-            if(a1>2||!g_current_task||a2>=MAX_FDS||!a4||a4>=USERSPACE_END||sizeof(FileSnapshot)>USERSPACE_END-a4||
-                !get_user_path(a3,path,256))return (uint64_t)-1;
-            file* f=g_current_task->fd_table[a2];if(!f)return (uint64_t)-1;
-            if(a1==0)return vfs_file_snapshot(f,path,(FileSnapshot*)a4);
-            FileSnapshot expected=*(const FileSnapshot*)a4;
-            if(a1==1)return vfs_snapshot_matches(f,path,expected)?0:(uint64_t)-1;
-            int result=vfs_consume_snapshot(f,path,expected);
-            if(result!=-1){g_current_task->fd_table[a2]=nullptr;kfree(f);}return result;
-        }
+        case SYS_FILE_OPERATION: return sys_dispatch_file_operation(a1, a2, a3, a4);
         case SYS_FSYNC:
             return g_current_task && a1 < MAX_FDS ? vfs_fsync(g_current_task->fd_table[a1]) : (uint64_t)-1;
         case SYS_FTRUNCATE:
             return g_current_task && a1 < MAX_FDS ? vfs_ftruncate(g_current_task->fd_table[a1], a2) : (uint64_t)-1;
         case SYS_EXCHANGE:
-        case SYS_RENAME: {
-            char path[256], destination[256];
-            if (!get_user_path(a1, path, sizeof(path)) || !get_user_path(a2, destination, sizeof(destination))) return (uint64_t)-1;
-            return nr == SYS_EXCHANGE ? vfs_exchange(path, destination) : vfs_rename(path, destination);
-        }
-        case SYS_REPLACE: {
-            char path[256];
-            if (!get_user_path(a1, path, sizeof(path))) return (uint64_t)-1;
-            return vfs_replace(path, (const void*)a2, a3);
-        }
+        case SYS_RENAME: return sys_dispatch_rename(nr, a1, a2);
+        case SYS_REPLACE: return sys_dispatch_replace(a1, a2, a3);
         case SYS_STAT:   return sys_stat(a1, a2);
         case SYS_LSEEK:  return (uint64_t)sys_lseek(a1, (int64_t)a2, a3);
         case SYS_UNLINK: return sys_unlink(a1);
@@ -676,18 +772,9 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_GETPID: return sys_getpid();
         case SYS_READDIR: return sys_readdir(a1, a2, a3, a4, a5);
         case SYS_SPAWN:   return sys_spawn(a1);
-        case SYS_LAUNCH: {
-            char path[256];if(a2>1||!get_user_path(a1,path,sizeof(path))||
-                (a3&&(a3>=USERSPACE_END||sizeof(uint64_t)>USERSPACE_END-a3)))return (uint64_t)-1;
-            bool gui=false;int64_t pid=launch_program(path,a2==1,&gui);
-            if(pid>0&&a3)*(uint64_t*)a3=gui?1:0;return pid;
-        }
+        case SYS_LAUNCH: return sys_dispatch_launch(a1, a2, a3);
         case SYS_CONSOLE:return a1==7?sys_console_wait(a2):sys_console(a1,a2,a3);
-        case SYS_OPEN_WITH: {
-            char app[256],document[256];
-            if(a3>1||!get_user_path(a1,app,sizeof(app))||!get_user_path(a2,document,sizeof(document)))return (uint64_t)-1;
-            bool gui=false;return launch_program(app,a3==0,&gui,document);
-        }
+        case SYS_OPEN_WITH: return sys_dispatch_open_with(a1, a2, a3);
         case FILE_EXCHANGE_SYSCALL: {
             TtyIrqGuard guard;Window* win=a1<=0x7fffffff?wm_find_window((int)a1):nullptr;
             if(!win||win->is_system||!g_current_task||win->owner_pid!=g_current_task->pid||
@@ -719,60 +806,30 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             g_kernel_cpu.tick=g_tick_count;
             copy_string_to_user(a1,(const char*)&g_kernel_cpu,sizeof(g_kernel_cpu));return 0;
         }
+        case SYS_WIN_INPUT: {
+            Window* win=wm_find_window((int)a1);
+            if(!win||!g_current_task||win->is_system||win->owner_pid!=g_current_task->pid||
+               a3!=sizeof(GameInput)||!a2||a2>=USERSPACE_END||sizeof(GameInput)>USERSPACE_END-a2)return (uint64_t)-1;
+            for(uint64_t page=a2&~4095ULL;page<=((a2+sizeof(GameInput)-1)&~4095ULL);page+=4096){
+                uint64_t table=read_cr3()&PTE_ADDR_MASK;
+                for(int shift=39;shift>=12;shift-=9){
+                    uint64_t entry=((uint64_t*)(HHDM+table))[(page>>shift)&511];
+                    if((entry&(PRESENT|USER|WRITABLE))!=(PRESENT|USER|WRITABLE))return (uint64_t)-1;
+                    if(shift==12||((shift==30||shift==21)&&(entry&HUGE)))break;
+                    table=entry&PTE_ADDR_MASK;
+                }
+            }
+            TtyIrqGuard guard;auto info=game_input_snapshot(win);
+            copy_string_to_user(a2,(const char*)&info,sizeof(info));return 0;
+        }
         case SYS_GPU_INFO: {
             if(!a1||a1>=USERSPACE_END||sizeof(GpuInfo)>USERSPACE_END-a1)return (uint64_t)-1;
             auto info=gpu_info_snapshot();
             copy_string_to_user(a1,(const char*)&info,sizeof(info));return 0;
         }
-        case SYS_CPU_INFO: {
-            if(!a1 || a1>=USERSPACE_END || sizeof(CpuSnapshot)>USERSPACE_END-a1)return (uint64_t)-1;
-            TtyIrqGuard guard;
-            CpuSnapshot snapshot{};snapshot.tick_ms=g_tick_count;
-            for(unsigned i=0;i<32;++i){
-                auto* cpu=__atomic_load_n(&g_cpu_registry[i],__ATOMIC_ACQUIRE);
-                if(cpu)snapshot.cpus[snapshot.count++]=cpu_info_snapshot(*cpu);
-            }
-            copy_string_to_user(a1,(const char*)&snapshot,sizeof(snapshot));return 0;
-        }
-        case SYS_CPU_TOPOLOGY: {
-            if(!a1 || a1>=USERSPACE_END || sizeof(CpuTopology)>USERSPACE_END-a1)return (uint64_t)-1;
-            TtyIrqGuard guard;
-            CpuTopology topology=cpu_topology_snapshot();
-#if SMP_SELF_TEST
-            g_test_cpu_topology=topology;
-#endif
-            copy_string_to_user(a1,(const char*)&topology,sizeof(topology));return 0;
-        }
-        case SYS_PROCESS_INFO: {
-            uint64_t capacity=a2&~PROCESS_INFO_WITH_PLACEMENT;
-            bool placed=(a2&PROCESS_INFO_WITH_PLACEMENT)!=0;
-            if(capacity>256 || (capacity && (!a1 || a1>=USERSPACE_END || capacity*sizeof(ProcessInfo)>USERSPACE_END-a1)) ||
-               !a3 || a3>=USERSPACE_END || sizeof(ProcessTotals)>USERSPACE_END-a3 ||
-               (a4 && (a4>=USERSPACE_END || sizeof(ProcessMetadata)>USERSPACE_END-a4)) ||
-               (placed && (!a5 || a5>=USERSPACE_END || sizeof(ProcessPlacement)>USERSPACE_END-a5))) return (uint64_t)-1;
-            TtyIrqGuard guard;
-            uint64_t now=scheduler_cycles();scheduler_account_cpu(now);
-            ProcessTotals totals{now-g_cpu_started_at,g_idle_tsc_accum};
-            copy_string_to_user(a3,(const char*)&totals,sizeof(totals));
-            ProcessMetadata metadata{};metadata.tick_ms=g_tick_count;
-            ProcessPlacement placement{};
-            uint64_t count=0;Task* t=g_task_list;
-            if(t) do {
-                if(count<capacity) {
-                    ProcessInfo info{};info.pid=t->pid;info.state=(uint32_t)t->state;info.cpu_cycles=t->cpu_cycles;
-                    placement.cpu[count]=t->pinned_cpu;
-                    const char* name=t->executable[0]?t->executable:"Kernel worker";
-                    unsigned i=0;for(;name[i]&&i<255;++i)info.name[i]=name[i];
-                    copy_string_to_user(a1+count*sizeof(info),(const char*)&info,sizeof(info));
-                    if(a4)metadata.kinds[count]=!t->user_entry?PROCESS_KERNEL:
-                        (t->gui_app||t->console||t->pid==g_terminal_foreground_pid)?PROCESS_PROGRAM:PROCESS_BACKGROUND;
-                }
-                ++count;t=t->next;
-            } while(t!=g_task_list);
-            if(a4)copy_string_to_user(a4,(const char*)&metadata,sizeof(metadata));
-            if(placed)copy_string_to_user(a5,(const char*)&placement,sizeof(placement));
-            return count;
-        }
+        case SYS_CPU_INFO: return sys_dispatch_cpu_info(a1);
+        case SYS_CPU_TOPOLOGY: return sys_dispatch_cpu_topology(a1);
+        case SYS_PROCESS_INFO: return sys_dispatch_process_info(a1, a2, a3, a4, a5);
         case SYS_DOCUMENT_PATH: {
             if(!g_current_task||!a1||a1>=USERSPACE_END)return (uint64_t)-1;
             const char* path=g_current_task->document_path;uint64_t len=strlen(path);
@@ -794,24 +851,8 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_MKDIR:  return sys_mkdir(a1, a2);
         case SYS_RMDIR:  return sys_rmdir(a1);
         case SYS_STATFS: return sys_statfs(a1, a2);
-        case SYS_EJECT: {
-            char path[256];
-            if (!get_user_path(a1, path, sizeof(path))) return (uint64_t)-1;
-            return vfs_eject(path);
-        }
-        case SYS_STORAGE_STATE: {
-            if (a1 == 0) return vfs_storage_generation;
-            if(a1==2||a1==3){
-                if(!a3||a3>=USERSPACE_END||a4<256||256>USERSPACE_END-a3)return (uint64_t)-1;
-                if(a1==3)return vfs_mount_path(a2,(char*)a3);
-                char source[256];if(!get_user_path(a2,source,256))return (uint64_t)-1;
-                return vfs_volume_path(source,(char*)a3);
-            }
-            char path[256];
-            if (a1 != 1 || !get_user_path(a2, path, sizeof(path))) return (uint64_t)-1;
-            vnode* vn = vfs_namei(path);
-            return vn && vn->ops && vn->ops->eject ? 1 : 0;
-        }
+        case SYS_EJECT: return sys_dispatch_eject(a1);
+        case SYS_STORAGE_STATE: return sys_dispatch_storage_state(a1, a2, a3, a4);
         case SYS_SHUTDOWN: return sys_shutdown();
         case SYS_REBOOT:
             storage_prepare_poweroff();

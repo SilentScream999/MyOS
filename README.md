@@ -90,6 +90,14 @@ options; header dependencies are tracked automatically.
 
 ## What works
 
+- Native Doomgeneric port with software rendering, held keyboard and client-area
+  mouse controls, mixed PCM effects/General MIDI music and save/load support.
+  A sampled GM bank is bundled, with an OPL fallback. Supply a compatible
+  IWAD through the file picker or optional build flag. Host/QEMU checks cover
+  the port; the owner confirms smooth fullscreen play and the effects dropout
+  fix and sampled music on ThinkPad. Cached WAD reads and concurrent desktop
+  loading pass QEMU checks; physical startup retesting remains. See [Doom](docs/DOOM.md).
+
 - MP3 file playback (`play /path/song.mp3`), shared mute/volume and multimedia-key
   controls, plus analog HDA diagnostics and short stereo test tones (`audio`,
   `audio test speaker`, `audio test headphone`); ThinkPad E470 headphones are
@@ -150,7 +158,8 @@ options; header dependencies are tracked automatically.
 - Native Image Viewer: PNG/JPEG, checkerboard transparency, fit/actual size,
   zoom and pan. Open from Start or double-click an image in Explorer.
 - Native Music Player: MP3 streaming, play/pause/stop, elapsed time and app
-  volume/mute. Open from Start or double-click an MP3 in Explorer. See
+  volume/mute. Shared OS mixing lets it play alongside Doom, with independent
+  pause, volume and cleanup. Open from Start or double-click an MP3 in Explorer. See
   [Music Player](docs/MUSIC_PLAYER.md).
 - Native Task Manager: selectable 60-second logical CPU graphs, physical-core
   and logical-processor counts, SMT sibling groups, collapsible Programs,

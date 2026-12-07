@@ -26,7 +26,7 @@ within the viewing area and follow window resizing.
 
 The window is resizable. Fit follows its size; other views retain their zoom.
 Drawing samples only the visible viewport, so zoom never allocates a large
-scaled bitmap. The pending filtering revision averages source-pixel coverage
+scaled bitmap. The implemented renderer averages source-pixel coverage
 when shrinking and uses bilinear sampling when enlarging, filtering premultiplied
 color and alpha together. At 100%, it preserves original decoded pixels.
 Owner hardware testing is planned: check fine screenshot strokes in Fit,
@@ -49,5 +49,6 @@ ASan/UBSan: partial reads, failed loads, preserved documents, fit/zoom/pan,
 repeated replacement and complete arena coalescing. `tests/qemu_image_viewer_test.py`
 checks the app and Explorer integration in a disposable guest image, including
 three reopen/close cycles measured against free physical RAM. Host
-sanitizer tests and this QEMU suite passed on 2026-11-17; physical hardware
-verification remains outstanding.
+sanitizer tests and this QEMU suite passed on 2026-11-17. The owner reported
+Image Viewer hardware testing passed on 2026-12-06, including the filtering
+follow-up; no additional per-scenario measurements were supplied.

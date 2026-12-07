@@ -267,6 +267,13 @@ test-fat32: .storage-test/fat32-test
 test-exfat: .storage-test/fat32-test
 	./.storage-test/fat32-test exfat
 
+.storage-test/format-fat-fixture: tests/format_fat_fixture.cpp .storage-test/fatfs-host/ff.o .storage-test/fatfs-host/ffunicode.o
+	$(CXX) -O1 -g -std=c++20 -no-pie -fsanitize=address,undefined -I. $^ -o $@
+
+.PHONY: test-syscall-stack
+test-syscall-stack:
+	python3 tests/check_syscall_stack.py
+
 .storage-test/ext4-test .storage-test/fat32-test: src/fs/file_operations.h src/fs/fileinfo.h
 .storage-test/ext4-test .storage-test/autogrow-test .storage-test/journal-reformat-test: src/fs/file_time.h src/arch/rtc.h
 
@@ -299,6 +306,8 @@ USER_CFLAGS = $(USER_OPT) -g -ffreestanding -fno-stack-protector -fno-pic -fno-p
               -fno-unwind-tables -fno-asynchronous-unwind-tables
 
 # Flag changes must rebuild apps too, rather than leave stale debug binaries
+include user/doom/doom.mk
+
 # packaged in a freshly built ISO. Keep the stamp stable for identical flags.
 .PHONY: FORCE_USER_CONFIG
 FORCE_USER_CONFIG:
@@ -541,7 +550,7 @@ build/console.elf: user/console.o
 win_test.elf: user/win_test.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE Makefile
+initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
 	rm -rf initrd_root
 	mkdir -p initrd_root/bin
 	cp init.elf initrd_root/bin/
@@ -565,6 +574,15 @@ initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) i
 	cp third_party/miniz/LICENSE initrd_root/share/miniz-license.txt
 	cp third_party/stb/LICENSE initrd_root/share/stb-image-license.txt
 	cp third_party/minimp3/LICENSE initrd_root/share/minimp3-license.txt
+	cp third_party/doomgeneric/LICENSE initrd_root/share/doomgeneric-license.txt
+	cp third_party/opal/LICENSE.txt initrd_root/share/opal-license.txt
+	mkdir -p initrd_root/share/doom
+	cp third_party/timgm6mb/TimGM6mb.sf2 initrd_root/share/doom/
+	cp third_party/timgm6mb/COPYRIGHT.txt initrd_root/share/doom/TimGM6mb-COPYRIGHT.txt
+	cp third_party/timgm6mb/COPYING initrd_root/share/doom/TimGM6mb-COPYING.txt
+	cp third_party/tinysoundfont/LICENSE initrd_root/share/tinysoundfont-license.txt
+	$(if $(DOOM_WAD),mkdir -p initrd_root/share/doom && cp "$(DOOM_WAD)" initrd_root/share/doom/)
+	$(if $(DOOM_WAD_LICENSE),mkdir -p initrd_root/share/doom && cp "$(DOOM_WAD_LICENSE)" initrd_root/share/doom/IWAD-LICENSE.txt)
 	tar -cf initrd.tar --format=ustar -C initrd_root .
 
 iso: all usb-image
@@ -651,6 +669,8 @@ test-audio:
 	.storage-test/thinkpad-audio-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/audio_stream_test.cpp -o .storage-test/audio-stream-test
 	.storage-test/audio-stream-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/pcm_mixer_test.cpp -o .storage-test/pcm-mixer-test
+	.storage-test/pcm-mixer-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/volume_popup_test.cpp -o .storage-test/volume-popup-test
 	.storage-test/volume-popup-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/fn_trace_test.cpp -o .storage-test/fn-trace-test
@@ -661,6 +681,8 @@ test-audio:
 
 
 clean:
+	rm -f doom.elf doom.wiz
+	rm -rf build/doom
 	rm -f user/extract.o extract.elf
 	rm -f user/file_search.o user/archive_manager.o user/archive_inflate.o file_search.elf archive_manager.elf
 	rm -f user/fn_diag.o fn_diag.elf

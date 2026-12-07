@@ -1,10 +1,46 @@
 # Project handoff
 
 Updated 2026-12-06. Start with the current status below.
+The owner accepted sampled E1M1 music: slightly different instruments, but it
+sounds right. Latest work addresses the owner's minute-long Doom loading and
+blocked app launches. A four-line 64 KiB WAD cache and retained libc seek cache
+reduce cold QEMU USB startup from 8107.73 to 553.41 ms. Three desktop launch
+workers, bounded ELF reads and mapping checkpoints let Task Manager (565.38 ms)
+and Terminal (1558.45 ms) paint while a throttled 31 MiB Doom ELF is still loading
+(ready 15380.01 ms). These are emulator results; ThinkPad retesting remains.
+All nine Doom host suites and normal QEMU gameplay/audio/save/load pass. The
+filesystem mutex remains intact. The owner confirmed the loading fix on hardware.
+Latest requested work adds shared OS audio: eight per-PID 48 kHz streams, bounded
+queues, saturating mixing, independent pause/gain/counters and cleanup. A real
+QEMU Doom + Music Player run passes simultaneous playback, pause/mute/stop/reopen
+and close/idle cleanup. The common output negotiates 48 kHz; existing players
+resample 44.1 kHz inputs. Local IWAD discovery now matches case-insensitively,
+so `/home/doom/Doom.WAD` beats bundled Freedoom; full QEMU gameplay verifies it.
+Sampled GM uses TinySoundFont + bundled TimGM6mb, with a corrected OPL fallback.
+The exact bank in https://www.youtube.com/watch?v=BSsfjHCFosw is unverified.
 Start with [README](../README.md), then the guide for the area being changed.
 Pending work is in [NEXT_STEPS](NEXT_STEPS.md); commands are in [TESTING](TESTING.md).
 
 ## Current system
+
+The reported Explorer kernel-stack overflow while replacing `audio-status.txt`
+on external exFAT passed its owner ThinkPad retest. Large shared syscall locals have
+been separated into non-inlined handlers: the normal debug dispatcher frame is
+648 bytes versus the earlier 7,384, and publication's handler is 616 bytes.
+Stack budgets and the disposable exFAT GUI replacement/32-repeat regression
+pass. See [Explorer](EXPLORER.md).
+
+The subsequent Doom log shows 119 accepted effects, peak 11171 and two successful
+stream recoveries after write failures. Servicing PCM between bounded WAD
+reads/save writes fixed the dropouts in the owner's subsequent ThinkPad test.
+The owner then requested the remaining Doom audio. A MUS/MIDI sequencer now
+mixes WAD GENMIDI instruments through vendored Opal OPL3 alongside effects.
+Host sanitizer tests cover controls/malformed songs and render all 41 Freedoom
+tracks. Hardware validation of this newly added music remains pending.
+The full QEMU gameplay/audio run now passes with Opal, including title/level
+music, effects, save/load and close/relaunch, with no underruns or recoveries.
+All six sanitizer suites pass. Slow synthesis can adapt the queue above its
+normal ~85 ms target (350 ms cap); fast synthesis retains the short target.
 
 WyzarOS is an x86-64 OS with a C++ kernel, C/C++ userspace, Limine boot,
 preemptive tasks, static ELF loading and a GPU-composited desktop. Up to 32 logical
@@ -26,11 +62,25 @@ See [GPU_STALL_FINDINGS](GPU_STALL_FINDINGS.md) for the current results and
 readback gates and bounded fallback. Build recipes are in
 [BUILD_CONFIGS](../BUILD_CONFIGS.txt).
 
-Candidate work now includes Doom, software-decoded H.264/AAC MP4 playback,
+The native [Doom port](DOOM.md) now uses Doomgeneric with software rendering,
+held keyboard/client-area mouse input, PCM effects/music and separate IWAD data.
+ABI 20 adds syscall 231 for owner-scoped input snapshots. The owner reports
+smooth fullscreen Doom at about 19% GPU use on the ThinkPad and confirms the
+effects dropout fix. Relative pointer capture and music hardware testing remain.
+The audio stream opens with bounded busy retries, starts only after real
+content is loaded, and permits bounded recovery after an error. A game banner
+and `/home/doom/audio-status.txt` report failures, effects/music counters and
+the longest audio-service gap. No new kernel audio ABI is needed for music.
+
+Candidate work now includes software-decoded H.264/AAC MP4 playback,
 networking, Bluetooth, Mesa feasibility work, a hardware cursor and completion interrupts. These are
 proposals, not implemented features or delivery commitments. See
-[NEXT_STEPS](NEXT_STEPS.md) for scope and other platform priorities. Image Viewer
-filtering is pending owner hardware testing; do not mark it physically verified.
+[NEXT_STEPS](NEXT_STEPS.md) for scope and other platform priorities. The owner
+also endorsed the suggested apps and added laptop battery status: charge and
+AC/charging state in a tray popup, with no battery icon on desktops without a
+system battery. These remain roadmap work. Image Viewer
+filtering passed owner hardware testing on 2026-12-06. The owner also confirmed
+audio checks (including the tray icon follow-up) and combined physical boot passed.
 
 | Area | Implemented | Details |
 |---|---|---|
@@ -38,7 +88,7 @@ filtering is pending owner hardware testing; do not mark it physically verified.
 | Processes | Private kernel stacks/address spaces, spawn, exact-child wait, foreground cancellation | [Apps](APP_LOADING.md) |
 | Desktop | Surface-backed windows, damage tracking, taskbar, Start, CPU presentation | [Display roadmap](GPU_DESKTOP_ROADMAP.md) |
 | App resources | Portable `.wiz` packages, verified install/pin/remove, metadata/icons, `/apps` and `/bin` discovery | [Packages](APP_PACKAGES.md) |
-| File Explorer | Native browser, batch selection, recursive transfers, cross-volume moves, conflict handling, recoverable Trash, integrated search, sorting/Properties, icon overflow with reserved Eject, ZIP creation and compact extraction | [Explorer](EXPLORER.md) |
+| File Explorer | Paged browser, large selection sets, cross-window clipboard/dragging, sidebar/hover/preview, saved views/default apps, styled Open with, recursive transfers/Trash/Properties, integrated search and ZIP creation/extraction | [Explorer](EXPLORER.md) |
 | Notepad | Atomic text saves, unsaved prompts, 32-step grouped undo/redo, find/replace, logical line numbers and go-to-line | [Notepad](NOTEPAD.md) |
 | File Search | Cancellable recursive filename search and result/document handoff | [Search](FILE_SEARCH.md) |
 | Archive Manager | ZIP32/ZIP64 folder browsing and creation, details, cancellable read-only testing, multi-selection, streaming selected/all extraction and compact confirmation | [Archives](ARCHIVE_MANAGER.md) |
@@ -69,7 +119,9 @@ Overflow menu rows retain native icons. Eject has reserved toolbar space in
 Devices/external folders; package/ZIP/view-specific actions are hidden where
 irrelevant, while common temporarily unavailable commands stay dimmed.
 See NEXT_STEPS's desktop-app backlog for deferred work, especially Unicode,
-faster listing scans, thumbnails/tabs/drag-and-drop, search filters and larger Notepad documents.
+faster listing scans, thumbnails/tabs, taskbar activation or automatic page
+changes during dragging, search filters and larger Notepad documents. Basic
+cross-window and sidebar drag-and-drop is already implemented.
 
 Explorer now uses globally sorted 512-row pages for ordinary folders, Trash and
 search, without a total 512-row/result or 8,192-scanned-entry cap. A bounded heap
@@ -478,8 +530,9 @@ the disk later offlines storage until reboot; saves never switch silently to RAM
 
 The latest GPU/CPU laptop baseline is summarized above and recorded per build in
 [GPU_STALL_FINDINGS](GPU_STALL_FINDINGS.md). Earlier evidence below remains
-specific to its revision. Image Viewer filtering and the tray icon scaling fix
-still require owner visual checks on hardware.
+specific to its revision. On 2026-12-06 the owner confirmed Image Viewer testing,
+audio checks (including tray icon scaling) and combined physical boot passed.
+The report does not enumerate every device or regression scenario.
 
 On 2026-11-19, CPU, `GPU_COMPOSE=1 GPU_PRESENT=0` and `GPU_PRESENT=1`
 production kernels built in WSL. The production page-flip image contains no
@@ -515,8 +568,9 @@ stick. These observations do not validate every later driver/desktop change.
 
 Recent host/QEMU checks cover ext4 save/recovery/failure paths, capacity setup,
 USB protocol helpers, PNG/JPEG resources, lazy icon lifetimes, recovery-memory
-reclamation and default-VGA ISO/USB/recovery boot. The combined build still needs
-physical input, persistence, power-action and display verification. See
+reclamation and default-VGA ISO/USB/recovery boot. The owner confirmed combined
+physical boot on 2026-12-06. Broader input, persistence, power-action and display
+coverage remains scenario-specific. See
 [TESTING](TESTING.md); do not generalize one result to an entire hardware class.
 
 ## Maintaining these docs
@@ -554,4 +608,5 @@ owned by the active target window and drives a pointer-free `DragBadge` snapshot
 The overlay compositor repairs old/new badge bounds and content-only changes;
 CPU and GPU presentation copy the badge snapshot, and cursor-only shortcuts are
 disabled while it is visible. Taskbar activation and auto-page traversal remain
-backlog items. Hardware image/GPU checks remain owner validation.
+backlog items. Image Viewer hardware testing passed per the owner on 2026-12-06;
+future GPU changes still require appropriate hardware validation.

@@ -1,6 +1,6 @@
 # Native syscall reference
 
-Updated 2026-12-04. Source of truth: `src/core/syscall.h`, `src/fs/fileinfo.h`
+Updated 2026-12-06. Source of truth: `src/core/syscall.h`, `src/fs/fileinfo.h`
 and `user/init.c`. These numbers define WyzarOS's ABI, not Linux compatibility.
 
 Use `syscall`: number in `rax`, up to five dispatched arguments in `rdi`, `rsi`,
@@ -39,7 +39,8 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 229 | `FILE_OPERATION` | ABI 17. Guarded file snapshot/validation/consumption and recoverable publication of staged files; details below |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
-| 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and an exclusive PCM stream, described below. Errors: -1 failed/unavailable hardware, stream underflow or DMA failure; -2 busy/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
+| 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and per-PID mixed PCM streams, described below. Errors: -1 failed/unavailable hardware or DMA failure; -2 busy/stream slots full/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
+| 231 | `WIN_INPUT` | ABI 20. `(owned window ID, GameInput*, sizeof(GameInput))`; owner-checked game input and monotonic time snapshot. Returns 0 or -1; validates user-writable pages. See [Window API](WindowAPI.md) |
 | 225 | `FIRMWARE_DIAG` | `(action,arg,buffer,capacity,offset)`. Action 0 arms an owner-scoped Fn trace for arg=1000..45000 ms. Action 1 copies trace bytes starting at arg; zero buffer/capacity returns total trace bytes. Action 2 exports table selector arg: 0=FADT, 1=ECDT, 2=DSDT, 3..34=SSDT occurrences; zero buffer/capacity queries size, otherwise copies from offset. Action 3 marks stage arg=0..15; action 4 disarms. Trace read/mark/stop require the owning PID. Tables are read-only, checksummed, limited to 1 MiB and backed by ACPI memory. Output buffers require user-writable pages and 1..65536-byte capacity. Errors: -1 missing/invalid table or task, -2 capture busy/wrong owner, -4 invalid arguments/buffer |
 | 200–208 | Window operations, including native resizing (206–208, ABI 4) | See [Window API](WindowAPI.md) |
 | 209 | `WIN_ROLE` | Owned window ID, role (0=app, 1=common file dialog); returns 0 or -1. ABI 6; gives common dialogs the Explorer icon without changing ownership |
@@ -80,22 +81,28 @@ operation accepts an already streamed file without loading it all into memory.
 | 1 / 2 | arg=kind (0=automatic, 1=speaker, 2=headphone, 3=line); diagnostic tone / alternate-DAC tone; return 0 |
 | 3 / 4 / 5 | arg=0; read E470 EC audio byte / clear hardware mute bit / toggle hardware mute bit; read returns raw byte, writes return 0 after readback |
 | 6 | Return volume percentage in bits 0–7 and software mute in bit 8; no hardware probe |
-| 7 | arg=kind; open exclusive stereo interleaved signed 16-bit little-endian PCM. Third argument 0 preserves the original 48000 Hz interface and returns 0. Optional requested rate 44100/48000 negotiates native support and returns the actual rate (44100 if requested and advertised, otherwise 48000). Auto prefers detected plugged headphones. Supported E470 firmware mute is cleared at open; shared software mute is preserved |
-| 8 | arg=user PCM pointer, bytes=4..65536 and a multiple of 4; verify all pages present/user-readable, copy to bounded DMA ring with backpressure, return bytes accepted or a negative error. A failure can follow a partial transfer: stop/close instead of retrying the whole buffer |
-| 9 | Drain all submitted PCM; starts short streams below the prefill threshold; return 0 after playback finishes |
+| 7 | arg=kind; open the calling PID's stereo interleaved signed 16-bit little-endian PCM stream. Up to eight PIDs share the output. Third argument 0 preserves the original 48000 Hz interface and returns 0. Requests 44100/48000 now negotiate the common 48000 Hz mixing rate and return 48000; clients resample as needed. Auto shares the current route, or prefers detected headphones on first open. A conflicting explicit route returns -3. Supported E470 firmware mute is cleared on device setup; system software mute is preserved |
+| 8 | arg=user PCM pointer, bytes=4..65536 and a multiple of 4; verify all pages present/user-readable, append to the PID's bounded 64 KiB queue with backpressure, return bytes accepted or a negative error. Blocking waits release the hardware service so other clients continue |
+| 9 | Drain only this PID's submitted PCM; starts short streams below the 32 KiB auto-start threshold; returns 0 once its own contribution has actually played, without stopping other clients |
 | 10 | Stop and close the owning stream, return 0. Owner exit/interruption also triggers cleanup |
 | 11 | arg=volume 0..100; update shared volume, return 0; does not change software mute |
 | 12 | arg=0 unmute software / 1 mute software / 2 toggle software mute; return 0; volume level is retained |
 | 13 | ABI 12. Same buffer rules as action 8; copy available space and return bytes accepted (possibly 0 or partial) without waiting for DMA space. Advance the source pointer before retrying; negative errors require closing the stream |
-| 14 | ABI 12. arg=1 pause / 0 resume. Preserve queued PCM and DMA position; return 0. Paused streams retain ownership and do not need periodic DMA service |
+| 14 | ABI 12. arg=1 pause / 0 resume this PID's stream; retain unmixed queued samples. Already mixed hardware PCM has a bounded ~90 ms tail. Other clients continue. Once that tail finishes, an otherwise idle/paused device needs no periodic service |
 | 15 | ABI 12. Return queued PCM bytes. arg=1 also starts a short stream below the prefill threshold; arg=0 reads the service's latest counters without waking it. Poll for zero to finish without a blocking drain |
-| 16 | ABI 12. arg=0; read the service's latest consumed PCM bytes, clamped to bytes submitted, without waking it. Divide by actual rate times 4 for elapsed seconds |
+| 16 | ABI 12. arg=0; read this PID's actually played PCM contribution without waking the worker. Paused/starved clients do not inherit another client's elapsed time. Divide by actual rate times 4 for elapsed seconds |
 | 17 | ABI 13. Owner-only stream volume: arg=0..100 and bytes=0 unmuted / 1 muted. Publish app gain/mute without changing shared system volume/mute. The audio worker applies the combined app/system level; a new stream starts at 100%, unmuted |
 
 Only the opening PID can write/drain/close or use actions 13–17. Actions 11/12 control the global mixer; action 17 controls only the owning stream.
-There is one 256 KiB DMA ring with a reserved page and a 128 KiB start threshold.
-An exhausted stream is stopped; writing again after underrun fails, so close
-and reopen. PCM pages/descriptors stay pinned even on failed device shutdown.
+There is one 256 KiB DMA ring with a reserved page. The audio worker mixes
+256-frame blocks and keeps at most about 85 ms committed to hardware. Signed
+32-bit summing applies per-client gain/mute, then saturates to signed 16-bit;
+system gain/mute is applied once at the final output. A contribution journal
+credits each client's Played counter as DMA advances. Slot generations prevent
+a reopened PID/slot from inheriting old playback credit. One starving client
+is silent while others continue and can resume on a later write. Closing or
+exiting releases only that client's queue; the last close stops the hardware.
+PCM pages/descriptors stay pinned even on failed device shutdown.
 The MP3 decoder belongs to userspace and is not part of this syscall ABI.
 
 Paths accept absolute and CWD-relative forms, `.` and `..`, with a current

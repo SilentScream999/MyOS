@@ -15,10 +15,11 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/usb_storage_completion.h src/drivers/logitech_g502.h \
   src/drivers/hid_pointer_setup.h src/drivers/hid_mouse_report.h \
   src/drivers/hid_media_report.h src/drivers/audio_events.h \
-  src/drivers/usb_hub_watch.h src/drivers/usb_hub_async.h \
-  src/drivers/usb_root_ports.h src/drivers/../core/frame_gap_trace.h \
-  src/drivers/usb_device_tree.h src/arch/idt.h src/arch/fp_context.h \
-  src/arch/msr_probe.h src/arch/cpu_power.h src/arch/cpu_power_policy.h \
+  src/drivers/game_keys.h src/drivers/usb_hub_watch.h \
+  src/drivers/usb_hub_async.h src/drivers/usb_root_ports.h \
+  src/drivers/../core/frame_gap_trace.h src/drivers/usb_device_tree.h \
+  src/arch/idt.h src/arch/fp_context.h src/arch/msr_probe.h \
+  src/arch/cpu_power.h src/arch/cpu_power_policy.h \
   src/arch/../drivers/power_diag.h src/arch/irq.h src/arch/timer.h \
   src/arch/rtc.h src/core/tty.h src/core/terminal.h src/arch/acpi.h \
   src/core/syscall.h src/core/app.h src/gui/wm.h src/gui/graphics.h \
@@ -50,11 +51,11 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/acpi_mode.h src/drivers/audio_hotkeys.h \
   src/drivers/fn_probe.h src/drivers/fn_trace.h \
   src/drivers/audio_volume.h src/drivers/hda_pcm_ring.h \
-  src/drivers/hda_pcm.h src/core/firmware_diag.h \
-  src/drivers/power_diag.h src/fs/file_operations.h src/fs/ramfs.h \
-  src/fs/file_time.h src/fs/../arch/rtc.h src/fs/recovery.h \
-  src/arch/boot_module.h src/arch/../../limine.h src/fs/ext4_vfs.h \
-  third_party/lwext4/include/ext4.h \
+  src/drivers/pcm_mixer.h src/drivers/hda_pcm.h src/core/firmware_diag.h \
+  src/drivers/power_diag.h src/fs/file_operations.h src/gui/game_input.h \
+  src/fs/ramfs.h src/fs/file_time.h src/fs/../arch/rtc.h \
+  src/fs/recovery.h src/arch/boot_module.h src/arch/../../limine.h \
+  src/fs/ext4_vfs.h third_party/lwext4/include/ext4.h \
   third_party/lwext4/include/ext4_config.h \
   third_party/lwext4/include/ext4_types.h \
   third_party/lwext4/include/ext4_blockdev.h \
@@ -165,6 +166,8 @@ src/drivers/hid_mouse_report.h:
 src/drivers/hid_media_report.h:
 
 src/drivers/audio_events.h:
+
+src/drivers/game_keys.h:
 
 src/drivers/usb_hub_watch.h:
 
@@ -336,6 +339,8 @@ src/drivers/audio_volume.h:
 
 src/drivers/hda_pcm_ring.h:
 
+src/drivers/pcm_mixer.h:
+
 src/drivers/hda_pcm.h:
 
 src/core/firmware_diag.h:
@@ -343,6 +348,8 @@ src/core/firmware_diag.h:
 src/drivers/power_diag.h:
 
 src/fs/file_operations.h:
+
+src/gui/game_input.h:
 
 src/fs/ramfs.h:
 

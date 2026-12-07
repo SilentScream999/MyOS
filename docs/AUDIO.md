@@ -3,8 +3,11 @@
 The first audio milestone is a shared PCI High Definition Audio (HDA) driver
 with analog stereo test output. The physical target is the ThinkPad E470.
 ThinkPad E470 wired headphones and speakers are confirmed working with test tones.
-The terminal now launches a userspace MP3 player over an exclusive HDA PCM
-stream. The owner confirmed physical MP3 playback and volume-down/up keys on
+The terminal launches a userspace MP3 player over a per-app HDA PCM stream.
+The OS now mixes up to eight streams, including Doom and Music Player, through
+one 48 kHz stereo device. Independent queues, volume/mute, pause and playback
+counters prevent one app from controlling another. The owner confirmed
+physical MP3 playback and volume-down/up keys on
 the E470. The owner then confirmed the dedicated-service/larger-buffer/native-rate
 build sounds good with no errors, and plain F1/F2/F3 work. Repeat and the tray
 popup work for the owner. The fourth hardware capture confirms ACPI mode and
@@ -16,6 +19,21 @@ firmware key setup no longer requires playback or a diagnostic command. This
 automatic startup timing change still needs E470 verification.
 
 ## Play music
+
+The OS mixes up to eight PID-owned 64 KiB queues in 256-frame blocks. Producers
+retain the existing SYS_AUDIO interface, negotiating the common 48 kHz format.
+Per-app gain/mute is applied before signed 32-bit summing and saturated 16-bit
+output; system gain is applied once afterward. The service keeps roughly 85 ms
+in the DMA ring. Already-mixed audio is the bounded tail after pause, mute or
+close; new blocks exclude that client, while others keep playing. A per-block
+contribution journal credits only actually played samples to each app.
+Closing/exiting removes one stream; the final close disconnects the device.
+A starved app contributes silence without faulting other apps, and may resume
+on a later write. Paused/empty streams do not force idle polling.
+
+Real QEMU Doom + Music Player playback passes simultaneous progress, independent
+pause/mute/elapsed counters, stop/reopen, close and idle cleanup, with audible
+mixed WAV output. Physical simultaneous playback still needs the owner's retest.
 
 Copy MP3s to a mounted drive or Wyzar's persistent root, then run:
 
@@ -31,14 +49,14 @@ not add quotation marks. The bundled `/share/system/mp3_player.elf` runs as a fo
 child so Ctrl+C stops it and returns to the terminal. Playback streams the file
 through a bounded input buffer instead of loading the entire track into RAM.
 It supports mono/stereo Layer III MP3 (including VBR), skips initial ID3v2 tags,
-and plays 44.1/48 kHz PCM at its native rate when the DAC advertises support.
-Other supported 8–48 kHz rates use a continuous 32-tap windowed-sinc resampler
+and negotiates the shared 48 kHz PCM format. Other supported 8–48 kHz source
+rates use a continuous 32-tap windowed-sinc resampler
 with interpolated phases, replacing the first build's linear interpolation.
 Native-rate PCM bypasses resampling entirely. The decoder is the pinned CC0
 minimp3 source in `third_party/minimp3`;
 its license is bundled in `/share/minimp3-license.txt`. Rate changes inside one
 file are rejected. This first player has no seek, playlist, pause, gapless trim
-or GUI. WAV and mixing remain future work.
+or GUI. WAV remains future work; OS mixing is implemented.
 
 On the supported E470, opening playback automatically clears the verified EC
 mute gate. Automatic routing prefers headphones if jack presence is reported,
@@ -92,9 +110,10 @@ timing still needs an E470 retest.
 
 The kernel validates PCM user pages, limits writes to 64 KiB, permits only the
 owning PID to write/drain/close, and pins a 256 KiB cyclic DMA buffer. Consumed
-pages are cleared before reuse. Playback stops on underrun, DMA errors, missed
-poll deadlines or owner exit/interruption. Only one stream is supported; a
-second player or diagnostic tone is rejected while a stream is open. A dedicated
+pages are cleared before reuse. Hardware DMA errors or missed deadlines stop
+the device; one empty producer no longer faults the other streams. Up to eight
+apps can play together. Diagnostic tones remain exclusive while clients are
+open. Owner exit/interruption removes only that client's queue. A dedicated
 audio task services a running ring every 2 ms, independently of USB/input enumeration.
 It now blocks indefinitely when idle rather than waking every 2 ms. Media keys,
 mixer changes, desktop readiness, USB attach/detach, diagnostic start/stop and
@@ -109,8 +128,9 @@ Idle QEMU checks observe no service-loop iterations or added task CPU cycles,
 with wake_at_tick=0 and the task BLOCKED, before/after input and after unplug.
 The owner confirmed Dareu USB media keys work, but reported 1.2–2.5% idle CPU
 with the previous polling worker; hardware CPU usage with this change is pending.
-The 128 KiB prefill gives about 0.68 seconds of queued audio at 48 kHz; a full
-usable ring holds about 1.34 seconds. The conservative poll deadline is 1.2 s.
+Client queues auto-start at 32 KiB (about 170 ms), or can explicitly start a
+shorter queue. Only about 85 ms is committed to hardware at once; the full
+physical ring holds about 1.34 seconds. The conservative poll deadline is 1.2 s.
 Errors now distinguish descriptor DMA, hardware FIFO, invalid position and
 missed service deadline, logging status, position, service gap and queued bytes.
 The original combined error does not establish which of these failed on E470.

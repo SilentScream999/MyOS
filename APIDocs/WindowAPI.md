@@ -1,6 +1,6 @@
 # WyzarOS Window Management API
 
-Updated 2026-11-22. Mapped user surfaces, resizing, alpha, owner tracking, input events and exit
+Updated 2026-12-06. Mapped user surfaces, resizing, alpha, owner tracking, input events and exit
 cleanup are implemented. The remaining authorization/mapping limitations apply.
 
 The built `win_test.elf` exercises this API from ring 3. GUI packages declare
@@ -36,6 +36,16 @@ Native apps can reuse `user/native_file_dialog.h` for Open and Save As windows.
 It sets the common file-dialog role automatically. See [common file dialogs](../docs/FILE_DIALOGS.md).
 
 ## Input keys and buttons
+
+ABI 20 adds syscall 231, `WIN_INPUT(owned_window, GameInput*, sizeof(GameInput))`.
+The 56-byte structure is in `src/gui/game_input.h`: monotonic milliseconds,
+32 bytes of USB-HID-usage key bits, focused flag, pointer button mask and signed
+surface-relative pointer coordinates. It returns 0 or -1. The kernel validates
+window ownership, exact structure size and user-writable pages. It reports no
+keys/buttons when the window is unfocused, hidden, minimized or a shell popup
+owns input. Buttons are also zero outside the client. Tick time remains available
+in all cases. This polling interface complements existing text events; it does
+not capture the pointer or generate key-up events in the legacy queue.
 
 Mouse down/up `key` values are button bits: 1=left, 2=right, 4=middle.
 Since ABI 13, mouse-move `key` also reports the currently held button bits.

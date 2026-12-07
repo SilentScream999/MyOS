@@ -26,7 +26,9 @@ the results so a partial search is visible.
 Click a result or use Tab to focus the list and Up/Down to select. Double-click
 or Enter opens it in Explorer, Notepad, Image Viewer, Music Player or Archive
 Manager according to its type. Unknown file types are offered to Notepad, whose
-text validation may refuse them. Open folder opens the containing folder in
+text validation may refuse them. These standalone openers currently use built-in
+app routing; sharing Explorer's saved extension defaults is tracked in
+[NEXT_STEPS](NEXT_STEPS.md). Open folder opens the containing folder in
 Explorer. Ctrl+C copies the selected result's absolute path. Ctrl+L focuses the
 root field; Ctrl+F focuses the query. Both support selection and clipboard paste.
 

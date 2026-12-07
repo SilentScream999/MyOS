@@ -62,6 +62,25 @@ static void bootlog_copy_test(){
 }
 extern "C" void _start(){
     folder("/home/safety");
+    if(exists("/home/replace-copy-test")){
+        char usb[256]={},target[256],stage[256];
+        for(unsigned retry=0;retry<100&&!usb[0];++retry){
+            for(unsigned i=0;i<32;++i){char mount[256];int64_t n=native_call(221,3,i,(uint64_t)mount,256);if(n<=0)break;
+                if(mount[0]=='/'&&mount[1]=='m'&&mount[2]=='n'&&mount[3]=='t'&&mount[4]=='/'&&native_call(221,1,(uint64_t)mount)==1)native_copy(usb,256,mount);}
+            if(!usb[0])native_call(35,100);
+        }
+        require(usb[0],"safety:FAIL replacement mount");child(usb,"audio-status.txt",target);
+        if(!exists("/home/safety/replace-ready")){
+            folder("/home/replace-source");put("/home/replace-source/audio-status.txt","new complete diagnostic\n");put(target,"old diagnostic\n");
+            put("/home/safety/replace-ready","1");char message[300]="safety:replace-ready:";native_copy(message+21,279,usb);signal(message);
+        }else{
+            same(target,"new complete diagnostic\n");same("/home/replace-source/audio-status.txt","new complete diagnostic\n");
+            child(usb,".explorer-copy-stack-test.tmp",stage);
+            for(unsigned i=0;i<32;++i){put(stage,"new complete diagnostic\n");require(sys_publish(stage,target)==0,"safety:FAIL repeated replacement");native_call(35,1);same(target,"new complete diagnostic\n");}
+            signal("safety:replace-passed");
+        }
+        native_call(60,0);for(;;){}
+    }
     if(exists("/home/bootlog-copy-test")){bootlog_copy_test();native_call(60,0);for(;;){}}
     if(!exists("/home/safety/phase")){
         put("/home/safety/guarded","AAAA");uint64_t fd=sys_open("/home/safety/guarded",0);FileSnapshot stamp{};

@@ -392,18 +392,23 @@ static void process_exit_ui(pid_t pid) {
 
 static char desktop_launch_paths[8][256];
 static unsigned desktop_launch_head=0,desktop_launch_tail=0;
-static Task* desktop_launcher_task=nullptr;
+static Task* desktop_launcher_tasks[3]{};
+static bool desktop_launcher_waiting[3]{};
+static void desktop_wake_launchers(){
+    for(unsigned i=0;i<3;++i)if(desktop_launcher_waiting[i]&&desktop_launcher_tasks[i]->state==TaskState::BLOCKED)
+        desktop_launcher_tasks[i]->state=TaskState::READY;
+}
 static int desktop_power_action=0;
 static void desktop_queue_power(int action) {
     TtyIrqGuard guard;
     desktop_power_action=action;
-    if(desktop_launcher_task&&desktop_launcher_task->state==TaskState::BLOCKED)desktop_launcher_task->state=TaskState::READY;
+    desktop_wake_launchers();
 }
 static bool desktop_queue_launch(const char* path) {
     TtyIrqGuard guard;unsigned next=(desktop_launch_head+1)%8;
     if(next==desktop_launch_tail||!path||strlen(path)>=256)return false;
     strcpy(desktop_launch_paths[desktop_launch_head],path);desktop_launch_head=next;
-    if(desktop_launcher_task&&desktop_launcher_task->state==TaskState::BLOCKED)desktop_launcher_task->state=TaskState::READY;
+    desktop_wake_launchers();
     return true;
 }
 static bool desktop_shortcut(char key,uint32_t mods,bool repeat) {
@@ -432,10 +437,12 @@ static void desktop_launch_worker() {
     // A fresh kernel task enters from schedule() with IRQs masked.
     // USB reads must be preemptible, including the first queued launch.
     __asm__ volatile("sti" ::: "memory");
+    unsigned worker=0;while(worker<3&&desktop_launcher_tasks[worker]!=g_current_task)++worker;
     for(;;){char path[256];int power=0;
         {TtyIrqGuard guard;
-            while(desktop_launch_head==desktop_launch_tail&&!desktop_power_action){g_current_task->state=TaskState::BLOCKED;g_current_task->wake_at_tick=0;
+            while(desktop_launch_head==desktop_launch_tail&&!desktop_power_action){desktop_launcher_waiting[worker]=true;g_current_task->state=TaskState::BLOCKED;g_current_task->wake_at_tick=0;
                 schedule();if(g_current_task->state==TaskState::BLOCKED)scheduler_idle_halt();}
+            desktop_launcher_waiting[worker]=false;
             power=desktop_power_action;desktop_power_action=0;
             if(!power){strcpy(path,desktop_launch_paths[desktop_launch_tail]);desktop_launch_tail=(desktop_launch_tail+1)%8;}
         }
@@ -643,6 +650,19 @@ uint32_t g_term_buf_height = 0;   // virtual backbuffer pixel height
 int32_t g_mouse_x = 400;
 int32_t g_mouse_y = 300;
 uint8_t g_mouse_buttons = 0;
+static GameInput game_input_snapshot(Window*win){
+    GameInput input{};input.tick_ms=g_tick_count;
+    input.focused=win->visible&&!win->minimized&&g_focused_win_id==win->id&&
+        !g_menu_open&&!g_clipboard_open&&!g_taskbar_popup;
+    if(input.focused){
+        game_keys_collect(input.keys);
+        input.x=(int64_t)(g_mouse_x-win->x)*win->canvas_width/win->w;
+        input.y=(int64_t)(g_mouse_y-win->y)*win->canvas_height/win->h;
+        if(input.x>=0&&input.y>=0&&input.x<win->canvas_width&&input.y<win->canvas_height)
+            input.buttons=g_mouse_buttons;
+    }
+    return input;
+}
 // Native client gestures retain motion/release delivery outside their window.
 // Keep an id rather than a pointer: the client may close while a button is held.
 static int g_mouse_capture_win_id=-1;
@@ -1924,8 +1944,12 @@ extern "C" void kmain(void) {
         g_resources_requested=false;
         wm_resources_reload();
         scheduler_add_task(task_create(wm_resource_worker,16,"Desktop resources"));
-        desktop_launcher_task=task_create(desktop_launch_worker,16,"Desktop launcher");
-        scheduler_add_task(desktop_launcher_task);
+        // Independent jobs share the guarded queue, but never wait for another
+        // job's file loading or private address-space construction to finish.
+        for(unsigned i=0;i<3;++i){
+            desktop_launcher_tasks[i]=task_create(desktop_launch_worker,16,"Desktop launcher");
+            scheduler_add_task(desktop_launcher_tasks[i]);
+        }
         g_desktop_shortcut_hook=desktop_shortcut;
         if (!g_wallpaper) {
 #if BOOT_DIAGNOSTICS
@@ -2308,6 +2332,7 @@ extern "C" void kmain(void) {
 						int     k         = which_kbd;
 						uint8_t modifiers = report[0];
                         g_kbd_modifiers=wm_hid_modifiers(modifiers); // Publish releases even with no printable keys.
+                        if(!legacy_receiver){TtyIrqGuard guard;game_keys_usb((uintptr_t)keyboards[k],(const uint8_t*)report);}
 						uint64_t now      = rdtsc();
 
 						// Mark device as a dongle if it's sending keyboard traffic

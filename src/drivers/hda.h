@@ -12,8 +12,9 @@
 #include "fn_probe.h"
 #include "audio_volume.h"
 #include "hda_pcm_ring.h"
+#include "pcm_mixer.h"
 
-// Shared analog HDA diagnostics and one exclusive 48 kHz stereo PCM stream.
+// Shared analog HDA diagnostics and a mixed 48 kHz stereo PCM output.
 // Commands are serialized and polled, leaving shared PCI IRQ lines untouched.
 // Spec: Intel High Definition Audio rev 1.0a, chapters 3, 4 and 7.
 namespace hda {

@@ -19,7 +19,8 @@ synchronization interfaces; the existing compositor is a foundation, not a
 complete Mesa backend. Start with one offscreen accelerated scene copied into a
 native window. A software Mesa port is an alternative experiment. Neither Mesa
 nor hardware decoding is required for a first software-decoded MP4 player or
-software-rendered Doom port. Scope and other candidates are in
+software-rendered Doom port, which is now implemented; see [Doom](DOOM.md).
+Scope and other candidates are in
 [NEXT_STEPS](NEXT_STEPS.md); no delivery schedule is committed.
 
 ## Earlier milestones and investigation record

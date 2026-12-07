@@ -179,7 +179,7 @@ static void tick_audio(){
             if(info.layer!=3||(info.channels!=1&&info.channels!=2)||info.hz<8000||info.hz>48000){fail("Unsupported MP3 audio format.");return;}
             if(!discard&&!stream){
                 int64_t rate=NativeAudio::control(NativeAudio::Open,0,info.hz==44100?44100:48000);
-                if(rate==-2){fail("Audio output is busy. Stop the other player, then press Play.");return;}
+                if(rate==-2)return; // Retry next UI tick without consuming this frame.
                 if(rate!=44100&&rate!=48000){fail("No supported audio output is available.");return;}
                 stream=true;source_channels=info.channels;resampler.rate=info.hz;resampler.target=(unsigned)rate;note("Playing MP3. Space: pause/resume. S: stop.");
                 publish_volume();

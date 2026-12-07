@@ -93,6 +93,8 @@ extern "C" void _start(){
             result.addfile(entry, io.BytesIO(data))
     tree = smoke.OUT / 'mp3-iso-root'
     shutil.copytree(smoke.ROOT / 'iso_root', tree, dirs_exist_ok=True)
+    shutil.copyfile(smoke.ROOT/'wyzar',tree/'boot/wyzar')
+    shutil.copyfile(smoke.ROOT/'init.elf',tree/'boot/init.elf')
     shutil.copyfile(archive, tree / 'boot/initrd.tar')
     subprocess.run(['xorriso', '-as', 'mkisofs', '-R', '-J', '-b', 'limine-bios-cd.bin',
                     '-no-emul-boot', '-boot-load-size', '4', '-boot-info-table',
@@ -129,7 +131,7 @@ def main():
         time.sleep(.7); key('audiomute'); time.sleep(.7); key('audiomute')
         time.sleep(.4); key('volumedown'); key('volumedown'); key('volumeup')
         log = wait_for('Audio: PCM drain completed')
-        assert 'Audio: PCM sample rate Hz\n0x000000000000AC44' in log, log[-5000:] # Native 44.1 kHz.
+        assert 'Audio: PCM sample rate Hz\n0x000000000000BB80' in log, log[-5000:] # Shared 48 kHz mix.
         assert 'Audio: PCM DMA ring bytes\n0x0000000000040000' in log, log[-5000:]
         assert 'Audio: muted\n0x0000000000000001' in log, log[-5000:]
         assert 'Audio: volume percent\n0x000000000000003C' in log, log[-5000:]

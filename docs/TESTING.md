@@ -39,6 +39,59 @@ as automatic expansion does, and repeatedly interrupts otherwise idle mounts.
 Fresh processes must recover the new marker and document unchanged. Independent
 `e2fsck -fn` checks validate the final metadata. Fixtures are disposable files.
 
+## Doom
+
+For Doom, `make test-doom` runs sanitizer runtime/input, effects/slow-I/O and
+MUS/MIDI music tests. If `.storage-test/freedoom1.wad` exists, every music lump
+is parsed and rendered with its real GENMIDI bank. Music tests cover tempo,
+running status, looping, pause/resume, mute and malformed/truncated tracks.
+A timed synthesis/frame-stall test verifies adaptive music buffering against
+a fixed-queue control that underruns under the same timings.
+The sampled GM suite checks all 128 melodic presets plus drums, guitar/drum
+PCM, pan/pause/mute, native math against libm and the actual 24 MiB allocator
+with a simulated 8 MiB engine allocation. OPL regressions use known DMX pitch,
+percussion and volume values. QEMU must load the bundled sampled bank.
+The emulator suite asserts that both title and level music produce notes and
+nonzero synthesized PCM while gameplay effects remain active, and
+`python3 tests/qemu_doom_test.py /path/to/freedoom1.wad` exercises the actual port
+in a private diskless guest. See [Doom](DOOM.md) for data, controls and scope.
+
+### Doom cold startup
+
+After `make iso` with an installed IWAD, run
+`python3 tests/qemu_doom_startup_test.py --label current`. It boots a disposable
+copy of the USB image and records executable load, scheduling, engine/first
+paint and WAD I/O counters in `.storage-test/doom-startup-current.json`.
+Default GPU launch tracing must be enabled. These are emulator timings.
+The WAD host regression in `make test-doom` counts one disk read for 1000
+nearby lump requests and checks eviction, bounds, short/error reads and
+separate WADs. Runtime tests also exercise in-cache seeks across read boundaries.
+IWAD discovery tests cover mixed-case names and local/original-game precedence.
+Run `python3 tests/qemu_doom_test.py .storage-test/freedoom1.wad --local-iwad`
+to install a private `/home/doom/Doom.WAD` and assert it wins over bundled data
+before exercising normal gameplay/audio/save/load.
+
+### Shared OS audio
+
+`make test-audio` includes the real mixer core with signed summing/saturation,
+independent gain/mute/pause, partial played credit, starvation, queue wrap and
+backpressure, stream slot reuse and the eight-stream limit. Run
+`python3 tests/qemu_shared_audio_test.py .storage-test/freedoom1.wad` for real
+Doom + Music Player on one HDA device, with independent controls/counters and
+stop/reopen/close cleanup. Its MP3 and WAV are generated test fixtures.
+`python3 tests/qemu_music_player_test.py` retains GUI seek/EOF/idle coverage;
+`python3 tests/qemu_mp3_test.py` checks console playback and resampling to the
+shared 48 kHz format. QEMU does not establish physical laptop routing/mixing.
+
+### Concurrent desktop launches
+
+Run `python3 tests/qemu_doom_loading_test.py` after `make iso`. It copies the
+USB image, pads the private Doom ELF to 31 MiB, and throttles USB to 2 MiB/s.
+Actual Start-menu Doom launch plus Ctrl+Shift+Esc and Ctrl+Alt+T must paint Task
+Manager and Terminal before Doom's executable finishes loading. Timestamps
+are recorded in `.storage-test/doom-loading-concurrency.json`. No physical
+drive is written. `make test-syscall-stack` retains the kernel stack budget check.
+
 ## Music Player
 
 ```sh
@@ -140,6 +193,16 @@ boots. The window suite exercises animation, alpha, resizing and Start close.
 The final build refreshes the standard image while preserving its saved files.
 
 ## Native File Explorer
+
+For the reported external-drive Replace stack overflow, run
+`make test-syscall-stack`, then build a disposable seed with
+`make iso PERSIST_DISK=.storage-test/explorer-hardening-seed.img ROOT_MIB=64`.
+Run `python3 tests/qemu_explorer_safety_test.py --replace-only --exfat` and then
+`python3 tests/qemu_explorer_safety_test.py --replace-only`. Each case verifies
+the GUI conflict/Replace flow, 32 staged replacements, resulting file bytes and
+the live Explorer kernel-stack guard on its respective filesystem. The compiler
+test limits the shared dispatcher and publication-handler frames to 1,024 bytes
+under the actual Makefile flags; it does not increase the task's 16 KiB stack.
 
 External filesystem regression tests include FAT32 and exFAT copies, a sparse
 exFAT fixture larger than 4 GiB, RTC timestamp packing, abandoned-stage cleanup,
