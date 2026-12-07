@@ -122,60 +122,85 @@ static void render(){
             video_scale(surface.pixels,surface.w,image,displayed,display_width,display_height);
         }
     }
-    if(!fullscreen){
-        surface.rect(0,0,surface.w,56,0xff171822);surface.rect(0,55,surface.w,1,0xff2a2938);
-        const char*leaf=path;for(const char*p=path;*p;++p)if(*p=='/')leaf=p+1;
-        surface.text(22,10,path[0]?leaf:"Video Player",0xfff1edf8,l.open.x-16,16);
-        surface.text(22,33,opening?"Opening video":media?message:path[0]?"Ready to play":"Local video playback",0xff9e9aad,l.open.x-16,11);
-        surface.rounded(l.open.x,l.open.y,l.open.w,l.open.h,6,hover==0?0xff484054:0xff302b3e);
-        native_draw_icon(surface,NativeIcon::Open,l.open.x+10,l.open.y+8,16,0xffe5dbee);
-        surface.text(l.open.x+34,l.open.y+9,"Open",0xfff0eafa,l.open.x+l.open.w-8,12);
+    const bool hint=fullscreen&&controls_visible&&begin-interaction_at<2400;
+    VideoPresentControls controls{};
+    // Chrome outside the image is already part of the window snapshot. Clear
+    // only the intersecting patches to transparent before painting the UI.
+    auto layer=[&](VideoRect r){
+        int x=r.x>image.x?r.x:image.x,y=r.y>image.y?r.y:image.y;
+        int right=r.x+r.w<image.x+image.w?r.x+r.w:image.x+image.w;
+        int bottom=r.y+r.h<image.y+image.h?r.y+r.h:image.y+image.h;
+        if(right<=x||bottom<=y)return;
+        surface.rect(x,y,right-x,bottom-y,0);
+        controls.regions[controls.count++]={(unsigned)x,(unsigned)y,(unsigned)(right-x),(unsigned)(bottom-y)};
+    };
+    if(accelerated){
+        if(fullscreen&&controls_visible)layer(l.panel);
+        if(hint)layer({surface.w/2-128,14,256,32});
+        if(paused||ended||!media)layer({surface.w/2-30,l.viewport.y+l.viewport.h/2-30,60,60});
     }
-    if(!display_width||has_error||opening){
-        int content_h=fullscreen?surface.h-132:l.viewport.h,cy=(fullscreen?0:l.viewport.y)+content_h/2;
-        if(content_h>240){surface.rounded(surface.w/2-32,cy-94,64,64,16,0xff292438);native_draw_icon(surface,NativeIcon::Play,surface.w/2-15,cy-77,30,0xffc0a5f4);}
-        const char*title=opening?"Opening video":has_error?"Could not open this video":"Open a video";
-        surface.centered_text(16,cy-18,surface.w-32,26,title,0xfff0edf7,content_h>240?22:18);
-        const char*detail=opening?"Preparing picture and sound...":has_error?message:"Choose an MP4 from your files.";
-        surface.centered_text(20,cy+12,surface.w-40,22,detail,0xffa9a2ba,12);
-        if(!opening){auto r=l.empty_open;surface.rounded(r.x,r.y,r.w,r.h,8,0xffb19ae8);
-            surface.centered_text(r.x,r.y,r.w,r.h,"Browse files",0xff191624,13);
-            if(content_h>280)surface.centered_text(0,r.y+49,surface.w,18,"Ctrl+O to browse your files",0xff777488,11);}
-    }else if(paused||ended||!media){
-        int x=surface.w/2-30,y=l.viewport.y+l.viewport.h/2-30;surface.rounded(x,y,60,60,30,0xff272334);
-        native_draw_icon(surface,NativeIcon::Play,x+17,y+17,26,0xfff4eaff);
-    }
-    if(!fullscreen||controls_visible){
-        auto p=l.panel;
-        if(fullscreen)surface.rounded(p.x,p.y,p.w,p.h,10,0xff171923);else surface.rect(p.x,p.y,p.w,p.h,0xff171822);
-        char now[24],total[24];time_label(position,now);time_label(duration,total);
-        surface.text(p.x+24,p.y+8,now,0xffddd5eb,p.x+p.w/2,11);
-        surface.text(p.x+p.w-24-ui_text_width(ui_font_for_pixels(11),total),p.y+8,total,0xff8f8a9f,p.x+p.w-20,11);
-        auto s=l.seek;int track=s.y+7;surface.rect(s.x,track,s.w,4,0xff383545);
-        int64_t pos=position<0?0:position>duration?duration:position;int progress=duration>0?pos*s.w/duration:0;
-        surface.rect(s.x,track,progress,4,0xffba9ae9);
-        if(media&&(hover==8||seek_drag))surface.rounded(s.x+progress-5,track-3,10,10,5,0xfff0e5ff);
-        icon_button(l.stop,NativeIcon::Stop,2,media);icon_button(l.back,NativeIcon::Back,3,media);
-        icon_button(l.play,media&&!paused&&!ended?NativeIcon::Pause:NativeIcon::Play,1,true,true);
-        icon_button(l.forward,NativeIcon::Forward,4,media);
-        // Speaker and app-volume control share the familiar system artwork.
-        surface.rounded(l.mute.x,l.mute.y,l.mute.w,l.mute.h,7,hover==5?0xff353242:0xff1c1d28);
-        for(int y=0;y<20;++y)for(int x=0;x<20;++x){unsigned coverage=volume_icon_coverage(volume,muted,x,y,20);
-            int px=l.mute.x+5+x,py=l.mute.y+7+y;if(coverage&&px>=0&&py>=0&&px<surface.w&&py<surface.h)
-                surface.pixels[py*surface.w+px]=ui_font_blend(surface.pixels[py*surface.w+px],0xffddd4eb,coverage*255/16);}
-        int vx=l.volume.x,vy=l.volume.y+9;surface.rect(vx,vy,l.volume.w,4,0xff454052);surface.rect(vx,vy,volume*l.volume.w/100,4,muted?0xff6a6479:0xffb9a0e6);
-        surface.rounded(l.full.x,l.full.y,l.full.w,l.full.h,7,hover==7?0xff353242:0xff1c1d28);fullscreen_icon(l.full,0xffeee6fa);
-        const char*hints[]={"Open video","Play / pause","Stop","Back 5 seconds","Forward 5 seconds","Mute","App volume","Fullscreen (F)","Seek"};
-        if(hover>=0&&hover<9&&l.mute.x-(p.x+200)>110)surface.text(p.x+200,p.y+65,hints[hover],0xff91899f,l.mute.x-12,11);
-        if(fullscreen&&video_clock_ms()-interaction_at<2400)surface.centered_text(0,18,surface.w,24,"Esc to leave fullscreen",0xffd4cadf,12);
-    }
+    auto paint_controls=[&](){
+        if(!fullscreen){
+            surface.rect(0,0,surface.w,56,0xff171822);surface.rect(0,55,surface.w,1,0xff2a2938);
+            const char*leaf=path;for(const char*p=path;*p;++p)if(*p=='/')leaf=p+1;
+            surface.text(22,10,path[0]?leaf:"Video Player",0xfff1edf8,l.open.x-16,16);
+            surface.text(22,33,opening?"Opening video":media?message:path[0]?"Ready to play":"Local video playback",0xff9e9aad,l.open.x-16,11);
+            surface.rounded(l.open.x,l.open.y,l.open.w,l.open.h,6,hover==0?0xff484054:0xff302b3e);
+            native_draw_icon(surface,NativeIcon::Open,l.open.x+10,l.open.y+8,16,0xffe5dbee);
+            surface.text(l.open.x+34,l.open.y+9,"Open",0xfff0eafa,l.open.x+l.open.w-8,12);
+        }
+        if(!display_width||has_error||opening){
+            int content_h=fullscreen?surface.h-132:l.viewport.h,cy=(fullscreen?0:l.viewport.y)+content_h/2;
+            if(content_h>240){surface.rounded(surface.w/2-32,cy-94,64,64,16,0xff292438);native_draw_icon(surface,NativeIcon::Play,surface.w/2-15,cy-77,30,0xffc0a5f4);}
+            const char*title=opening?"Opening video":has_error?"Could not open this video":"Open a video";
+            surface.centered_text(16,cy-18,surface.w-32,26,title,0xfff0edf7,content_h>240?22:18);
+            const char*detail=opening?"Preparing picture and sound...":has_error?message:"Choose an MP4 from your files.";
+            surface.centered_text(20,cy+12,surface.w-40,22,detail,0xffa9a2ba,12);
+            if(!opening){auto r=l.empty_open;surface.rounded(r.x,r.y,r.w,r.h,8,0xffb19ae8);
+                surface.centered_text(r.x,r.y,r.w,r.h,"Browse files",0xff191624,13);
+                if(content_h>280)surface.centered_text(0,r.y+49,surface.w,18,"Ctrl+O to browse your files",0xff777488,11);}
+        }else if(paused||ended||!media){
+            int x=surface.w/2-30,y=l.viewport.y+l.viewport.h/2-30;surface.rounded(x,y,60,60,30,0xff272334);
+            native_draw_icon(surface,NativeIcon::Play,x+17,y+17,26,0xfff4eaff);
+        }
+        if(!fullscreen||controls_visible){
+            auto p=l.panel;
+            if(fullscreen)surface.rounded(p.x,p.y,p.w,p.h,10,0xff171923);else surface.rect(p.x,p.y,p.w,p.h,0xff171822);
+            char now[24],total[24];time_label(position,now);time_label(duration,total);
+            surface.text(p.x+24,p.y+8,now,0xffddd5eb,p.x+p.w/2,11);
+            surface.text(p.x+p.w-24-ui_text_width(ui_font_for_pixels(11),total),p.y+8,total,0xff8f8a9f,p.x+p.w-20,11);
+            auto s=l.seek;int track=s.y+7;surface.rect(s.x,track,s.w,4,0xff383545);
+            int64_t pos=position<0?0:position>duration?duration:position;int progress=duration>0?pos*s.w/duration:0;
+            surface.rect(s.x,track,progress,4,0xffba9ae9);
+            if(media&&(hover==8||seek_drag))surface.rounded(s.x+progress-5,track-3,10,10,5,0xfff0e5ff);
+            icon_button(l.stop,NativeIcon::Stop,2,media);icon_button(l.back,NativeIcon::Back,3,media);
+            icon_button(l.play,media&&!paused&&!ended?NativeIcon::Pause:NativeIcon::Play,1,true,true);
+            icon_button(l.forward,NativeIcon::Forward,4,media);
+            // Speaker and app-volume control share the familiar system artwork.
+            surface.rounded(l.mute.x,l.mute.y,l.mute.w,l.mute.h,7,hover==5?0xff353242:0xff1c1d28);
+            for(int y=0;y<20;++y)for(int x=0;x<20;++x){unsigned coverage=volume_icon_coverage(volume,muted,x,y,20);
+                int px=l.mute.x+5+x,py=l.mute.y+7+y;if(coverage&&px>=0&&py>=0&&px<surface.w&&py<surface.h)
+                    surface.pixels[py*surface.w+px]=ui_font_blend(surface.pixels[py*surface.w+px],0xffddd4eb,coverage*255/16);}
+            int vx=l.volume.x,vy=l.volume.y+9;surface.rect(vx,vy,l.volume.w,4,0xff454052);surface.rect(vx,vy,volume*l.volume.w/100,4,muted?0xff6a6479:0xffb9a0e6);
+            surface.rounded(l.full.x,l.full.y,l.full.w,l.full.h,7,hover==7?0xff353242:0xff1c1d28);fullscreen_icon(l.full,0xffeee6fa);
+            const char*hints[]={"Open video","Play / pause","Stop","Back 5 seconds","Forward 5 seconds","Mute","App volume","Fullscreen (F)","Seek"};
+            if(hover>=0&&hover<9&&l.mute.x-(p.x+200)>110)surface.text(p.x+200,p.y+65,hints[hover],0xff91899f,l.mute.x-12,11);
+            if(hint)surface.centered_text(0,18,surface.w,24,"Esc to leave fullscreen",0xffd4cadf,12);
+        }
+    };
+    paint_controls();
     if(accelerated){
         const auto& f=*current_yuv;
         VideoPresent req{(uintptr_t)f.pixels,(unsigned)f.w,(unsigned)f.h,
             1u+(f.bt709?1u:0u)+(f.full_range?2u:0u),(unsigned)image.x,(unsigned)image.y,
             (unsigned)image.w,(unsigned)image.h,(unsigned)surface.w,(unsigned)surface.h};
-        int64_t rc=native_call(235,window,(uintptr_t)&req,sizeof(req));
-        if(!rc){++color_queued;dirty=false;}
+        VideoPresentSurface direct{req,f.token};
+        direct.frame.pixels=0;
+        controls.source=f.token?direct:VideoPresentSurface{req,0};
+        int64_t rc=controls.count?native_call(235,window,(uintptr_t)&controls,sizeof(controls)):
+                   f.token?native_call(235,window,(uintptr_t)&direct,sizeof(direct)):
+                           native_call(235,window,(uintptr_t)&req,sizeof(req));
+        if(!rc){++color_queued;if(controls.count)++overlay_queued;if(f.token)++direct_queued;dirty=false;}
         else if(rc==-2){
             ++color_busy;dirty=true;
             if(!color_retry_at)color_blocked_since=video_clock_ms();
@@ -184,6 +209,7 @@ static void render(){
         else{
             color_error=(int)rc;gpu_color=false;ensure_rgba();
             video_scale(surface.pixels,surface.w,image,displayed,display_width,display_height);
+            if(controls.count)paint_controls();
             accelerated=false;
         }
     }

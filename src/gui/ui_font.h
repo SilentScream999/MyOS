@@ -37,7 +37,12 @@ static int32_t ui_text_width(const UiFont* font, const char* text) {
     return width;
 }
 static uint32_t ui_font_blend(uint32_t background, uint32_t ink, uint8_t coverage) {
+#ifdef UI_PREMULTIPLIED_CANVAS
+    // Preserve coverage on transparent overlays. Opaque canvases stay opaque.
+    uint32_t result = (coverage + ((background >> 24) * (255 - coverage) + 127) / 255) << 24;
+#else
     uint32_t result = 0xff000000;
+#endif
     for (unsigned shift = 0; shift < 24; shift += 8) {
         uint32_t c = (((ink >> shift) & 255) * coverage +
                       ((background >> shift) & 255) * (255 - coverage) + 127) / 255;

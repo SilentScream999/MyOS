@@ -14,6 +14,7 @@ static bool g_gpu_ready=true,g_gpu_fw_released,g_gpu_quarantine_sources;
 static bool vcs_stop(GpuRing&){++stops;return true;}
 static void gpu_log_hex(const char*,unsigned){}
 namespace firmware_diag {static bool writable(uint64_t addr,uint64_t){return addr>=4096;}}
+struct TtyIrqGuard {};
 #include "src/drivers/gpu_avc_runtime.h"
 static void post(){
     using namespace vcs_runtime;
@@ -46,4 +47,22 @@ int main(){
     post();abort_pending();assert(!pending.ticket&&stops==5);
     post();regs[0x12800/4]=1;c.ticket=generation;c.pixels=(uintptr_t)(pixels+1);
     assert(collect()==-9&&!owner&&stops==6);
+    regs[0x12800/4]=0;
+    alignas(4096) static uint8_t tiled[8192];
+    memset(tiled,99,sizeof(tiled));
+    video_pool::memory=tiled;video_pool::ready=true;
+    assert(sys_avc_decode(0,2)==WYZ_AVC_SURFACES);
+    post();pending.pic.destination=avc_probe::bytes;
+    c={generation,0};
+    assert(collect()==generation&&last_surface==avc_probe::bytes);
+    WyzAvcSurface op{generation,(uintptr_t)(pixels+1),383};
+    auto access=[&](){return sys_avc_decode((uintptr_t)&op,sizeof(op));};
+    assert(access()==-2);op.capacity=384;
+    task.pid=8;assert(access()==-4);task.pid=7;
+    assert(!access()&&!pixels[0]&&!pixels[385]);
+    for(int i=1;i<=384;++i)assert(pixels[i]==99);
+    auto* pin=video_pool::acquire(7,generation,16,16);
+    assert(pin&&pin->readers==1);
+    op.pixels=0;assert(!access()&&access()==-4&&pin->readers==1);
+    video_pool::drop(pin);assert(!video_pool::surfaces[0].readers);
 }

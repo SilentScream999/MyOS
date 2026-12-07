@@ -1,5 +1,6 @@
 // Native Video Player, GPL-2.0-or-later.
 #define NATIVE_HOST_TEST
+#define UI_PREMULTIPLIED_CANVAS
 #include <stddef.h>
 extern "C" void*memcpy(void*,const void*,size_t);
 extern "C" void*memset(void*,int,size_t);
@@ -41,12 +42,12 @@ static AudioResampler resampler;
 static int16_t pcm[98320];
 static unsigned pending,sent;
 static const int max_source_w=1920,max_source_h=1080;
-struct VideoFrame{int64_t ms;int w,h,full_range,bt709;uint8_t pixels[max_source_w*max_source_h*3/2];};
+struct VideoFrame{int64_t ms;int w,h,full_range,bt709;void* surface;uint64_t token;mutable bool copied;mutable uint8_t pixels[max_source_w*max_source_h*3/2];};
 // Eight future pictures plus the last displayed I420 picture for redraws.
 static VideoFrame frames[9];
 static const VideoFrame* current_yuv;
 static bool gpu_color,rgba_valid;
-static uint64_t color_base,color_queued,color_busy,color_retry_at,color_blocked_since;
+static uint64_t color_base,color_queued,direct_queued,overlay_queued,color_busy,color_retry_at,color_blocked_since;
 static int color_error;
 static void ensure_rgba();
 static unsigned head,count;
@@ -82,7 +83,7 @@ static void accept_resize();
 static bool render_due(){
     if(!dirty)return false;
     uint64_t now=video_clock_ms();
-    if(color_retry_at&&started&&!paused&&!ended&&gpu_color){
+    if(color_retry_at&&gpu_color){
         if(now<color_retry_at)return false;
         if(now-color_blocked_since>=50){
             // A wedged or monopolized queue must not stall playback.
@@ -128,7 +129,7 @@ static void write_status(){
     timing=media_gpu_timing();
     media_gpu_stats(media,&gpu_used,&gpu_verified,&gpu_failure);
 #endif
-    char text[1536];int n=snprintf(text,sizeof(text),
+    char text[1792];int n=snprintf(text,sizeof(text),
         "WyzarOS video continuity report\nfile=%s\nsource=%dx%d\nobserved_frame_step_ms=%d\nposition_ms=%lld\n"
         "decoded=%llu\nselected=%llu\npublished=%llu\nlate_drops=%llu\naudio_starvations=%llu\n"
         "max_decode_ms=%llu\nmax_convert_ms=%llu\nmax_render_ms=%llu\nmax_present_gap_ms=%llu\nmax_publish_gap_ms=%llu\nmax_av_lag_ms=%llu\n"
@@ -136,7 +137,7 @@ static void write_status(){
         "vcs_frames=%u\nvcs_verified_mask=%u\nvcs_fallback=%d\nmax_vcs_submit_ms=%llu\n"
         "max_vcs_collect_ms=%llu\nvcs_split_jobs=%llu\nvcs_work_ms=%llu\nprepared_frames=%llu\noverlap_publishes=%llu\n"
         "vcs_wait_sleeps=%llu\nvcs_wait_ms=%llu\nplayer_cpu_permille=%d\n"
-        "rcs_queued=%llu\nrcs_completed=%lld\nrcs_busy=%llu\nrcs_error=%d\n",
+        "rcs_queued=%llu\nrcs_completed=%lld\nrcs_busy=%llu\nrcs_error=%d\nzero_copy_frames=%llu\nzero_copy_readbacks=%llu\nzero_copy_queued=%llu\nrcs_overlay_queued=%llu\n",
         path,source_width,source_height,source_step_ms,(long long)position,
         (unsigned long long)video_frames_decoded,(unsigned long long)video_frames_presented,(unsigned long long)video_frames_published,
         (unsigned long long)video_frames_dropped,(unsigned long long)video_audio_starvations,
@@ -149,15 +150,33 @@ static void write_status(){
         (unsigned long long)timing.max_collect_ms,(unsigned long long)timing.split_jobs,
         (unsigned long long)timing.work_ms,(unsigned long long)prepared_frames,(unsigned long long)overlap_publishes,
         (unsigned long long)timing.wait_sleeps,(unsigned long long)timing.wait_ms,cpu_permille,
-        (unsigned long long)color_queued,(long long)completed,(unsigned long long)color_busy,color_error);
+        (unsigned long long)color_queued,(long long)completed,(unsigned long long)color_busy,color_error,
+        (unsigned long long)timing.direct,(unsigned long long)timing.readbacks,(unsigned long long)direct_queued,(unsigned long long)overlay_queued);
     if(n>0&&n<(int)sizeof(text))native_call(138,(uint64_t)"/home/video-status.txt",(uint64_t)text,n);
 }
 extern "C" void doom_io_service(){poll();}
 extern "C" void doom_platform_exit(int code){native_call(60,code);for(;;){}}
 static void note(const char*s){native_copy(message,sizeof(message),s);dirty=true;}
 static void close_stream(){if(stream){while(NativeAudio::control(NativeAudio::Close)==-2)native_call(35,1);}stream=false;}
-static void reset_playback(){ensure_rgba();current_yuv=nullptr;prepared=nullptr;close_stream();pending=sent=head=count=0;submitted=0;resampler={};started=video_eof=ended=audio_starved=picture_ready=false;audio_eof=!audio_media;video_last_present_ms=published_at=0;published_pts=-1;source_previous_pts=-1;}
-static void close_media(){close_stream();if(media)write_status();reset_playback();media_close(media);media_close(audio_media);media=audio_media=nullptr;if(fd>=0)sys_close(fd);fd=-1;paused=false;}
+static void reset_playback(bool keep_picture=false){
+    if(!keep_picture)current_yuv=nullptr;
+    for(auto& f:frames){
+        if(&f==current_yuv)continue;
+        if(f.surface)media_surface_drop(f.surface);
+        f.surface=nullptr;f.token=0;
+    }
+    // A stopped or seeking player can repaint its retained frame without a
+    // readback. Begin the eight-entry queue after that slot.
+    head=current_yuv?(current_yuv-frames+1)%9:0;
+    prepared=nullptr;close_stream();pending=sent=count=0;submitted=0;resampler={};
+    started=video_eof=ended=audio_starved=picture_ready=false;audio_eof=!audio_media;
+    video_last_present_ms=published_at=0;published_pts=-1;source_previous_pts=-1;
+}
+static void close_media(bool keep_picture=false){
+    close_stream();if(media)write_status();reset_playback(keep_picture);
+    media_close(media);media_close(audio_media);media=audio_media=nullptr;
+    if(fd>=0)sys_close(fd);fd=-1;paused=false;
+}
 static void fail(const char*s){char saved[192];native_copy(saved,sizeof(saved),s);close_media();opening=false;has_error=true;note(saved);}
 static ReadBlock* cached(int64_t base){
     for(auto&b:read_blocks)if(b.base==base)return &b;
@@ -257,7 +276,7 @@ static void load(const char*candidate){
     gpu_color=native_call(235,window,0,0)==1;
     color_base=gpu_color?native_call(235,window,0,1):0;
     color_retry_at=color_blocked_since=0;
-    color_error=gpu_color?0:-1;color_queued=color_busy=0;
+    color_error=gpu_color?0:-1;color_queued=direct_queued=overlay_queued=color_busy=0;
     load_begin=video_clock_ms();startup_ms=startup_bytes=0;
     file_size=info.size;native_copy(path,sizeof(path),next);opening=true;has_error=false;note("Opening video...");render();
     prefetch_failed=false;prefetched_bytes=0;video_cursor=audio_cursor={};read_serial=0;for(auto&b:read_blocks){b.base=-1;b.size=0;b.used=0;}
@@ -276,7 +295,7 @@ static void load(const char*candidate){
 }
 static void seek_to(int64_t target){
     if(!media)return;if(target<0)target=0;if(duration&&target>=duration)target=duration>1?duration-1:0;
-    bool hold=paused;reset_playback();seek_target=position=clock_base=target;paused=hold;
+    bool hold=paused;reset_playback(true);seek_target=position=clock_base=target;paused=hold;
     if(media_seek(media,target)||(audio_media&&media_seek(audio_media,target))){fail("This video could not seek. Open it again to restart.");return;}
     media_skip_nonref(media,0);
     note(paused?"Paused":"Playing");
@@ -297,6 +316,14 @@ static void toggle_pause(){
 }
 static void convert(VideoFrame&dst,const MediaFrame&f){
     dst.ms=f.ms;dst.w=f.width;dst.h=f.height;dst.full_range=f.full_range;dst.bt709=f.bt709;
+    if(dst.surface)media_surface_drop(dst.surface);
+    dst.surface=f.surface?media_surface_hold(f.surface):nullptr;
+    dst.token=dst.surface?f.token:0;dst.copied=false;
+    if(f.surface){
+        if(!dst.surface&&media_surface_copy(f.surface,dst.pixels,f.width,f.height)<0)
+            memset(dst.pixels,0,sizeof(dst.pixels));
+        return;
+    }
     unsigned cw=(f.width+1)/2,ch=(f.height+1)/2;
     uint8_t*planes[]={dst.pixels,dst.pixels+f.width*f.height,dst.pixels+f.width*f.height+cw*ch};
     for(unsigned p=0;p<3;++p){unsigned w=p?cw:f.width,h=p?ch:f.height;
@@ -304,6 +331,12 @@ static void convert(VideoFrame&dst,const MediaFrame&f){
 }
 static void convert_rgba(const VideoFrame&f,uint32_t* output){
     uint64_t begin=video_clock_ms();unsigned cw=(f.w+1)/2,ch=(f.h+1)/2;
+    if(f.surface&&!f.copied){
+        if(media_surface_copy(f.surface,f.pixels,f.w,f.h)<0){
+            memset(output,0,f.w*f.h*4);return;
+        }
+        f.copied=true;
+    }
     const uint8_t*yp=f.pixels,*up=yp+f.w*f.h,*vp=up+cw*ch;
     int ym=f.full_range?256:298,yo=f.full_range?0:16;
     int rv=f.bt709?(f.full_range?403:459):(f.full_range?359:409);
@@ -314,8 +347,7 @@ static void convert_rgba(const VideoFrame&f,uint32_t* output){
     uint64_t cost=video_clock_ms()-begin;if(cost>video_max_convert_ms)video_max_convert_ms=cost;
 }
 static bool gpu_picture(const VideoFrame&f){
-    return gpu_color&&!((f.w|f.h)&1)&&surface.w<=1920&&surface.h<=1080&&
-           !paused&&!ended&&(!fullscreen||!controls_visible);
+    return gpu_color&&!((f.w|f.h)&1)&&surface.w<=1920&&surface.h<=1080;
 }
 static void ensure_rgba(){
     if(!rgba_valid&&current_yuv){convert_rgba(*current_yuv,displayed);rgba_valid=true;}
@@ -487,7 +519,7 @@ extern "C" void video_main(){
         poll();ui_tick();
         if(want_fullscreen){want_fullscreen=false;set_fullscreen(!fullscreen);}
         if(want_open){want_open=false;picker_resume=media&&!paused&&!ended;if(picker.show(false,"/home/")){position=current_position();if(picker_resume){paused=true;paused_at=video_clock_ms();if(stream)NativeAudio::control(NativeAudio::Pause,1);}}}
-        if(want_stop){want_stop=false;close_media();opening=has_error=false;position=0;note("Stopped. Press Play to restart.");}
+        if(want_stop){want_stop=false;close_media(true);opening=has_error=false;position=0;note("Stopped. Press Play to restart.");}
         if(want_pause){want_pause=false;toggle_pause();}
         if(seek_delta){seek_to(position+seek_delta);seek_delta=0;}
         if(seek_click>=0){seek_to(seek_click);seek_click=-1;}

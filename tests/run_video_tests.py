@@ -58,7 +58,7 @@ def main():
         '-t','2','-c:v','libx264','-profile:v','baseline','-refs','1','-threads','1','-g','30',str(baseline)],check=True)
     for fmt in ('nv12','yuv420p'):
         subprocess.run([ff,'-v','error','-y','-i',str(baseline),'-pix_fmt',fmt,'-f','rawvideo',str(OUT/fmt)],check=True)
-    for mode in ('1','2','3','4'):
+    for mode in ('1','2','3','4','7','8'):
         out=OUT/'mixed.yuv'
         subprocess.run([str(binary),str(baseline),'decode',str(out),str(OUT/'nv12'),mode],check=True)
         assert out.read_bytes()==(OUT/'yuv420p').read_bytes()

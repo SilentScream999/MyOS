@@ -1,6 +1,6 @@
 // Included by the native FFmpeg H.264 decoder after its internal types.
 #include "avc_state.h"
-static int wyz_picture(H264Context* h,const H2645NAL* nal){
+static int wyz_try_picture(H264Context* h,const H2645NAL* nal){
     WyzAvcState* state=h->avctx->opaque;
     if(!state || state->failure)return 0;
     const SPS* s=h->ps.sps;
@@ -49,14 +49,30 @@ static int wyz_picture(H264Context* h,const H2645NAL* nal){
         state->coding=coding;state->width=j.width;state->height=j.height;
         state->verified=0;
     }
+    AVFrame* f=h->cur_pic_ptr->f;
+    AVBufferRef* surface=NULL;
+    if(state->direct&&state->verified==3&&!f->opaque_ref&&!s->crop_left&&!s->crop_top&&
+       s->crop_right<16&&s->crop_bottom<16){
+        surface=wyz_surface_new(j.width,j.height);
+        if(surface)j.pixels=0;
+    }
     int64_t token=state->submit(&j);
+    if(surface&&token<=0){
+        av_buffer_unref(&surface);
+        if(token==-8||token==-1){
+            state->direct=0;j.pixels=(uintptr_t)state->pixels;
+            token=state->submit(&j);
+        }
+    }
     if(token<=0){state->failure=token?token:-1;return 0;}
     state->token=token;state->reference=h->cur_pic_ptr;
     unsigned flag=1u<<pred;
     int compare=!(state->verified&flag);
     if(compare&&ff_h264_execute_decode_slices(h)<0){state->failure=-6;return -1;}
-    AVFrame* f=h->cur_pic_ptr->f;
-    for(unsigned plane=0;plane<3;++plane){
+    if(surface){
+        ((WyzSurface*)surface->data)->token=token;
+        f->opaque_ref=surface;
+    }else for(unsigned plane=0;plane<3;++plane){
         unsigned w=plane?j.width/2:j.width,rows=plane?j.height/2:j.height;
         const uint8_t* src=state->pixels+(plane?j.width*j.height+plane-1:0);
         for(unsigned y=0;y<rows;++y,src+=j.width){
@@ -79,4 +95,20 @@ static int wyz_picture(H264Context* h,const H2645NAL* nal){
     sl->mb_y=h->mb_y=h->mb_height;
     h->nb_slice_ctx_queued=0;
     return 2;
+}
+
+static int wyz_picture(H264Context* h,const H2645NAL* nal){
+    int result=wyz_try_picture(h,nal);
+    if(result||!h->avctx->opaque)return result;
+    // A declined slice, timeout or lag fallback may need a GPU-only reference.
+    // Hydrate the actual DPB buffers before FFmpeg runs motion compensation.
+    for(int i=0;i<H264_MAX_PICTURE_COUNT;++i){
+        H264Picture* pic=&h->DPB[i];
+        AVFrame* f=pic->f;
+        if(!pic->reference||!f||!f->opaque_ref)continue;
+        WyzSurface* s=(WyzSurface*)f->opaque_ref->data;
+        if(wyz_surface_read(s,f->data,f->linesize,s->w,s->h)<0)return -1;
+        av_buffer_unref(&f->opaque_ref);
+    }
+    return 0;
 }

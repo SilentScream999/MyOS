@@ -1,4 +1,5 @@
 #pragma once
+#include "gpu_video_surfaces.h"
 // VCS0 is serialized independently of BCS/RCS. Only the kernel emits packets.
 // Keep the previous surface private to the successful caller and generation.
 static bool vcs_user_span(uint64_t addr,unsigned size){
@@ -13,6 +14,7 @@ static bool vcs_user_span(uint64_t addr,unsigned size){
 namespace vcs_runtime {
 static unsigned lock,owner,last_w,last_h,last_number,slot,dirty_end;
 static uint64_t generation;
+static unsigned last_surface;
 struct Pending {
     GpuRing ring;
     avc_probe::Picture pic;
@@ -34,7 +36,11 @@ static void invalidate(uint8_t* image,unsigned bytes){
     }else gpu_clflush_nofence(image,bytes);
     gpu_mfence();
 }
-static int64_t finish(uint64_t pixels){
+static void read_pixels(uint64_t pixels,uint8_t* image,avc_probe::Picture pic){
+    invalidate(image,pic.pitch()*(pic.uv()+((pic.h/2+31)&~31u)));
+    avc_probe::detile((uint8_t*)pixels,image,pic);
+}
+static int64_t finish(uint64_t pixels,bool retain=false){
     auto& q=pending;
     auto* regs=(volatile uint32_t*)g_igpu.mmio_virt;
     bool ok=gpu_fence_wait(&q.ring,q.seq)&&*q.ring.fence_cpu==q.seq;
@@ -47,11 +53,17 @@ static int64_t finish(uint64_t pixels){
     __atomic_store_n(&active_since,0,__ATOMIC_RELEASE);
     if(!ok||!spins){vcs_memory=nullptr;return -5;}
     if(errors){gpu_log_hex("VCS0 AVC decode error flags",errors);return -9;}
-    if(!pixels)return -2;
     auto pic=q.pic;
-    auto* image=vcs_memory+IGPU_RING_BYTES+4096+pic.dst();
-    invalidate(image,pic.pitch()*(pic.uv()+((pic.h/2+31)&~31u)));
-    avc_probe::detile((uint8_t*)pixels,image,pic);
+    if(pic.destination){
+        if(!retain)return -2;
+        TtyIrqGuard guard;
+        auto& s=video_pool::surfaces[(pic.destination-avc_probe::bytes)/video_pool::stride];
+        s={generation,q.pid,pic.w,pic.h,0};
+    }else{
+        if(!pixels)return -2;
+        read_pixels(pixels,vcs_memory+IGPU_RING_BYTES+4096+pic.dst(),pic);
+    }
+    last_surface=pic.destination;
     owner=q.pid;slot=pic.frame&1;last_w=pic.w;last_h=pic.h;last_number=q.number;
     return generation;
 }
@@ -72,12 +84,31 @@ static void reap(unsigned pid){
     if(pending.ticket&&(pid?pending.pid==pid:gpu_tsc()-pending.started>GPU_TIMEOUT_TSC))
         finish(0);
     if(pid&&owner==pid)owner=0;
+    if(pid){
+        TtyIrqGuard guard;
+        for(auto& s:video_pool::surfaces)if(s.pid==pid){s.token=0;s.pid=0;}
+    }
 }
 }
 static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t size,uint64_t try_collect=0){
     using namespace vcs_runtime;
+    // Completed surfaces remain readable even after a later engine failure.
+    if(g_current_task&&size==sizeof(WyzAvcSurface)&&vcs_user_span(addr,size)){
+        WyzAvcSurface op;
+        memcpy(&op,(void*)addr,sizeof(op));
+        if(__atomic_exchange_n(&lock,1,__ATOMIC_ACQUIRE))return -3;
+        Unlock unlock;
+        auto* s=video_pool::find(g_current_task->pid,op.ticket);
+        if(!s)return -4;
+        if(!op.pixels){TtyIrqGuard guard;s->token=0;return 0;}
+        unsigned bytes=s->w*s->h*3/2;
+        if(op.capacity<bytes||!vcs_user_span(op.pixels,bytes))return -2;
+        read_pixels(op.pixels,video_pool::memory+(s-video_pool::surfaces)*video_pool::stride,{s->w,s->h,0});
+        return 0;
+    }
     if(!vcs_memory||!g_gpu_ready||g_gpu_fw_released||g_gpu_quarantine_sources||!g_current_task)return -1;
     if(!addr&&(size==0||size==1))return 1;
+    if(!addr&&size==2)return video_pool::ready?WYZ_AVC_SURFACES:-1;
     bool split=size==sizeof(WyzAvcBegin),collect=size==sizeof(WyzAvcCollect);
     if((!split&&!collect&&size!=sizeof(WyzAvc)&&size!=WYZ_AVC_V1_SIZE)||!vcs_user_span(addr,size))return -2;
     unsigned pid=g_current_task->pid;
@@ -94,6 +125,7 @@ static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t s
             gpu_clflush_nofence(pending.ring.fence_cpu,4);gpu_mfence();
             if(*pending.ring.fence_cpu!=pending.seq)return WYZ_AVC_PENDING;
         }
+        if(pending.pic.destination)return finish(0,!c.pixels);
         return finish(vcs_user_span(c.pixels,pending.pic.w*pending.pic.h*3/2)?c.pixels:0);
     }
     if(pending.ticket)return -3;
@@ -111,6 +143,27 @@ static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t s
         if(owner!=pid||!generation||j.previous!=generation||pic.w!=last_w||pic.h!=last_h||
            j.number!=((last_number+1)&((1u<<j.log2_frame)-1)))return -4;
         pic.frame=slot?2:1;
+        pic.reference=last_surface;
+    }
+    if(split&&((WyzAvcBegin*)addr)->reserved==1){
+        if(!video_pool::ready)return -1;
+        unsigned old_pid=0;
+        {
+            TtyIrqGuard guard;
+            for(auto& s:video_pool::surfaces){
+                if(s.token||s.readers||s.offset()==pic.reference)continue;
+                pic.destination=s.offset();old_pid=s.pid;
+                // A failed or abandoned writer can leave partial pixels.
+                // Only successful collection assigns the new owner.
+                s.pid=0;break;
+            }
+        }
+        if(!pic.destination)return -8;
+        if(old_pid!=pid){
+            auto* dst=video_pool::memory+(pic.destination-avc_probe::bytes);
+            memset(dst,0,video_pool::stride);
+            gpu_clflush_nofence(dst,video_pool::stride);
+        }
     }
     auto* data=vcs_memory+IGPU_RING_BYTES+4096;
     // The indirect bitstream region is read-only to VCS. Retain zero padding

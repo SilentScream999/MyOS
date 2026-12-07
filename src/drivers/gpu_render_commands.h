@@ -22,6 +22,7 @@ struct GpuTextureDraw {
     GpuRenderRect overlay_client{}; // Screen coordinates before viewport clipping.
     // Kernel-owned linear I420, Y at source.address, then U and V.
     bool gpu_written=false; // GPU-produced surfaces use the uncached sampler policy.
+    bool tiled_nv12=false;
     unsigned video_matrix=0; // 1=601 limited, 2=709 limited, 3/4=full
     bool l3_destination=false; // Gen9 RCS MOCS[2]: L3 WB, outside L3 uncached.
 };
@@ -139,13 +140,16 @@ static bool gpu_render_surface_valid(const GpuRenderSurface& s) {
            (uint64_t)s.pitch*s.height<=0x100000000ULL-s.address;
 }
 static bool gpu_texture_draw_valid(const GpuTextureDraw& d) {
+    if(d.tiled_nv12&&!d.video_matrix)return false;
     bool source_ok=gpu_render_surface_valid(d.source);
     if(d.video_matrix){
         const auto& s=d.source;
         source_ok=d.video_matrix<=4&&d.linear&&!d.blend&&!d.overlay.address&&
             s.width&&s.height&&!(s.width&1)&&!(s.height&1)&&s.width<=1920&&s.height<=1080&&
             s.pitch==((s.width+127)&~127u)&&!(s.address&63)&&s.address<0x100000000ULL&&
-            s.address+(uint64_t)s.pitch*s.height*3/2<=0x100000000ULL;
+            (d.tiled_nv12?(!(s.address&4095)&&s.address+(uint64_t)s.pitch*
+                (((s.height+31)&~31u)+((s.height/2+31)&~31u))<=0x100000000ULL):
+                s.address+(uint64_t)s.pitch*s.height*3/2<=0x100000000ULL);
     }
     return source_ok && gpu_render_surface_valid(d.destination) &&
         (!d.linear || (d.source.address!=d.destination.address &&
@@ -253,13 +257,21 @@ static bool gpu_build_texture_batch(uint32_t* words,uint64_t batch_address,
             auto* state=words+offset/4;
             gpu_render_surface_state(state,s);
             state[0]=(state[0]&~(511u<<18))|(0x140u<<18); // R8_UNORM
-            state[7]=4u<<25; // red, zero, zero, zero
+            if(draw.tiled_nv12){
+                state[0]|=3u<<12; // legacy Y tiling
+                if(offset!=GPU_RENDER_SRC_STATE)
+                    state[0]=(state[0]&~(511u<<18))|(0x106u<<18); // R8G8_UNORM
+            }
+            state[7]=(draw.tiled_nv12&&offset==v?5u:4u)<<25;
         };
         auto s=draw.source;
         plane(GPU_RENDER_SRC_STATE,s);
-        s.address+=(uint64_t)s.pitch*s.height;
-        s.pitch/=2;s.width/=2;s.height/=2;
-        plane(u,s);s.address+=(uint64_t)s.pitch*s.height;plane(v,s);
+        s.address+=(uint64_t)s.pitch*(draw.tiled_nv12?((s.height+31)&~31u):s.height);
+        if(!draw.tiled_nv12)s.pitch/=2;
+        s.width/=2;s.height/=2;
+        plane(u,s);
+        if(!draw.tiled_nv12)s.address+=(uint64_t)s.pitch*s.height;
+        plane(v,s);
         auto* code=words+kernel/4;
         for(unsigned i=0;i<sizeof(gen9_video_shader)/4;++i)code[i]=gen9_video_shader[i];
         bool full=draw.video_matrix>2,hd=!(draw.video_matrix&1);

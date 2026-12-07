@@ -17,7 +17,7 @@ static int64_t submit_avc(WyzAvc* j){
     uint64_t start=video_clock_ms(),work=0;
     int64_t result;
     if(split_avc){
-        WyzAvcBegin begin={*j,0};
+        WyzAvcBegin begin={*j,!j->pixels};
         result=doom_call(234,(uintptr_t)&begin,sizeof(begin),0,0,0);
         if(result>0){
             WyzAvcCollect collect={(uint64_t)result,j->pixels};
@@ -55,6 +55,52 @@ static int64_t submit_avc(WyzAvc* j){
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
 #include <libavutil/samplefmt.h>
+// FFmpeg prediction and the player queue independently retain this buffer.
+// Only the last unref releases the user hold. RCS retains its own kernel pin.
+static int surface_op(WyzSurface* s,uint8_t* dst){
+    WyzAvcSurface op={s->token,(uintptr_t)dst,s->w*s->h*3/2};
+    long rc;
+    do{
+        rc=doom_call(234,(uintptr_t)&op,sizeof(op),0,0,0);
+        if(rc==-3)doom_call(35,1,0,0,0,0);
+    }while(rc==-3);
+    return rc;
+}
+static void release_surface(void* opaque,uint8_t* data){
+    WyzSurface* s=(WyzSurface*)data;
+    if(s->token)surface_op(s,NULL);
+    av_free(data);
+}
+AVBufferRef* wyz_surface_new(unsigned w,unsigned h){
+    WyzSurface* s=av_mallocz(sizeof(*s));
+    if(!s)return NULL;
+    s->w=w;s->h=h;
+    AVBufferRef* ref=av_buffer_create((uint8_t*)s,sizeof(*s),release_surface,NULL,0);
+    if(!ref)av_free(s);
+    return ref;
+}
+void* media_surface_hold(void* ref){return av_buffer_ref(ref);}
+void media_surface_drop(void* ref){AVBufferRef* r=ref;av_buffer_unref(&r);}
+int wyz_surface_read(WyzSurface* s,uint8_t** planes,const int* stride,unsigned w,unsigned h){
+    static uint8_t nv12[1920*1088*3/2];
+    if(w>s->w||h>s->h||surface_op(s,nv12))return -1;
+    ++timing.readbacks;
+    for(unsigned y=0;y<h;++y)memcpy(planes[0]+y*stride[0],nv12+y*s->w,w);
+    for(unsigned y=0;y<h/2;++y){
+        const uint8_t* uv=nv12+(s->h+y)*s->w;
+        for(unsigned x=0;x<w/2;++x){
+            planes[1][y*stride[1]+x]=uv[2*x];
+            planes[2][y*stride[2]+x]=uv[2*x+1];
+        }
+    }
+    return 0;
+}
+int media_surface_copy(void* ref,uint8_t* dst,unsigned w,unsigned h){
+    AVBufferRef* r=ref;
+    uint8_t* planes[]={dst,dst+w*h,dst+w*h+w*h/4};
+    int stride[]={(int)w,(int)w/2,(int)w/2};
+    return wyz_surface_read((WyzSurface*)r->data,planes,stride,w,h);
+}
 struct Media {
     AVFormatContext *format;
     AVIOContext *io;
@@ -130,7 +176,8 @@ Media*media_open_tracks(void*opaque,MediaRead read,MediaSeek seek,MediaCancel ca
     if(mask&1)m->video=decoder(m->format->streams[m->vi]);
     if(m->video&&submit_avc(NULL)==1){
         m->gpu.pixels=av_malloc(1920*1088*3/2);
-        if(m->gpu.pixels){m->gpu.submit=submit_avc;m->video->opaque=&m->gpu;}
+        if(m->gpu.pixels){m->gpu.direct=split_avc&&doom_call(234,0,2,0,0,0)==WYZ_AVC_SURFACES;
+            m->gpu.submit=submit_avc;m->video->opaque=&m->gpu;}
         else m->gpu.failure=-8;
     }else m->gpu.failure=-1;
     if((mask&2)&&m->ai>=0)m->audio=decoder(m->format->streams[m->ai]);
@@ -164,6 +211,12 @@ static int frame(Media*m,MediaFrame*out){
         out->width=f->width;out->height=f->height;
         out->full_range=f->color_range==AVCOL_RANGE_JPEG||f->format==AV_PIX_FMT_YUVJ420P;
         out->bt709=f->colorspace==AVCOL_SPC_BT709;
+        if(m->gpu.direct&&f->opaque_ref){
+            out->surface=f->opaque_ref;
+            out->token=((WyzSurface*)f->opaque_ref->data)->token;
+            ++timing.direct;
+            return 1;
+        }
         for(int i=0;i<3;++i){out->planes[i]=f->data[i];out->stride[i]=f->linesize[i];}
         return 1;
     }

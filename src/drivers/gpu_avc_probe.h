@@ -9,10 +9,11 @@ constexpr unsigned page=4096, scratch=WYZ_AVC_MAX+page, output=scratch+4*16*page
 constexpr unsigned surface=1920*1088*3/2, mv=output+2*surface, bytes=mv+2*128*page;
 struct Picture {
     unsigned w,h,frame;
+    unsigned destination=0,reference=0;
     unsigned count()const{return w*h/256;}
     unsigned pitch()const{return (w+127)&~127u;}
     unsigned uv()const{return (h+31)&~31u;}
-    unsigned dst()const{return output+(frame&1)*surface;}
+    unsigned dst()const{return destination?destination:output+(frame&1)*surface;}
     bool valid()const{return w&&h&&w<=1920&&h<=1088&&!(w%16)&&!(h%16)&&frame<16;}
 };
 // Intel Y tiles contain eight 16-byte columns, each 32 rows tall.
@@ -116,7 +117,7 @@ inline bool emit(GpuRing& r,uint32_t base,Picture pic={16,16,0},unsigned length=
     p[3]=0x48000003|((pic.pitch()-1)<<3);p[4]=pic.uv();p[5]=pic.uv();
     p=packet(0x70020042);p[filter?4:1]=base+pic.dst();p[13]=base+scratch;p[16]=base+scratch+16*page;
     unsigned prev=1-(pic.frame&1);
-    for(unsigned i=0;i<16;++i)p[19+2*i]=base+output+prev*surface;
+    for(unsigned i=0;i<16;++i)p[19+2*i]=base+(pic.reference?pic.reference:output+prev*surface);
     p=packet(0x70030018);p[1]=base;p[4]=base+scratch-page;
     p=packet(0x70040008);p[1]=base+scratch+32*page;p[4]=base+scratch+48*page;
     p=packet(0x71250008);p[1]=1; // no picture ID remapping

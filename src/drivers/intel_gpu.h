@@ -37,7 +37,8 @@ static uint64_t IGPU_RING_GFX_ADDR, IGPU_FENCE_GFX_ADDR, BACKBUFFER_GFX_BASE;
 static const uint32_t IGPU_RING_BYTES         = 32768;
 static uint64_t g_vcs_base;
 #include "gpu_avc_probe.h"
-static constexpr unsigned vcs_bytes=IGPU_RING_BYTES+4096+avc_probe::bytes;
+#include "gpu_video_surfaces.h"
+static unsigned vcs_bytes=IGPU_RING_BYTES+4096+avc_probe::bytes;
 static constexpr uint64_t GPU_SOURCE_BYTES = 64ULL*1024*1024;
 static uint64_t g_gpu_source_capacity;
 static uint64_t g_gpu_source_base, g_gpu_palette_base;
@@ -485,7 +486,10 @@ static bool gpu_reserve_gtt(uint64_t framebuffer_bytes) {
     if(limit>0x100000000ULL)limit=0x100000000ULL;
     uint64_t buffer_bytes=(framebuffer_bytes+4095)&~4095ULL;
     uint64_t bytes=IGPU_RING_BYTES+4096+buffer_bytes;
-    if(g_igpu.devid==0x5916)bytes+=vcs_bytes;
+    if(g_igpu.devid==0x5916){
+        vcs_bytes=IGPU_RING_BYTES+4096+avc_probe::bytes;
+        bytes+=vcs_bytes;
+    }
     if(GPU_COMPOSE)bytes+=GPU_RAIN_TILE_BYTES+GPU_SOURCE_BYTES;
     if(GPU_PRESENT)bytes+=buffer_bytes*2;
     if(GPU_RENDER)bytes+=GPU_RENDER_OWNED_BYTES;
@@ -508,6 +512,12 @@ static bool gpu_reserve_gtt(uint64_t framebuffer_bytes) {
         uint64_t fit=gpu_source_capacity(free.bytes,fixed,minimum,GPU_SOURCE_BYTES);
         if(fit){capacity=fit;bytes=fixed+fit;}
     }
+    auto extend_video=[&](uint64_t available){
+        if(g_igpu.devid==0x5916&&available>=bytes+video_pool::bytes){
+            bytes+=video_pool::bytes;vcs_bytes+=video_pool::bytes;
+        }
+    };
+    extend_video(free.bytes);
     uint64_t base=free.bytes>=bytes?free.base:0;
     if(!base){
         uint64_t prefix=0;
@@ -539,12 +549,14 @@ static bool gpu_reserve_gtt(uint64_t framebuffer_bytes) {
             uint64_t needed=bytes+8192;
             if(needed<GPU_SOURCE_BYTES)needed=GPU_SOURCE_BYTES;
             if(aliases.bytes>=needed){
+                extend_video(aliases.bytes-8192);
                 base=aliases.base+4096;
                 g_gpu_firmware_alias={base,bytes,aliases.pte};
                 print((char*)"GPU: reserving verified uniform firmware scratch aliases");
                 gpu_log_hex("GPU GGTT firmware scratch PTE:",aliases.pte);
             }
             if(!base){
+                if(gpu_takeover_base(prefix,end,bytes+video_pool::bytes))extend_video(bytes+video_pool::bytes);
                 uint64_t candidate=gpu_takeover_base(prefix,end,bytes);
                 uint64_t entries=bytes/4096;
                 auto* saved=candidate?(uint64_t*)kmalloc(entries*sizeof(uint64_t)):nullptr;
@@ -1703,7 +1715,9 @@ static bool vcs_stop(GpuRing& ring){
 // Boot-only, separate GGTT pages remain pinned even on timeout.
 static void gpu_probe_kbl_video() {
     if (g_igpu.devid != 0x5916 || !g_vcs_base) return;
+    constexpr unsigned legacy=IGPU_RING_BYTES+4096+avc_probe::bytes;
     auto* memory=gpu_alloc_aligned(vcs_bytes);
+    if(!memory&&vcs_bytes>legacy){vcs_bytes=legacy;memory=gpu_alloc_aligned(legacy);}
     if(!memory || !gtt_map_range(g_vcs_base,memory,vcs_bytes)){
         print((char*)"VCS0 private mapping failed");
         return;
@@ -1766,6 +1780,12 @@ static void gpu_probe_kbl_video() {
             auto* data=memory+IGPU_RING_BYTES+4096;
             gpu_log_hex("VCS0 compressed AVC width",pic.w);
             for(;pic.frame<4;++pic.frame){
+                // Exercise the same legacy-to-pool transition as a verified
+                // stream, then predict from a non-adjacent shared surface.
+                if(size&&vcs_bytes>legacy&&pic.frame>=2){
+                    pic.destination=video_pool::surfaces[pic.frame==2?15:1].offset();
+                    if(pic.frame==3)pic.reference=video_pool::surfaces[15].offset();
+                }
                 auto* image=data+pic.dst();
                 unsigned n=avc_probe::compressed(data,pic);
                 memset(image,0,avc_probe::surface);
@@ -1816,6 +1836,7 @@ static void gpu_probe_kbl_video() {
     if(result)gpu_log_hex("VCS0 test failed or skipped at step",result);
     else if(stopped && release){
         vcs_memory=memory;
+        if(vcs_bytes>legacy)video_pool::memory=memory+legacy;
         print((char*)"VCS0 AVC 720p and 1080p IDR/P PASSED, ring disabled");
     }
 }

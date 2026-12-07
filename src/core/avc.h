@@ -16,5 +16,9 @@ typedef struct WyzAvc {
 typedef struct WyzAvcBegin { WyzAvc job; uint64_t reserved; } WyzAvcBegin;
 typedef struct WyzAvcCollect { uint64_t ticket,pixels; } WyzAvcCollect;
 // Collect with syscall argument 3 set to 1 preserves an unfinished ticket.
+// (0,2) returns this capability. Begin with reserved=1 and collect with
+// pixels=0 to retain a tiled surface. Read back on demand or release with pixels=0.
+#define WYZ_AVC_SURFACES 0x41564332
+typedef struct WyzAvcSurface { uint64_t ticket,pixels,capacity; } WyzAvcSurface;
 #define WYZ_AVC_PENDING (-11)
 #define WYZ_AVC_MAX (1024u*1024u)

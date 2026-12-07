@@ -167,6 +167,18 @@ static void texture_state_test() {
             assert(code[39]==gpu_float_bits((m==1?409:m==2?459:m==3?359:403)/256.f));
             assert(code[75]==0x90031000);
         }
+        video.tiled_nv12=true;
+        assert(gpu_build_texture_batch(batch,0x100000,video));
+        for(unsigned n=1;n<=3;++n){
+            auto* state=batch+batch[512+n]/4;
+            assert(((state[0]>>12)&3)==3&&state[3]==1919);
+            assert(((state[0]>>18)&511)==(n==1?0x140:0x106));
+            assert(state[8]==0x50000000u+(n==1?0:1920*1088));
+            assert(state[7]==((n==3?5u:4u)<<25));
+        }
+        video.source.address+=64;
+        assert(!gpu_build_texture_batch(batch,0x100000,video));
+        video.source.address-=64;video.tiled_nv12=false;
         video.video_matrix=5;assert(!gpu_build_texture_batch(batch,0x100000,video));
         video.video_matrix=1;video.source.pitch=1919;assert(!gpu_build_texture_batch(batch,0x100000,video));
     }

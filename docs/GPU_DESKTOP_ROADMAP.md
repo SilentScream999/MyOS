@@ -47,7 +47,12 @@ and subsequent compositor and render-engine readbacks passed.
 The current E470 diagnostic repeats I_PCM and then submits two four-picture
 sequences (720p and 1080p, coded at 1920x1088). Each starts with a CAVLC
 I16x16 DC residual followed by predicted blocks, then three P-skip pictures.
-Two alternating Y-tiled surfaces hold the destination and previous reference.
+Two alternating Y-tiled surfaces hold the destination and previous reference
+on the original path. When shared storage is available, the final two 1080p
+predictions now use pool slots 15 and 1. RCS samples the last prediction
+through its own page tables and checks a separate chroma pattern. Confirm
+the tiled NV12 boot message and direct queue counters on the E470 before
+drawing conclusions about CPU savings. See [Video Player](VIDEO_PLAYER.md).
 Each destination is cleared before reuse. The check covers the coded rows,
 including the eight rows cropped for 1080p display. Host FFmpeg checks both
 cropped and uncropped streams. The E470 (0x5916) passed both sequences
@@ -62,18 +67,19 @@ video memory for the original boot test. The runtime now reserves about
 The E470 played the 8-second ThinkPad-1080p.mp4 from Kingston storage in
 8,000 ms after the shared read cache was added. Both verification pictures
 matched, 238 pictures used VCS0, all 240 were published, peak A/V lag was
-2 ms and maximum VCS submission was 14 ms. The updated scheduler and
-FAT cursor, Main/High single-reference I/P path and sustained 1080p60 need
-fresh hardware measurements. Check startup, publications, lag and fallback
-on each clip. B pictures and multiple references remain future GPU work.
+2 ms and maximum VCS submission was 14 ms. The E470 subsequently played the 10-second High-profile 1080p60
+clip with zero-copy decode, GPU conversion, scaling and control overlays.
+All 600 frames were published. After the two verification pictures, 598
+went directly to RCS. The report recorded 148 overlay submissions, zero
+readbacks, zero late drops, zero audio starvations and 3 ms peak A/V lag.
+Startup took 282 ms and player CPU time was 13.5% of one logical core.
+Longer runs, B pictures and multiple references remain follow-up work.
 See [Video Player](VIDEO_PLAYER.md).
-Test lower resolutions as well as 1080p30 and 1080p60.
 
-Suggested order after decode is GPU color conversion and scaling to avoid
-CPU copies, a hardware cursor for responsive input, completion and vblank
-interrupts to reduce polling, then shared GPU buffers with explicit ownership
-and presentation acknowledgments for clients. These interfaces also support
-a first Mesa/OpenGL window.
+The next desktop project is a hardware cursor with software fallback.
+Follow with completion and vblank interrupts to reduce polling, then shared
+GPU buffers with explicit ownership and presentation acknowledgments for
+clients. These interfaces also support a first Mesa/OpenGL window.
 
 The latest recorded i7-7500U run for build `a38c068` had zero missed refreshes
 across 2,505 flip intervals in 42.1 seconds of reporting windows. CPU mode held

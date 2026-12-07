@@ -1,16 +1,21 @@
 #pragma once
+#include "gpu_video_surfaces.h"
 #include "../core/video_present.h"
 
-// Only the desktop task submits RCS work. The player hands off a copy so
-// FFmpeg can immediately recycle its frame. No user mapping enters PPGTT.
+// Only the desktop task submits RCS work. Jobs own a staged copy or pin
+// a kernel decode surface. No user mapping enters PPGTT.
 namespace gpu_video {
 // Current frame, retiring frame, next draw and producer. No target is
 // writable again until the compositor has retired its last reader.
 constexpr unsigned slots=4;
 constexpr uint32_t base=0x50000000,step=0x400000,target=base+slots*step,target_step=0x800000;
 constexpr unsigned input_bytes=1920*1080*3/2,output_bytes=1920*1080*4;
+constexpr unsigned staging_bytes=input_bytes+VideoPresentControls::capacity;
 struct Job {
+    unsigned layers;
+    VideoOverlayRect regions[3];
     VideoPresent frame;
+    video_pool::Surface* surface;
     uint8_t* input;
     uint8_t* output;
     uint64_t revision;
@@ -19,7 +24,7 @@ struct Job {
     enum State {Free,Filling,Ready,Drawing,Published} state;
 };
 static Job jobs[slots];
-static_assert(input_bytes<=step&&output_bytes<=target_step);
+static_assert(staging_bytes<=step&&output_bytes<=target_step);
 static uint32_t mapped_source(const void* pixels,uint64_t revision){
     if(revision)for(unsigned i=0;i<slots;++i){
         auto& j=jobs[i];
@@ -40,7 +45,21 @@ static bool draw(Job& j){
     GpuTextureDraw d{{base+index*step,f.width,f.height,row},
                      {target+index*target_step,f.canvas_w,f.canvas_h,f.canvas_w*4},rect,rect};
     d.linear=true;d.sample={0,0,(int)f.width,(int)f.height};d.video_matrix=f.matrix;
+    if(j.surface){
+        d.source.address=video_pool::va+(j.surface-video_pool::surfaces)*video_pool::stride;
+        d.tiled_nv12=d.gpu_written=true;
+    }
     if(!render_texture(d))return false;
+    // Blend only the snapshotted UI patches, after conversion and before
+    // publishing the target. The video surface never enters the CPU path.
+    unsigned offset=input_bytes;
+    for(unsigned i=0;i<j.layers;++i){
+        auto r=j.regions[i];
+        GpuRenderRect bounds{(int)r.x,(int)r.y,(int)(r.x+r.w),(int)(r.y+r.h)};
+        GpuTextureDraw ui{{base+index*step+offset,r.w,r.h,r.w*4},d.destination,bounds,bounds,true};
+        if(!render_texture(ui))return false;
+        offset+=(r.w*r.h*4+63)&~63u;
+    }
     vcs_runtime::invalidate(j.output,f.canvas_w*f.canvas_h*4);
     return true;
 }
@@ -50,20 +69,41 @@ static bool probe(){
     if(g_igpu.devid!=0x5916)return true;
     for(unsigned i=0;i<slots;++i){
         auto& j=jobs[i];
-        j.input=gpu_alloc_aligned(input_bytes);
+        j.input=gpu_alloc_aligned(staging_bytes);
         j.output=gpu_alloc_aligned(output_bytes);
-        if(!j.input||!j.output||!render_map(base+i*step,j.input,input_bytes)||
+        if(!j.input||!j.output||!render_map(base+i*step,j.input,staging_bytes)||
            !render_map(target+i*target_step,j.output,output_bytes))return true;
         vcs_runtime::invalidate(j.output,output_bytes);
     }
     Job& j=jobs[0];auto* output=j.output;
-    for(unsigned m=1;m<=4;++m){
+    for(unsigned pass=0;pass<2;++pass){
+      if(pass){
+        if(!video_pool::memory||!render_map(video_pool::va,video_pool::memory,video_pool::bytes))return true;
+        // VCS left its final 1080p prediction in slot 1. Check the shared
+        // mapping and coded-height UV offset before the color pattern.
+        j.frame={0,1920,1080,4,0,0,32,16,32,16};
+        j.surface=&video_pool::surfaces[1];
+        bool sampled=draw(j);j.surface=nullptr;
+        if(!sampled)return false;
+        for(unsigned i=0;i<32*16;++i)for(unsigned c=0;c<3;++c)
+            if(output[4*i+c]<127||output[4*i+c]>131){
+                gpu_log_hex("GPU: VCS to RCS probe mismatch",i);return true;
+            }
+        auto* p=video_pool::memory;
+        for(unsigned y=0;y<8;++y)for(unsigned x=0;x<16;++x)
+            p[y*16+x]=x<8?80:160;
+        for(unsigned i=0;i<64;++i)p[4096+i]=(i&1)?104:152;
+        vcs_runtime::invalidate(p,8192);
+      }
+      for(unsigned m=1;m<=4;++m){
         j.frame={0,16,8,m,0,0,32,16,32,16};
         for(unsigned y=0;y<8;++y)for(unsigned x=0;x<16;++x)
             j.input[y*128+x]=x<8?80:160;
         memset(j.input+1024,152,256);memset(j.input+1280,104,256);
         vcs_runtime::invalidate(j.input,1536);
-        if(!draw(j))return false;
+        if(pass)j.surface=video_pool::surfaces;
+        bool ok=draw(j);j.surface=nullptr;
+        if(!ok)return false;
         bool hd=!(m&1),full=m>2;
         for(unsigned i=0;i<32*16;++i){
             unsigned x=i%32;
@@ -80,9 +120,15 @@ static bool probe(){
                 return true;
             }
         }
+      }
+      if(!pass){
+          ready=true;
+          print((char*)"GPU: Gen9 I420 conversion and bilinear scaling PASSED");
+      }else{
+          video_pool::ready=true;
+          print((char*)"GPU: Gen9 tiled NV12 direct sampling PASSED");
+      }
     }
-    ready=true;
-    print((char*)"GPU: Gen9 I420 conversion and bilinear scaling PASSED");
     return true;
 }
 static bool available(){return ready&&g_render_ready&&g_gpu_ready&&!g_gpu_quarantine_sources&&g_gpu_render_hook;}
@@ -98,9 +144,16 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
         for(auto& j:jobs)if(j.state==Job::Free)return 1;
         return 0;
     }
-    VideoPresent f{};
-    if(size!=sizeof(f)||!vcs_user_span(addr,size))return -1;
-    memcpy(&f,(void*)addr,size);
+    VideoPresentControls request{};
+    bool controls=size==sizeof(request);
+    if((!controls&&size!=sizeof(VideoPresentSurface)&&size!=sizeof(VideoPresent))||
+       !vcs_user_span(addr,size))return -1;
+    memcpy(&request,(void*)addr,size);
+    if(controls&&(!GPU_RCS_ALPHA||!request.valid()))return -1;
+    auto f=request.source.frame;
+    auto token=request.source.token;
+    bool direct=token!=0;
+    if(size==sizeof(VideoPresentSurface)&&!direct)return -1;
     if(!f.valid()||f.canvas_w!=win->canvas_width||f.canvas_h!=win->canvas_height||
        win->buffer_pitch!=f.canvas_w*4)return -1;
     unsigned bytes=f.canvas_w*f.canvas_h*4;
@@ -114,7 +167,10 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
     }
     if(!job)return -2;
     Job& j=*job;
-    if(!vcs_user_span(f.pixels,f.width*f.height*3/2)){release(j);return -1;}
+    if(direct){
+        if(video_pool::ready)j.surface=video_pool::acquire(win->owner_pid,token,f.width,f.height);
+        if(!j.surface){release(j);return -1;}
+    }else if(!vcs_user_span(f.pixels,f.width*f.height*3/2)){release(j);return -1;}
     auto* pixels=(uint32_t*)j.output;
     // Only copy chrome and letterbox bars. The video rectangle is entirely
     // overwritten by the completed GPU image before publication.
@@ -130,15 +186,28 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
         unsigned off=y*f.canvas_w,end=f.x+f.w;
         chrome(off,f.x);chrome(off+end,f.canvas_w-end);
     }
-    auto* src=(const uint8_t*)f.pixels;auto* dst=j.input;
-    for(unsigned plane=0;plane<3;++plane){
-        unsigned w=f.width>>(plane!=0),h=f.height>>(plane!=0),p=pitch(f.width)>>(plane!=0);
-        if(w==p){copy(dst,src,w*h);dst+=w*h;src+=w*h;}
-        else for(unsigned y=0;y<h;++y){copy(dst,src,w);dst+=p;src+=w;}
+    j.layers=request.count;
+    unsigned used=0;
+    for(unsigned i=0;i<j.layers;++i){
+        auto r=j.regions[i]=request.regions[i];
+        auto* dst=j.input+input_bytes+used;
+        for(unsigned y=0;y<r.h;++y)
+            copy(dst+y*r.w*4,win->buffer+(r.y+y)*f.canvas_w+r.x,r.w*4);
+        used+=(r.w*r.h*4+63)&~63u;
     }
-    // Complete the CPU-to-GPU handoff before the job becomes visible,
-    // including jobs superseded by a resize before the desktop draws them.
-    vcs_runtime::invalidate(j.input,pitch(f.width)*f.height*3/2);
+    if(used)gpu_clflush_nofence(j.input+input_bytes,used);
+    if(direct)gpu_mfence();
+    else{
+        auto* src=(const uint8_t*)f.pixels;auto* dst=j.input;
+        for(unsigned plane=0;plane<3;++plane){
+            unsigned w=f.width>>(plane!=0),h=f.height>>(plane!=0),p=pitch(f.width)>>(plane!=0);
+            if(w==p){copy(dst,src,w*h);dst+=w*h;src+=w*h;}
+            else for(unsigned y=0;y<h;++y){copy(dst,src,w);dst+=p;src+=w;}
+        }
+        // Complete the CPU-to-GPU handoff before the job becomes visible,
+        // including jobs superseded by a resize before the desktop draws them.
+        vcs_runtime::invalidate(j.input,pitch(f.width)*f.height*3/2);
+    }
     f.pixels=0;j.frame=f;j.pid=win->owner_pid;j.id=id;
     TtyIrqGuard guard;
     if(!++g_surface_publication)++g_surface_publication;
@@ -157,7 +226,7 @@ static void service(){
         for(auto& j:jobs){
             if(j.state!=Job::Published&&j.state!=Job::Ready)continue;
             Window* w=wm_find_window(j.id);
-            if(!w||w->owner_pid!=j.pid){j.state=Job::Free;continue;}
+            if(!w||w->owner_pid!=j.pid){video_pool::drop(j.surface);j.state=Job::Free;continue;}
             auto& current=w->published[w->published_slot];
             if(j.state==Job::Published){
                 // Frame retirement precedes service. No earlier captured
@@ -166,14 +235,16 @@ static void service(){
                 continue;
             }
             if(w->canvas_width!=j.frame.canvas_w||w->canvas_height!=j.frame.canvas_h||
-               current.revision>=j.revision){j.state=Job::Free;continue;}
+               current.revision>=j.revision){video_pool::drop(j.surface);j.state=Job::Free;continue;}
             if(!selected||j.revision<selected->revision)selected=&j;
         }
         if(!selected)return;
         selected->state=Job::Drawing;
     }
     auto& j=*selected;auto& f=j.frame;
-    if(!draw(j)){ready=false;release(j);return;}
+    // Retain the pin on an uncertain GPU retirement.
+    if(!draw(j)){ready=false;video_pool::ready=false;return;}
+    video_pool::drop(j.surface);
     TtyIrqGuard guard;
     Window* win=wm_find_window(j.id);
     if(win&&win->owner_pid==j.pid&&win->canvas_width==f.canvas_w&&win->canvas_height==f.canvas_h&&

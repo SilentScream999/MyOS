@@ -78,17 +78,17 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/gpu_cmds.h src/drivers/gpu_scene_commands.h \
   src/drivers/gpu_address_space.h src/drivers/gpu_mapping_cache.h \
   src/drivers/gpu_display.h src/drivers/gpu_avc_probe.h \
-  src/drivers/../core/avc.h src/drivers/gpu_kbl_clock.h \
-  src/drivers/gpu_vcs_test.h src/drivers/gpu_avc_runtime.h \
-  src/drivers/intel_render.h src/drivers/gpu_render_commands.h \
-  src/drivers/gpu_gen9_pipeline.h src/drivers/gen9_glass_shader.h \
-  src/drivers/gen9_video_shader.h src/drivers/gpu_render_reset.h \
-  src/drivers/gpu_gen9_workarounds.h src/drivers/gpu_upload_cache.h \
-  src/drivers/gpu_alpha_coverage.h src/drivers/gpu_alpha_tail_wait.h \
-  src/drivers/gpu_video_present.h src/drivers/../core/video_present.h \
-  src/arch/apic_timer.h src/core/smp_foundation_test.h \
-  src/drivers/power_diag_collect.h src/gui/boot_splash.h \
-  src/drivers/synaptics.h src/drivers/ps2kb.h
+  src/drivers/../core/avc.h src/drivers/gpu_video_surfaces.h \
+  src/drivers/gpu_kbl_clock.h src/drivers/gpu_vcs_test.h \
+  src/drivers/gpu_avc_runtime.h src/drivers/intel_render.h \
+  src/drivers/gpu_render_commands.h src/drivers/gpu_gen9_pipeline.h \
+  src/drivers/gen9_glass_shader.h src/drivers/gen9_video_shader.h \
+  src/drivers/gpu_render_reset.h src/drivers/gpu_gen9_workarounds.h \
+  src/drivers/gpu_upload_cache.h src/drivers/gpu_alpha_coverage.h \
+  src/drivers/gpu_alpha_tail_wait.h src/drivers/gpu_video_present.h \
+  src/drivers/../core/video_present.h src/arch/apic_timer.h \
+  src/core/smp_foundation_test.h src/drivers/power_diag_collect.h \
+  src/gui/boot_splash.h src/drivers/synaptics.h src/drivers/ps2kb.h
 
 src/core/helpers.h:
 
@@ -443,6 +443,8 @@ src/drivers/gpu_display.h:
 src/drivers/gpu_avc_probe.h:
 
 src/drivers/../core/avc.h:
+
+src/drivers/gpu_video_surfaces.h:
 
 src/drivers/gpu_kbl_clock.h:
 

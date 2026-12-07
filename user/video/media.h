@@ -12,6 +12,8 @@ typedef struct MediaFrame {
     int stride[3];
     const float *audio[2];
     int full_range,bt709;
+    void* surface; // borrowed until next media_step
+    uint64_t token;
 } MediaFrame;
 // Custom bounded reads; no FFmpeg file/network protocols are compiled in.
 typedef int (*MediaRead)(void*,uint8_t*,int);
@@ -21,13 +23,16 @@ Media* media_open(void*,MediaRead,MediaSeek,MediaCancel);
 // Independent cursors let the player refill sound without decoding video or
 // replacing queued pictures. mask: 1 video, 2 audio, 3 both (adapter tests).
 Media* media_open_tracks(void*,MediaRead,MediaSeek,MediaCancel,unsigned mask);
+void* media_surface_hold(void*);
+void media_surface_drop(void*);
+int media_surface_copy(void*,uint8_t*,unsigned,unsigned);
 void media_close(Media*);
 // 1 video, 2 planar float audio, 0 end, -1 unsupported/damaged data.
 int media_step(Media*,MediaFrame*);
 int media_has_audio(Media*);
 void media_report_lag(Media*,int64_t);
 typedef struct MediaGpuTiming {
-    uint64_t max_submit_ms,max_collect_ms,split_jobs,work_ms,wait_sleeps,wait_ms;
+    uint64_t max_submit_ms,max_collect_ms,split_jobs,work_ms,wait_sleeps,wait_ms,direct,readbacks;
 } MediaGpuTiming;
 MediaGpuTiming media_gpu_timing(void);
 void media_gpu_stats(Media*,unsigned*,unsigned*,int*);

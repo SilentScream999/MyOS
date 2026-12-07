@@ -124,7 +124,7 @@ The shader source is `src/drivers/gen9_video.asm`, assembled with Intel
 `iga64 -a -p=9`. Each row of the generated header holds four little-endian
 32-bit words. The batch specializes the color constants at submission.
 
-The player keeps its latest I420 picture for repainting. Syscall 235 snapshots
+On the staged path the player keeps its latest I420 picture for repainting. Syscall 235 snapshots
 the planes and the bars and controls outside the fitted video rectangle.
 At the frame boundary the compositor draws directly into a pinned window
 snapshot. Opaque RCS draws can sample the same mapping by address and
@@ -132,9 +132,17 @@ revision. CPU publication keeps separate storage. The current surface and
 any surface still referenced by the current compositor frame remain reserved
 until retirement. Only the desktop submits RCS batches. Stale jobs are
 discarded after a resize, close or newer publication. Four paired I420 and
-BGRA surfaces use about 43.5 MiB of pinned memory on the E470. The player uses its CPU path on unverified hardware, odd
-source sizes, canvases exceeding 1920 by 1080, paused or ended playback and
-while fullscreen controls overlap the picture.
+BGRA surfaces, including 512 KiB per job for controls, use about 45.5 MiB
+of pinned memory on the E470. Unverified hardware, odd source sizes and
+canvases exceeding 1920 by 1080 use CPU presentation.
+
+The player paints the fullscreen panel, exit hint and central play button
+into transparent patches of its canvas. Syscall 235 snapshots only their
+intersections with the image. RCS blends each premultiplied BGRA patch
+over the converted video before publishing the window. This also works with
+staged I420. Pause, seek, Stop and EOF retain the displayed frame so repaints
+need no CPU copy. Closing the player or replacing the file releases it.
+If submission fails, the player redraws the controls after CPU scaling.
 
 `rcs_queued` counts accepted submissions. `rcs_completed` counts finished
 window publications, which may trail by a pending job at EOF. A control
@@ -172,10 +180,35 @@ On a split-capable kernel, the player submits one picture, services the
 display queue and collects the result before FFmpeg advances. It can prepare
 the next RGBA image while VCS0 runs. Only a due picture may become visible.
 Collection validates the caller, ticket and output pages, waits for the fence,
-stops the ring and copies the tiled output. When the fence is pending,
+stops the ring and either returns a surface token or copies the tiled output. When the fence is pending,
 the player sleeps for one scheduler tick outside the kernel lock and retries.
 After 16 sleeps it uses the blocking collector with its normal timeout. An expired or abandoned job is
 retired without copying to userspace. Older kernels use synchronous submission.
+
+### Direct decode surfaces on the E470
+
+When the GGTT and heap have room, 16 additional pinned surfaces use about
+47.8 MiB. VCS0 writes Y-tiled NV12. RCS maps those same pages and samples
+luma and interleaved chroma directly, using the coded height for the UV offset.
+Boot checks a 1080p prediction from VCS0 and a scaled color pattern in all
+four matrices. Look for 'GPU: Gen9 tiled NV12 direct sampling PASSED'.
+If direct sampling is unavailable the player can still stage I420.
+
+After IDR and P verification, FFmpeg and the queue retain process-owned
+surface tokens. Syscall 235 pins a surface until the draw completes or is
+discarded. The decoder also excludes the previous prediction reference from
+reuse. CPU presentation can request a readback. A midstream software fallback restores the prediction
+reference before FFmpeg decodes the next slice.
+
+In the continuity report, `zero_copy_frames` counts direct decoder outputs,
+`zero_copy_queued` counts accepted direct draws (including repaints), and
+`zero_copy_readbacks` counts explicit CPU copies of retained surfaces.
+`rcs_overlay_queued` counts accepted submissions with at least one control
+patch. To exercise it, move the pointer during fullscreen playback, pause
+and resume. On the direct path this counter should rise while readbacks
+stay at zero. The two initial comparisons use the staged path. For a repeatable test,
+play the same 1080p60 clip without seeking or moving the pointer and compare
+these counters, RCS completions, late drops and player CPU time.
 
 After Stop, EOF or close, inspect `/home/video-status.txt`. A positive
 `vcs_frames` counts pictures supplied by hardware after comparison.

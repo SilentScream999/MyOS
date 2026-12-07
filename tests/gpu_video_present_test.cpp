@@ -33,7 +33,9 @@ static void gpu_log_hex(const char*,unsigned){}
 static void print(char*){}
 static bool render_texture(const GpuTextureDraw&);
 namespace vcs_runtime { static void invalidate(uint8_t*,unsigned){} }
+#define GPU_RCS_ALPHA 1
 #include "src/drivers/gpu_video_present.h"
+static unsigned blends;
 static bool pass=true;
 static bool render_texture(const GpuTextureDraw& draw){
     using namespace gpu_video;
@@ -43,6 +45,12 @@ static bool render_texture(const GpuTextureDraw& draw){
     unsigned index=(draw.destination.address-target)/target_step;
     assert(index<slots&&draw.destination.address==target+index*target_step);
     auto& rect=draw.clip;
+    if(draw.blend){
+        assert(draw.source.address==base+index*step+input_bytes);
+        assert(draw.source.pitch==24&&rect.x1==10&&rect.y1==4);
+        assert(jobs[index].input[input_bytes]==0x55);
+        ++blends;
+    }
     for(int y=rect.y1;y<rect.y2;++y)
         memset(jobs[index].output+y*draw.destination.pitch+rect.x1*4,0x7b,(rect.x2-rect.x1)*4);
     return pass;
@@ -86,6 +94,27 @@ int main(){
         assert(mapped_source(current.video,current.revision));
     }
     assert(publish(5,0,1)==601);
+    video_pool::ready=true;
+    auto& s=video_pool::surfaces[2];s={77,7,32,16,0};
+    VideoPresentSurface direct{f,77};direct.frame.pixels=0;
+    auto submit=[&](){return publish(5,(uintptr_t)&direct,sizeof(direct));};
+    s.pid=8;assert(submit()==-1);s.pid=7;
+    s.w=16;assert(submit()==-1);s.w=32;
+    assert(!submit()&&s.readers==1);
+    closed=true;service();closed=false;assert(!s.readers);
+    ++g_compositor_frame;assert(!submit()&&s.readers==1);
+    s.token=0;service();assert(!s.readers&&win.gpu_video_frames==602);
+    assert(submit()==-1);
+    VideoPresentControls ui{direct,1,{{10,4,6,3}}};
+    auto overlay=[&](){return publish(5,(uintptr_t)&ui,sizeof(ui));};
+    s.token=77;
+    ui.count=4;assert(overlay()==-1);ui.count=1;
+    ui.regions[0].x=UINT32_MAX;assert(overlay()==-1&&!s.readers);ui.regions[0].x=10;
+    ++g_compositor_frame;assert(!overlay()&&s.readers==1);
+    canvas[4*64+10]=0;service();assert(blends==1&&!s.readers);
+    canvas[4*64+10]=0x55555555;ui.source={f,0};
+    ++g_compositor_frame;assert(!overlay());service();assert(blends==2);
+    ++g_compositor_frame;assert(!send());service();assert(blends==2);
     ++g_compositor_frame;assert(!send());pass=false;service();assert(send()==-1);
     for(auto& j:jobs){free(j.input);free(j.output);}
     for(auto& s:win.published)free(s.allocation);

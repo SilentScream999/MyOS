@@ -27,7 +27,17 @@ extern "C" long doom_call(unsigned long n,unsigned long a,unsigned long b,unsign
         assert(a==window);
         if(!b)return c==2?color_result!=-2:c?color_queued:1;
         auto& req=*(VideoPresent*)b;
-        assert(c==sizeof(req)&&req.valid()&&req.pixels==(uintptr_t)current_yuv->pixels);
+        assert(req.valid());
+        if(c==sizeof(VideoPresentControls)){
+            auto& ui=*(VideoPresentControls*)b;
+            assert(ui.valid()&&ui.source.token==42&&!req.pixels);
+            assert(ui.count==(fullscreen?2u:0u)+(paused||ended||!media));
+            return color_result;
+        }
+        if(current_yuv->token){
+            assert(c==sizeof(VideoPresentSurface)&&!req.pixels);
+            assert(((VideoPresentSurface*)b)->token==42);
+        }else assert(c==sizeof(req)&&req.pixels==(uintptr_t)current_yuv->pixels);
         assert(req.w==640&&req.h==360&&req.x==80&&req.y==56&&req.matrix==2);
         return color_result;
     }
@@ -54,6 +64,12 @@ extern "C" long doom_call(unsigned long n,unsigned long a,unsigned long b,unsign
 }
 extern "C" Media*media_open(void*,MediaRead,MediaSeek,MediaCancel){return nullptr;}
 extern "C" Media*media_open_tracks(void*,MediaRead,MediaSeek,MediaCancel,unsigned){return nullptr;}
+static int held,readbacks;
+extern "C" void* media_surface_hold(void* p){assert(p==&held);++held;return p;}
+extern "C" void media_surface_drop(void* p){assert(p==&held&&held==1);--held;}
+extern "C" int media_surface_copy(void* p,uint8_t* pixels,unsigned w,unsigned h){
+    assert(p==&held&&held==1);++readbacks;memset(pixels,128,w*h*3/2);return 0;
+}
 extern "C" void media_close(Media*){}
 extern "C" int media_has_audio(Media*){return 1;}
 extern "C" int64_t media_duration(Media*){return 8000;}
@@ -178,6 +194,32 @@ int main(){
     started=true;published_pts=-1;assert(!render_due());
     advance(2);assert(!render_due()&&color_busy==1);
     color_result=-1;advance(2);assert(render_due());render();assert(!dirty&&!gpu_color&&rgba_valid);
+    MediaFrame direct{};
+    direct.width=1920;direct.height=1080;direct.bt709=1;direct.surface=&held;direct.token=42;
+    color_result=0;gpu_color=true;
+    convert(frames[1],direct);show_frame(frames[1]);render();
+    assert(direct_queued==1&&held==1&&!readbacks&&!rgba_valid);
+    fullscreen=controls_visible=true;interaction_at=now_ms;
+    render();
+    // This panel crosses the lower letterbox edge. Its upper corner must
+    // expose video, its antialiased pixels must carry partial coverage, and
+    // controls outside the image must remain opaque on the window canvas.
+    auto panel=VideoLayout(surface.w,surface.h,true).panel;
+    assert(canvas[panel.y*800+panel.x]==0);
+    bool partial=false;
+    for(int y=0;y<10;++y)for(int x=0;x<10;++x){
+        unsigned alpha=canvas[(panel.y+y)*800+panel.x+x]>>24;
+        partial|=alpha>0&&alpha<255;
+    }
+    assert(partial&&canvas[(panel.y+98)*800+panel.x+40]==0xff171923);
+    paused=true;render();paused=false;ended=true;render();
+    assert(overlay_queued==3&&!readbacks&&!rgba_valid);
+    reset_playback(true);assert(held==1&&head==2&&!readbacks);
+    media=nullptr;render();assert(overlay_queued==4&&!readbacks);
+    color_result=-1;render();assert(!gpu_color&&rgba_valid&&readbacks==1);
+    assert(canvas[(panel.y+3)*800+panel.x+40]==0xff171923);
+    reset_playback();assert(!held&&readbacks==1);
+    puts("PASS: direct surface publication, lazy readback and release");
     puts("PASS: planar GPU publication, busy retry and immediate CPU fallback");
     puts("PASS: shared independent-cursor read cache, cross-block and short reads, EOF/seek bounds, 16 KiB kernel IO cap");
 }
