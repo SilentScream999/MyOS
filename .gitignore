@@ -19,4 +19,8 @@ src/fs/*.o
 src/fs/*.d
 src/gui/*.o
 src/gui/*.d
+src/drivers/acpi_lock.o
+src/drivers/acpi_lock.d
+third_party/uacpi/source/*.o
+third_party/uacpi/source/*.d
 tests.*

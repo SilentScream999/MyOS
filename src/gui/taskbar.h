@@ -30,7 +30,7 @@ static TaskbarSnapshot wm_taskbar_snapshot() {
     return snapshot;
 }
 static int g_taskbar_group_id=0,g_taskbar_first=0,g_taskbar_anchor=0;
-// Popup mode is 0=closed, 1=overflow groups, 2=windows in an application, 3=volume.
+// Popup mode is 0=closed, 1=overflow groups, 2=windows in an application, 3=volume, 4=battery.
 static int g_taskbar_popup=0;
 static bool g_volume_drag=false;
 static uint64_t g_taskbar_popup_revision=1;
@@ -40,7 +40,7 @@ struct TaskbarPopup {
 };
 static TaskbarPopup wm_taskbar_panel(const TaskbarSnapshot& snapshot) {
     TaskbarPopup panel{};
-    if(g_taskbar_popup==3){
+    if(g_taskbar_popup==3||g_taskbar_popup==4){
         auto volume=volume_popup_layout(fb->width,fb->height,g_taskbar_h,g_taskbar_anchor);
         panel.x=volume.x;panel.y=volume.y;panel.w=volume.w;panel.h=volume.h;
         panel.count=1;return panel; // Nonempty opaque panel participates in retained cutouts.
@@ -93,6 +93,10 @@ static void wm_taskbar_activate(int id) {
 }
 static void wm_taskbar_click_bar(int x) {
     TtyIrqGuard guard;
+    if(battery::value.detected&&x>=wm_battery_tray_x()&&x<wm_battery_tray_x()+(int)g_taskbar_h){
+        if(g_taskbar_popup==4)wm_taskbar_close();else wm_taskbar_open(4,0,wm_battery_tray_x());
+        return;
+    }
     if(x>=wm_volume_tray_x()&&x<wm_volume_tray_x()+(int)g_taskbar_h){
         if(g_taskbar_popup==3)wm_taskbar_close();else wm_taskbar_open(3,0,wm_volume_tray_x());
         return;
@@ -126,6 +130,7 @@ static bool wm_taskbar_popup_click(int x,int y) {
     TtyIrqGuard guard;
     auto snapshot=wm_taskbar_snapshot();auto panel=wm_taskbar_panel(snapshot);
     if(x<panel.x||x>=panel.x+panel.w||y<panel.y||y>=panel.y+panel.h){wm_taskbar_close();return false;}
+    if(g_taskbar_popup==4)return true;
     if(g_taskbar_popup==3){
         VolumePopupLayout volume{panel.x,panel.y,panel.w,panel.h};
         if(y>=volume.slider_y()-20&&y<=volume.slider_y()+20){
@@ -148,6 +153,7 @@ static bool wm_taskbar_popup_click(int x,int y) {
     wm_taskbar_close();wm_taskbar_activate(id);return true;
 }
 static void wm_taskbar_scroll(int delta) {
+    if(g_taskbar_popup==4)return;
     if(g_taskbar_popup==3){
         TtyIrqGuard guard;
         int next=(int)g_audio_mixer.value.percent-delta*5;
@@ -161,7 +167,7 @@ static void wm_taskbar_scroll(int delta) {
     wm_taskbar_damage(false);
 }
 static int wm_taskbar_popup_hover(int x,int y) {
-    if(!g_taskbar_popup||g_taskbar_popup==3)return -1;
+    if(!g_taskbar_popup||g_taskbar_popup>=3)return -1;
     auto panel=wm_taskbar_panel(wm_taskbar_snapshot());
     if(x<panel.x||x>=panel.x+panel.w||y<panel.y+36||y>=panel.y+36+panel.rows*32)return -1;
     return (y-panel.y-36)/32;
@@ -179,6 +185,27 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         }
     };
     rect(panel.x,panel.y,panel.w,panel.h,0xff151b2e);
+    if(g_taskbar_popup==4){
+        const auto& s=battery::value;
+        rect(panel.x,panel.y,panel.w,32,0xff303955);
+        const char* title=battery::warning==2?"Critical battery":battery::warning?"Low battery":"Battery";
+        wm_draw_string(panel.x+14,panel.y+8,title,0xffeeeeff,g_font_scale_100,panel.w-28);
+        char label[80];
+        if(s.percent>=0){to_str(s.percent,label);resources::append(label,sizeof(label),"% remaining");}
+        else resources::copy(label,sizeof(label),s.present?"Charge unavailable":"Battery absent or unavailable");
+        wm_draw_string(panel.x+16,panel.y+43,label,0xffeeeeff,g_font_scale_100,panel.w-32);
+        const char* state=battery::status_text(s);
+        resources::copy(label,sizeof(label),state);
+        resources::append(label,sizeof(label),!s.ac_known?" | AC unknown":s.ac?" | AC connected":" | AC disconnected");
+        wm_draw_string(panel.x+16,panel.y+68,label,0xffbfc9e8,g_font_scale_100,panel.w-32);
+        label[0]=0;
+        if(battery::warning)resources::copy(label,sizeof(label),"Connect your charger.");
+        else if(s.ac_known&&s.ac&&s.status_known&&s.discharging)resources::copy(label,sizeof(label),"Battery reports discharge on AC.");
+        else if(s.minutes>=0){to_str(s.minutes,label);resources::append(label,sizeof(label)," min estimated remaining");}
+        else if(s.present>1){to_str(s.present,label);resources::append(label,sizeof(label)," batteries installed");}
+        wm_draw_string(panel.x+16,panel.y+93,label,0xffbfc9e8,g_font_scale_100,panel.w-32);
+        return;
+    }
     if(g_taskbar_popup==3){
         AudioVolume state=g_audio_mixer.value;
         VolumePopupLayout volume{panel.x,panel.y,panel.w,panel.h};
@@ -236,6 +263,7 @@ static void wm_taskbar_render_popup(int min_y,int max_y) {
     // Include live state as well as explicit damage: titles/focus can change
     // during a client update without a pointer or popup input event.
     hash(g_audio_mixer.value.percent);hash(g_audio_mixer.value.muted);
+    hash(battery::revision);
     for(int i=0;i<panel.rows;++i){
         auto* win=wm_find_window(panel.ids[g_taskbar_first+i]);
         hash(win?win->id:0);

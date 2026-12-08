@@ -40,7 +40,9 @@ static void wm_relative_release();
 #include "overlay_renderer.h"
 #include "power_icons.h"
 #include "volume_popup.h"
+#include "battery_icon.h"
 #include "../drivers/audio_volume.h"
+#include "../drivers/battery.h"
 #include "clipboard_icons.h"
 #include "text_clipboard.h"
 #include "../core/file_exchange.h"
@@ -1363,9 +1365,10 @@ static inline int32_t wm_fps_width() {
     return wm_text_width("888 FPS",wm_clock_scale())+16;
 }
 static inline int32_t wm_tray_w() {
-    return wm_clock_width()+wm_fps_width()+g_taskbar_h;
+    return wm_clock_width()+wm_fps_width()+g_taskbar_h*(battery::value.detected?2:1);
 }
 static int wm_volume_tray_x(){return (int)fb->width-6-wm_clock_width()-g_taskbar_h;}
+static int wm_battery_tray_x(){return wm_volume_tray_x()-g_taskbar_h;}
 static void wm_draw_volume_icon(int x,int y,int size,unsigned percent,bool muted,int min_y,int max_y){
     for(int py=0;py<size;++py){
         int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;
@@ -3125,7 +3128,30 @@ static void wm_draw_taskbar_tray(VisibleRect clip,bool background=true){
     {
         uint32_t clock_scale = wm_clock_scale();
         int32_t fps_width=wm_fps_width();
-        int32_t clock_x=tray_x+fps_width+g_taskbar_h,clock_width=wm_clock_width();
+        int32_t clock_x=(int)fb->width-6-wm_clock_width(),clock_width=wm_clock_width();
+        if(battery::value.detected){
+            const auto& state=battery::value;
+            auto size=battery_icon_size(g_taskbar_h);
+            int x=wm_battery_tray_x()+(g_taskbar_h-size.w)/2+g_taskbar_h/15,y=battery_icon_top(tray_y,tray_h,size.w);
+            auto symbol=battery_symbol(state.status_known,state.charging,state.ac_known,state.ac);
+            uint32_t fill=state.percent>=0&&state.percent<=15?0xffffb870:0xffd9dfef;
+            for(int py=0;py<size.h;++py){
+                int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;
+                for(int px=0;px<size.w;++px){
+                    int xx=x+px;if(xx<g_ui_clip_left||xx>=g_ui_clip_right||xx<0||xx>=(int)fb->width)continue;
+                    auto* pixel=(uint32_t*)(g_master_backbuffer+(uint64_t)yy*fb->pitch)+xx;
+                    auto coverage=battery_icon_layers(state.percent,symbol,px,py,size.w);
+                    for(int layer=0;layer<5;++layer){
+                        unsigned alpha=coverage.layer[layer];
+                        if(!alpha)continue;
+                        uint32_t ink=layer==0?0xff46516e:layer==1?0xffd9dfef:layer==2?fill:layer==3?0xff1a1f35:0xff95f5b0;
+                        uint32_t color=0xff000000;
+                        for(unsigned shift=0;shift<24;shift+=8)color|=(((((*pixel>>shift)&255)*(16-alpha)+((ink>>shift)&255)*alpha+8)/16)<<shift);
+                        *pixel=color;
+                    }
+                }
+            }
+        }
         int size=volume_tray_icon_size((int)g_taskbar_h);
         int icon_x=wm_volume_tray_x()+(g_taskbar_h-size)/2;
         wm_draw_volume_icon(icon_x,tray_y+(tray_h-size)/2,size,g_audio_mixer.value.percent,g_audio_mixer.value.muted,min_y,max_y);

@@ -41,6 +41,7 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "arch/apic_timer.h"
 #include "core/smp_foundation_test.h"
 #include "drivers/power_diag_collect.h"
+#include "drivers/battery_acpi.h"
 
 static uint64_t gpu_monitor_until;
 static GpuInfo gpu_monitor_totals{};
@@ -1192,6 +1193,18 @@ void compositor_thread_main() {
         if (now_refresh - last_clock_tick > tsc_hz / 4) {
             last_clock_tick = now_refresh;
             if (rtc_poll()) wm_clock_damage();
+            static uint64_t battery_revision=0;
+            static bool battery_visible=false;
+            if(battery_revision!=battery::revision){
+                TtyIrqGuard guard;battery_revision=battery::revision;
+                bool visible=battery::value.detected!=0;
+                if(visible!=battery_visible){battery_visible=visible;wm_taskbar_damage();}
+                else {wm_clock_damage();if(g_taskbar_popup==4)wm_taskbar_damage(false);}
+                if(!battery::value.detected&&g_taskbar_popup==4)wm_taskbar_close();
+                else if(battery::alert&&battery::value.detected){
+                    wm_taskbar_open(4,0,wm_battery_tray_x());battery::alert=0;
+                }
+            }
         }
 
         Window* cursor_window=wm_find_window(g_focused_win_id);
@@ -1665,6 +1678,7 @@ extern "C" void kmain(void) {
     vfs_mkdir("/run");
     vnode* runtime_tmp = vfs_namei("/tmp");
     vnode* runtime_run = vfs_namei("/run");
+    battery_acpi::report_node=runtime_run?ramfs_create(runtime_run,"battery.txt"):nullptr;
     file runtime_log{};
     if (vfs_open("/run/boot.log", 0x41, &runtime_log) == 0) {
         runtime_log.vn->ops = &klog_vfs_ops;
@@ -1714,6 +1728,9 @@ extern "C" void kmain(void) {
     Task* compositor_task=task_create(compositor_thread_main,16,"Compositor");
     scheduler_add_task(compositor_task);
     scheduler_add_task(task_create(hda::service_task,16,"Audio service"));
+    boot_splash_stage("[boot] Loading ACPI battery support...");
+    battery_acpi::initialize();
+    scheduler_add_task(task_create(battery_acpi::service,32,"Battery service"));
 
 
 

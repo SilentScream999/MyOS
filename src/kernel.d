@@ -40,7 +40,8 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/gui/../core/wiz.h src/gui/window_resize.h src/gui/window_input.h \
   src/gui/relative_input.h src/gui/window_decorations.h \
   src/gui/overlay_renderer.h src/gui/power_icons.h \
-  src/gui/volume_popup.h src/gui/../drivers/audio_volume.h \
+  src/gui/volume_popup.h src/gui/battery_icon.h \
+  src/gui/../drivers/audio_volume.h src/gui/../drivers/battery.h \
   src/gui/clipboard_icons.h src/core/text_clipboard.h \
   src/gui/../core/file_exchange.h src/core/file_exchange_protocol.h \
   src/gui/wallpaper.h src/gui/popup_cache.h src/gui/taskbar.h \
@@ -88,7 +89,25 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/gpu_alpha_coverage.h src/drivers/gpu_alpha_tail_wait.h \
   src/drivers/gpu_video_present.h src/drivers/../core/video_present.h \
   src/arch/apic_timer.h src/core/smp_foundation_test.h \
-  src/drivers/power_diag_collect.h src/gui/boot_splash.h \
+  src/drivers/power_diag_collect.h src/drivers/battery_acpi.h \
+  third_party/uacpi/include/uacpi/uacpi.h \
+  third_party/uacpi/include/uacpi/types.h \
+  third_party/uacpi/include/uacpi/status.h \
+  third_party/uacpi/include/uacpi/internal/compiler.h \
+  third_party/uacpi/include/uacpi/platform/compiler.h \
+  third_party/uacpi/include/uacpi/platform/types.h \
+  third_party/uacpi/include/uacpi/helpers.h \
+  third_party/uacpi/include/uacpi/platform/arch_helpers.h \
+  third_party/uacpi/include/uacpi/platform/atomic.h \
+  third_party/uacpi/include/uacpi/platform/config.h \
+  third_party/uacpi/include/uacpi/log.h \
+  third_party/uacpi/include/uacpi/kernel_api.h \
+  third_party/uacpi/include/uacpi/namespace.h \
+  third_party/uacpi/include/uacpi/utilities.h \
+  third_party/uacpi/include/uacpi/resources.h \
+  third_party/uacpi/include/uacpi/opregion.h \
+  third_party/uacpi/include/uacpi/context.h src/drivers/battery.h \
+  src/drivers/battery_ec_wait.h src/gui/boot_splash.h \
   src/drivers/synaptics.h src/drivers/scroll_accumulator.h \
   src/drivers/ps2kb.h
 
@@ -300,7 +319,11 @@ src/gui/power_icons.h:
 
 src/gui/volume_popup.h:
 
+src/gui/battery_icon.h:
+
 src/gui/../drivers/audio_volume.h:
+
+src/gui/../drivers/battery.h:
 
 src/gui/clipboard_icons.h:
 
@@ -485,6 +508,46 @@ src/arch/apic_timer.h:
 src/core/smp_foundation_test.h:
 
 src/drivers/power_diag_collect.h:
+
+src/drivers/battery_acpi.h:
+
+third_party/uacpi/include/uacpi/uacpi.h:
+
+third_party/uacpi/include/uacpi/types.h:
+
+third_party/uacpi/include/uacpi/status.h:
+
+third_party/uacpi/include/uacpi/internal/compiler.h:
+
+third_party/uacpi/include/uacpi/platform/compiler.h:
+
+third_party/uacpi/include/uacpi/platform/types.h:
+
+third_party/uacpi/include/uacpi/helpers.h:
+
+third_party/uacpi/include/uacpi/platform/arch_helpers.h:
+
+third_party/uacpi/include/uacpi/platform/atomic.h:
+
+third_party/uacpi/include/uacpi/platform/config.h:
+
+third_party/uacpi/include/uacpi/log.h:
+
+third_party/uacpi/include/uacpi/kernel_api.h:
+
+third_party/uacpi/include/uacpi/namespace.h:
+
+third_party/uacpi/include/uacpi/utilities.h:
+
+third_party/uacpi/include/uacpi/resources.h:
+
+third_party/uacpi/include/uacpi/opregion.h:
+
+third_party/uacpi/include/uacpi/context.h:
+
+src/drivers/battery.h:
+
+src/drivers/battery_ec_wait.h:
 
 src/gui/boot_splash.h:
 

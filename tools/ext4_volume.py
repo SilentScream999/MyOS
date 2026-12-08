@@ -149,6 +149,7 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
         put('share/minimp3-license.txt', (ROOT / 'third_party/minimp3/LICENSE').read_bytes())
         put('share/doomgeneric-license.txt', (ROOT / 'third_party/doomgeneric/LICENSE').read_bytes())
         put('share/opal-license.txt', (ROOT / 'third_party/opal/LICENSE.txt').read_bytes())
+        put('share/uacpi-license.txt', (ROOT / 'third_party/uacpi/LICENSE').read_bytes())
         put('share/tinysoundfont-license.txt', (ROOT / 'third_party/tinysoundfont/LICENSE').read_bytes())
         # The initrd build stages the selected optional IWAD and its license.
         # Install the same data into the persistent root used by normal boots;

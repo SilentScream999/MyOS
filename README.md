@@ -29,6 +29,11 @@ startup correction, not full automatic CPU power management.
 
 See [power diagnostics, current limits and the hardware test procedure](docs/POWER_DIAGNOSTICS.md).
 
+The [laptop battery tray](docs/BATTERY.md) uses standard ACPI battery/AC methods,
+with charge/status, low-battery warnings and RAM diagnostics. Physical testing
+starts with the E470, followed by Acer Nitro 5 AN517-54 and Dell; compatibility
+with those laptops is still awaiting verification.
+
 ## Build and run
 
 Use WSL/Linux with `make`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,

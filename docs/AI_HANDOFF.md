@@ -2,6 +2,88 @@
 
 Updated 2026-12-07. Start with the current status below.
 
+Owner approved the current battery artwork and vertical alignment. The artwork
+now shifts toward the speaker by taskbar height / 15 (4 px at 60 px), retaining
+the existing click target. The battery popup uses the shared CPU raster/cache
+path, including during retained GPU desktop composition. Spacing checks:
+`.storage-test/battery-spacing-host.log`, `battery-spacing-build.log`,
+`battery-spacing-qemu.log`; capture `battery-spacing-tray.png`.
+
+Battery vertical alignment now centres the visible body (logical Y=10..27)
+against the tray/speaker centre, rather than centring the canvas that includes
+the plug/bolt above the roof. Raster bounds tests check centring within one
+pixel at all covered taskbar scales, while keeping the full artwork in bounds.
+Host checks and native QEMU charging/idle/low-battery tray captures pass; ISO
+and USB images rebuilt and package verification passes. Logs:
+`.storage-test/battery-centred-host.log`, `battery-centred-qemu.log` and
+`battery-centred-build.log`; capture `battery-centred-tray.png`.
+
+Latest battery-icon adjustment lowers the plug body into the battery's top-left
+roof/fill and reduces the artwork from 48x35 to 40x27 at a 60-pixel taskbar.
+The body is shallower, with a small clearance around the inset plug for contrast.
+The remaining fill still spans the full interior height. Host tests cover the
+inset and reduced bounds across taskbar scales.
+The targeted QEMU tray smoke passes charging, plugged-in idle and low battery;
+capture `.storage-test/battery-compact-tray.png`. ISO/USB rebuild and retained
+Freedoom/license/kernel verification pass. Logs:
+`.storage-test/battery-compact-host.log`, `battery-compact-qemu.log` and
+`battery-compact-build.log`.
+
+Owner approved the latest battery-icon preview for implementation: full-height
+interior fill, an upright plug head low at the top-left with the battery wall
+forming its wire, and a green bolt crossing the top centre during charging.
+Native antialiased geometry now implements this layout at small and large
+taskbar sizes. The plug remains visible on AC while charging; low charge uses
+amber fill with a neutral outline. The charging/readout backend is unchanged.
+Battery host graphics/policy tests and the full QEMU battery/tray regression
+pass. ISO and USB images were rebuilt with Freedoom retained; kernel staging
+and USB/initrd license/data verification pass. Logs:
+`.storage-test/battery-approved-host.log`, `battery-approved-qemu.log` and
+`battery-approved-build.log`. Actual charging-state capture:
+`.storage-test/battery-approved-charging.png`.
+
+Latest owner report: plug glyph obscured the charge bar; E470 held at 98% and
+showed discharging with AC. Windows comparison reports plugged in, not charging.
+Lenovo's E470 manual documents a 95% charging-restart threshold; the 98% hold is
+consistent with that behavior, but Wyzar raw rate has not been provided. Icon
+symbols now sit outside an uninterrupted fill bar. Confirmed AC plus a zero-rate
+discharge flag is shown as Not charging; real or unknown-rate discharge remains
+visible and raw bits are preserved. AC transitions refresh metadata, and AC is
+checked before/after each sample. Reports include raw rate, voltages, and the
+interpreted status. See [Battery](BATTERY.md) for evidence and physical checks.
+Host and QEMU checks pass, including 98%/zero-rate discharge on AC becoming Not
+charging, positive discharge remaining visible, and a synthetic charge state
+below 95%. These are emulator status tests, not a physical charge-cycle result.
+Logs: `.storage-test/battery-charge-host.log` and `battery-charge-qemu.log`.
+
+Owner boot log shows the first battery failure is an EC hardware timeout in
+E470 `GBIF`/`_BIF`, followed by repeated invalid-argument errors from the latched
+controller failure. The EC wait now checks hardware readiness after every wake
+before applying its deadline, including long scheduling delays during startup.
+Genuine failures stop battery firmware queries and publish failed address/status
+in `/run/battery.txt`. Host tests simulate a 30-ms descheduling delay with both
+a ready and an unready controller. Hardware recovery still needs a fresh boot.
+
+Battery follow-up addresses the owner's stretched icon, unclear charging state
+and periodic service CPU spikes. The tray now uses uniformly scaled horizontal
+artwork with charging-bolt and AC-idle plug states. Static ACPI battery data is
+cached, slow EC handshakes sleep, the clock reuses calibrated TSC frequency,
+and routine status updates only damage the tray/popup. `/run/battery.txt` adds
+sample CPU/wall time and metadata/EC counters for the physical retest.
+
+Laptop battery status now has a backend-neutral pack/snapshot model, pinned
+uACPI AML interpreter, standard ACPI battery/AC polling, EC `_CRS` byte transport,
+tray popup and low/critical warnings. Reads run outside rendering and share EC
+ownership with E470 audio/Fn. `/run/battery.txt` records raw values in RAM.
+Physical testing remains pending: E470 first, Acer Nitro 5 AN517-54 and Dell next.
+This is a polling SCI integration, with no general EC/GPE event delivery or
+unrelated device `_INI` initialization. See [Battery](BATTERY.md) for limitations
+and tests. Future SAM/SSAM battery/AC should feed this same model and tray.
+Automated battery/EC-audio sanitizer tests and syscall stack checks pass. QEMU
+passes real AML charge/AC changes, `_BIF` fallback, stable estimates, tray input,
+warning latching, malformed status and removal/reinsertion. Logs:
+`.storage-test/battery-checks.log` and `.storage-test/battery-qemu.log`.
+
 E470 VCS0 boot tests passed on hardware through 720p/1080p IDR and three
 P-skip frames. Baseline 1080p30 completed in real time with all 240
 pictures published from Kingston storage. Retest with the new adaptive
@@ -162,7 +244,8 @@ proposals, not implemented features or delivery commitments. See
 [NEXT_STEPS](NEXT_STEPS.md) for scope and other platform priorities. The owner
 also endorsed the suggested apps and added laptop battery status: charge and
 AC/charging state in a tray popup, with no battery icon on desktops without a
-system battery. These remain roadmap work. Image Viewer
+system battery. Battery status is now implemented for standard ACPI with physical
+verification pending; the other app suggestions remain roadmap work. Image Viewer
 filtering passed owner hardware testing on 2026-12-06. The owner also confirmed
 audio checks (including the tray icon follow-up) and combined physical boot passed.
 

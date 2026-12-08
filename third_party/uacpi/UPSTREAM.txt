@@ -1,0 +1,4 @@
+uACPI https://github.com/uACPI/uACPI
+Commit c0edecef62bcac6ce3f783540099190bafadadda (7.0.0)
+Vendored include/ and source/ unchanged. MIT license in LICENSE.
+Wyzar host integration: src/drivers/battery_acpi.h.

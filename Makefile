@@ -3,6 +3,12 @@ CXX=clang++
 LD=ld.lld
 .DEFAULT_GOAL := all
 
+.PHONY: test-battery
+test-battery:
+	mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/battery_test.cpp -o .storage-test/battery-test
+	.storage-test/battery-test
+
 LIMINE_BIN = limine/limine
 
 # Optimization level for the KERNEL. Default is -O0.
@@ -112,6 +118,16 @@ LDFLAGS=-nostdlib -z max-page-size=0x1000
 
 SRC=src/kernel.cpp
 OBJ=$(SRC:.cpp=.o) src/gui/image.o src/gui/overlay_renderer.o src/gui/window_shadow.o src/gui/title_bar.o src/gui/window_glass.o src/gui/alpha_renderer.o src/gui/gpu_opaque_coverage.o
+UACPI_SRC = $(wildcard third_party/uacpi/source/*.c)
+UACPI_OBJ = $(UACPI_SRC:.c=.o)
+OBJ += $(UACPI_OBJ) src/drivers/acpi_lock.o
+CFLAGS += -Ithird_party/uacpi/include -DUACPI_USE_BUILTIN_STRING
+
+src/drivers/acpi_lock.o: src/drivers/acpi_lock.c
+	$(CC) $(CFLAGS) -std=c11 -O2 -MMD -MP -c $< -o $@
+
+third_party/uacpi/source/%.o: third_party/uacpi/source/%.c
+	$(CC) $(CFLAGS) -std=c11 -O2 -MMD -MP -c $< -o $@
 include src/fs/ext4_config_flags.mk
 EXT4_OBJ = $(EXT4_SRC:.c=.o) src/fs/ext4_libc.o third_party/fatfs/ff.o third_party/fatfs/ffunicode.o
 CXXFLAGS += $(EXT4_CONFIG) $(EXT4_INC) -Isrc/fs/ext4_libc
@@ -557,7 +573,7 @@ build/console.elf: user/console.o
 win_test.elf: user/win_test.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
+initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
 	rm -rf initrd_root
 	mkdir -p initrd_root/bin
 	cp init.elf initrd_root/bin/
@@ -583,6 +599,7 @@ initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) i
 	cp third_party/minimp3/LICENSE initrd_root/share/minimp3-license.txt
 	cp third_party/doomgeneric/LICENSE initrd_root/share/doomgeneric-license.txt
 	cp third_party/opal/LICENSE.txt initrd_root/share/opal-license.txt
+	cp third_party/uacpi/LICENSE initrd_root/share/uacpi-license.txt
 	mkdir -p initrd_root/share/doom
 	cp third_party/timgm6mb/TimGM6mb.sf2 initrd_root/share/doom/
 	cp third_party/timgm6mb/COPYRIGHT.txt initrd_root/share/doom/TimGM6mb-COPYRIGHT.txt
