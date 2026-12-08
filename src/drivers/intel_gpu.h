@@ -11,6 +11,7 @@
 #include "gpu_address_space.h"
 #include "gpu_mapping_cache.h"
 #include "gpu_display.h"
+#include "gpu_cursor.h"
 #include "gpu_presentation.h"
 
 // ─── Intel iGPU (Gen9 / Gen9.5 — Skylake/Kaby Lake, e.g. HD 620) ──────────
@@ -35,7 +36,7 @@ static const uint64_t IGPU_MMIO_VA_BASE = 0xFFFF'8800'0000'0000ULL;
 // GGTT addresses are selected from an unused interval above the firmware area.
 static uint64_t IGPU_RING_GFX_ADDR, IGPU_FENCE_GFX_ADDR, BACKBUFFER_GFX_BASE;
 static const uint32_t IGPU_RING_BYTES         = 32768;
-static uint64_t g_vcs_base;
+static uint64_t g_vcs_base,g_gpu_cursor_base;
 #include "gpu_avc_probe.h"
 #include "gpu_video_surfaces.h"
 static unsigned vcs_bytes=IGPU_RING_BYTES+4096+avc_probe::bytes;
@@ -489,6 +490,7 @@ static bool gpu_reserve_gtt(uint64_t framebuffer_bytes) {
     if(g_igpu.devid==0x5916){
         vcs_bytes=IGPU_RING_BYTES+4096+avc_probe::bytes;
         bytes+=vcs_bytes;
+        if(GPU_HW_CURSOR)bytes+=gpu_cursor::bytes+gpu_cursor::stride;
     }
     if(GPU_COMPOSE)bytes+=GPU_RAIN_TILE_BYTES+GPU_SOURCE_BYTES;
     if(GPU_PRESENT)bytes+=buffer_bytes*2;
@@ -577,6 +579,8 @@ static bool gpu_reserve_gtt(uint64_t framebuffer_bytes) {
         gpu_log_hex("GPU GGTT source window bytes:",capacity);
         IGPU_RING_GFX_ADDR=base;
         g_vcs_base=g_igpu.devid==0x5916?base+bytes-vcs_bytes:0;
+        if(GPU_HW_CURSOR&&g_vcs_base)
+            g_gpu_cursor_base=(g_vcs_base-gpu_cursor::bytes)&~(uint64_t)(gpu_cursor::stride-1);
         IGPU_FENCE_GFX_ADDR=IGPU_RING_GFX_ADDR+IGPU_RING_BYTES;
         BACKBUFFER_GFX_BASE=IGPU_FENCE_GFX_ADDR+4096;
         g_gpu_palette_base=BACKBUFFER_GFX_BASE+buffer_bytes;
@@ -1182,6 +1186,160 @@ static bool gpu_display_wait(uint32_t expected,bool require_frame,uint32_t befor
         else __asm__ volatile("pause");
     }
     return false;
+}
+
+struct GpuCursorState {
+    GpuDisplayPlane plane;
+    uint32_t firmware_control,firmware_base,firmware_position;
+    uint32_t firmware_buffer,firmware_watermark;
+    gpu_cursor::BufferPlan buffer;
+    uint32_t armed_base,armed_position,frame;
+    uint64_t frame_observed,base_armed_at;
+    bool owns_registers;
+};
+static GpuCursorState g_hw_cursor;
+
+static uint32_t gpu_cursor_read(uint32_t reg){
+    return *(volatile uint32_t*)(g_igpu.mmio_virt+reg);
+}
+
+static void gpu_cursor_write(uint32_t reg,uint32_t value){
+    *(volatile uint32_t*)(g_igpu.mmio_virt+reg)=value;
+}
+
+static void gpu_cursor_restore(){
+    TtyIrqGuard guard;
+    g_hw_cursor_update=nullptr;
+    auto& c=g_hw_cursor;
+    if(!c.owns_registers)return;
+    unsigned offset=c.plane.pipe*0x1000;
+    // Restore the cursor watermark and buffer with the disabling update.
+    // CURBASE arms the cursor registers for the next vblank.
+    if(c.buffer.watermark!=c.firmware_watermark)
+        gpu_cursor_write(gpu_cursor::watermark0+offset,c.firmware_watermark);
+    if(c.buffer.config!=c.firmware_buffer)
+        gpu_cursor_write(gpu_cursor::buffer_config+offset,c.firmware_buffer);
+    gpu_cursor_write(gpu_cursor::control+offset,c.firmware_control);
+    gpu_cursor::arm(gpu_cursor_write,offset,c.firmware_position,c.firmware_base);
+    (void)gpu_cursor_read(gpu_cursor::base+offset);
+    c.owns_registers=false;
+}
+
+static bool gpu_cursor_update(const OverlayCursor& cursor){
+    auto& c=g_hw_cursor;
+    unsigned offset=c.plane.pipe*0x1000;
+    uint32_t frame=gpu_cursor_read(c.plane.frame_count);
+    uint64_t now=gpu_tsc();
+    if(frame!=c.frame && frame!=UINT32_MAX){
+        c.frame=frame;
+        c.frame_observed=now;
+    }
+    uint32_t current=gpu_cursor_read(gpu_cursor::live+offset)&0xfffff000u;
+    if(gpu_cursor_read(c.plane.control)!=c.plane.control_value||
+       (gpu_cursor_read(gpu_cursor::control+offset)&gpu_cursor::mode_mask)!=gpu_cursor::argb64||
+       current<g_gpu_cursor_base||current>=g_gpu_cursor_base+gpu_cursor::bytes||
+       ((current-g_gpu_cursor_base)&(gpu_cursor::stride-1))||
+       frame==UINT32_MAX||now-c.frame_observed>(tsc_hz?tsc_hz/4:GPU_TIMEOUT_TSC)||
+       (current!=c.armed_base&&now-c.base_armed_at>(tsc_hz?tsc_hz/4:GPU_TIMEOUT_TSC))){
+        gpu_cursor_restore();
+        g_needs_refresh=true;
+        print((char*)"GPU: hardware cursor lost its display pipe; software cursor restored");
+        return false;
+    }
+    bool visible=cursor.x>=0&&cursor.y>=0;
+    unsigned image=visible?gpu_cursor::image(cursor.edges,cursor.buttons):gpu_cursor::hidden;
+    uint32_t pos=visible?gpu_cursor::encode_position(cursor.x-CURSOR_SPRITE_ORIGIN,
+                                                    cursor.y-CURSOR_SPRITE_ORIGIN):0;
+    uint32_t base=g_gpu_cursor_base+image*gpu_cursor::stride;
+    if(base==c.armed_base&&pos==c.armed_position)return true;
+    gpu_cursor::arm(gpu_cursor_write,offset,pos,base);
+    if(gpu_cursor_read(gpu_cursor::base+offset)!=base){
+        gpu_cursor_restore();
+        g_needs_refresh=true;
+        print((char*)"GPU: hardware cursor register readback failed; software cursor restored");
+        return false;
+    }
+    if(c.armed_base!=base)c.base_armed_at=now;
+    c.armed_base=base;
+    c.armed_position=pos;
+    return true;
+}
+
+static void gpu_cursor_prepare(){
+    if(!GPU_HW_CURSOR||g_igpu.devid!=0x5916||!g_gpu_cursor_base||!g_gpu_ready)return;
+    auto& c=g_hw_cursor;
+    if(!gpu_cursor::find_pipe(gpu_cursor_read,g_fb_gfx_addr,fb->width,fb->height,fb->pitch,c.plane)){
+        print((char*)"GPU: hardware cursor unavailable for this display configuration");
+        return;
+    }
+    unsigned offset=c.plane.pipe*0x1000;
+    uint32_t primary=gpu_cursor_read(0x7027c+offset);
+    c.firmware_buffer=gpu_cursor_read(gpu_cursor::buffer_config+offset);
+    c.firmware_watermark=gpu_cursor_read(gpu_cursor::watermark0+offset);
+    c.buffer=gpu_cursor::plan_buffer(gpu_cursor_read,c.plane.pipe);
+    gpu_log_hex("GPU: cursor pipe",c.plane.pipe);
+    gpu_log_hex("GPU: cursor primary display buffer",primary);
+    gpu_log_hex("GPU: cursor display buffer",c.firmware_buffer);
+    gpu_log_hex("GPU: cursor watermark 0",c.firmware_watermark);
+    if(!c.buffer.config){
+        gpu_log_hex("GPU: cursor setup rejected register",c.buffer.rejected_register);
+        gpu_log_hex("GPU: cursor setup rejected value",c.buffer.rejected_value);
+        print((char*)"GPU: hardware cursor unavailable (cursor buffer or watermark unavailable)");
+        return;
+    }
+    auto* pixels=gpu_alloc_aligned(gpu_cursor::bytes);
+    if(!pixels||!gtt_map_range(g_gpu_cursor_base,pixels,gpu_cursor::bytes)){
+        print((char*)"GPU: hardware cursor surface unavailable");
+        return;
+    }
+    constexpr unsigned edges[]={0,0,0,RESIZE_LEFT,RESIZE_TOP,RESIZE_LEFT|RESIZE_TOP,RESIZE_RIGHT|RESIZE_TOP};
+    for(unsigned i=0;i<gpu_cursor::hidden;++i){
+        auto* out=(uint32_t*)(pixels+i*gpu_cursor::stride);
+        auto* in=wm_cursor_sprite({0,0,edges[i],(uint8_t)(i<3?i:0)});
+        for(int y=0;y<CURSOR_SPRITE_SIZE;++y)
+            memcpy(out+y*gpu_cursor::size,in+y*CURSOR_SPRITE_SIZE,CURSOR_SPRITE_SIZE*4);
+    }
+    gpu_clflush_nofence(pixels,gpu_cursor::bytes);
+    gpu_mfence();
+    gtt_flush();
+
+    // Start with a transparent sprite and qualify CURSURFLIVE before the
+    // window manager stops drawing its software pointer.
+    c.firmware_control=gpu_cursor_read(gpu_cursor::control+offset);
+    c.firmware_base=gpu_cursor_read(gpu_cursor::base+offset);
+    c.firmware_position=gpu_cursor_read(gpu_cursor::position+offset);
+    c.owns_registers=true;
+    if(c.buffer.watermark!=c.firmware_watermark)
+        gpu_cursor_write(gpu_cursor::watermark0+offset,c.buffer.watermark);
+    if(c.buffer.config!=c.firmware_buffer){
+        gpu_cursor_write(gpu_cursor::buffer_config+offset,c.buffer.config);
+        gpu_log_hex("GPU: cursor reserved display buffer",c.buffer.config);
+    }
+    if(gpu_cursor_read(gpu_cursor::watermark0+offset)!=c.buffer.watermark||
+       gpu_cursor_read(gpu_cursor::buffer_config+offset)!=c.buffer.config){
+        gpu_cursor_restore();
+        print((char*)"GPU: cursor buffer setup did not read back; software cursor retained");
+        return;
+    }
+    c.armed_base=g_gpu_cursor_base+gpu_cursor::hidden*gpu_cursor::stride;
+    gpu_cursor_write(gpu_cursor::control+offset,c.firmware_control|gpu_cursor::argb64);
+    gpu_cursor::arm(gpu_cursor_write,offset,0,c.armed_base);
+    uint32_t before=gpu_cursor_read(c.plane.frame_count);
+    uint64_t started=gpu_tsc(),timeout=tsc_hz?tsc_hz/10:GPU_TIMEOUT_TSC;
+    do{
+        c.frame=gpu_cursor_read(c.plane.frame_count);
+        if(c.frame!=UINT32_MAX&&c.frame!=before&&
+           (gpu_cursor_read(gpu_cursor::live+offset)&0xfffff000u)==c.armed_base&&
+           (gpu_cursor_read(gpu_cursor::control+offset)&gpu_cursor::mode_mask)==gpu_cursor::argb64){
+            c.frame_observed=c.base_armed_at=gpu_tsc();
+            g_hw_cursor_update=gpu_cursor_update;
+            print((char*)"GPU: Gen9 hardware cursor latch PASSED");
+            return;
+        }
+        __asm__ volatile("pause");
+    }while(gpu_tsc()-started<timeout);
+    gpu_cursor_restore();
+    print((char*)"GPU: hardware cursor did not latch; software cursor retained");
 }
 
 static bool gpu_prepare_display() {

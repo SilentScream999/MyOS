@@ -39,6 +39,7 @@ GPU_ALPHA_REPAIR_BATCH ?= $(GPU_RCS_ALPHA)
 GPU_RETAINED_MENU ?= $(GPU_RCS_ALPHA)
 GPU_EXACT_REPAIRS ?= $(GPU_RCS_ALPHA)
 GPU_CURSOR_SAVE ?= $(GPU_PRESENT)
+GPU_HW_CURSOR ?= $(GPU)
 GPU_WIDE_BLITS ?= $(GPU_COMPOSE)
 
 # Extended hardware stress sweeps and on-screen tracing. Normal RCS startup
@@ -97,6 +98,7 @@ CXXFLAGS = $(CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -mno-red-zone -DGPU_BR
            -DGPU_ALPHA_MERGE=$(GPU_ALPHA_MERGE) \
            -DGPU_ALPHA_REPAIR_BATCH=$(GPU_ALPHA_REPAIR_BATCH) \
            -DGPU_RETAINED_MENU=$(GPU_RETAINED_MENU) \
+           -DGPU_HW_CURSOR=$(GPU_HW_CURSOR) \
            -DGPU_CURSOR_SAVE=$(GPU_CURSOR_SAVE) \
            -DGPU_WIDE_BLITS=$(GPU_WIDE_BLITS) \
            -DGPU_EXACT_REPAIRS=$(GPU_EXACT_REPAIRS) \

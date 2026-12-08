@@ -1440,12 +1440,36 @@ static OverlayFrame g_presented_overlay{{-999,-999,0,0},{},0};
 static bool g_gpu_present_pending=false;
 static uint32_t wm_cursor_color(unsigned edges,int x,int y,uint8_t buttons);
 static const uint32_t* wm_cursor_sprite(const OverlayCursor& cursor);
+static bool (*g_hw_cursor_update)(const OverlayCursor&)=nullptr;
+static unsigned wm_cursor_edges(int mx,int my);
+
+static bool wm_cursor_hidden(){
+    Window* focused=wm_find_window(g_focused_win_id);
+    return (focused&&focused->fullscreen_hide_cursor&&wm_fullscreen_active())||
+           wm_relative_active();
+}
+
+static bool wm_update_hardware_cursor(){
+    if(!g_hw_cursor_update)return false;
+    TtyIrqGuard guard;
+    if(!g_hw_cursor_update)return false;
+    OverlayCursor cursor{-999,-999,0,0};
+    if(!wm_cursor_hidden()){
+        int x=g_mouse_x,y=g_mouse_y;
+        cursor={x,y,wm_cursor_edges(x,y),g_mouse_buttons};
+    }
+    return g_hw_cursor_update(cursor);
+}
+
 static void wm_capture_overlay(OverlayFrame* frame,const OverlayCursor& cursor) {
     static_assert(OverlayFrame::capacity>=MAX_WINDOWS);
     frame->cursor=cursor;frame->count=0;frame->badge={};
-    Window*focused_cursor=wm_find_window(g_focused_win_id);
-    if(focused_cursor&&focused_cursor->fullscreen_hide_cursor&&wm_fullscreen_active()){frame->cursor.x=-999;frame->cursor.y=-999;}
-    if(wm_relative_active()){frame->cursor.x=-999;frame->cursor.y=-999;}
+    if(wm_update_hardware_cursor()||wm_cursor_hidden()){
+        frame->cursor.x=-999;
+        frame->cursor.y=-999;
+        frame->cursor.edges=0;
+        frame->cursor.buttons=0;
+    }
     if(g_file_exchange.preview_count){int x=cursor.x+18,y=cursor.y+18;
         if(x+DRAG_BADGE_WIDTH>(int)fb->width)x=cursor.x-DRAG_BADGE_WIDTH-12;
         if(y+DRAG_BADGE_HEIGHT>(int)fb->height)y=cursor.y-DRAG_BADGE_HEIGHT-12;
@@ -1550,6 +1574,11 @@ static inline void wm_draw_rainbow_content(uint32_t* row, int32_t rw, uint32_t b
 // Resize cursors are centered on the actual edge/corner, unlike the arrow's tip.
 static unsigned wm_cursor_edges(int mx,int my) {
     for(int i=0;i<g_window_count;++i)if(g_window_list[i]->resize_edges)return g_window_list[i]->resize_edges;
+    if(g_menu_open){
+        bool in_panel=false;
+        wm_menu_hit_test(mx,my,&in_panel);
+        if(in_panel)return 0;
+    }
     for(int s=g_window_count-1;s>=0;--s){Window* win=g_window_list[g_window_order[s]];
         if(!win||!win->visible||win->minimized)continue;
         if(mx>=win->x&&mx<win->x+win->w&&my>=win->y-(int)g_title_h&&my<win->y+win->h){

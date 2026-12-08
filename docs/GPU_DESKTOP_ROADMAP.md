@@ -73,13 +73,44 @@ All 600 frames were published. After the two verification pictures, 598
 went directly to RCS. The report recorded 148 overlay submissions, zero
 readbacks, zero late drops, zero audio starvations and 3 ms peak A/V lag.
 Startup took 282 ms and player CPU time was 13.5% of one logical core.
-Longer runs, B pictures and multiple references remain follow-up work.
 See [Video Player](VIDEO_PLAYER.md).
 
-The next desktop project is a hardware cursor with software fallback.
-Follow with completion and vblank interrupts to reduce polling, then shared
-GPU buffers with explicit ownership and presentation acknowledgments for
-clients. These interfaces also support a first Mesa/OpenGL window.
+### Hardware cursor
+
+WyzarOS tests the 64×64 ARGB cursor plane on the ThinkPad E470's Intel
+HD 620 (0x5916). It requires a single matching firmware display pipe.
+The first ThinkPad boot found pipe A, a firmware cursor watermark with
+its enable bit clear, and no cursor display buffer. If firmware left the
+buffer unassigned, WyzarOS can reserve at least 32 blocks outside the
+active RGB plane and enable the existing threshold. The allocation must
+also fit any enabled higher or transition watermarks. Firmware values for
+disabled planes and unused NV12 buffers do not affect this single-output
+path. WyzarOS restores the original cursor registers on fallback. It checks that a
+transparent cursor reaches the live register before handing pointer
+updates to the display engine. The normal arrow, its pressed colors,
+resize cursors and fullscreen hiding use the same rules as the software
+cursor. Boot Log reports success as
+`GPU: Gen9 hardware cursor latch PASSED`. Unsupported display state or
+a failed latch leaves software drawing active. `GPU_HW_CURSOR=0` forces
+software drawing for comparison. On the E470 at 1920×1080, the driver
+reserved blocks 860 through 891 on pipe A. Boot Log confirmed the cursor
+latch and the first desktop page flip. Pointer clipping, resize shapes
+and visibility changes still need an on-screen check.
+
+### Video follow-ups
+
+- Run longer 1080p60 clips and larger files from internal and USB storage.
+  Measure startup, seeking, A/V drift, and readbacks across repeated plays.
+- Extend H.264 hardware decoding to B pictures and multiple reference
+  frames. Keep decoded picture ordering and software fallback verified.
+- Prototype HEVC/H.265 and VP9 hardware decoding, starting with supported
+  bit depths and profiles on the ThinkPad.
+- Measure 4K decoding, bandwidth, and scaling on supported hardware
+  before raising the Video Player's resolution and memory limits.
+
+After hardware cursor validation, add completion and vblank interrupts to
+reduce polling, then add shared GPU buffers with explicit ownership and
+presentation acknowledgments for clients. These interfaces also support a first Mesa/OpenGL window.
 
 The latest recorded i7-7500U run for build `a38c068` had zero missed refreshes
 across 2,505 flip intervals in 42.1 seconds of reporting windows. CPU mode held
@@ -87,7 +118,7 @@ across 2,505 flip intervals in 42.1 seconds of reporting windows. CPU mode held
 Rainbow. GPU clocks followed requests from 100 to 500 MHz. See
 [GPU_STALL_FINDINGS](GPU_STALL_FINDINGS.md) for the measured scope.
 
-Possible next projects are a hardware cursor, completion/display interrupts,
+Possible next projects are completion/display interrupts,
 general GPU buffer management, client present acknowledgments and Mesa/OpenGL
 integration. Mesa needs a userspace runtime plus buffer/context/submission and
 synchronization interfaces; the existing compositor is a foundation, not a
@@ -609,8 +640,9 @@ physical confirmation that enlargement is safe.
 2. **Measure presentation problems.** Earlier hardware reports included tearing,
    cursor flicker and drag-outline flicker. Recheck the current build with slow-
    motion video; distinguish live-scanout copying from overlay redraw artifacts.
-3. **Hardware cursor plane.** Read firmware pipe/plane state before changing it.
-   Gate the new path, preserve rollback and verify on the laptop.
+3. **Hardware cursor validation.** Confirm the latch on the ThinkPad and
+   check clipping at the display edges, resize cursors, Doom capture and
+   fullscreen video controls. Compare behavior with software drawing.
 4. **Validate page flipping.** Physically verify the opt-in same-mode presenter,
    its cache visibility, LIVE/frame-counter synchronization and rollback. Wider
    formats, layouts and power-saving takeovers still need separate implementation.

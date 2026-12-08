@@ -847,6 +847,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
     if(wm_relative_active()){
         // Accumulate before desktop clamping. Relative motion cannot hit an edge.
         g_relative_x+=dx;g_relative_y+=dy;
+        if(g_desktop_ready)wm_update_hardware_cursor();
         return;
     }
     bool btn_held     = (g_mouse_buttons  & 1);
@@ -1047,6 +1048,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
             WinEvent ev{};ev.type=WIN_EVENT_MOUSE_MOVE;wm_event_coordinates(win,g_mouse_x,g_mouse_y,&ev);
             ev.key=g_mouse_buttons;ev.mods=g_kbd_modifiers;wm_win_push_event(win,ev);}
     }
+    if(g_desktop_ready)wm_update_hardware_cursor();
 }
 
 void compositor_thread_main() {
@@ -1799,6 +1801,7 @@ extern "C" void kmain(void) {
                 g_gpu_backdrop_copy_hook=gpu_stream_backdrop;
             if(GPU_RENDER && g_gpu_compose_ready && gpu_render_initialize())g_gpu_render_hook=gpu_render_scene;
             if(g_gpu_render_hook&&g_gpu_direct_verified&&!g_gpu_glass_hook)gpu_probe_cpu_glass_stage();
+            gpu_cursor_prepare();
             if(g_gpu_present_ready)g_gpu_present_hook=gpu_present_frame;
             else if(!GPU_COMPOSE && g_gpu_flip_preferred)g_gpu_flip_hook=gpu_flip_rect;
         }
@@ -2692,6 +2695,7 @@ extern "C" void kmain(void) {
 extern "C" void kpanic(const char* name, ExceptionFrame* f) {
     // 1. Silence the system
     __asm__ volatile("cli");
+    gpu_cursor_restore();
     g_fatal_screen_visible = true; // hcf must preserve this exception screen
 
     // 2. Graphical BSOD: WyzarOS "Deep Space" theme

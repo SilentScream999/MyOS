@@ -9,6 +9,7 @@
 #include "src/drivers/gpu_address_space.h"
 #include "src/drivers/gpu_mapping_cache.h"
 #include "src/drivers/gpu_display.h"
+#include "src/drivers/gpu_cursor.h"
 #include "src/gui/gpu_presentation.h"
 #include "src/gui/gpu_deferred_alpha.h"
 #include "src/gui/window_shadow.cpp"
@@ -390,11 +391,68 @@ static void display_plane_test(){
         uint32_t before=regs[reg];regs[reg]=value;
         assert(!gpu_find_display_plane(read,0,96,64,384,&plane));regs[reg]=before;
     }
+    regs[0x6001c]=(95u<<16)|63;
+    assert(gpu_cursor::find_pipe(read,0,96,64,384,plane)&&plane.pipe==0);
+    regs[0x6001c]++;
+    assert(!gpu_cursor::find_pipe(read,0,96,64,384,plane));
+    regs[0x6001c]--;
+    regs[0x71080]=0x27;
+    assert(!gpu_cursor::find_pipe(read,0,96,64,384,plane));
+    regs[0x71080]=0;
+    regs[0x70280]=0x84000000;
+    assert(!gpu_cursor::find_pipe(read,0,96,64,384,plane));
+    regs[0x70280]=0;
     enable(2,2);assert(!gpu_find_display_plane(read,0,96,64,384,&plane));
     regs[0x70180]=0;
     assert(gpu_find_display_plane(read,0,96,64,384,&plane) && plane.pipe==2 && plane.plane==2);
     assert(!gpu_find_display_plane(read,0x100000000ULL,96,64,384,&plane));
     assert(!gpu_find_display_plane(read,0,96,64,383,&plane));
+}
+
+static void hardware_cursor_test(){
+    using namespace gpu_cursor;
+    assert(encode_position(0,0)==0);
+    assert(encode_position(-12,-12)==0x800c800c);
+    assert(encode_position(1907,1067)==(1067u<<16|1907));
+    assert(image(0,0)==0&&image(0,3)==1&&image(0,2)==2);
+    assert(image(1,0)==image(2,1)&&image(4,0)==image(8,2));
+    assert(image(5,0)==image(10,0)&&image(6,0)==image(9,0));
+    assert(image(5,0)!=image(6,0));
+    using Write=std::pair<uint32_t,uint32_t>;
+    std::vector<Write> writes;
+    arm([&](uint32_t reg,uint32_t value){writes.emplace_back(reg,value);},
+        0x1000,0x800c800c,0x180000);
+    assert((writes==std::vector<Write>{{0x71088,0x800c800c},{0x71084,0x180000}}));
+
+    constexpr uint32_t cursor=(891u<<16)|860;
+    std::map<uint32_t,uint32_t> regs{
+        {0x7027c,0x01bd0000}, {watermark0,0x00004007}
+    };
+    auto read=[&](uint32_t reg){return regs[reg];};
+    auto plan=plan_buffer(read,0);
+    assert(plan.config==cursor&&plan.watermark==0x80004007);
+    // Stale values on disabled planes and unused NV12 allocations do not
+    // describe fetches. The separate pipe test rejects active extra planes.
+    regs[0x7037c]=(890u<<16)|859;
+    regs[0x71278]=UINT32_MAX;
+    regs[0x7117c]=(881u<<16)|870;
+    assert(plan_buffer(read,0).config==cursor);
+    regs[watermark0+4]=0x80000020;
+    assert(plan_buffer(read,0).config==((891u<<16)|859));
+    regs[watermark0+4]=0;
+    regs[watermark0]=0;
+    assert(plan_buffer(read,0).rejected_register==watermark0);
+    regs[watermark0]=0x80004007;
+    regs[buffer_config]=(891u<<16)|840;
+    plan=plan_buffer(read,0);
+    assert(plan.config==regs[buffer_config]&&plan.watermark==regs[watermark0]);
+    regs[buffer_config]=(891u<<16)|445;
+    assert(plan_buffer(read,0).rejected_register==buffer_config);
+    regs[buffer_config]=(892u<<16)|860;
+    assert(plan_buffer(read,0).rejected_register==buffer_config);
+    regs[buffer_config]=0;
+    regs[0x7027c]=(891u<<16)|100;
+    assert(plan_buffer(read,0).config==((99u<<16)|68));
 }
 
 static void complete_frame_flip_test(){
@@ -834,4 +892,4 @@ static void cached_scanout_test(){
     assert(copied==68);
 }
 
-int main(){cached_scanout_test();scene_repair_batch_test();cursor_save_test();scene_test();rainbow_test();invalid_test();memory_and_capacity_test();firmware_layout_test();mapping_cache_test();display_plane_test();complete_frame_flip_test();fullscreen_damage_test();retained_animation_test();opaque_coverage_test();retained_translucency_test(false);retained_translucency_test(true);retained_translucency_test(true,true);retained_translucency_test(true,true,true);retained_translucency_test(true,true,true,true);retained_translucency_test(true,false,false,true,true);timestamp_command_test();puts("GPU composition, timestamp packets, retained animation/alpha/shadows, opaque cutouts, deferred repairs, menu replay, complete flips and retirement tests passed.");}
+int main(){cached_scanout_test();scene_repair_batch_test();cursor_save_test();scene_test();rainbow_test();invalid_test();memory_and_capacity_test();firmware_layout_test();mapping_cache_test();display_plane_test();hardware_cursor_test();complete_frame_flip_test();fullscreen_damage_test();retained_animation_test();opaque_coverage_test();retained_translucency_test(false);retained_translucency_test(true);retained_translucency_test(true,true);retained_translucency_test(true,true,true);retained_translucency_test(true,true,true,true);retained_translucency_test(true,false,false,true,true);timestamp_command_test();puts("GPU composition, timestamp packets, retained animation/alpha/shadows, opaque cutouts, deferred repairs, menu replay, complete flips and retirement tests passed.");}
