@@ -89,7 +89,8 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/gpu_video_present.h src/drivers/../core/video_present.h \
   src/arch/apic_timer.h src/core/smp_foundation_test.h \
   src/drivers/power_diag_collect.h src/gui/boot_splash.h \
-  src/drivers/synaptics.h src/drivers/ps2kb.h
+  src/drivers/synaptics.h src/drivers/scroll_accumulator.h \
+  src/drivers/ps2kb.h
 
 src/core/helpers.h:
 
@@ -488,5 +489,7 @@ src/drivers/power_diag_collect.h:
 src/gui/boot_splash.h:
 
 src/drivers/synaptics.h:
+
+src/drivers/scroll_accumulator.h:
 
 src/drivers/ps2kb.h:

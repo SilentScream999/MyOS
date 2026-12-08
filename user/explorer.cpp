@@ -106,7 +106,8 @@ static struct {bool active=false,search=false,trash=false,has_previous=false,has
     unsigned root=0,roots_count=0;uint64_t index=0,generation=0;char roots[32][256]{},focus[256]{};
     NativeList<bool> seen;uint64_t total=0;char view_path[256]{};file_info initial{};
     SortColumn published_column=SORT_NAME;bool published_descending=false;
-    bool keep_scroll=false;int previous_scroll=0;
+    bool keep_scroll=false,read_metadata=false;
+    int previous_scroll=0;
 } listing;
 static void advance_listing();
 static void start_listing(const ExplorerEntry* boundary=nullptr,bool backwards=false,bool inclusive=false,bool preserve_scroll=false);
@@ -132,6 +133,7 @@ static int search_width(){return WIDTH>=760?220:160;}
 static int search_x(){return WIDTH-18-search_width();}
 static int address_right(){return search_x()-8;}
 static bool navigate(const char* path,bool remember=true);
+static void render_frame();
 static void begin_zip();
 static void advance_zip();
 static void clear_search();
@@ -421,10 +423,21 @@ static void advance_listing(){
     if(native_call(221,0)!=listing.generation){fail_listing("Storage changed while loading. Refresh to reload the folder.");return;}
     if(listing.search){explorer_search.step(32);listing.error|=explorer_search.skipped!=0;
         if(listing.active&&!explorer_search.active)finish_listing();
-    }else for(unsigned budget=0;budget<32&&listing.active;++budget){
+    }else for(unsigned budget=0;budget<(current_external&&!listing.trash?8u:32u)&&listing.active;++budget){
         if(listing.root==listing.roots_count){finish_listing();break;}
-        char name[256]{};uint64_t size=0,type=0;
-        int64_t result=sys_readdir(listing.roots[listing.root],listing.index++,name,&size,&type);
+        DirectoryEntryInfo entry{};
+        auto& name=entry.name;
+        auto& info=entry.info;
+        uint64_t index=listing.index++;
+        const char* root=listing.roots[listing.root];
+        int64_t result=-2;
+        if(listing.read_metadata)
+            result=(int64_t)native_call(236,(uint64_t)root,index,(uint64_t)&entry);
+        if(result==-2){
+            listing.read_metadata=false;
+            result=sys_readdir(root,index,name,&info.size,&info.type);
+        }
+        uint64_t size=info.size,type=info.type;
         if(result<0){fail_listing("Folder read failed. The last complete page was kept. Reconnect storage, then Refresh.");break;}
         if(!result){++listing.root;listing.index=0;continue;}
         if(!name[0]||tool_equal(name,".")||tool_equal(name,".."))continue;
@@ -439,9 +452,11 @@ static void advance_listing(){
             else wz_join(value.name,256,"Recovered item ",name,"");
         }else {
             if(compare(name,TRASH_STORE)==0||(!show_hidden&&name[0]=='.'))continue;
-            native_copy(value.name,256,name);value.size=size;value.type=type;char path[256];file_info info{};
+            native_copy(value.name,256,name);value.size=size;value.type=type;
+            char path[256];
             if(!join_path(current_dir,name,path)){listing.error=true;continue;}
-            if(sys_stat(path,&info)==0)value.modified=info.modified;else {listing.error=true;continue;}
+            if(!listing.read_metadata&&sys_stat(path,&info)!=0){listing.error=true;continue;}
+            value.modified=info.modified;
             if(tool_equal(current_dir,"/mnt")&&type==2)value.external_drive=(int64_t)native_call(221,1,(uint64_t)path)==1;
         }
         offer_listing_entry(value);
@@ -453,6 +468,7 @@ static void start_listing(const ExplorerEntry* boundary,bool backwards,bool incl
     sync_selection();if(selected>=0)native_copy(listing.focus,256,primary_entry().name);else listing.focus[0]=0;
     listing.keep_scroll=preserve_scroll;listing.previous_scroll=scroll_row;
     explorer_search.cancel();listing.active=true;listing.cancelled=listing.error=false;listing.search=search_view;listing.trash=trash_view();
+    listing.read_metadata=current_external&&!listing.search&&!listing.trash&&native_call(236,0)==1;
     listing.root=0;listing.index=0;listing.generation=native_call(221,0);for(int j=0;j<chosen_count;++j)listing.seen[j]=false;
     listing_page.begin(entry_compare,boundary,backwards,inclusive);listing.initial={};
     if(listing.search){explorer_search.sink=search_listing_entry;
@@ -520,6 +536,16 @@ static bool navigate(const char* path,bool remember) {
     native_copy(current_dir,sizeof(current_dir),absolute);
     if(!trash_view())native_call(80,(uint64_t)current_dir); // App launches inherit the folder being browsed.
     address_edit=false;load_directory();layout(WIDTH,HEIGHT);return true;
+}
+static void open_drive(const char* path){
+    char requested[256];
+    native_copy(requested,sizeof(requested),path);
+    status("Opening drive...");
+    render_frame();
+    // Give the compositor a turn with the published status before the
+    // first operation that may need to wait for the device.
+    native_call(35,1);
+    navigate(requested);
 }
 static void refresh_favourites(){for(unsigned i=0;i<favourite_count;++i){file_info info{};bool available=sys_stat(favourites[i],&info)==0&&info.type==2;if(available!=favourite_available[i])dirty=true;favourite_available[i]=available;}}
 static void read_favourites(){
@@ -603,7 +629,11 @@ static bool text_document(const char* name) {
 static void open_selected() {
     if(trash_view()){restore_selection();return;}
     char path[256];if(!selected_path(path))return;
-    if(primary_entry().type==2) { navigate(path);return; }
+    if(primary_entry().type==2) {
+        if(primary_entry().external_drive)open_drive(path);
+        else navigate(path);
+        return;
+    }
     if(app_name_supported(path)) {
         int64_t pid=native_call(213,(uint64_t)path,1);
         if(pid<=0){status("Could not launch this app. Its package may be invalid or unsupported.");return;}
@@ -1756,7 +1786,22 @@ static void handle_open_with(const NativeEvent& event){
     auto layout=open_with_layout();auto panel=layout.panel;
     if(event.type==3){int hover=-1;for(int i=open_first;i<open_first+layout.rows;++i)if(layout.row(i).contains(event.x,event.y))hover=i;
         if(hover!=open_hover){open_hover=hover;dirty=true;}return;}
-    if(event.type==4){open_first-=event.delta;open_with_layout();dirty=true;return;}
+    if(event.type==4){
+        auto first=layout.row(open_first);
+        int list_height=(layout.rows-1)*layout.row_height+first.h;
+        if(!hit(event.x,event.y,first.x,first.y,first.w,list_height))return;
+        int maximum=open_choice_count()-layout.rows;
+        int64_t requested=(int64_t)open_first-event.delta;
+        int next=requested<0?0:requested>maximum?maximum:(int)requested;
+        if(next!=open_first){
+            open_first=next;
+            int offset=event.y-first.y;
+            open_hover=offset%layout.row_height<first.h?next+offset/layout.row_height:-1;
+            open_last_choice=-1;
+            dirty=true;
+        }
+        return;
+    }
     if(event.type==5){auto key=event.key;
         if(key==27){dialog=NONE;dirty=true;return;}
         if(key==9){open_focus=(open_focus+((event.mods&WIN_MOD_SHIFT)?4:1))%5;dirty=true;return;}
@@ -2241,7 +2286,7 @@ static void handle_event(const NativeEvent& event) {
         }
         for(int i=0;i<6;++i)if(sidebar_visible(101+i*place_step-sidebar_scroll,place_height())&&hit(x,y,8,101+i*place_step-sidebar_scroll,148,place_height())){navigate(paths[i]);return;}
         int shown=visible_drives(),drive_top=drive_sidebar_top();
-        for(int i=0;i<shown;++i)if(sidebar_visible(drive_top+i*DRIVE_ROW,DRIVE_ROW)&&hit(x,y,DRIVE_LEFT,drive_top+i*DRIVE_ROW,SIDE-DRIVE_LEFT-8,DRIVE_ROW)){navigate(drives[i].path);return;}
+        for(int i=0;i<shown;++i)if(sidebar_visible(drive_top+i*DRIVE_ROW,DRIVE_ROW)&&hit(x,y,DRIVE_LEFT,drive_top+i*DRIVE_ROW,SIDE-DRIVE_LEFT-8,DRIVE_ROW)){open_drive(drives[i].path);return;}
         if(devices_expanded&&shown<drive_count&&hit(x,y,DRIVE_LEFT,drive_top+shown*DRIVE_ROW,SIDE-DRIVE_LEFT-8,DRIVE_ROW)){navigate("/mnt");return;}
         for(unsigned i=0;i<favourite_count;++i){int fy=favourites_top()+28+(int)i*30;
             if(sidebar_visible(fy,30)&&hit(x,y,8,fy,148,30)){char pin_path[256];native_copy(pin_path,256,favourites[i]);if(!navigate(pin_path))status("Pinned folder is unavailable. Reconnect its drive or right-click to unpin.");return;}}

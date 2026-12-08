@@ -145,6 +145,7 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_WIN_POINTER 232u // (owned window, RelativeInput*, size, mode)
 #define SYS_WIN_FULLSCREEN 233u // owned window; 0 query, 1 enter, 2 exit, 3 hide cursor, 4 show; returns active state
 #define SYS_VIDEO_PRESENT 235u
+#define SYS_READDIR_INFO 236u
 static int64_t sys_video_present(int,uint64_t,uint64_t);
 #define SYS_AVC_DECODE 234u
 static int64_t sys_avc_decode(uint64_t,uint64_t,uint64_t);
@@ -483,6 +484,18 @@ static uint64_t sys_readdir(uint64_t path_va, uint64_t index, uint64_t name_out_
     return 1;
 }
 
+static __attribute__((noinline)) uint64_t sys_readdir_info(uint64_t path_va,uint64_t index,uint64_t output){
+    if(!path_va)return 1;
+    if(!firmware_diag::writable(output,sizeof(DirectoryEntryInfo)))return (uint64_t)-1;
+    char path[256];
+    if(!get_user_path(path_va,path,sizeof(path)))return (uint64_t)-1;
+    DirectoryEntryInfo entry{};
+    int result=vfs_readdir_info(path,index,entry.name,&entry.info);
+    if(result==1)
+        copy_string_to_user(output,(const char*)&entry,sizeof(entry));
+    return result;
+}
+
 static Task* execve_path(const char* path);
 static int64_t launch_program(const char* path,bool desktop,bool* gui,const char* document=nullptr);
 
@@ -779,6 +792,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_SLEEP:  return sys_sleep(a1);
         case SYS_GETPID: return sys_getpid();
         case SYS_READDIR: return sys_readdir(a1, a2, a3, a4, a5);
+        case SYS_READDIR_INFO: return sys_readdir_info(a1,a2,a3);
         case SYS_SPAWN:   return sys_spawn(a1);
         case SYS_LAUNCH: return sys_dispatch_launch(a1, a2, a3);
         case SYS_CONSOLE:return a1==7?sys_console_wait(a2):sys_console(a1,a2,a3);

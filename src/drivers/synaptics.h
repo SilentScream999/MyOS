@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "irq.h"
 #include "helpers.h"
+#include "scroll_accumulator.h"
 
 extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons);
 extern "C" void mouse_process_scroll(int8_t scroll_dy);
@@ -59,7 +60,7 @@ static int32_t prev_y = -1;
 static int32_t prev_z = 0;
 static uint8_t prev_w = 255;
 
-static uint32_t scroll_accum_y = 0;
+static ScrollAccumulator touch_scroll,trackpoint_scroll;
 static uint8_t pt_buttons_state = 0;
 static uint8_t tp_buttons_state = 0;
 
@@ -96,21 +97,13 @@ void synaptics_irq_handler() {
             
             // Middle button scroll logic
             if (pt_buttons_state & 0x04) {
-                static int32_t pt_scroll_accum_y = 0;
-                pt_scroll_accum_y += pt_dy;
-                // Threshold of 20 allows smooth pressure-based scrolling
-                if (pt_scroll_accum_y > 20) {
-                    mouse_process_scroll(-1); // Up
-                    pt_scroll_accum_y = 0;
-                } else if (pt_scroll_accum_y < -20) {
-                    mouse_process_scroll(1); // Down
-                    pt_scroll_accum_y = 0;
-                }
-                
+                int steps=trackpoint_scroll.add(pt_dy,20);
+                if(steps)mouse_process_scroll(-steps);
+
                 // Suppress Trackpoint cursor movement while scrolling
                 pt_dx = 0;
                 pt_dy = 0;
-            }
+            } else trackpoint_scroll.reset();
             
             mouse_process_input(pt_dx, -pt_dy, pt_buttons_state | tp_buttons_state);
             return;
@@ -125,6 +118,7 @@ void synaptics_irq_handler() {
             uint8_t ext_left   = (packet[4] & 0x01) ? 1 : 0;
             uint8_t ext_middle = (packet[4] & 0x02) ? 1 : 0;
             uint8_t ext_right  = (packet[5] & 0x01) ? 1 : 0;
+            if(!ext_middle || !(pt_buttons_state&4))trackpoint_scroll.reset();
             pt_buttons_state = (ext_left ? 1 : 0) | (ext_right ? 2 : 0) | (ext_middle ? 4 : 0);
         }
 
@@ -151,16 +145,11 @@ void synaptics_irq_handler() {
                 // Two Finger Scroll
                 if (prev_z >= 30 && prev_x != -1 && prev_w == 0) {
                     int32_t dy = y - prev_y;
-                    scroll_accum_y += (dy > 0 ? dy : -dy); // magnitude
-                    int32_t SCROLL_THRESHOLD = 150;
-                    if (scroll_accum_y > SCROLL_THRESHOLD) {
-                        scroll_accum_y = 0;
-                        mouse_process_scroll(dy > 0 ? -1 : 1);
-                    }
-                } else {
-                    scroll_accum_y = 0;
-                }
+                    int steps=touch_scroll.add(dy,150);
+                    if(steps)mouse_process_scroll(-steps);
+                } else touch_scroll.reset();
             } else {
+                touch_scroll.reset();
                 // Movement
                 if (prev_z >= 30 && prev_x != -1 && prev_w != 0) {
                     int32_t dx = x - prev_x;
@@ -183,7 +172,7 @@ void synaptics_irq_handler() {
             x = -1;
             y = -1;
             z = 0;
-            scroll_accum_y = 0;
+            touch_scroll.reset();
         }
 
         mouse_process_input(out_dx, -out_dy, pt_buttons_state | tp_buttons_state);

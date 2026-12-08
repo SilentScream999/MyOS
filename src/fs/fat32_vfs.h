@@ -31,6 +31,9 @@ struct fat_volume {
     // One read-only cursor per volume, serialized by storage_guard.
     FIL reader;
     fat_node* reading;
+    DIR directory;
+    fat_node* listing;
+    uint64_t next_entry,write_epoch,listing_epoch;
     block_device* disk;
     uint64_t start, sectors;
     char drive[4];
@@ -70,6 +73,7 @@ extern "C" DRESULT disk_write(BYTE id, const BYTE* data, LBA_t sector, UINT coun
     if (disk_status(id)) return RES_NOTRDY;
     auto& v = fat_volumes[id];
     if (!count || sector >= v.sectors || count > v.sectors - sector) return RES_PARERR;
+    ++v.write_epoch;
     if (block_write_sectors(v.disk, v.start + sector, count, data)) return RES_OK;
     v.failed = true; return RES_ERROR;
 }
@@ -234,22 +238,61 @@ static bool fat_cleanup_transfers(vnode* vn, const char* path) {
     parent->cleanup_done = complete;
     return complete;
 }
-static int fat_readdir(vnode* vn, uint64_t index, char* name, uint64_t* size, VnodeType* type) {
-    storage_guard guard; char path[512]; DIR dir{}; FILINFO info{};
-    if (!fat_path((fat_node*)vn->fs_data, path)) return -1;
-    fat_recover_saves(vn, path);
-    if (index == 0) fat_cleanup_transfers(vn, path);
-    if (f_opendir(&dir, path) != FR_OK) return -1;
-    FRESULT rc = FR_OK;
-    for (uint64_t i = 0; i <= index; ++i) {
-        rc = f_readdir(&dir, &info);
-        if (rc != FR_OK || !info.fname[0]) break;
+static void fat_drop_directory(fat_volume& volume){
+    if(!volume.listing)return;
+    f_closedir(&volume.directory);
+    volume.listing=nullptr;
+}
+
+static int fat_read_directory(vnode* vn,uint64_t index,char* name,file_info* metadata){
+    storage_guard guard;
+    auto* node=(fat_node*)vn->fs_data;
+    auto& volume=*node->volume;
+    if(node->deleted||volume.failed||!volume.disk->online){
+        fat_drop_directory(volume);
+        return -1;
     }
-    f_closedir(&dir);
-    if (rc != FR_OK) return -1;
-    if (!info.fname[0]) return 0;
-    strcpy(name, info.fname); if (size) *size = info.fsize;
-    if (type) *type = info.fattrib & AM_DIR ? VnodeType::DIRECTORY : VnodeType::FILE;
+    uint64_t skip=index;
+    if(volume.listing==node&&volume.next_entry==index&&volume.listing_epoch==volume.write_epoch){
+        skip=0;
+    }else{
+        fat_drop_directory(volume);
+        char path[512];
+        if(!fat_path(node,path))return -1;
+        fat_recover_saves(vn,path);
+        if(!index)fat_cleanup_transfers(vn,path);
+        volume.directory={};
+        if(f_opendir(&volume.directory,path)!=FR_OK)return -1;
+        volume.listing=node;
+        volume.listing_epoch=volume.write_epoch;
+    }
+
+    FILINFO info{};
+    for(;;){
+        FRESULT result=f_readdir(&volume.directory,&info);
+        if(result!=FR_OK||!info.fname[0]){
+            fat_drop_directory(volume);
+            return result==FR_OK?0:-1;
+        }
+        if(!skip)break;
+        --skip;
+    }
+    volume.next_entry=index+1;
+    strcpy(name,info.fname);
+    *metadata={};
+    metadata->size=info.fsize;
+    metadata->type=info.fattrib&AM_DIR?2:1;
+    metadata->modified=fat_decode_time(info.fdate,info.ftime);
+    metadata->created=fat_decode_time(info.crdate,info.crtime);
+    return 1;
+}
+
+static int fat_readdir(vnode* vn,uint64_t index,char* name,uint64_t* size,VnodeType* type){
+    file_info info{};
+    int result=fat_read_directory(vn,index,name,&info);
+    if(result!=1)return result;
+    if(size)*size=info.size;
+    if(type)*type=info.type==2?VnodeType::DIRECTORY:VnodeType::FILE;
     return 1;
 }
 static int fat_remove(vnode* dir, const char* name, VnodeType type) {
@@ -493,6 +536,7 @@ static int fat_publish(vnode* dir,const char* staged,const char* name){
 static void fat_init_ops() {
     fat_ops.read = fat_read; fat_ops.write = fat_write; fat_ops.open = fat_open; fat_ops.close = fat_close;
     fat_ops.lookup = fat_lookup; fat_ops.create = fat_create; fat_ops.mkdir = fat_mkdir; fat_ops.readdir = fat_readdir;
+    fat_ops.readdir_info = fat_read_directory;
     fat_ops.unlink = fat_unlink; fat_ops.rmdir = fat_rmdir; fat_ops.sync = fat_sync; fat_ops.stat = fat_stat;
     fat_ops.statfs = fat_statfs; fat_ops.truncate = fat_truncate; fat_ops.rename = fat_rename;
     fat_ops.eject = fat_eject;
@@ -581,6 +625,7 @@ static void fat_retire_unavailable() {
         if (!v.mount_point || (!v.failed && v.disk->online)) continue;
         v.failed = true;
         fat_drop_reader(&v);
+        fat_drop_directory(v);
         if (vfs_unmount(v.mount_point, &v.root.vn) != 0) continue;
         v.mount_point = nullptr;
         f_mount(nullptr, v.drive, 0);

@@ -21,7 +21,7 @@ struct NativeFileDialog {
         {56,14,36,30,NativeIcon::Refresh,nullptr,"Refresh folder (Ctrl+R)"}};
     static constexpr int address_text_x=114,name_text_x=250;
     enum Focus { LIST, NAME, ADDRESS } focus=NAME;
-    bool saving=false,folder_only=false,replace_input=true,dirty=true,field_dirty=false,text_only=false,truncated=false;
+    bool saving=false,folder_only=false,replace_input=true,dirty=true,text_only=false,truncated=false;
     enum Result { WAIT, ACCEPT, CANCEL };
     static bool equal(const char* a,const char* b){while(*a&&*a==*b){++a;++b;}return *a==*b;}
     static int compare(const char* a,const char* b){while(*a&&*b){unsigned x=*a++,y=*b++;
@@ -125,20 +125,16 @@ struct NativeFileDialog {
         return ACCEPT;
     }
     void draw_button(int x,int y,int w,const char* label){canvas.rounded(x,y,w,30,5,0xff403451);canvas.centered_text(x,y,w,30,label,0xffeeebf8,12);}
-    void draw_address(uint64_t present=0){
-        address_input.draw(canvas,address_text_x,21,canvas.w-28,address,replace_input,12,0xffeeebf8,0xff443454,present);
+    void draw_address(){
+        address_input.draw(canvas,address_text_x,21,canvas.w-28,address,replace_input,12,0xffeeebf8,0xff443454);
     }
-    void draw_name(uint64_t present=0){
-        name_input.draw(canvas,name_text_x,canvas.h-93,canvas.w-26,filename,replace_input,12,0xffeeebf8,0xff443454,present);
+    void draw_name(){
+        name_input.draw(canvas,name_text_x,canvas.h-93,canvas.w-26,filename,replace_input,12,0xffeeebf8,0xff443454);
     }
     void tick(unsigned frame){
-        if(name_input.cursor.animate(canvas,window,frame,focus==NAME,dirty||field_dirty))dirty=true;
-        if(address_input.cursor.animate(canvas,window,frame,focus==ADDRESS,dirty||field_dirty))dirty=true;
-        if(!dirty&&field_dirty){
-            if(focus==NAME)draw_name(window);
-            else if(focus==ADDRESS)draw_address(window);
-            field_dirty=false;
-        }
+        bool name_changed=name_input.cursor.tick(frame,focus==NAME);
+        bool address_changed=address_input.cursor.tick(frame,focus==ADDRESS);
+        if((focus==NAME&&name_changed)||(focus==ADDRESS&&address_changed))dirty=true;
     }
     void render(){
         int w=canvas.w,h=canvas.h;if(!canvas.pixels)return;
@@ -169,7 +165,9 @@ struct NativeFileDialog {
         draw_button(154,h-58,180,folder_only?"Folders only":text_only?"Text files (*.txt)":"All files (*.*)");
         draw_button(w-200,h-58,86,folder_only?"Select folder":saving?"Save":"Open");draw_button(w-102,h-58,86,"Cancel");
         canvas.text(152,h-20,hovered_navigation>=0?navigation[hovered_navigation].hint:message,0xffb9aecb,w-12,12);
-        native_call(201,window);dirty=false;field_dirty=false;
+        // The compositor keeps its last complete snapshot until all rows,
+        // including the scrollbar and caret, can be published together.
+        dirty=(int64_t)native_call(222,window)<0;
     }
     Result event(const NativeEvent& e,unsigned frame){
         if(e.type==3){int next=-1;for(int i=0;i<2;++i)if(navigation[i].hit(e.x,e.y))next=i;
@@ -194,13 +192,24 @@ struct NativeFileDialog {
                 if(size<0){tell("Clipboard text is too long or unavailable.");return WAIT;}
                 for(int64_t i=0;i<size;++i)if((unsigned char)pasted[i]<32){tell("Paste a single file or folder path.");return WAIT;}
                 if(!input.insert(buffer,256,pasted,(unsigned)size,replace_input,frame))tell("The pasted path is too long.");
-                else field_dirty=true;
+                else dirty=true;
                 return WAIT;
             }
-            if(input.key(buffer,256,key,replace_input,frame,e.mods))field_dirty=true;
+            if(input.key(buffer,256,key,replace_input,frame,e.mods))dirty=true;
             return WAIT;
         }
-        if(e.type==4){scroll-=e.delta*3;bound_scroll();dirty=true;return WAIT;}
+        if(e.type==4){
+            if(!hit(e.x,e.y,148,96,canvas.w-148,visible()*30))return WAIT;
+            int64_t next=(int64_t)scroll-e.delta;
+            int maximum=count>visible()?count-visible():0;
+            int top=next<0?0:next>maximum?maximum:(int)next;
+            if(top!=scroll){
+                scroll=top;
+                last_click=-1;
+                dirty=true;
+            }
+            return WAIT;
+        }
         if(e.type!=1||e.key!=1)return WAIT;
         int x=e.x,y=e.y,w=canvas.w,h=canvas.h;
         if(hit(x,y,w-102,h-58,86,30))return CANCEL;

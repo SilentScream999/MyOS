@@ -65,6 +65,7 @@ struct vfs_ops {
     // Publish a closed, staged file in this directory with crash recovery.
     int (*publish)(vnode* dir, const char* staged, const char* target);
     bool append_only;
+    int (*readdir_info)(vnode* dir,uint64_t index,char* name,file_info* info);
 };
 
 // VNODE: A node in the VFS tree (represents a file or directory inode)
@@ -376,11 +377,20 @@ static int vfs_stat_node(vnode* vn, file_info* info) {
     return vn->ops->stat ? vn->ops->stat(vn, info) : 0;
 }
 
+static bool vfs_backend_has_mounts(const vfs_ops* ops){
+    for(unsigned i=0;i<vfs_mount_count;++i)
+        if(vfs_mounts[i].point->ops==ops)return true;
+    return false;
+}
+
 static int vfs_readdir(const char* path, uint64_t index, char* name_out, uint64_t* size_out, VnodeType* type_out) {
     vnode* vn = vfs_namei(path);
     if (!vn || vn->type != VnodeType::DIRECTORY || !vn->ops || !vn->ops->readdir) return -1;
     int result = vn->ops->readdir(vn, index, name_out, size_out, type_out);
-    if (result == 1 && vfs_mount_count && vn->ops->lookup) {
+    // The backend with inline metadata gives every child the same ops
+    // table. Skip its name lookup if none of its vnodes are mount points.
+    bool may_cover_mount=vn->ops->readdir_info?vfs_backend_has_mounts(vn->ops):vfs_mount_count!=0;
+    if (result == 1 && may_cover_mount && vn->ops->lookup) {
         vnode* covered = vn->ops->lookup(vn, name_out);
         vnode* visible = vfs_follow_mount(covered);
         if (visible != covered) {
@@ -394,6 +404,15 @@ static int vfs_readdir(const char* path, uint64_t index, char* name_out, uint64_
         }
     }
     return result;
+}
+
+// A filesystem can return metadata from its directory record. If this
+// backend also contains mount points, use the mount-aware enumeration path.
+static int vfs_readdir_info(const char* path,uint64_t index,char* name,file_info* info){
+    vnode* dir=vfs_namei(path);
+    if(!dir||dir->type!=VnodeType::DIRECTORY||!dir->ops)return -1;
+    if(!dir->ops->readdir_info||vfs_backend_has_mounts(dir->ops))return -2;
+    return dir->ops->readdir_info(dir,index,name,info);
 }
 
 static int vfs_unlink(const char* path) {

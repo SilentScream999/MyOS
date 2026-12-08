@@ -21,7 +21,9 @@ static std::set<std::string> directories={"/","/home","/home/Applications","/hom
 static std::map<uint64_t,std::vector<uint32_t>> windows;
 static std::map<uint64_t,uint64_t> window_roles;
 static uint64_t next_window=100;
-static unsigned field_presents=0;
+static unsigned field_presents=0,live_presents=0;
+static bool reject_publication=false;
+static std::vector<uint32_t> published_picker;
 static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e){
     switch(n){
     case 2:if(!files.count((char*)a))return -1;reading=(char*)a;offset=0;return 10;
@@ -37,7 +39,11 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
         for(const auto& [name,value]:files)if(name.starts_with(prefix)&&name.find('/',prefix.size())==std::string::npos)listing.push_back({name.substr(prefix.size()),1});
         if(b>=listing.size())return 0;strcpy((char*)c,listing[b].first.c_str());*(uint64_t*)d=0;*(uint64_t*)e=listing[b].second;return 1;}
     case 138:if(fail_save)return -1;files[(char*)a]=std::string((char*)b,c);return 0;
-    case 201:return 0;
+    case 201:++live_presents;return 0;
+    case 222:
+        if(reject_publication||!windows.count(a))return -1;
+        published_picker=windows.at(a);
+        return 0;
     case 204:if(windows.count(a)&&d>1)++field_presents;return 0;
     case 200:windows[++next_window].resize(d*e);return next_window;
     case 202:windows.erase(a);window_roles.erase(a);return 0;
@@ -221,12 +227,20 @@ int main(int argc,char** argv){
     fail_role=true;assert(!browser.show(false,"/home/")&&!browser.window&&windows.empty());fail_role=false;
     assert(browser.show(false,"/home/"));assert(window_roles[browser.window]==1);assert(browser.entries[0].type==2);
     browser.render();
+    unsigned before_fields=field_presents,before_live=live_presents;
+    auto before_edit=published_picker;
     browser.event({5,0,0,'q',0,0},1);browser.tick(1);
-    assert(!browser.dirty&&field_presents==1&&!strcmp(browser.filename,"q"));
+    assert(browser.dirty&&published_picker==before_edit&&!strcmp(browser.filename,"q"));
+    browser.render();
+    assert(!browser.dirty&&published_picker!=before_edit);
+    browser.tick(31);
+    assert(browser.dirty&&field_presents==before_fields&&live_presents==before_live);
+    browser.render();
     browser.event({5,0,0,'a',1,0},2);browser.event({5,0,0,'c',1,0},2);
     assert(!strcmp(text_clipboard.data(),"q"));
     browser.event({5,0,0,'a',1,0},2);browser.event({5,0,0,8,0,0},2);browser.tick(2);
-    assert(!browser.dirty&&field_presents==2&&!browser.filename[0]);
+    assert(browser.dirty&&field_presents==before_fields&&!browser.filename[0]);
+    browser.render();
     anchor=0;caret=5;key_event('c',1);
     browser.event({5,0,0,'v',1,0},3);assert(!strcmp(browser.filename,"Notes"));
     assert(text_clipboard.select(1));
@@ -237,6 +251,23 @@ int main(int argc,char** argv){
             if((browser.canvas.pixels[y*browser.canvas.w+x]&0xffffff)>0xb0b0b0)++ink;
         assert(ink>10); // Both icons must actually be drawn from zeroed storage.
     }
+    // Even if the compositor is still holding its prior frame, a scroll
+    // redraw cannot expose the cleared or partially drawn canvas.
+    directories.insert("/home/picker-scroll");
+    for(unsigned i=0;i<20;++i)files["/home/picker-scroll/item-"+std::to_string(i+10)]="";
+    assert(browser.navigate("/home/picker-scroll")&&browser.count>browser.visible());
+    browser.render();
+    auto before_scroll=published_picker;
+    reject_publication=true;
+    browser.event({4,220,120,0,0,-1},5);
+    browser.render();
+    assert(browser.scroll==1&&browser.dirty&&published_picker==before_scroll);
+    reject_publication=false;
+    browser.render();
+    assert(!browser.dirty&&published_picker!=before_scroll);
+    assert(field_presents==before_fields&&live_presents==before_live);
+    assert(browser.navigate("/home"));
+    directories.erase("/home/picker-scroll");
     browser.event({1,30,28,1,0,0},0);assert(!strcmp(browser.directory,"/"));
     browser.event({1,74,28,1,0,0},0);assert(!strcmp(browser.directory,"/"));
     assert(browser.navigate("/home"));

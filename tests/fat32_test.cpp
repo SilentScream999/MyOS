@@ -164,6 +164,18 @@ int main(int argc,char** argv) {
     assert(vfs_readdir("/Transfers", 0, name, &size, &type) == 1);
     assert(strcmp(name, "Long filename caf\xc3\xa9.txt") == 0);
     assert(vfs_readdir("/Transfers", 1, name, &size, &type) == 0);
+    DirectoryEntryInfo listed{};
+    assert(vfs_readdir_info("/Transfers",0,listed.name,&listed.info)==1);
+    assert(listed.info.size==content.size()&&listed.info.type==1);
+    assert(listed.info.modified.year==2026&&listed.info.modified.second==58);
+    assert(v.listing&&v.next_entry==1);
+    assert(vfs_mkdir("/Transfers/new directory")==0);
+    assert(v.listing_epoch!=v.write_epoch);
+    assert(vfs_readdir_info("/Transfers",1,listed.name,&listed.info)==1);
+    assert(listed.info.type==2&&!strcmp(listed.name,"new directory"));
+    assert(v.listing_epoch==v.write_epoch&&v.next_entry==2);
+    assert(vfs_readdir_info("/Transfers",2,listed.name,&listed.info)==0&&!v.listing);
+    assert(vfs_rmdir("/Transfers/new directory")==0);
     assert(vfs_rename(path, "/Transfers/copied.txt") == 0);
     assert(vfs_open("/Transfers/COPIED.TXT", 2, &f) == 0);
     assert(vfs_ftruncate(&f, 3) == 0); assert(vfs_ftruncate(&f, 4) == 0);

@@ -17,6 +17,7 @@
 #define NATIVE_HOST_TEST
 #include "../user/explorer.cpp"
 #include "../src/core/text_clipboard.h"
+#include "../src/drivers/scroll_accumulator.h"
 #include "../src/core/file_exchange.h"
 static FileExchange test_file_exchange{malloc,free};
 static TextClipboard text_clipboard;
@@ -36,6 +37,7 @@ static int64_t eject_result=0;
 static std::string ejected_path;
 static uint64_t mount_generation=0;
 static unsigned spawned=0,presents=0;
+static unsigned metadata_reads=0,camera_file_stats=0;
 static unsigned partial_presents=0;
 static bool publication_failure=false,favourites_save_failure=false;
 static std::vector<uint32_t> published_pixels;
@@ -59,7 +61,9 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
 #endif
         return open(resolve(a).c_str(),flags,0644);}
     case 3:return close((int)a);
-    case 4:{if(virtual_count&&(!strcmp((char*)a,"/virtual-many")||!strncmp((char*)a,"/virtual-many/entry-",20)||!strncmp((char*)a,"/virtual-many/.hidden-",22))){
+    case 4:{
+        if(!strcmp((const char*)a,"/mnt/Camera/sample.wiz"))++camera_file_stats;
+        if(virtual_count&&(!strcmp((char*)a,"/virtual-many")||!strncmp((char*)a,"/virtual-many/entry-",20)||!strncmp((char*)a,"/virtual-many/.hidden-",22))){
             auto& info=*(file_info*)b;info={};info.type=!strcmp((char*)a,"/virtual-many")?2:1;
             unsigned id=info.type==1?(unsigned)strtoul(strrchr((char*)a,'-')+1,nullptr,10):0;info.size=info.type==1?id*3:0;
             info.modified.year=info.type==2?2026:2020+id%6;info.modified.month=info.modified.day=1;info.modified.second=info.type==2?virtual_revision:0;return 0;}
@@ -77,6 +81,15 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
         if(error)return -1;if(b>=items.size())return 0;
         auto& item=items[b];std::strcpy((char*)c,item.path().filename().string().c_str());
         *(uint64_t*)e=item.is_directory()?2:1;*(uint64_t*)d=item.is_directory()?0:item.file_size();return 1;}
+    case 236:{
+        if(!a)return 1;
+        if(strncmp((const char*)a,"/mnt/",5))return -2;
+        ++metadata_reads;
+        auto& result=*(DirectoryEntryInfo*)c;
+        auto rc=native_call(40,a,b,(uint64_t)result.name,(uint64_t)&result.info.size,(uint64_t)&result.info.type);
+        if(rc==1)result.info.modified={2026,12,7,10,30,0,0};
+        return rc;
+    }
     case 59:case 213:++spawned;return 100+spawned;
     case 216:opened_app=(char*)a;opened_document=(char*)b;return launch_failure?(uint64_t)-1:100+(++spawned);
     case 217:return a==0?text_clipboard.set((char*)b,c):a==1?text_clipboard.get((char*)b,c):-1;
@@ -382,7 +395,12 @@ int main(int argc,char** argv) {
     assert(icon_only(7)&&buttons[7].w==32&&!icon_only(14)&&!strcmp(buttons[14].label,"Eject"));
     handle_event({3,buttons[7].x+8,buttons[7].y+8,0,0,0});render_frame();
     assert(hovered_button==7);
-    put("/mnt/Camera/sample.wiz","preview");navigate("/mnt/Camera");choose("sample.wiz");copy_selection(false);
+    put("/mnt/Camera/sample.wiz","preview");
+    unsigned reads_before=metadata_reads,stats_before=camera_file_stats;
+    navigate("/mnt/Camera");settle_listing();choose("sample.wiz");
+    assert(metadata_reads>reads_before&&camera_file_stats==stats_before);
+    assert(entries[selected].modified.year==2026);
+    copy_selection(false);
     handle_event({3,buttons[9].x+8,buttons[9].y+8,0,0,0});render_frame();
     {
         std::ofstream snapshot(std::string(argv[2])+".drives.ppm",std::ios::binary);
@@ -1078,6 +1096,15 @@ static void polish_checks(const char* output){
         for(auto pixel:pixels){char rgb[]={(char)(pixel>>16),(char)(pixel>>8),(char)pixel};out.write(rgb,3);}};
     layout= open_with_layout();assert(layout.panel.y>=16&&layout.panel.y+layout.panel.h<=HEIGHT-16);snapshot(".open-with.ppm");
     ::layout(600,360);reveal_open_choice();layout=open_with_layout();assert(layout.rows==4&&open_choice>=open_first&&open_choice<open_first+layout.rows);snapshot(".open-with-small.ppm");
+    open_first=0;
+    auto first_choice=layout.row(0);
+    dirty=false;
+    handle_open_with({4,first_choice.x-1,first_choice.y+4,0,0,-1});
+    assert(!dirty&&open_first==0);
+    handle_open_with({4,first_choice.x+4,first_choice.y+4,0,0,1});
+    assert(!dirty&&open_first==0);
+    handle_open_with({4,first_choice.x+4,first_choice.y+4,0,0,-1});
+    assert(dirty&&open_first==1&&open_hover==1);
     assert(layout.remember().y+24<layout.panel.button().y);activate_open_choice();assert(opened_app=="/home/custom-editor.wiz");
     choose("tool.wiz");choose_open_with();assert(!open_extension[0]);handle_event({5,0,0,27,0,0});
     ::layout(860,560);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};
@@ -1088,6 +1115,21 @@ static void polish_checks(const char* output){
     fs::rename(sandbox/"bulk-dest",sandbox/"bulk-temporarily-away");assert(!file_drop_destination(60,favourites_top()+28+15,path,row));fs::rename(sandbox/"bulk-temporarily-away",sandbox/"bulk-dest");
     navigate("/bulk-dest");settle_listing();int before=scroll_row;FileExchangeInfo info{};info.x=WIDTH-80;info.y=LIST_TOP+VISIBLE*ROW-2;frame+=5-frame%5;
     assert(advance_drop_hover(info)&&scroll_row>before);info.y=LIST_TOP+1;frame+=5;assert(advance_drop_hover(info)&&scroll_row==0);
+    // Slow touchpad motion carries its signed remainder across packets.
+    ScrollAccumulator wheel;
+    for(int i=0;i<20;++i){assert(!wheel.add(12,150));assert(!wheel.add(-12,150));}
+    assert(!wheel.add(140,150)&&!wheel.add(-20,150));
+    assert(wheel.add(40,150)==1&&wheel.remainder==10);
+    wheel.reset();assert(wheel.add(-310,150)==-2&&wheel.remainder==-10);
+
+    NativeFileDialog picker;
+    picker.canvas={nullptr,600,420};picker.count=20;picker.dirty=false;
+    picker.event({4,170,110,0,0,1},0);assert(!picker.dirty&&!picker.scroll);
+    picker.event({4,60,110,0,0,-1},0);assert(!picker.dirty&&!picker.scroll);
+    picker.last_click=3;
+    picker.event({4,170,110,0,0,-1},0);assert(picker.dirty&&picker.scroll==1&&picker.last_click==-1);
+    picker.event({4,170,110,0,0,1},0);assert(picker.scroll==0);
+
     // Actual driver/system deltas are down-positive; native events are up-positive.
     static_assert(win_scroll_delta(-1)==1&&win_scroll_delta(1)==-1&&win_scroll_delta(0)==0);
     scroll_row=12;handle_event({4,WIDTH-50,LIST_TOP+40,0,0,win_scroll_delta(-1)});assert(scroll_row==9);

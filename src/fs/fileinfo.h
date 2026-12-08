@@ -18,6 +18,11 @@ typedef struct file_info {
     file_datetime modified;
 } file_info;
 
+struct DirectoryEntryInfo {
+    char name[256];
+    file_info info;
+};
+
 typedef struct fs_info {
     uint64_t total_bytes;
     uint64_t free_bytes;
