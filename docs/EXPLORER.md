@@ -10,6 +10,8 @@ offers Notepad, Image Viewer, Music Player, Archive Manager and a custom app
 picker; Enter opens the selected app, and I selects Image Viewer explicitly.
 These files use a landscape picture icon and an Image type label in Explorer
 and the shared file picker; extensions are recognized without regard to case.
+For a single image, **Set as wallpaper...** opens the
+[Wallpaper settings](DESKTOP_TOOLS.md) preview; Apply saves and changes it.
 
 File Explorer is a native userspace `.wiz` app, available from Start or with:
 

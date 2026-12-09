@@ -41,6 +41,11 @@ static void wm_relative_release();
 #include "power_icons.h"
 #include "volume_popup.h"
 #include "battery_icon.h"
+#include "desktop_protocol.h"
+static void wm_desktop_close(int id);
+static bool g_snip_requested=false;
+static uint32_t g_snip_target_pid=0;
+static int g_snip_owner=0;
 #include "../drivers/audio_volume.h"
 #include "../drivers/battery.h"
 #include "clipboard_icons.h"
@@ -244,6 +249,7 @@ struct Window {
     PublishedFrame frame_publication;
     bool backdrop_blur;
     bool fullscreen,fullscreen_was_maximized,fullscreen_hide_cursor;
+    bool snip_overlay;
     ResizeRect fullscreen_restore;
 #if GPU_FRAME_DIAGNOSTICS
     enum class SizeAction : uint8_t { Initial,Edge,Button,DoubleClick,RestoreDrag };
@@ -833,6 +839,7 @@ static void wm_draw_icon(const Image& image, int32_t x, int32_t y,
 // When present, the compositor samples wallpaper pixels from this buffer
 // instead of a flat teal fill for the desktop background.
 static uint32_t* g_wallpaper = nullptr;
+static WallpaperConfig g_wallpaper_config={"/share/wall.raw",WALL_STRETCH};
 
 static inline uint32_t wm_wallpaper_sample(uint32_t x, uint32_t y) {
     // Fallback color if framebuffer is not ready
@@ -922,23 +929,25 @@ static bool wm_load_wallpaper_from_raw(const uint8_t* data, uint64_t size) {
     if (!fb || !fb->width || !fb->height || fb->width > 16384 || fb->height > 16384) return false;
     uint32_t* replacement = (uint32_t*)kmalloc((uint64_t)fb->width * fb->height * 4);
     if (!replacement) return false;
-    Image decoded{},scaled{};
+    Image decoded{};
     bool standard=image_decode(data,size,&decoded);
-    bool ok=standard && image_resize(decoded,fb->width,fb->height,&scaled);
+    bool ok=standard;
     if (ok) {
-        for (uint64_t i=0;i<(uint64_t)fb->width*fb->height;++i)
-            replacement[i]=image_over(0xff171d30,scaled.pixels[i]);
+        auto layout=wallpaper_layout(decoded.width,decoded.height,fb->width,fb->height,g_wallpaper_config.mode);
+        for(unsigned y=0;y<fb->height;++y)for(unsigned x=0;x<fb->width;++x)
+            replacement[(uint64_t)y*fb->width+x]=wallpaper_pixel(decoded.pixels,decoded.width,decoded.height,layout,x,y);
     } else if (!standard) {
         bool encoded=(size>=8 && wallpaper_u32(data)==0x474e5089 && wallpaper_u32(data+4)==0x0a1a0a0d) ||
                      (size>=2 && data[0]==255 && data[1]==216);
         if (!encoded) ok=wallpaper_decode(data,size,fb->width,fb->height,replacement);
     }
-    image_free(&scaled); image_free(&decoded);
+    image_free(&decoded);
     if (!ok) {
         kfree(replacement);
         return false;
     }
-    // Single-core: exclude compositor preemption while replacing/freeing its source.
+    // Boot-only publication before desktop rendering starts. Runtime changes
+    // use desktop_service.h and retire the previous buffer at a frame boundary.
     uint64_t flags;
     __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
     uint32_t* previous = g_wallpaper;
@@ -1039,20 +1048,17 @@ static void wm_load_disk_font() {
     print((char*)"[font] Loaded desktop font:"); print(path);
 }
 
-// desktop.cfg is one absolute asset path, optionally followed by CR/LF.
+// Legacy path-only config remains valid; a second line selects placement.
 static void wm_load_disk_wallpaper() {
     char path[256];
     strcpy(path, "/share/wall.raw");
     file config{};
     if (vfs_open("/etc/desktop.cfg", 0, &config) == 0) {
-        char setting[256];
+        char setting[281];
         uint64_t size = config.vn->size;
         if (size > 0 && size < sizeof(setting) && vfs_read(&config, setting, size) == size) {
-            setting[size] = 0;
-            while (size && (setting[size - 1] == '\n' || setting[size - 1] == '\r')) setting[--size] = 0;
-            bool valid = size && setting[0] == '/';
-            for (uint64_t i = 0; i < size; ++i) if ((uint8_t)setting[i] < 32) valid = false;
-            if (valid) strcpy(path, setting);
+            WallpaperConfig parsed{};
+            if(wallpaper_config_parse(setting,size,parsed)){g_wallpaper_config=parsed;strcpy(path,parsed.path);}
         }
         vfs_close(&config);
     }
@@ -1740,7 +1746,7 @@ static inline void wm_close_window(int idx) {
 
 static int g_next_win_id = 1;
 
-static inline Window* wm_create_window(const char* title, int32_t x, int32_t y, int32_t w, int32_t h, bool closable, bool is_system = false, int type = WIN_TYPE_USER, pid_t owner = 0) {
+static inline Window* wm_create_window(const char* title, int32_t x, int32_t y, int32_t w, int32_t h, bool closable, bool is_system = false, int type = WIN_TYPE_USER, pid_t owner = 0,bool hidden=false) {
     if (g_window_count >= MAX_WINDOWS) return nullptr;
     if (w < 32 || h < 32 || w > 3840 || h > 2160) return nullptr;
     
@@ -1756,6 +1762,7 @@ static inline Window* wm_create_window(const char* title, int32_t x, int32_t y, 
     win->x = x; win->y = y; win->w = w; win->h = h;
     win->closable = closable;
     win->visible = true;
+    win->minimized=hidden;
     win->shadow_enabled = true;
     win->is_system = is_system;
     win->type = type;
@@ -1792,7 +1799,7 @@ static inline Window* wm_create_window(const char* title, int32_t x, int32_t y, 
     g_window_order[idx] = idx;
     g_window_count++;
     if(!is_system&&g_current_task&&g_current_task->pid==owner&&g_current_task->focus_first_window){
-        g_current_task->focus_first_window=false;wm_raise_window(idx);}
+        g_current_task->focus_first_window=false;if(!hidden)wm_raise_window(idx);}
     ++g_resource_demand_generation; g_resources_requested=true;
     
     wm_damage_window_full(win);
@@ -1917,7 +1924,7 @@ static void wm_event_coordinates(Window* win,int x,int y,WinEvent* event) {
     event->y=(int64_t)(y-win->y)*win->canvas_height/win->h;
 }
 
-static bool (*g_desktop_shortcut_hook)(char,uint32_t,bool)=nullptr;
+static bool (*g_desktop_shortcut_hook)(char,uint32_t,bool,uint32_t)=nullptr;
 static bool wm_terminal_paste(Window* win,bool repeat=false){
     if(!win||!win->is_system||win->type!=WIN_TYPE_TERM||!tty_raw_mode||g_terminal_foreground_pid)return false;
     if(!repeat)tty_input(22);
@@ -1937,15 +1944,19 @@ static void wm_clipboard_paste(int target){
 static inline void wm_dispatch_key(char c, uint32_t scancode, bool is_down, uint32_t mods,bool repeat=false) {
     g_kbd_modifiers = mods;
     if (!is_down) return;
+    if(c==27&&g_snip_owner){
+        Window* snip=wm_find_window(g_snip_owner);
+        if(snip&&snip->minimized){WinEvent escape{};escape.type=WIN_EVENT_KEY_DOWN;escape.key=27;wm_win_push_event(snip,escape);return;}
+    }
     // Escape is always an OS-level escape from pointer capture, even if the
     // application is busy. Continue delivery so it can also open its menu.
     if(c==27||(mods&WIN_MOD_GUI)||((mods&WIN_MOD_ALT)&&c=='\t'))wm_relative_release();
+    if(g_desktop_shortcut_hook&&g_desktop_shortcut_hook(c,mods,repeat,scancode))return;
     if(wm_taskbar_escape(c,mods))return;
     if(wm_clipboard_key(c,scancode,mods,repeat))return;
     if(g_menu_open&&c==27&&!mods){wm_menu_close();return;}
-    if(g_desktop_shortcut_hook&&g_desktop_shortcut_hook(c,mods,repeat))return;
     Window* focused = wm_find_window(g_focused_win_id);
-    if(focused&&focused->fullscreen&&c==27)wm_set_fullscreen(focused,false);
+    if(focused&&focused->fullscreen&&!focused->snip_overlay&&c==27)wm_set_fullscreen(focused,false);
     if(focused&&focused->is_system&&focused->type==WIN_TYPE_TERM&&tty_raw_mode&&
         !g_terminal_foreground_pid&&(mods&WIN_MOD_CTRL)&&!(mods&(WIN_MOD_ALT|WIN_MOD_GUI))){
         if(c=='v'||c=='V'){wm_terminal_paste(focused,repeat);return;}
@@ -2127,6 +2138,7 @@ static inline void wm_test_render(Window* win) {
 
 static inline void wm_destroy_window(int id) {
     TtyIrqGuard guard;
+    wm_desktop_close(id);
     g_file_exchange.close(id);
     if (g_focused_win_id == id) {
         g_focused_win_id = -1;
@@ -2193,6 +2205,7 @@ static inline void wm_destroy_task_windows(pid_t pid) {
 //  This is the entire cursor rendering budget, regardless of window size.
 // =============================================================================
 volatile bool g_vram_lock = false;
+#include "desktop_service.h"
 
 // =============================================================================
 //  wm_overlay_update_unlocked
@@ -2212,6 +2225,7 @@ static inline void wm_overlay_present_unlocked(const OverlayFrame& frame,bool sc
         for(unsigned i=0;i<frame.count;++i)g_presented_overlay.outlines[i]=frame.outlines[i];
         return;
     }
+    wm_desktop_capture_frame();
     OverlayTarget target{(uint8_t*)fb->address,g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch};
     overlay_render_transition(target,g_presented_overlay,frame,wm_cursor_sprite(frame.cursor),scene_changed);
     // Remember exactly what these writes presented, never re-read live windows

@@ -1,10 +1,18 @@
 # Possible next moves
 
-Updated 2026-12-07. These are options, not a committed execution order or delivery
+Updated 2026-12-08. These are options, not a committed execution order or delivery
 schedule. Implemented behavior belongs in the feature guides linked from
 [README](../README.md); current architecture is in [AI_HANDOFF](AI_HANDOFF.md).
 
 ## Current checkpoint
+
+- Runtime wallpaper settings and the Screenshot tool are implemented. Settings
+  includes preview, Fill/Fit/Stretch/Center, persistent runtime application and
+  Explorer Set as wallpaper. Screenshot supports desktop capture, region
+  selection on a frozen preview or dimmed desktop overlay and cancellable PNG saving. Image work is
+  outside rendering and transfers/encoding/previews are bounded. Physical
+  responsiveness and Intel capture validation remain follow-ups; see
+  [Desktop tools](DESKTOP_TOOLS.md).
 
 - A native Doomgeneric port is implemented with software rendering, keyboard and
   relative mouse capture, PCM effects/music and a separate IWAD. The owner
@@ -82,7 +90,7 @@ owner-confirmed; relative capture and larger-video measurements remain follow-up
 | General GPU buffer management | Owned GPU buffers with allocation, mapping, fences and safe release | Large foundation for application GPU access and Mesa; preserve the working compositor. |
 | Harden apps and syscalls | Malformed ELF rejection without leaks, then pointer/window ownership enforcement | Several focused stages; see application hardening below. |
 | Runtime clock settings | Persistent fixed UTC offset and tray updates without rebuilding | Small-medium first step; named zones/DST and UTC filesystem timestamps follow. |
-| Wallpaper settings | Choose a PNG/JPEG in Settings, apply it immediately and retain the choice across reboot | Small-medium project building on existing decoding and `/etc/desktop.cfg`. Add preview, Fill/Fit/Stretch/Center modes and an Explorer Set as wallpaper action; load outside rendering and retain the current wallpaper if decoding or saving fails. Current selection takes effect on reboot and stretches to the display. |
+| Desktop tools hardware verification | Test wallpaper changes and desktop/region PNG capture while Rainbow/video/audio run on E470 | Implemented with cached previews, bounded uploads/encoding and an Intel BCS capture copy. Measure frame pacing, capture latency and CPU use on hardware before calling it lag-free. See [Desktop tools](DESKTOP_TOOLS.md). |
 | Laptop battery hardware verification | Test the implemented ACPI battery tray and polling backend on E470, then Acer Nitro 5 AN517-54 and Dell | Charge/AC status, removal, low/critical warnings and conservative time estimates are implemented. Verify physical EC/firmware behavior and E470 audio/Fn coexistence; save `/run/battery.txt`. General EC/GPE events and SAM/SSAM remain separate. See [Battery](BATTERY.md). |
 | Broader CPU power management | Capability-based support and verified AC/battery profiles | Large hardware-dependent work; current startup correction is not a general governor. |
 | Music Player improvements | Playlists, more audio formats or persistent mixer settings | Small-medium per feature; seeking and repeat-one already exist. |
@@ -137,11 +145,11 @@ commitment.
 | App / extension | First useful milestone | Dependencies / limits |
 |---|---|---|
 | Calculator | Keyboard-friendly arithmetic, parentheses, history and copy/paste | Small standalone app; define numeric precision and error behavior. |
-| Screenshot tool | Save the desktop or a selected region as PNG, with a save dialog | Add a bounded desktop capture API and PNG encoding; define whether capture includes the pointer. |
+| Screenshot follow-up | Optional delayed capture, annotation or additional capture modes | Desktop/region PNG saving, Print Screen, a dimmed Win+Shift+S desktop selection overlay and cursor omission are implemented. The overlay caches one frozen frame and repairs outlines in bounded slices; verify hardware responsiveness. |
 | Archive Manager expansion | Sorting/filtering, UTF-8 and larger entry counts | Details, cancellable Test archive, folder navigation, selected extraction, verified member opening/export, destination folder selection and streaming ZIP64 reading/creation are implemented. Temporary previews retain smaller RAM bounds. See the desktop-app backlog below. |
 | File Search expansion | Content/type/wildcard/size/date filters and larger standalone result sets | Explorer integration is implemented. Standalone File Search still retains at most 1,024 matches; bounded paging/streaming is a separate follow-up. Share matching and default-app routing across entry points. |
 | System information / diagnostics | Read-only hardware, driver and storage summary with exportable diagnostics | Extend existing telemetry; show unavailable values explicitly. Complements Task Manager's live performance views. |
-| Settings expansion | Wallpaper, clock, input preferences and saved audio settings | Add persistent settings with explicit runtime apply behavior. Explorer extension defaults already work; a central association editor and adoption by other launch paths remain follow-ups. |
+| Settings expansion | Clock, input preferences and saved audio settings | Runtime wallpaper selection/placement is implemented. Explorer extension defaults already work; a central association editor and adoption by other launch paths remain follow-ups. |
 | PDF reader | Open local PDFs, navigate pages and zoom | Larger renderer/runtime port; bound document memory and keep parsing outside the compositor. |
 | Paint | Pencil, shapes, color selection and PNG save with basic undo | Reuse image decoding and native surfaces; add encoding, an editable canvas and bounded undo history. |
 | Notepad expansion | Larger documents, line-ending controls and Unicode text | Find/replace, logical line numbers, go-to-line, Page Up/Down and 32-step grouped undo/redo are implemented. The existing 64 KiB/ASCII bounds remain. |
@@ -150,8 +158,8 @@ commitment.
 | Browser | Explore a deliberately scoped web viewer or an existing engine port | Major separate project: networking, TLS, fonts/text, runtime compatibility and possibly JavaScript. Mesa alone does not provide a browser. |
 | Emulator / 3D model viewer | One emulator with software output, or a textured model viewer after Mesa | Choose and evaluate a specific port later. Some emulators can use native software surfaces; 3D viewers can exercise Mesa integration. |
 
-Good early choices are Calculator for a compact app, Screenshot for development
-and bug reports. Archive Manager, File Search and Notepad improvements are now
+Good early choices are Calculator for a compact app. Screenshot is implemented
+for development and bug reports. Archive Manager, File Search and Notepad improvements are now
 implemented; expand them as separate milestones. Doom and the MP4 player are
 listed in the main project table above.
 

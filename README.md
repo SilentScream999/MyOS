@@ -34,6 +34,10 @@ with charge/status, low-battery warnings and RAM diagnostics. Physical testing
 starts with the E470, followed by Acer Nitro 5 AN517-54 and Dell; compatibility
 with those laptops is still awaiting verification.
 
+[Wallpaper settings and Screenshot](docs/DESKTOP_TOOLS.md) provide runtime
+wallpaper preview/placement with persistence, and desktop/region PNG capture.
+Image preparation and bounded PNG saving run outside the compositor.
+
 ## Build and run
 
 Use WSL/Linux with `make`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,

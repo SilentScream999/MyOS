@@ -7,8 +7,11 @@
 /build/doom/
 /build/video/
 /video_player.elf
+/screenshot.elf
+/user/screenshot.o
 /doom.elf
 wyzar-usb.img*
+wyzar-usb-settings.img*
 *.tmp
 __pycache__/
 /core

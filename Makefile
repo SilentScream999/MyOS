@@ -492,11 +492,21 @@ user/explorer.o: user/explorer.cpp user/file_search_engine.h user/zip_create.h u
 explorer.elf: user/explorer.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-user/settings.o: user/settings.cpp user/native_audio.h user/native_controls.h user/native_ui.h src/gui/window_alpha.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
-	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
+user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.h user/native_file_dialog.h user/native_text.h src/gui/image.h src/gui/desktop_protocol.h user/native_audio.h user/native_controls.h user/native_ui.h src/gui/window_alpha.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
+	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-settings.elf: user/settings.o
-	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
+user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h
+
+settings.elf: user/settings.o user/image_codec.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
+
+user/screenshot.o: user/screenshot.cpp user/native_desktop.h src/gui/desktop_protocol.h user/png_stream.h user/zip_deflate.h user/native_ui.h user/native_file_dialog.h user/native_text.h user/native_controls.h user/native_dialog.h src/gui/ui_font.h src/gui/ui_font_data.h .storage-test/user-config
+	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
+
+user/screenshot.o: user/screenshot_overlay.h user/snip_selection.h
+
+screenshot.elf: user/screenshot.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
 user/file_search.o user/archive_manager.o: user/%.o: user/%.cpp user/file_search_engine.h user/native_tools.h user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_audio.h user/zip_archive.h user/archive_stream.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
@@ -524,6 +534,10 @@ test-zip64:
 test-desktop-tools:
 	python3 tests/run_desktop_tools_tests.py
 .PHONY: test-desktop-tools
+
+test-desktop-capture:
+	python3 tests/run_desktop_capture_tests.py
+.PHONY: test-desktop-capture
 
 user/notepad.o: user/notepad.cpp user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_controls.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
@@ -705,6 +719,7 @@ test-audio:
 
 
 clean:
+	rm -f user/screenshot.o screenshot.elf
 	rm -f video_player.elf video_player.wiz
 	rm -rf build/video
 	rm -f doom.elf doom.wiz

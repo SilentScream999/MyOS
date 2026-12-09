@@ -1,0 +1,7 @@
+id=screenshot
+name=Screenshot
+version=1.0.0
+abi=24
+type=gui
+icon=image_viewer
+description=Capture the desktop or a region and save a PNG.

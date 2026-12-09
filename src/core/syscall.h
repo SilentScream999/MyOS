@@ -146,6 +146,7 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_WIN_FULLSCREEN 233u // owned window; 0 query, 1 enter, 2 exit, 3 hide cursor, 4 show; returns active state
 #define SYS_VIDEO_PRESENT 235u
 #define SYS_READDIR_INFO 236u
+#define SYS_DESKTOP 237u
 static int64_t sys_video_present(int,uint64_t,uint64_t);
 #define SYS_AVC_DECODE 234u
 static int64_t sys_avc_decode(uint64_t,uint64_t,uint64_t);
@@ -371,12 +372,10 @@ static uint64_t sys_ttyraw(uint64_t raw) {
 }
 
 // ── sys_win_create ────────────────────────────────────────────────────────────
-static uint64_t sys_win_create(uint64_t title_va, uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint64_t flags) {
-    char title[64];
-    copy_string_from_user(title, title_va, sizeof(title));
+static uint64_t sys_create_owned_window(const char* title,uint64_t x,uint64_t y,uint64_t w,uint64_t h,bool hidden=false) {
     bool closable = true; // All user windows are closable
     pid_t owner = g_current_task ? g_current_task->pid : 0;
-    Window* win = wm_create_window(title, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, closable, false, WIN_TYPE_USER, owner);
+    Window* win = wm_create_window(title, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, closable, false, WIN_TYPE_USER, owner,hidden);
     if (!win) return 0;
 
     // Map window surface pages into user process address space (Ring 3 accessible)
@@ -391,6 +390,10 @@ static uint64_t sys_win_create(uint64_t title_va, uint64_t x, uint64_t y, uint64
         }
     }
     return (uint64_t)win->id;
+}
+static uint64_t sys_win_create(uint64_t title_va,uint64_t x,uint64_t y,uint64_t w,uint64_t h,uint64_t){
+    char title[64];copy_string_from_user(title,title_va,sizeof(title));
+    return sys_create_owned_window(title,x,y,w,h);
 }
 
 // ── sys_win_sync ──────────────────────────────────────────────────────────────
@@ -761,6 +764,45 @@ static __attribute__((noinline)) uint64_t sys_dispatch_eject(uint64_t a1) {
 
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     switch (nr) {
+        case SYS_DESKTOP: {
+            if(a2>SNIP_SHOW_WINDOW)return (uint64_t)-1;
+            bool screenshot=g_current_task&&strcmp(g_current_task->executable,"/bin/screenshot.wiz")==0;
+            if(a2==SNIP_TAKE_REQUEST&&screenshot&&!a1&&!a5){
+                TtyIrqGuard guard;bool pending=g_snip_requested&&(!g_snip_target_pid||g_snip_target_pid==g_current_task->pid);
+                if(pending){g_snip_requested=false;g_snip_target_pid=0;}return pending;
+            }
+            if(a2==SNIP_CREATE_TOOL&&screenshot&&!a1&&!a5){uint64_t id=sys_create_owned_window("Screenshot",180,90,760,520,true);if(id)g_snip_owner=id;return id;}
+            Window* win=wm_find_window((int)a1);
+            if(a1>0x7fffffffu||!win||win->is_system||!g_current_task||win->owner_pid!=g_current_task->pid)return (uint64_t)-1;
+            if(a2==SNIP_CREATE_OVERLAY&&screenshot&&!a5){
+                if(!fb||fb->width>3840||fb->height>2160||(uint64_t)fb->width*fb->height>DESKTOP_MAX_PIXELS)return (uint64_t)-1;
+                uint64_t id=sys_create_owned_window("Select screenshot region",0,0,fb->width,fb->height,true);
+                TtyIrqGuard guard;if(auto* overlay=wm_find_window(id)){overlay->snip_overlay=true;overlay->fullscreen=true;overlay->maximized=true;overlay->shadow_enabled=false;}
+                return id;
+            }
+            if(a2==SNIP_SHOW_WINDOW&&screenshot&&!a5){
+                TtyIrqGuard guard;if(a4==1)return !win->minimized&&g_focused_win_id==win->id&&(!win->snip_overlay||(!g_clipboard_open&&!g_menu_open&&!g_taskbar_popup));
+                if(win->snip_overlay){wm_clipboard_close();wm_menu_close();wm_taskbar_close();}
+                if(g_snip_owner==win->id)g_snip_owner=0;
+                win->minimized=false;wm_damage_window_full(win);g_needs_refresh=true;
+                if(!a4)for(int i=0;i<g_window_count;++i)if(g_window_list[i]==win){wm_raise_window(i);break;}
+                return 0;
+            }
+            if(a5&&(!a3||a3>=USERSPACE_END||a5>USERSPACE_END-a3))return (uint64_t)-1;
+            if(a5>DESKTOP_CHUNK)return (uint64_t)-1;
+            // Validate every supplied page before copying; never accept kernel mappings.
+            for(uint64_t p=a3&~4095ull;a5&&p<a3+a5;p+=4096){
+                uint64_t table=read_cr3()&PTE_ADDR_MASK;
+                bool writing=a2==DESKTOP_INFO||a2==CAPTURE_READ;
+                for(int shift=39;shift>=12;shift-=9){
+                    uint64_t e=((volatile uint64_t*)(HHDM+table))[(p>>shift)&511];
+                    if((e&5)!=5||(writing&&!(e&2)))return (uint64_t)-1;
+                    if(shift==12||((shift==30||shift==21)&&(e&128)))break;
+                    table=e&PTE_ADDR_MASK;
+                }
+            }
+            return wm_desktop_control(win,(unsigned)a2,(void*)a3,a4,a5);
+        }
         case SYS_AUDIO: return (uint64_t)hda::control(a1, a2, a3);
         case SYS_FIRMWARE_DIAG: return firmware_diag::control(a1,a2,a3,a4,a5);
         case SYS_VIDEO_PRESENT: return sys_video_present((int)a1,a2,a3);

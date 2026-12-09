@@ -128,6 +128,14 @@ bool image_decode(const uint8_t* bytes, uint64_t size, Image* out, uint64_t max_
 void image_free(Image* image) {
     if (image) { decoder_free(image->pixels); *image = {}; }
 }
+bool image_create(uint32_t width,uint32_t height,Image* out){
+    if(!out||out->pixels||!width||!height||(uint64_t)width*height>IMAGE_MAX_PIXELS)return false;
+    uint64_t size=(uint64_t)width*height*4;
+    auto* allocation=(ImageAllocation*)image_allocate(sizeof(ImageAllocation)+size);
+    if(!allocation)return false;
+    *allocation={size,false,nullptr,nullptr};
+    *out={width,height,(uint32_t*)(allocation+1)};return true;
+}
 bool image_share(const Image& source, Image* out) {
     if (!source.pixels || !out || out->pixels) return false;
     ++((ImageAllocation*)source.pixels-1)->references;

@@ -195,7 +195,7 @@ static uint64_t transfer_clock() {
     return metadata.tick_ms;
 }
 static int context_x=0,context_y=0;
-constexpr int CONTEXT_ITEMS=11;
+constexpr int CONTEXT_ITEMS=12;
 static int CONTEXT_ROW=31,CONTEXT_HEIGHT=CONTEXT_ITEMS*31+14;
 
 static void status(const char* text) { native_copy(status_line,sizeof(status_line),text); dirty=true; }
@@ -1940,11 +1940,11 @@ static void render() {
     draw_status();
 
     if(context_open) {
-        const char* labels[]={trash_view()?"Restore":"Open","Open with...","Copy","Cut",trash_view()?"Copy stored path":"Copy as path","Rename",trash_view()?"Delete forever":"Delete","Compress to ZIP...","Open folder location","Extract all...","Properties"};
+        const char* labels[]={trash_view()?"Restore":"Open","Open with...","Copy","Cut",trash_view()?"Copy stored path":"Copy as path","Rename",trash_view()?"Delete forever":"Delete","Compress to ZIP...","Open folder location","Extract all...","Properties","Set as wallpaper..."};
         surface.rounded(context_x+3,context_y+3,180,CONTEXT_HEIGHT,6,0xff0c1019);
         surface.rounded(context_x,context_y,180,CONTEXT_HEIGHT,6,0xff332a42);
         for(int i=0;i<CONTEXT_ITEMS;++i)surface.text(context_x+14,context_y+10+i*CONTEXT_ROW,labels[i],
-            (i==1&&primary_entry().type!=1)||(trash_view()&&(i==2||i==3||i==5||i==7||i==8))||(search_view&&(i==3||i==5||i==6))||(i==9&&!button_enabled(18))?MUTED:INK,context_x+172);
+            (i==1&&primary_entry().type!=1)||(trash_view()&&(i==2||i==3||i==5||i==7||i==8||i==11))||(search_view&&(i==3||i==5||i==6))||(i==9&&!button_enabled(18))||(i==11&&(selection_count()!=1||!image_document(primary_entry().name)))?MUTED:INK,context_x+172);
     }
     if(favourite_context>=0){surface.rounded(context_x,context_y,180,72,5,0xff332a42);
         native_draw_icon(surface,NativeIcon::Open,context_x+10,context_y+8,18,INK);surface.text(context_x+38,context_y+10,"Open folder",INK,context_x+172,12);
@@ -2259,7 +2259,12 @@ static void handle_event(const NativeEvent& event) {
         if(context_open){context_open=false;dirty=true;
             if(hit(x,y,context_x,context_y+6,180,CONTEXT_ITEMS*CONTEXT_ROW)){int action=(y-context_y-6)/CONTEXT_ROW;
                 if(action==0)open_selected();else if(action==1)choose_open_with();else if(action==2)copy_selection(false);
-                else if(action==3)copy_selection(true);else if(action==4)copy_as_path();else if(action==5)begin_dialog(RENAME);else if(action==6)begin_dialog(DELETE_ITEM);else if(action==7)begin_zip();else if(action==8)open_containing_folder();else if(action==9)extract_selected();else if(action==10)show_properties();}
+                else if(action==3)copy_selection(true);else if(action==4)copy_as_path();else if(action==5)begin_dialog(RENAME);else if(action==6)begin_dialog(DELETE_ITEM);else if(action==7)begin_zip();else if(action==8)open_containing_folder();else if(action==9)extract_selected();else if(action==10)show_properties();
+                else if(action==11&&!trash_view()&&selection_count()==1&&image_document(primary_entry().name)){
+                    char path[256];if(selected_path(path)){
+                        if((int64_t)native_call(216,(uint64_t)"/bin/settings.wiz",(uint64_t)path,0)<0)status("Could not open wallpaper settings.");
+                    }}
+            }
             return;}
         if(dialog!=NONE){bool reading=dialog==PREVIEW||dialog==PACKAGE_RESULT;int h=reading?380:202;if(h>HEIGHT-40)h=HEIGHT-40;
             int top=(HEIGHT-h)/2,left=(WIDTH-480)/2;

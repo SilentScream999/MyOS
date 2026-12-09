@@ -1638,6 +1638,10 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
         if(streaming)++g_gpu_perf.scanout_cpu_copies;
         if(g_rain_trace.update)g_rain_trace.copy_done=gpu_tsc();
     }else gpu_mfence(); // Finish WC scene stores before the overlay reads them.
+    // Snapshot the finished scene before drawing either software or hardware
+    // cursor overlays. This also keeps capture identical across cursor modes.
+    wm_desktop_capture_frame();
+    if(!g_gpu_present_ready||!g_gpu_ready)return false;
     OverlayTarget target{g_gpu_scanout_cpu[back],g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch};
     const OverlayFrame empty{{-999,-999,0,0},{},0};
     gpu_trace_stage("OVERLAY");

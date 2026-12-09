@@ -94,6 +94,10 @@ hidden from Start**, rather than starting and crashing.
 Task Manager requires ABI 16. Its GPU tab uses syscall 228 to read device
 identity, clock samples and measured render and blit engine times. ABI 15
 added CPU topology, and ABI 10 added timestamped process categories.
+Settings requires ABI 23; Screenshot requires ABI 24 for the dimmed selection
+overlay and hidden window creation. Syscall 237 provides owned-window
+wallpaper staging/publication and bounded desktop capture/read/release; image
+preparation and PNG saving run in userspace. See [Desktop tools](DESKTOP_TOOLS.md).
 ABI 6 added common file-dialog window identity.
 ABI 5 added document launch paths and Open with.
 ABI 4 added native window resizing; ABI 3 added independent desktop launches and

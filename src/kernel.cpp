@@ -43,6 +43,32 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "drivers/power_diag_collect.h"
 #include "drivers/battery_acpi.h"
 
+static bool desktop_capture_pixels(uint8_t* output){
+    uint64_t bytes=(uint64_t)fb->width*fb->height*4;
+    if(g_gpu_present_hook&&g_gpu_ready&&g_gpu_present_ready){
+        if(fb->pitch>32767||fb->width*4>32767)return false;
+        // Reuse the serialized BCS copy path, not CPU reads from UC scanout.
+        // Its source mapping cache is explicitly invalidated before reuse.
+        uint64_t mapped=(bytes+4095)&~4095ull;
+        if(mapped>g_gpu_source_capacity||!gtt_map_range(g_gpu_source_base,output,mapped))return false;
+        // The boot probe already verifies BCS CPU/LLC coherence, including
+        // dirty destination lines. Keep the conservative flush fallback.
+        if(!g_gpu_scene_coherent)gpu_clflush_nofence(output,bytes);
+        gpu_mfence();gtt_flush();
+        g_gpu_mapping_cache.valid=false;g_glass_stage_mapped=false;
+        uint32_t sequence;
+        uint64_t source=g_gpu_direct_back>=0?g_gpu_scanout_gfx[g_gpu_direct_back]:g_backbuffer_gfx_addr;
+        bool ok=gpu_emit_fence(&g_gpu,&sequence,true)&&
+            gpu_emit_copy(&g_gpu,source,fb->pitch,0,0,g_gpu_source_base,fb->width*4,0,0,fb->width,fb->height)&&gpu_scene_submit();
+        if(!ok){g_desktop_capture.pinned=true;return gpu_scene_abort("GPU: screenshot copy failed");}
+        if(!g_gpu_scene_coherent)gpu_clflush_nofence(output,bytes);
+        gpu_mfence();return true;
+    }
+    for(unsigned y=0;y<fb->height;++y)
+        memcpy(output+(uint64_t)y*fb->width*4,g_master_backbuffer+(uint64_t)y*fb->pitch,fb->width*4);
+    return true;
+}
+
 static uint64_t gpu_monitor_until;
 static GpuInfo gpu_monitor_totals{};
 static RecursiveSpinLock gpu_monitor_lock{};
@@ -413,26 +439,31 @@ static bool desktop_queue_launch(const char* path) {
     desktop_wake_launchers();
     return true;
 }
-static bool desktop_shortcut(char key,uint32_t mods,bool repeat) {
+static bool desktop_shortcut(char key,uint32_t mods,bool repeat,uint32_t usage) {
     if((key=='t'||key=='T')&&mods==(WIN_MOD_CTRL|WIN_MOD_ALT)){
         if(!repeat)desktop_queue_launch("/bin/init.elf");
         return true;
     }
-    if(key!=27||mods!=(WIN_MOD_CTRL|WIN_MOD_SHIFT))return false;
+    bool snip=(key=='s'||key=='S')&&mods==(WIN_MOD_GUI|WIN_MOD_SHIFT);
+    bool screenshot=(!mods&&usage==0x46)||snip;
+    if(!screenshot&&(key!=27||mods!=(WIN_MOD_CTRL|WIN_MOD_SHIFT)))return false;
     if(repeat)return true;
     TtyIrqGuard guard;
+    if(snip){g_snip_requested=true;g_snip_target_pid=0;}
+    if(screenshot){wm_relative_release();wm_clipboard_close();wm_taskbar_close();}
     if(g_menu_open)wm_menu_close();
-    const char* path="/bin/task_manager.wiz";
+    const char* path=screenshot?"/bin/screenshot.wiz":"/bin/task_manager.wiz";
     for(int i=0;i<g_window_count;++i){Window* win=g_window_list[i];
         if(win&&!win->is_system&&strcmp(win->executable,path)==0){
-            wm_raise_window(i);return true;}}
+            if(snip)g_snip_target_pid=win->owner_pid;
+            if(!snip||!win->minimized)wm_raise_window(i);return true;}}
     // A queued/starting instance may not own a window yet. Avoid duplicate
     // launches without reading the filesystem in the keyboard IRQ/dispatcher.
     Task* task=g_task_list;
-    if(task)do{if(task->state!=TaskState::DEAD&&strcmp(task->executable,path)==0)return true;task=task->next;}while(task!=g_task_list);
+    if(task)do{if(task->state!=TaskState::DEAD&&strcmp(task->executable,path)==0){if(snip)g_snip_target_pid=task->pid;return true;}task=task->next;}while(task!=g_task_list);
     for(unsigned i=desktop_launch_tail;i!=desktop_launch_head;i=(i+1)%8)
         if(strcmp(desktop_launch_paths[i],path)==0)return true;
-    if(!desktop_queue_launch(path))print((char*)"[launcher] Task Manager shortcut: launch queue is full.");
+    if(!desktop_queue_launch(path))print((char*)"[launcher] Desktop shortcut: launch queue is full.");
     return true;
 }
 static void desktop_launch_worker() {
@@ -1053,6 +1084,8 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
 }
 
 void compositor_thread_main() {
+    g_desktop_compositor_pid=g_current_task->pid;
+    g_desktop_capture_hook=desktop_capture_pixels;
     // Storage/root selection and the first wallpaper attempt precede the first
     // desktop frame. Keep animating the splash while boot makes that progress.
     while (!g_boot_assets_ready) {
@@ -1149,6 +1182,7 @@ void compositor_thread_main() {
         gpu_test_repair_scene();
 #endif
         wm_collect_retired_surfaces();
+        wm_desktop_frame_begin();
         gpu_video::service();
         wm_flush_log_updates();
         wm_titlebar_hover_damage();
@@ -2414,6 +2448,7 @@ extern "C" void kmain(void) {
 								g_kbd_modifiers = mods;
 
 								char c = shift ? hid_to_ascii_shift[key] : hid_to_ascii[key];
+								if(desktop_shortcut(c,mods,false,key)){key_down_at[k][key]=0;continue;}
 								if(wm_clipboard_key(c,key,mods,false)){
 									if(key<0x4F||key>0x52)key_down_at[k][key]=0;
 									continue;
@@ -2627,6 +2662,7 @@ extern "C" void kmain(void) {
 							g_kbd_modifiers = mods;
 							
 							char c = shift ? hid_to_ascii_shift[key] : hid_to_ascii[key];
+							if(desktop_shortcut(c,mods,true,key))continue;
 							if(wm_clipboard_key(c,key,mods,true))continue;
 							if (key >= 0x4F && key <= 0x52) {
 								Window* focused = wm_find_window(g_focused_win_id);

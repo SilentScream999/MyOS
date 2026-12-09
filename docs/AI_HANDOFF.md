@@ -1,6 +1,71 @@
 # Project handoff
 
-Updated 2026-12-07. Start with the current status below.
+Updated 2026-12-08. Start with the current status below.
+
+Win+Shift+S now starts a dimmed desktop selection overlay (ABI 24), whereas
+Print Screen opens/focuses Screenshot. One capture excludes the tool; original
+pixels are retained for saving. Hidden creation avoids blank-window flashes;
+dim preparation and perimeter-only drag repairs are limited to 16,384 pixels
+per step. The overlay uses partial damage, no full bitmap publication per move,
+and no continuous recapture/encoding. Release returns the crop to Screenshot;
+Escape/right-click/focus loss cancel. Capture/preparation Escape is routed to
+the hidden owner. See [Desktop tools](DESKTOP_TOOLS.md). Check evidence under
+`.storage-test/snip-overlay-*`; actual Intel frame pacing still needs hardware
+validation. The main USB image is updated with saved files/settings preserved.
+Host sanitizer checks include exact 4K outline repairs capped at 16K pixels per
+step, hidden capture lifetime, crop acceptance and Escape/focus-loss cleanup.
+QEMU verifies shortcut startup/reuse, cancellation, undimmed crop equality and
+only 2,656 changed pixels during the tested 1280x800 drag (including cursor).
+The full reboot/default-reset suite passed during integration; the final
+overlay-focused run and image/package/Freedoom verification pass. Syscall
+dispatch uses 952 stack bytes (budget 1024).
+
+Screenshot shortcuts use the existing desktop launcher queue; Win+Shift+S
+requests selection from the chosen process. Settings adds Reset to default: bounded
+WRAW loading/conversion and wallpaper upload restore `/share/wall.raw` with
+Stretch and persist it. Screenshot's Full image button is renamed Clear region.
+The base image was freshly built at the owner's request before the overlay;
+subsequent overlay builds preserve its files/settings. Earlier checks/logs use
+`.storage-test/desktop-shortcut-reset-*`.
+Sanitizer checks cover reset/save failure and restored pixels. QEMU passes both
+shortcuts (including Print Screen with clipboard history open), singleton reuse,
+desktop/region PNGs, and custom/default wallpaper restoration across reboots.
+The final fresh image and ISO pass current-package/kernel and retained
+Freedoom/license verification. Shortcut handling runs before popup key routing
+in both HID dispatch and the shared window dispatcher.
+
+Settings presentation now uses a sidebar, card layout, selected placement
+segments and primary Apply action, opening on Wallpaper. Sound adds a draggable
+volume slider alongside steps/mute. Shared layout geometry owns drawing/hit
+tests; previews retain bounded preparation and caching. Default client size is
+860x660, minimum 720x560. Host checks include navigation, mode hit tests, resize
+and clamped volume dragging. Evidence: `.storage-test/settings-redesign-host.log`,
+`settings-redesign-build.log`, `settings-redesign-qemu.log` and
+`settings-redesign-wallpaper.png` / `settings-redesign-sound.png`.
+Host and real QEMU wallpaper/screenshot/reboot checks pass. After the owner
+closed QEMU, the main `wyzar-usb.img` was refreshed with the redesigned Settings;
+saved files/settings/wallpaper were preserved. Main-image package verification
+passes (`settings-main-usb-update.log`, `settings-main-usb-verify.log`). The
+temporary `wyzar-usb-settings.img` was deleted at the owner's request.
+
+Wallpaper settings use ABI 23; Screenshot uses ABI 24, extending syscall 237. Settings previews
+PNG/JPEG Fill/Fit/Stretch/Center and uploads a prepared screen bitmap in bounded
+slices; an atomic config write precedes publication at a compositor boundary.
+Explorer opens the preview through Set as wallpaper. Screenshot temporarily
+hides itself, snapshots the completed scene before cursor overlays (BCS copy
+on supported Intel, one RAM copy otherwise), then reads/encodes outside rendering.
+The frozen preview supports region selection. PNG uses 8 KiB compression steps,
+2 ms sleeps, buffered writes and atomic publication with cancellation. Both
+apps cache previews and sleep while idle. See [Desktop tools](DESKTOP_TOOLS.md)
+for bounds, verification and hardware responsiveness checks; no zero-CPU or
+physical Intel timing guarantee is claimed from host/QEMU tests.
+Sanitizer tests and independent PNG pixel/CRC/zlib checks pass, as do the
+Explorer/Image Viewer regressions and the syscall stack budget. Real QEMU UI
+checks pass wallpaper apply, persistent Fit after reboot, full/region PNG save
+and screenshot-window exclusion. Evidence: `.storage-test/desktop-capture-host.log`,
+`desktop-capture-stack.log`, `desktop-capture-qemu.log`,
+`desktop-explorer-regression.log`, `desktop-image-regression.log` and captures
+`desktop-wallpaper-applied.ppm`, `desktop-screenshot-preview.ppm`.
 
 Owner approved the current battery artwork and vertical alignment. The artwork
 now shifts toward the speaker by taskbar height / 15 (4 px at 60 px), retaining

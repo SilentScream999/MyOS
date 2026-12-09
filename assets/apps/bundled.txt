@@ -1,6 +1,7 @@
 glass_test
 explorer
 settings
+screenshot
 notepad
 task_manager
 image_viewer
