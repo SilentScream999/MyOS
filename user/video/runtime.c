@@ -1,5 +1,6 @@
 // Private video runtime, GPL-2.0-or-later. No host libc or Linux syscalls.
-#define DOOM_HEAP_BYTES (96*1024*1024)
+#define DOOM_HEAP_BYTES (160*1024*1024)
+#define DOOM_HEAP_DYNAMIC
 #define fabs unused_doom_fabs
 #define atan unused_doom_atan
 #include "../doom/runtime.c"

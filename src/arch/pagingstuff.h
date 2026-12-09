@@ -96,6 +96,26 @@ struct PhysFreeNode {
 static PhysFreeNode* pmm_free_head  = nullptr;
 static uint64_t      pmm_free_count = 0;
 
+// Reclaimed heap spans retain their contiguous shape. Keeping these separate
+// from single-page returns avoids making later heap growth exhaust bump RAM
+// while reusable contiguous memory sits in the page freelist.
+struct PhysFreeExtent { PhysFreeExtent* next; uint64_t pages; };
+static PhysFreeExtent* pmm_free_extents;
+
+// Caller holds PmmGuard. Allocate from the end so the extent header stays put.
+static uint64_t pmm_take_extent(uint64_t count) {
+    for(auto** link=&pmm_free_extents;*link;link=&(*link)->next){
+        auto* extent=*link;
+        if(extent->pages<count)continue;
+        extent->pages-=count;
+        uint64_t phys=(uint64_t)extent-HHDM+extent->pages*PAGE_SIZE;
+        if(!extent->pages)*link=extent->next;
+        pmm_free_count-=count;
+        return phys;
+    }
+    return 0;
+}
+
 // ── PMM: multi-region bump allocator ──────────────────────────────────────────
 // We track every usable memory region from the Limine map and allocate from
 // them in address order.  When the current region is exhausted, we advance to
@@ -215,7 +235,7 @@ uint64_t alloc_phys_page() {
             pmm_free_head = node->next;
             pmm_free_count--;
             phys = (uint64_t)node - HHDM;
-        } else {
+        } else if(!(phys=pmm_take_extent(1))) {
             while (pmm_cur_region < pmm_region_count) {
                 PMMRegion& r = pmm_regions[pmm_cur_region];
                 if (r.bump<=r.end && PAGE_SIZE<=r.end-r.bump) {
@@ -246,7 +266,8 @@ uint64_t alloc_phys_pages(uint64_t count) {
     uint64_t size = count * PAGE_SIZE,addr=0;
     {
         PmmGuard guard;
-        while (pmm_cur_region < pmm_region_count) {
+        addr=pmm_take_extent(count);
+        while (!addr && pmm_cur_region < pmm_region_count) {
             PMMRegion& r = pmm_regions[pmm_cur_region];
             if (r.bump<=r.end && size<=r.end-r.bump) {
                 addr = r.bump;
@@ -278,6 +299,17 @@ void free_phys_page(uint64_t phys) {
     node->next         = pmm_free_head;
     pmm_free_head      = node;
     pmm_free_count++;
+}
+
+// Exclusive, page-aligned contiguous ownership is transferred to the PMM.
+// HHDM remains mapped; no CPU/GPU/DMA consumer may retain these bytes.
+static void free_phys_pages(uint64_t phys,uint64_t count) {
+    if(!count)return;
+    if(count==1){free_phys_page(phys);return;}
+    PmmGuard guard;
+    auto* extent=(PhysFreeExtent*)(HHDM+phys);
+    extent->pages=count;extent->next=pmm_free_extents;
+    pmm_free_extents=extent;pmm_free_count+=count;
 }
 
 // ── Memory Usage Helpers ─────────────────────────────────────────────────────

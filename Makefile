@@ -229,6 +229,10 @@ test-heap-regions:
 	@mkdir -p .storage-test
 	$(CXX) -std=c++20 -O1 -g -pthread -no-pie -fsanitize=address,undefined -I. -iquote src/core -iquote src/arch tests/heap_regions_test.cpp -o .storage-test/heap-regions-test
 	.storage-test/heap-regions-test
+	$(CXX) -std=c++20 -O1 -g -pthread -no-pie -fsanitize=address,undefined -I. -iquote src/core -iquote src/arch tests/boot_heap_reclaim_test.cpp -o .storage-test/boot-heap-reclaim-test
+	.storage-test/boot-heap-reclaim-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/user_arena_test.cpp -o .storage-test/user-arena-test
+	.storage-test/user-arena-test
 
 .PHONY: test-title-bar test-physical-pages
 test-physical-pages:

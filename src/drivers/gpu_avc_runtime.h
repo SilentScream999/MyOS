@@ -103,7 +103,7 @@ static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t s
         if(!op.pixels){TtyIrqGuard guard;s->token=0;return 0;}
         unsigned bytes=s->w*s->h*3/2;
         if(op.capacity<bytes||!vcs_user_span(op.pixels,bytes))return -2;
-        read_pixels(op.pixels,video_pool::memory+(s-video_pool::surfaces)*video_pool::stride,{s->w,s->h,0});
+        read_pixels(op.pixels,video_pool::pixels[s-video_pool::surfaces],{s->w,s->h,0});
         return 0;
     }
     if(!vcs_memory||!g_gpu_ready||g_gpu_fw_released||g_gpu_quarantine_sources||!g_current_task)return -1;
@@ -159,8 +159,10 @@ static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t s
             }
         }
         if(!pic.destination)return -8;
+        unsigned index=(pic.destination-avc_probe::bytes)/video_pool::stride;
+        if(!gpu_video_surface_allocate(index))return -1;
         if(old_pid!=pid){
-            auto* dst=video_pool::memory+(pic.destination-avc_probe::bytes);
+            auto* dst=video_pool::pixels[index];
             memset(dst,0,video_pool::stride);
             gpu_clflush_nofence(dst,video_pool::stride);
         }

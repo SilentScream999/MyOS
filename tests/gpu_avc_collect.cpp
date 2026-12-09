@@ -15,6 +15,7 @@ static bool vcs_stop(GpuRing&){++stops;return true;}
 static void gpu_log_hex(const char*,unsigned){}
 namespace firmware_diag {static bool writable(uint64_t addr,uint64_t){return addr>=4096;}}
 struct TtyIrqGuard {};
+static bool gpu_video_surface_allocate(unsigned){return false;}
 #include "src/drivers/gpu_avc_runtime.h"
 static void post(){
     using namespace vcs_runtime;
@@ -50,7 +51,7 @@ int main(){
     regs[0x12800/4]=0;
     alignas(4096) static uint8_t tiled[8192];
     memset(tiled,99,sizeof(tiled));
-    video_pool::memory=tiled;video_pool::ready=true;
+    video_pool::pixels[0]=tiled;video_pool::ready=true;
     assert(sys_avc_decode(0,2)==WYZ_AVC_SURFACES);
     post();pending.pic.destination=avc_probe::bytes;
     c={generation,0};

@@ -30,11 +30,32 @@ palette and native vector controls.
 FFmpeg reads through custom bounded 32 KiB AVIO callbacks. It has no network
 or file protocols, threads or host libc dependency. Decode, conversion and UI
 work happen in userspace; kernel preemption keeps other applications runnable.
-The private reusable runtime heap is capped at 96 MiB, individual library
+The private reusable runtime heap grows on explicit request in 64 KiB chunks,
+up to 160 MiB including player frame/cache storage. Individual library
 allocations at 48 MiB, compressed packets at 4 MiB and decoded video queue at
 eight future YUV420 frames and the current one (up to 1920x1080), plus two source-resolution
 RGBA buffers for the visible and next pictures. Storage buffering is capped at 8 MiB. Metadata
 must fit the bounded heap; unusually large tables fail with an error.
+
+An empty player does not allocate the runtime heap, read cache, YUV queue,
+RGBA pair or NV12 readback scratch. The first clip commits the read cache;
+its first decoded frame sizes the picture workspace to the source dimensions.
+The queue depth and CPU fallback buffers stay available throughout playback.
+Larger sources can grow that workspace; ordinary frames reuse it without
+allocation. NV12 CPU readback scratch is allocated only when needed. Process
+exit reclaims these private pages; Stop/EOF keep reusable capacity and the
+retained picture to avoid repeated allocation during replay. Static BSS fell
+from 166.4 MiB to 16.9 MiB; remaining FFmpeg transform tables are still backed
+by the loader. The player requires ABI 25 (syscall 238), with no demand paging
+or changes to GPU buffer ownership.
+
+Cold 1080p CPU-only QEMU now measures 68.59 MiB before opening the player,
+98.71 MiB with an empty player, and 71.43 MiB after closing it. A second launch
+returns to the same open/closed totals. The empty process has zero committed
+runtime heap and null cache/RGBA pointers. These are emulator measurements;
+Intel upload caches and physical playback timing require laptop testing.
+Reproduce with `python3 tests/qemu_video_memory_test.py`; results are saved in
+`.storage-test/video-memory-current.json`.
 
 Audio and video have independent demux/decode cursors, sharing 128 blocks of
 64 KiB. Before playback, the player reads roughly one second ahead (512 KiB
@@ -136,6 +157,15 @@ BGRA surfaces, including 512 KiB per job for controls, use about 45.5 MiB
 of pinned memory on the E470. Unverified hardware, odd source sizes and
 canvases exceeding 1920 by 1080 use CPU presentation.
 
+Boot allocates only the first presentation pair for shader verification. The
+other three pairs are allocated by the publishing task when first needed.
+Clearing hands off the kernel gate every 64 KiB; the compositor never allocates
+or clears these buffers. PPGTT table structure is reserved at boot, and the
+desktop installs each pair's leaf mappings before its first draw. Filling jobs
+remain private across allocation, and window ownership/geometry is rechecked
+afterward. Buffers remain pinned once allocated, so steady playback adds no
+allocation or trim cycle. This defers about 34.1 MiB at boot.
+
 The player paints the fullscreen panel, exit hint and central play button
 into transparent patches of its canvas. Syscall 235 snapshots only their
 intersections with the image. RCS blends each premultiplied BGRA patch
@@ -187,8 +217,13 @@ retired without copying to userspace. Older kernels use synchronous submission.
 
 ### Direct decode surfaces on the E470
 
-When the GGTT and heap have room, 16 additional pinned surfaces use about
-47.8 MiB. VCS0 writes Y-tiled NV12. RCS maps those same pages and samples
+When the GGTT and heap have room, 16 additional pinned surfaces can use about
+47.8 MiB. Their GGTT addresses are reserved at boot, while only the two frames
+needed by the existing non-adjacent prediction/readback checks are backed then
+(slots 15 and 1, about 6 MiB). Each remaining frame is allocated by the decoder
+on first use and remains pinned. This defers about 41.8 MiB. RCS maps each frame
+independently at first draw, using page-table structure reserved at boot.
+VCS0 writes Y-tiled NV12. RCS maps those same pages and samples
 luma and interleaved chroma directly, using the coded height for the UV offset.
 Boot checks a 1080p prediction from VCS0 and a scaled color pattern in all
 four matrices. Look for 'GPU: Gen9 tiled NV12 direct sampling PASSED'.

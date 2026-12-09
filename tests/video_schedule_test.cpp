@@ -135,7 +135,8 @@ int main(){
     // Two logical demux cursors share blocks, not a mutable file position.
     // Short underlying reads are filled; a cached overlapping read does no IO.
     started=false;fd=5;file_size=1024*1024;read_serial=0;
-    for(auto&b:read_blocks){b.base=-1;b.used=0;}
+    assert(ensure_read_cache());
+    for(unsigned i=0;i<cache_blocks;++i){auto& b=read_blocks[i];b.base=-1;b.used=0;}
     MediaCursor first{},second{};static uint8_t data[32768];
     assert(seek_media(&first,1000,0)==1000&&read_media(&first,data,16384)==16384);
     for(unsigned i=0;i<16384;++i)assert(data[i]==(uint8_t)((1000+i)*17+3));
@@ -152,7 +153,7 @@ int main(){
         usb=true;file_size=fast60?25000013:pass?9400013:7014340;
         startup_bytes=video_max_read_ms=video_frames_published=0;load_begin=now_ms;
         video_cursor=audio_cursor={};prefetched_bytes=0;disk_reads=video_read_bytes=video_max_av_lag_ms=0;
-        for(auto&b:read_blocks)b.base=-1;
+        for(unsigned i=0;i<cache_blocks;++i)read_blocks[i].base=-1;
         picture.index=sound.index=0;media=&picture;audio_media=&sound;
         reset_playback();position=clock_base=seek_target=0;
         video_frames_decoded=video_frames_presented=video_frames_dropped=0;
@@ -187,6 +188,7 @@ int main(){
     assert(prepared==frames&&displayed==visible);
     reset_playback();assert(!prepared&&displayed==visible);
     gpu_color=true;picture.index=0;media=&picture;
+    assert(ensure_picture_storage(1920,1080));
     frames[0].w=1920;frames[0].h=1080;frames[0].bt709=1;frames[0].full_range=0;
     show_frame(frames[0]);render();
     assert(!dirty&&color_queued==1&&!rgba_valid);

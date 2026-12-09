@@ -28,6 +28,14 @@ static void* kmalloc(size_t n){return malloc(n);}
 static void kfree(void* p){free(p);}
 static bool vcs_user_span(uint64_t a,unsigned n){return a>4096&&n<=1920*1080*3/2;}
 static uint8_t* gpu_alloc_aligned(unsigned n){return (uint8_t*)calloc(n,1);}
+static unsigned lazy_allocations;
+static bool close_during_allocation;
+static uint8_t* gpu_alloc_video(unsigned n){
+    ++lazy_allocations;
+    if(close_during_allocation)closed=true;
+    return gpu_alloc_aligned(n);
+}
+static bool render_reserve(uint64_t,unsigned){return true;}
 static bool render_map(uint64_t,uint8_t*,unsigned){return true;}
 static void gpu_log_hex(const char*,unsigned){}
 static void print(char*){}
@@ -58,6 +66,9 @@ static bool render_texture(const GpuTextureDraw& draw){
 int main(){
     using namespace gpu_video;
     assert(probe()&&!ready); // Deliberately incorrect probe pixels.
+    assert(jobs[0].input&&jobs[0].output);
+    for(unsigned i=1;i<slots;++i)assert(!jobs[i].input&&!jobs[i].output);
+    assert(lazy_allocations==0);
     ready=true;
     memset(canvas,0x55,sizeof(canvas));
     uint8_t planes[24*16*3/2];memset(planes,0x33,sizeof(planes));
@@ -66,7 +77,12 @@ int main(){
     assert(publish(5,0,0)==1);
     f.x=UINT32_MAX;assert(send()==-1);f.x=7;
     task.pid=8;assert(send()==-1);task.pid=7;
-    for(unsigned i=0;i<slots;++i)assert(!send());
+    assert(!send());
+    close_during_allocation=true;
+    assert(send()==-1&&jobs[1].state==Job::Free);
+    close_during_allocation=closed=false;
+    for(unsigned i=1;i<slots;++i)assert(!send());
+    assert(lazy_allocations==2*(slots-1));
     assert(send()==-2&&publish(5,0,2)==0);
     memset(planes,0,sizeof(planes));
     assert(jobs[0].input[128*16+64*8]==0x33);
@@ -94,8 +110,10 @@ int main(){
         assert(mapped_source(current.video,current.revision));
     }
     assert(publish(5,0,1)==601);
+    assert(lazy_allocations==2*(slots-1)); // no allocation during 600 frames
     video_pool::ready=true;
     auto& s=video_pool::surfaces[2];s={77,7,32,16,0};
+    video_pool::pixels[2]=gpu_alloc_aligned(video_pool::stride);
     VideoPresentSurface direct{f,77};direct.frame.pixels=0;
     auto submit=[&](){return publish(5,(uintptr_t)&direct,sizeof(direct));};
     s.pid=8;assert(submit()==-1);s.pid=7;
@@ -117,6 +135,7 @@ int main(){
     ++g_compositor_frame;assert(!send());service();assert(blends==2);
     ++g_compositor_frame;assert(!send());pass=false;service();assert(send()==-1);
     for(auto& j:jobs){free(j.input);free(j.output);}
+    for(auto* p:video_pool::pixels)free(p);
     for(auto& s:win.published)free(s.allocation);
     puts("PASS: video queue ownership, snapshot rotation, clipping, fallback and stale-frame rejection");
 }

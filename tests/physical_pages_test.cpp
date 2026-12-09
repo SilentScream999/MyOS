@@ -33,6 +33,11 @@ int main() {
     pmm_region_count=2;
     // Preserve a hole when advancing between regions.
     memset(memory+sizeof(memory)/2,0xa5,PAGE_SIZE);
+    // Seed the same contiguous-return path used by boot heap trimming. Both
+    // single-page and multi-page callers must share it without double owners.
+    auto recycled=alloc_phys_pages(2048);
+    memset(memory+recycled,0x63,2048*PAGE_SIZE);
+    free_phys_pages(recycled,2048);
     std::vector<std::thread> workers;
     for(unsigned worker=0;worker<8;++worker)workers.emplace_back([worker]{
         for(unsigned step=0;step<1024;++step){

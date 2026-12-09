@@ -39,6 +39,36 @@ as automatic expansion does, and repeatedly interrupts otherwise idle mounts.
 Fresh processes must recover the new marker and document unchanged. Independent
 `e2fsck -fn` checks validate the final metadata. Fixtures are disposable files.
 
+## Boot memory
+
+`make test-heap-regions test-physical-pages` covers boot heap page detachment,
+live neighbors and split headers, exact PMM accounting, contiguous reuse,
+zeroing, separated extents and concurrent ownership. `make test-gpu-render`
+checks lazy video queue allocation, closure during allocation and 600 frames
+without new buffer allocations, alongside shader/queue lifetime regressions.
+`make test-gpu` retains VCS timeout and compositor recovery coverage.
+
+After `make iso`, `python3 tests/qemu_boot_memory_test.py` cold boots a private
+1920x1080 USB clone, checks recovery retirement and trimmed free heap capacity,
+and writes `.storage-test/boot-memory-current.json`. This CPU-only measurement
+does not exercise Intel video allocation, GGTT mapping or physical frame pacing.
+Use the normal Settings/Screenshot integration test to exercise large app
+allocations after trimming. On the E470, check all original VCS/RCS boot PASS
+messages, first playback, resize/fullscreen, repeated playback, seek and GPU
+fallback before concluding hardware stability.
+
+Video Player uses ABI 25 explicit private allocations instead of launch-time
+maximum workspace BSS. `make test-video` checks lazy runtime growth, allocation
+limits, realloc contents, fixed Doom-runtime compatibility and the launch BSS
+budget, plus the existing decode/pixel/AAC/seek/fallback/scheduling suite.
+`make test-heap-regions test-user-memory test-wiz` covers user arena bounds,
+collision rejection, private ownership teardown and package compatibility.
+`python3 tests/qemu_video_memory_test.py` measures cold 1080p empty launches
+and closes on a private USB clone, verifies no playback allocations were made,
+and checks physical pages return on exit without repeated growth. It writes
+`.storage-test/video-memory-current.json`. Native playback/resize/fullscreen
+remain covered by `python3 tests/qemu_video_ui_test.py`.
+
 ## Doom
 
 For Doom, `make test-doom` runs sanitizer runtime/input, effects/slow-I/O and

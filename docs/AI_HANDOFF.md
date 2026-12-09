@@ -2,6 +2,45 @@
 
 Updated 2026-12-08. Start with the current status below.
 
+Video Player empty-launch memory uses ABI 25: syscall 238 explicitly commits
+private zeroed pages in a bounded 192 MiB user arena, refuses existing mappings,
+and marks pages process-owned for normal exit cleanup. The player alone selects
+the growing Doom runtime variant; Doom retains its fixed arena. Runtime growth
+is 64 KiB, capped at 160 MiB including the previously separate cache/YUV/RGBA
+workspace. Source dimensions size picture storage before queue use; steady
+frames reuse it. NV12 readback scratch is lazy. Stop/EOF retain reusable storage;
+process exit returns it. BSS fell 166.4 -> 16.9 MiB; FFmpeg transform tables
+remain eager. Cold 1080p CPU-only QEMU: 68.59 MiB boot -> 98.71 MiB empty player
+-> 71.43 MiB closed; a second launch/close repeats those totals with zero empty
+runtime/cache/RGBA allocation. Evidence: `.storage-test/video-memory-current.json`
+and `tests/qemu_video_memory_test.py`. Full host video/decode/reference/audio,
+scheduling/fallback, arena ownership, package and fixed-runtime checks pass.
+Native two-CPU QEMU 720p playback, pause/retained picture, maximize/resize,
+fullscreen/controls and audio exit cleanup pass. Main USB packages and ISO
+kernel are rebuilt with files/settings preserved; stack dispatch remains
+952 bytes. See `.storage-test/player-memory-*` logs.
+Physical Intel first-play startup and frame pacing still need owner testing.
+
+Boot memory: recovery retirement now returns whole unused heap pages to the
+PMM once, retaining about 4 MiB of free heap. Returned extents support contiguous
+growth as well as page allocations. Cold 1080p CPU-only QEMU boot fell from
+131.95 to 68.74 MiB; live heap remains 49.75 MiB. Evidence is
+`.storage-test/boot-memory-current.json`; `tests/qemu_boot_memory_test.py`
+reproduces the measurement on a private USB clone. Fallback boots retain recovery.
+Intel video now backs only two of sixteen decode surfaces and one of four
+presentation pairs at boot, preserving the original VCS prediction and RCS
+readback checks. The remaining buffers defer about 76 MiB until first use.
+Producer clearing hands off the kernel gate in 64 KiB chunks; the compositor
+allocates no buffers/page tables. Pre-reserved PPGTT structure receives leaf
+mappings at first draw. All GPU-referenced allocations remain pinned, including
+on failure; scanouts/recovery/context lifetimes and reset rules are preserved.
+Host allocator/GPU tests and the full QEMU Settings/Screenshot apply, capture,
+reboot and default-reset suite pass after reclamation. Main USB files/settings
+are preserved; kernel/packages/uACPI/Freedoom verification and the 952-byte
+syscall stack check pass. Physical E470 first playback, seek/fullscreen,
+steady frame pacing and CPU behavior remain to be tested. See
+[Boot memory testing](TESTING.md#boot-memory) and [Video Player](VIDEO_PLAYER.md).
+
 Win+Shift+S now starts a dimmed desktop selection overlay (ABI 24), whereas
 Print Screen opens/focuses Screenshot. One capture excludes the tool; original
 pixels are retained for saving. Hidden creation avoids blank-window flashes;

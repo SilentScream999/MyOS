@@ -18,6 +18,7 @@ struct Job {
     video_pool::Surface* surface;
     uint8_t* input;
     uint8_t* output;
+    bool mapped;
     uint64_t revision;
     unsigned pid;
     int id;
@@ -46,7 +47,13 @@ static bool draw(Job& j){
                      {target+index*target_step,f.canvas_w,f.canvas_h,f.canvas_w*4},rect,rect};
     d.linear=true;d.sample={0,0,(int)f.width,(int)f.height};d.video_matrix=f.matrix;
     if(j.surface){
-        d.source.address=video_pool::va+(j.surface-video_pool::surfaces)*video_pool::stride;
+        unsigned index=j.surface-video_pool::surfaces;
+        d.source.address=video_pool::va+index*video_pool::stride;
+        if(!video_pool::mapped[index]){
+            if(!video_pool::pixels[index]||
+               !render_map(d.source.address,video_pool::pixels[index],video_pool::stride))return false;
+            video_pool::mapped[index]=true;
+        }
         d.tiled_nv12=d.gpu_written=true;
     }
     if(!render_texture(d))return false;
@@ -67,18 +74,23 @@ static bool draw(Job& j){
 // binding or color matrix disables this optional path.
 static bool probe(){
     if(g_igpu.devid!=0x5916)return true;
-    for(unsigned i=0;i<slots;++i){
-        auto& j=jobs[i];
-        j.input=gpu_alloc_aligned(staging_bytes);
-        j.output=gpu_alloc_aligned(output_bytes);
-        if(!j.input||!j.output||!render_map(base+i*step,j.input,staging_bytes)||
-           !render_map(target+i*target_step,j.output,output_bytes))return true;
-        vcs_runtime::invalidate(j.output,output_bytes);
-    }
+    // Reserve tables now. Runtime mapping only fills existing PTEs, with no
+    // page allocation or large buffer clearing in the compositor.
+    for(unsigned i=0;i<slots;++i)
+        if(!render_reserve(base+i*step,staging_bytes)||
+           !render_reserve(target+i*target_step,output_bytes))return true;
+    if(!render_reserve(video_pool::va,video_pool::bytes))return true;
+    auto& first=jobs[0];
+    first.input=gpu_alloc_aligned(staging_bytes);
+    first.output=gpu_alloc_aligned(output_bytes);
+    if(!first.input||!first.output||!render_map(base,first.input,staging_bytes)||
+       !render_map(target,first.output,output_bytes))return true;
+    first.mapped=true;
+    vcs_runtime::invalidate(first.output,output_bytes);
     Job& j=jobs[0];auto* output=j.output;
     for(unsigned pass=0;pass<2;++pass){
       if(pass){
-        if(!video_pool::memory||!render_map(video_pool::va,video_pool::memory,video_pool::bytes))return true;
+        if(!video_pool::pixels[1]||!video_pool::pixels[15])return true;
         // VCS left its final 1080p prediction in slot 1. Check the shared
         // mapping and coded-height UV offset before the color pattern.
         j.frame={0,1920,1080,4,0,0,32,16,32,16};
@@ -89,7 +101,7 @@ static bool probe(){
             if(output[4*i+c]<127||output[4*i+c]>131){
                 gpu_log_hex("GPU: VCS to RCS probe mismatch",i);return true;
             }
-        auto* p=video_pool::memory;
+        auto* p=video_pool::pixels[15];
         for(unsigned y=0;y<8;++y)for(unsigned x=0;x<16;++x)
             p[y*16+x]=x<8?80:160;
         for(unsigned i=0;i<64;++i)p[4096+i]=(i&1)?104:152;
@@ -101,7 +113,7 @@ static bool probe(){
             j.input[y*128+x]=x<8?80:160;
         memset(j.input+1024,152,256);memset(j.input+1280,104,256);
         vcs_runtime::invalidate(j.input,1536);
-        if(pass)j.surface=video_pool::surfaces;
+        if(pass)j.surface=&video_pool::surfaces[15];
         bool ok=draw(j);j.surface=nullptr;
         if(!ok)return false;
         bool hd=!(m&1),full=m>2;
@@ -167,6 +179,17 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
     }
     if(!job)return -2;
     Job& j=*job;
+    // Producer-owned Filling jobs are invisible to service(). Clearing can
+    // hand off the kernel gate every 64 KiB without blocking desktop drawing.
+    if(!j.input)j.input=gpu_alloc_video(staging_bytes);
+    if(!j.output)j.output=gpu_alloc_video(output_bytes);
+    if(!j.input||!j.output){release(j);return -1;}
+    // Allocations may yield. Reacquire the window instead of retaining a
+    // pointer across closure, resize or a process-exit cleanup.
+    win=wm_find_window(id);
+    if(!available()||!win||win->is_system||win->owner_pid!=g_current_task->pid||
+       f.canvas_w!=win->canvas_width||f.canvas_h!=win->canvas_height||
+       win->buffer_pitch!=f.canvas_w*4||bytes>win->buffer_pages*PAGE_SIZE){release(j);return -1;}
     if(direct){
         if(video_pool::ready)j.surface=video_pool::acquire(win->owner_pid,token,f.width,f.height);
         if(!j.surface){release(j);return -1;}
@@ -242,6 +265,14 @@ static void service(){
         selected->state=Job::Drawing;
     }
     auto& j=*selected;auto& f=j.frame;
+    if(!j.mapped){
+        unsigned index=&j-jobs;
+        if(!render_map(base+index*step,j.input,staging_bytes)||
+           !render_map(target+index*target_step,j.output,output_bytes)){
+            ready=false;video_pool::ready=false;return;
+        }
+        j.mapped=true;
+    }
     // Retain the pin on an uncertain GPU retirement.
     if(!draw(j)){ready=false;video_pool::ready=false;return;}
     video_pool::drop(j.surface);

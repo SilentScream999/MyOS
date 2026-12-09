@@ -147,6 +147,7 @@ static inline uint64_t rdmsr(uint32_t msr) {
 #define SYS_VIDEO_PRESENT 235u
 #define SYS_READDIR_INFO 236u
 #define SYS_DESKTOP 237u
+#define SYS_USER_ALLOC 238u // bytes -> zeroed private pages, retained until exit
 static int64_t sys_video_present(int,uint64_t,uint64_t);
 #define SYS_AVC_DECODE 234u
 static int64_t sys_avc_decode(uint64_t,uint64_t,uint64_t);
@@ -762,8 +763,36 @@ static __attribute__((noinline)) uint64_t sys_dispatch_eject(uint64_t a1) {
     return vfs_eject(path);
 }
 
+#include "user_arena.h"
+static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
+    auto* task=g_current_task;
+    if(!task||!task->owns_address_space||!task->cr3)return (uint64_t)-1;
+    struct IO {
+        uint64_t cr3;
+        bool mapped(uint64_t va){
+            auto* table=(uint64_t*)(HHDM+cr3);
+            for(int shift=39;shift>=12;shift-=9){
+                uint64_t entry=table[(va>>shift)&511];
+                if(!(entry&PRESENT))return false;
+                if(shift==12||(entry&HUGE))return true;
+                table=(uint64_t*)(HHDM+(entry&PTE_ADDR_MASK));
+            }
+            return false;
+        }
+        void install(uint64_t va){
+            TtyIrqGuard guard;
+            uint64_t phys=alloc_phys_page();
+            map_page_in(cr3,va,phys,USER|WRITABLE|USER_PAGE_OWNED);
+        }
+        void checkpoint(){kernel_gate_checkpoint();}
+    } io{task->cr3};
+    auto address=user_arena_allocate(task->user_arena_used,bytes,io);
+    return address?address:(uint64_t)-1;
+}
+
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     switch (nr) {
+        case SYS_USER_ALLOC:return sys_user_alloc(a1);
         case SYS_DESKTOP: {
             if(a2>SNIP_SHOW_WINDOW)return (uint64_t)-1;
             bool screenshot=g_current_task&&strcmp(g_current_task->executable,"/bin/screenshot.wiz")==0;

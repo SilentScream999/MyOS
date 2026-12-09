@@ -117,6 +117,23 @@ static uint64_t render_new_table() {
     gpu_clflush_nofence(table,4096);gpu_mfence();
     return physical;
 }
+// Reserve page-table structure at boot so lazy video mapping cannot allocate
+// page tables from the compositor. Leaves leaf entries untouched.
+static bool render_reserve(uint64_t address,uint64_t bytes) {
+    for(uint64_t va=address;va<address+bytes;){
+        auto* table=(uint64_t*)(HHDM+g_render_pml4);
+        for(int shift=39;shift>=21;shift-=9){
+            unsigned index=(va>>shift)&511;
+            if(!(table[index]&1)){
+                uint64_t next=render_new_table();if(!next)return false;
+                table[index]=next|3;gpu_clflush_nofence(table+index,8);
+            }
+            table=(uint64_t*)(HHDM+(table[index]&0x0000FFFFFFFFF000ULL));
+        }
+        va=(va+0x200000)&~0x1fffffULL;
+    }
+    gpu_mfence();return true;
+}
 static bool render_map(uint64_t address,const uint8_t* cpu,uint64_t bytes) {
     if((address&4095)||((uint64_t)cpu&4095)||!bytes)return false;
     g_render_tlb_dirty=true;

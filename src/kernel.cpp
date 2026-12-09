@@ -2730,6 +2730,9 @@ extern "C" void kmain(void) {
                     if (flags&(1u<<9)) __asm__ volatile("sti" ::: "memory");
                 }
                 recovery_archive=nullptr; g_recovery_retired=true;
+                uint64_t heap_pages=heap_reclaim_boot();
+                print((char*)"[recovery] Returned idle heap pages in bytes:");
+                to_str(heap_pages,str);print(str);
                 print((char*)"[recovery] Disk shell ready; released recovery heap bytes:");
                 to_str(g_recovery_heap_bytes,str); print(str);
                 print((char*)"[recovery] Released archive pages in bytes:");

@@ -94,6 +94,10 @@ hidden from Start**, rather than starting and crashing.
 Task Manager requires ABI 16. Its GPU tab uses syscall 228 to read device
 identity, clock samples and measured render and blit engine times. ABI 15
 added CPU topology, and ABI 10 added timestamped process categories.
+Video Player requires ABI 25. Syscall 238 allocates zeroed private user pages
+inside a bounded 192 MiB arena, preserving existing ELF/window mappings.
+The runtime requests pages explicitly in small growth chunks and reuses freed
+blocks. All arena pages carry process ownership and are reclaimed at exit.
 Settings requires ABI 23; Screenshot requires ABI 24 for the dimmed selection
 overlay and hidden window creation. Syscall 237 provides owned-window
 wallpaper staging/publication and bounded desktop capture/read/release; image

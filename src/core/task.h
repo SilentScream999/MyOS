@@ -122,6 +122,7 @@ struct Task {
     char document_path[256]; // Optional document supplied by desktop Open with.
     bool owns_address_space; // Private user PML4; kernel tasks never own theirs.
     uint32_t pinned_cpu; // 0 = BSP; dedicated AP tasks are excluded from BSP selection.
+    uint64_t user_arena_used; // explicitly committed pages; reclaimed with CR3
 };
 
 // ── Global PID counter ─────────────────────────────────────────────────────────

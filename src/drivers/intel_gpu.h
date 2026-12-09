@@ -633,6 +633,36 @@ static uint8_t* gpu_alloc_aligned(uint64_t bytes) {
     return p;
 }
 
+// Lazy video allocations run in the producer, never the compositor/IRQ path.
+// Bound clearing between kernel-gate handoffs; retain pages for GPU lifetime.
+static uint8_t* gpu_alloc_video(uint64_t bytes) {
+    auto* raw=(uint8_t*)kmalloc(bytes+4096);
+    if(!raw)return nullptr;
+    auto* pixels=(uint8_t*)(((uint64_t)raw+4095)&~4095ULL);
+    for(uint64_t off=0;off<bytes;){
+        uint64_t n=bytes-off>65536?65536:bytes-off;
+        memset(pixels+off,0,n);off+=n;
+        kernel_gate_checkpoint();
+    }
+    return pixels;
+}
+
+static bool gpu_video_surface_allocate(unsigned index) {
+    if(index>=video_pool::count ||
+       vcs_bytes<=IGPU_RING_BYTES+4096+avc_probe::bytes)return false;
+    if(video_pool::pixels[index])return true;
+    auto* pixels=gpu_alloc_video(video_pool::stride);
+    if(!pixels)return false;
+    // Clearing may let the desktop process a GPU failure/firmware rollback.
+    // Never install a late mapping after that ownership has been released.
+    if(!g_gpu_ready||g_gpu_fw_released||g_gpu_quarantine_sources)return false;
+    uint64_t address=g_vcs_base+IGPU_RING_BYTES+4096+video_pool::surfaces[index].offset();
+    // These pages remain pinned even if a partial mapping fails.
+    if(!gtt_map_range(address,pixels,video_pool::stride))return false;
+    gtt_flush();video_pool::pixels[index]=pixels;
+    return true;
+}
+
 // ─── Framebuffer GGTT check ─────────────────────────────────────────────────
 static bool verify_framebuffer_gtt() {
     if (!fb || !fb->address) { print((char*)"GPU: no framebuffer"); return false; }
@@ -1878,9 +1908,8 @@ static bool vcs_stop(GpuRing& ring){
 static void gpu_probe_kbl_video() {
     if (g_igpu.devid != 0x5916 || !g_vcs_base) return;
     constexpr unsigned legacy=IGPU_RING_BYTES+4096+avc_probe::bytes;
-    auto* memory=gpu_alloc_aligned(vcs_bytes);
-    if(!memory&&vcs_bytes>legacy){vcs_bytes=legacy;memory=gpu_alloc_aligned(legacy);}
-    if(!memory || !gtt_map_range(g_vcs_base,memory,vcs_bytes)){
+    auto* memory=gpu_alloc_aligned(legacy);
+    if(!memory || !gtt_map_range(g_vcs_base,memory,legacy)){
         print((char*)"VCS0 private mapping failed");
         return;
     }
@@ -1945,10 +1974,12 @@ static void gpu_probe_kbl_video() {
                 // Exercise the same legacy-to-pool transition as a verified
                 // stream, then predict from a non-adjacent shared surface.
                 if(size&&vcs_bytes>legacy&&pic.frame>=2){
+                    if(!gpu_video_surface_allocate(pic.frame==2?15:1)){result=18;break;}
                     pic.destination=video_pool::surfaces[pic.frame==2?15:1].offset();
                     if(pic.frame==3)pic.reference=video_pool::surfaces[15].offset();
                 }
-                auto* image=data+pic.dst();
+                auto* image=pic.destination?
+                    video_pool::pixels[(pic.destination-avc_probe::bytes)/video_pool::stride]:data+pic.dst();
                 unsigned n=avc_probe::compressed(data,pic);
                 memset(image,0,avc_probe::surface);
                 gpu_clflush_nofence(image,avc_probe::surface);
@@ -1998,7 +2029,6 @@ static void gpu_probe_kbl_video() {
     if(result)gpu_log_hex("VCS0 test failed or skipped at step",result);
     else if(stopped && release){
         vcs_memory=memory;
-        if(vcs_bytes>legacy)video_pool::memory=memory+legacy;
         print((char*)"VCS0 AVC 720p and 1080p IDR/P PASSED, ring disabled");
     }
 }

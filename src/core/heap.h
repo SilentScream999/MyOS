@@ -327,6 +327,59 @@ static void* krealloc(void* ptr, uint64_t new_size) {
 }
 
 // ── heap_dump ──────────────────────────────────────────────────────────────────
+
+// One-shot boot cleanup, after recovery consumers retire. Detach only whole
+// pages inside free blocks, preserving headers and every live allocation.
+// Keep 4 MiB available for normal desktop allocations; no periodic trim work.
+static uint64_t heap_reclaim_boot() {
+    uint64_t available=0,reclaimed=0;
+    {
+        heap_guard guard;
+        for(auto* b=g_heap_head;b;b=b->next){
+            heap_check(b,"boot reclaim count");
+            if(b->free)available+=b->size-sizeof(HeapBlock);
+        }
+    }
+    constexpr uint64_t reserve=4*1024*1024;
+    while(available>reserve+PAGE_SIZE){
+        uint64_t start=0,bytes=0,overhead=0;
+        {
+            heap_guard guard;
+            for(auto* b=g_heap_head;b;b=b->next){
+                heap_check(b,"boot reclaim");
+                if(!b->free)continue;
+                uint64_t begin=heap_align_up((uint64_t)b+HEAP_MIN_SPLIT,PAGE_SIZE);
+                uint64_t limit=(uint64_t)b+b->size;
+                uint64_t end=limit&~(PAGE_SIZE-1);
+                if(limit!=end && limit-end<HEAP_MIN_SPLIT)end-=PAGE_SIZE;
+                uint64_t budget=(available-reserve)&~(PAGE_SIZE-1);
+                if(end<=begin)continue;
+                if(end-begin>budget)end=begin+budget;
+                if(end<=begin)continue;
+                // The tail contains its own header if an unaligned live
+                // neighbor follows. Freed pages contain no heap metadata.
+                if(end<limit){
+                    overhead=sizeof(HeapBlock);
+                    auto* tail=(HeapBlock*)end;
+                    tail->size=limit-end;tail->free=true;tail->magic=HEAP_MAGIC;
+                    tail->prev=b;tail->next=b->next;
+                    if(b->next)b->next->prev=tail;else g_heap_tail=tail;
+                    b->next=tail;
+                }
+                b->size=begin-(uint64_t)b;
+                start=begin;bytes=end-begin;break;
+            }
+        }
+        if(!bytes)break;
+        free_phys_pages(start-HHDM,bytes/PAGE_SIZE);
+        reclaimed+=bytes;available-=bytes+overhead;
+#ifndef HEAP_HOST_TEST
+        kernel_gate_checkpoint();
+#endif
+    }
+    return reclaimed;
+}
+
 // Debug helper: walk the block list and print a one-line summary per block.
 
 static void heap_dump() {

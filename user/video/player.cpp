@@ -4,6 +4,8 @@
 #include <stddef.h>
 extern "C" void*memcpy(void*,const void*,size_t);
 extern "C" void*memset(void*,int,size_t);
+extern "C" void*malloc(size_t) noexcept;
+extern "C" void*realloc(void*,size_t) noexcept;
 #ifndef VIDEO_PLAYER_TEST
 extern "C" int snprintf(char*,size_t,const char*,...);
 #endif
@@ -31,10 +33,17 @@ static Media*media,*audio_media;
 struct MediaCursor{int64_t at;};
 static MediaCursor video_cursor{},audio_cursor{};
 struct ReadBlock{int64_t base;unsigned size=0;uint64_t used=0;uint8_t data[65536];};
-// Zero-initialized storage stays in BSS. load() invalidates every tag.
+// Commit the read cache only when opening a clip.
 static constexpr unsigned cache_blocks=128;
 static uint64_t load_begin,startup_ms,startup_bytes;
-static ReadBlock read_blocks[cache_blocks];
+static ReadBlock* read_blocks;
+static bool ensure_read_cache(){
+    if(read_blocks)return true;
+    read_blocks=(ReadBlock*)malloc(sizeof(ReadBlock)*cache_blocks);
+    if(!read_blocks)return false;
+    for(unsigned i=0;i<cache_blocks;++i){read_blocks[i].base=-1;read_blocks[i].size=0;read_blocks[i].used=0;}
+    return true;
+}
 static bool prefetch_failed;
 static uint64_t prefetched_bytes;
 static uint64_t read_serial;
@@ -42,7 +51,7 @@ static AudioResampler resampler;
 static int16_t pcm[98320];
 static unsigned pending,sent;
 static const int max_source_w=1920,max_source_h=1080;
-struct VideoFrame{int64_t ms;int w,h,full_range,bt709;void* surface;uint64_t token;mutable bool copied;mutable uint8_t pixels[max_source_w*max_source_h*3/2];};
+struct VideoFrame{int64_t ms;int w,h,full_range,bt709;void* surface;uint64_t token;mutable bool copied;mutable uint8_t* pixels;size_t capacity;};
 // Eight future pictures plus the last displayed I420 picture for redraws.
 static VideoFrame frames[9];
 static const VideoFrame* current_yuv;
@@ -52,8 +61,24 @@ static int color_error;
 static void ensure_rgba();
 static unsigned head,count;
 // Keep the visible image stable while preparing the next queued picture.
-static uint32_t rgba[2][max_source_w*max_source_h];
-static uint32_t *displayed=rgba[0],*staging=rgba[1];
+static uint32_t *displayed,*staging;
+static size_t rgba_capacity;
+// Allocate once per larger source, before playback uses the queue. Keep the
+// same queue depth and double buffering, without maximum-size launch BSS.
+static bool ensure_picture_storage(unsigned w,unsigned h){
+    if(!w||!h||w>max_source_w||h>max_source_h)return false;
+    size_t yuv=w*h+2*((w+1)/2)*((h+1)/2),rgb=w*h*4;
+    for(auto& f:frames)if(f.capacity<yuv){
+        auto* p=(uint8_t*)realloc(f.pixels,yuv);if(!p)return false;
+        f.pixels=p;f.capacity=yuv;
+    }
+    if(rgba_capacity<rgb){
+        auto* p=(uint32_t*)realloc(displayed,rgb);if(!p)return false;displayed=p;
+        p=(uint32_t*)realloc(staging,rgb);if(!p)return false;staging=p;
+        rgba_capacity=rgb;
+    }
+    return true;
+}
 static VideoFrame* prepared;
 static uint64_t prepared_frames,overlap_publishes;
 static int display_width,display_height;
@@ -179,7 +204,7 @@ static void close_media(bool keep_picture=false){
 }
 static void fail(const char*s){char saved[192];native_copy(saved,sizeof(saved),s);close_media();opening=false;has_error=true;note(saved);}
 static ReadBlock* cached(int64_t base){
-    for(auto&b:read_blocks)if(b.base==base)return &b;
+    if(read_blocks)for(unsigned i=0;i<cache_blocks;++i)if(read_blocks[i].base==base)return &read_blocks[i];
     return nullptr;
 }
 static unsigned block_bytes(int64_t base){
@@ -188,11 +213,12 @@ static unsigned block_bytes(int64_t base){
 // A speculative fill performs one bounded read. Demand resumes partial blocks
 // at their exact offset, even if the other cursor has since moved the fd.
 static int fill_block(ReadBlock*&block,int64_t base,bool speculative){
+    if(!ensure_read_cache())return -5;
     uint64_t begin=video_clock_ms();
     if(!block){
         ++video_read_misses;
         block=&read_blocks[0];
-        for(auto&b:read_blocks)if(b.base<0||b.used<block->used)block=&b;
+        for(unsigned i=0;i<cache_blocks;++i){auto& b=read_blocks[i];if(b.base<0||b.used<block->used)block=&b;}
         block->base=base;block->size=0;
     }
     block->used=++read_serial;
@@ -279,7 +305,9 @@ static void load(const char*candidate){
     color_error=gpu_color?0:-1;color_queued=direct_queued=overlay_queued=color_busy=0;
     load_begin=video_clock_ms();startup_ms=startup_bytes=0;
     file_size=info.size;native_copy(path,sizeof(path),next);opening=true;has_error=false;note("Opening video...");render();
-    prefetch_failed=false;prefetched_bytes=0;video_cursor=audio_cursor={};read_serial=0;for(auto&b:read_blocks){b.base=-1;b.size=0;b.used=0;}
+    if(!ensure_read_cache()){fail("Not enough memory to open video.");return;}
+    prefetch_failed=false;prefetched_bytes=0;video_cursor=audio_cursor={};read_serial=0;
+    for(unsigned i=0;i<cache_blocks;++i){auto& b=read_blocks[i];b.base=-1;b.size=0;b.used=0;}
     video_read_misses=video_read_hits=video_read_bytes=video_max_read_ms=0;
     media=media_open_tracks(&video_cursor,read_media,seek_media,cancel_media,1);
     if(!media){fail(media_error());return;}
@@ -321,7 +349,7 @@ static void convert(VideoFrame&dst,const MediaFrame&f){
     dst.token=dst.surface?f.token:0;dst.copied=false;
     if(f.surface){
         if(!dst.surface&&media_surface_copy(f.surface,dst.pixels,f.width,f.height)<0)
-            memset(dst.pixels,0,sizeof(dst.pixels));
+            memset(dst.pixels,0,f.width*f.height+2*((f.width+1)/2)*((f.height+1)/2));
         return;
     }
     unsigned cw=(f.width+1)/2,ch=(f.height+1)/2;
@@ -480,6 +508,7 @@ static void tick(){
         position=current_position();
         if(f.ms<seek_target){++video_frames_dropped;continue;}
         if(started)media_report_lag(media,position-f.ms);
+        if(!ensure_picture_storage(f.width,f.height)){fail("Not enough memory for video frames.");return;}
         convert(frames[(head+count)%9],f);++count;
         picture_ready=true;
         present();

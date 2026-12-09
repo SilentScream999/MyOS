@@ -38,21 +38,56 @@ typedef struct Block { size_t size; struct Block *next; int free; } Block;
 #ifndef DOOM_HEAP_BYTES
 #define DOOM_HEAP_BYTES (24*1024*1024)
 #endif
+#ifndef DOOM_HEAP_DYNAMIC
 static union { max_align_t alignment; unsigned char bytes[DOOM_HEAP_BYTES]; } heap;
+#else
+static size_t heap_committed;
+#endif
 static Block *blocks;
-void *doom_heap_base(void){return heap.bytes;}
+void *doom_heap_base(void){
+#ifdef DOOM_HEAP_DYNAMIC
+    return blocks;
+#else
+    return heap.bytes;
+#endif
+}
 void *malloc(size_t n){
-    if(!n)n=1;if(n>sizeof(heap.bytes)-sizeof(Block)-15){errno=ENOMEM;return NULL;}
+    if(!n)n=1;
+#ifdef DOOM_HEAP_DYNAMIC
+    if(n>DOOM_HEAP_BYTES-32){errno=ENOMEM;return NULL;}
+#else
+    if(n>sizeof(heap.bytes)-sizeof(Block)-15){errno=ENOMEM;return NULL;}
+#endif
     n=(n+15)&~(size_t)15;
+#ifndef DOOM_HEAP_DYNAMIC
     if(!blocks){blocks=(Block*)heap.bytes;*blocks=(Block){sizeof(heap.bytes)-32,NULL,1};}
+#endif
+    for(;;){
     for(Block*b=blocks;b;b=b->next)if(b->free&&b->size>=n){
         if(b->size>=n+48){Block*next=(Block*)((char*)b+32+n);*next=(Block){b->size-n-32,b->next,1};b->next=next;b->size=n;}
         b->free=0;return(char*)b+32;
     }
+#ifdef DOOM_HEAP_DYNAMIC
+    Block*tail=blocks;while(tail&&tail->next)tail=tail->next;
+    size_t needed=n+32;
+    if(tail&&tail->free)needed-=tail->size+32;
+    size_t bytes=(needed+65535)&~(size_t)65535;
+    if(bytes>DOOM_HEAP_BYTES-heap_committed){errno=ENOMEM;return NULL;}
+    long address=doom_call(238,bytes,0,0,0,0);
+    if(address<=0){errno=ENOMEM;return NULL;}
+    Block*added=(Block*)address;*added=(Block){bytes-32,NULL,1};
+    if(tail){
+        if(tail->free&&(char*)tail+32+tail->size==(char*)added)tail->size+=bytes;
+        else tail->next=added;
+    }else blocks=added;
+    heap_committed+=bytes;
+#else
     errno=ENOMEM;return NULL;
+#endif
+    }
 }
 void free(void*p){if(!p)return;Block*b=(Block*)((char*)p-32);b->free=1;
-    for(b=blocks;b&&b->next;){if(b->free&&b->next->free){b->size+=32+b->next->size;b->next=b->next->next;}else b=b->next;}}
+    for(b=blocks;b&&b->next;){if(b->free&&b->next->free&&(char*)b+32+b->size==(char*)b->next){b->size+=32+b->next->size;b->next=b->next->next;}else b=b->next;}}
 void*calloc(size_t n,size_t s){if(s&&n>(size_t)-1/s)return NULL;void*p=malloc(n*s);if(p)memset(p,0,n*s);return p;}
 void*realloc(void*p,size_t n){if(!p)return malloc(n);if(!n){free(p);return NULL;}Block*b=(Block*)((char*)p-32);if(n<=b->size)return p;void*q=malloc(n);if(q){memcpy(q,p,b->size);free(p);}return q;}
 char*strdup(const char*s){size_t n=strlen(s)+1;char*p=malloc(n);if(p)memcpy(p,s,n);return p;}

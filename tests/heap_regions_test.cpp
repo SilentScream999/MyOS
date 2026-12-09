@@ -42,6 +42,7 @@ static uint64_t alloc_phys_pages(uint64_t count) {
     cursor += PAGE_SIZE;
     return result;
 }
+static void free_phys_pages(uint64_t,uint64_t) { assert(false&&"this test does not trim"); }
 static void print(char*) {}
 static void to_hex(uint64_t, char*) {}
 static void to_str(uint64_t, char*) {}

@@ -86,9 +86,13 @@ claiming no visible lag. QEMU does not execute the physical Intel copy path.
 
 The desktop RAM HUD reports physical pages allocated from the PMM, including
 free space retained inside kernel heap arenas. `kfree` coalesces blocks for
-reuse but does not return those arena pages to the PMM. Recovery archive
-unpacking creates a substantial boot high-water mark even after RAMFS payloads
-are released. This figure is not the same as live heap payload bytes.
+reuse. After the disk shell starts and recovery retires, a one-shot cleanup
+returns whole pages inside free heap blocks to the PMM, leaving about 4 MiB
+free for normal desktop allocations. Heap headers and live allocations remain
+owned, including all pinned GPU buffers. Returned spans can back contiguous
+heap growth as well as individual pages; clearing stays outside allocator
+locks. Recovery RAM remains intact on a fallback boot. The HUD figure is not
+the same as live heap payload bytes.
 
 During the Settings/Screenshot push review, a cold 1920x1080 CPU-mode QEMU USB
 boot reported 131.95 MiB PMM allocation: 117.14 MiB heap reservation, 49.75 MiB
@@ -97,13 +101,22 @@ was running; capture/upload owners were zero and recovery was retired. Evidence:
 `.storage-test/settings-screenshot-boot-ram.log`. These are emulator measurements,
 not a decomposition of the owner's reported 225 MiB E470 hardware boot.
 
-The E470's Kaby Lake GPU path can additionally allocate about 56.1 MiB for its
-AVC probe and 16-surface video pool when GGTT capacity permits. It also pins two
+With boot heap reclamation, the same cold 1080p CPU boot reports 68.74 MiB
+PMM allocation, 53.92 MiB heap reservation, 49.75 MiB live heap payload and
+4.00 MiB free heap capacity: 63.21 MiB less allocated RAM. Evidence:
+`.storage-test/boot-memory-current.json` and `tests/qemu_boot_memory_test.py`.
+
+The E470's Kaby Lake GPU path previously allocated about 56.1 MiB for its
+AVC probe and 16-surface video pool when GGTT capacity permitted. It now backs
+only the two decode frames required by the existing boot verification, and
+one of four presentation pairs. The remaining video buffers are allocated on
+first use, deferring about 76 MiB total. It also pins two
 scanouts, recovery/render targets and boot verification allocations. Each
 1920x1080 32-bit surface is about 7.91 MiB (before pitch/alignment overhead).
 The 64 MiB GGTT source window is address-space reservation, not an unconditional
-64 MiB RAM allocation. Lazy video allocation and safe retirement of boot-only
-GPU test targets are potential memory reductions requiring hardware validation.
+64 MiB RAM allocation. GPU contexts, boot test targets, scanouts and recovery
+buffers remain pinned, including on uncertain GPU retirement. Physical Intel
+playback/startup and frame pacing still require hardware validation.
 
 Settings' 48 MiB arena and Screenshot's 32 MiB capture array belong to their
 application ELF BSS; the loader allocates them when those apps launch, not merely

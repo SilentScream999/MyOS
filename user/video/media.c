@@ -82,7 +82,13 @@ AVBufferRef* wyz_surface_new(unsigned w,unsigned h){
 void* media_surface_hold(void* ref){return av_buffer_ref(ref);}
 void media_surface_drop(void* ref){AVBufferRef* r=ref;av_buffer_unref(&r);}
 int wyz_surface_read(WyzSurface* s,uint8_t** planes,const int* stride,unsigned w,unsigned h){
-    static uint8_t nv12[1920*1088*3/2];
+    static uint8_t* nv12;
+    static unsigned capacity;
+    unsigned bytes=s->w*s->h*3/2;
+    if(bytes>capacity){
+        uint8_t* next=av_realloc(nv12,bytes);if(!next)return -1;
+        nv12=next;capacity=bytes;
+    }
     if(w>s->w||h>s->h||surface_op(s,nv12))return -1;
     ++timing.readbacks;
     for(unsigned y=0;y<h;++y)memcpy(planes[0]+y*stride[0],nv12+y*s->w,w);
