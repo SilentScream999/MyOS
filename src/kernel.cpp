@@ -408,6 +408,7 @@ static void log_menu_opens(uint64_t now){
 }
 
 static void process_exit_ui(pid_t pid) {
+    gpu_video::task_departed(pid);
     vcs_runtime::reap(pid);
     hda::task_departed(pid);
     bool foreground = pid == g_terminal_foreground_pid;
@@ -1184,6 +1185,7 @@ void compositor_thread_main() {
         wm_collect_retired_surfaces();
         wm_desktop_frame_begin();
         gpu_video::service();
+        gpu_video::collect();
         wm_flush_log_updates();
         wm_titlebar_hover_damage();
         uint64_t frame_interval = (tsc_hz / 60);

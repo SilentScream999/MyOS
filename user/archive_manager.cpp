@@ -170,7 +170,7 @@ static unsigned frame=0;
 static int selected=-1,scroll=0;
 static void note(const char* text);
 struct ArchiveRow {char name[256];bool directory;uint64_t size;};
-static ArchiveRow rows[ZipArchive::max_entries];
+static NativeBuffer<ArchiveRow,ZipArchive::max_entries> rows;
 static unsigned row_count=0;
 static bool row_selection[ZipArchive::max_entries],extract_members[ZipArchive::max_entries],rows_ready=false;
 static int selection_anchor=-1,last_click=-1;static unsigned last_click_frame=0;
@@ -388,7 +388,9 @@ static void render_archive_panel(){
 }
 static void open_archive(const char* path){
     if(extraction.active()||extraction_window)return;rows_ready=false;archive_folder[0]=0;row_count=0;selected=-1;scroll=0;extraction.root[0]=0;extraction.done=0;extraction.success=false;
-    more_options=details_panel=test_panel=false;archive.open(path);native_copy(archive_path_field,256,path);tool_parent(path,destination);
+    more_options=details_panel=test_panel=false;archive.open(path);
+    if(archive.indexing&&!rows.ensure(archive.expected))archive.fail("Not enough memory for archive rows.");
+    native_copy(archive_path_field,256,path);tool_parent(path,destination);
     file_info info{};if(remembered_destination[0]&&sys_stat(remembered_destination,&info)==0&&info.type==2)native_copy(destination,256,remembered_destination);
     note(archive.error);
 }

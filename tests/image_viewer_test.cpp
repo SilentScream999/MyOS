@@ -86,7 +86,8 @@ int main(int argc,char** argv){
     // Repeated replacement and failed decodes must return scratch to the arena.
     for(int i=0;i<100;++i){assert(load("/home/alpha.png"));assert(!load("/home/bad.png"));assert(load("/home/photo.jpg"));}
     image_free(&picture);
-    assert(heap_head&&heap_head->free&&!heap_head->next&&heap_head->size==VIEWER_HEAP-sizeof(ViewerBlock));
-    void* full=image_allocate(VIEWER_HEAP-sizeof(ViewerBlock));assert(full);assert(!image_allocate(16));image_deallocate(full);
+    assert(native_image_heap.head&&native_image_heap.head->free&&!native_image_heap.head->next);
+    assert(native_image_heap.committed<48ull*1024*1024);
+    void* full=image_allocate(48ull*1024*1024-sizeof(decltype(native_image_heap)::Block));assert(full);assert(!image_allocate(16));image_deallocate(full);
     puts("Image Viewer load, failure preservation, zoom, pan and arena lifetime passed.");
 }

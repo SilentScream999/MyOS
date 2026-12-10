@@ -4,12 +4,19 @@ static NativeSurface overlay_surface{};
 static bool snip_mode=false,overlay_visible=false,shortcut_launch=false;
 static uint64_t dim_done;
 static SnipRect snip_selected{},painted_selection{};
-static SnipRepair snip_repair{};
 static SnipRect snip_hint(){int w=overlay_surface.w-24;if(w>420)w=420;return {(overlay_surface.w-w)/2,16,w,38};}
+static bool snip_outline_pending(){return snip_selected.x!=painted_selection.x||snip_selected.y!=painted_selection.y||
+    snip_selected.w!=painted_selection.w||snip_selected.h!=painted_selection.h;}
+static bool snip_publish_outline(){
+    auto r=snip_selected,h=snip_hint();
+    SelectionOutline outline{r.x,r.y,r.w,r.h,h.x,h.y,h.w,h.h};
+    if(native_desktop(overlay_window,SNIP_SET_SELECTION,&outline,0,sizeof(outline))==(uint64_t)-1)return false;
+    painted_selection=snip_selected;return true;
+}
 static void finish_snip(bool accepted,bool focus=true){
     if(!accepted)native_desktop(0,SNIP_TAKE_REQUEST);
     if(overlay_window)native_call(202,overlay_window);overlay_window=0;overlay_surface={};overlay_visible=false;
-    snip_repair={};snip_mode=false;dragging=false;
+    snip_mode=false;dragging=false;
     native_desktop(window,CAPTURE_RELEASE);
     if(accepted){selection={snip_selected.x,snip_selected.y,snip_selected.w,snip_selected.h};
         has_picture=true;preview_pending=true;preview_row=0;note("Region captured. Choose Save PNG to save it.");}
@@ -30,19 +37,19 @@ static void overlay_prepare(){
     if(end==total){
         auto r=snip_hint();overlay_surface.rect(r.x,r.y,r.w,r.h,0xff242032);
         overlay_surface.centered_text(r.x,r.y,r.w,r.h,"Drag to select a region | Esc to cancel",0xffeee8fa,12);
+        snip_selected=painted_selection={};dragging=false;
+        if(!snip_publish_outline()){finish_snip(false);note("Could not prepare the selection outline.");return;}
         native_desktop(overlay_window,SNIP_SHOW_WINDOW);overlay_visible=true;
-        snip_selected=painted_selection={};snip_repair={};dragging=false;
     }
 }
 static void overlay_work(){
     if(!snip_mode||job!=IDLE)return;
     if(!overlay_visible){overlay_prepare();return;}
     if(native_desktop(overlay_window,SNIP_SHOW_WINDOW,nullptr,1)!=1){finish_snip(false,false);return;}
-    if(!snip_repair.pending()&&(snip_selected.x!=painted_selection.x||snip_selected.y!=painted_selection.y||snip_selected.w!=painted_selection.w||snip_selected.h!=painted_selection.h))
-        snip_repair.begin(painted_selection,snip_selected,overlay_surface.w,overlay_surface.h);
-    if(snip_repair.pending()){
-        snip_repair.step(overlay_surface.pixels,pixels,overlay_surface.w,snip_hint(),[](SnipRect r){native_call(204,overlay_window,r.x,r.y,r.w,r.h);});
-        if(!snip_repair.pending())painted_selection=snip_repair.target;
+    // Publish one immutable rectangle. The visible capture stays untouched;
+    // the compositor repairs both perimeters and presents the complete outline.
+    if(snip_outline_pending()&&!snip_publish_outline()){
+        finish_snip(false);note("Could not update the selection outline.");
     }
 }
 static void overlay_event(const NativeEvent& e){

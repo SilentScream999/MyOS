@@ -102,6 +102,28 @@ static uint64_t      pmm_free_count = 0;
 struct PhysFreeExtent { PhysFreeExtent* next; uint64_t pages; };
 static PhysFreeExtent* pmm_free_extents;
 
+// Caller holds PmmGuard. Keep spans ordered and merge both physical neighbors;
+// a small window carved out of a display-sized span must rejoin it on return.
+static void pmm_return_extent(uint64_t phys,uint64_t count){
+    if(!count)return;
+    PhysFreeExtent* previous=nullptr;auto** link=&pmm_free_extents;
+    while(*link&&(uint64_t)*link-HHDM<phys){previous=*link;link=&(*link)->next;}
+    auto* next=*link;
+    if(previous&&(uint64_t)previous-HHDM+previous->pages*PAGE_SIZE==phys){
+        previous->pages+=count;
+        if(next&&phys+count*PAGE_SIZE==(uint64_t)next-HHDM){
+            previous->pages+=next->pages;previous->next=next->next;
+        }
+    }else{
+        auto* extent=(PhysFreeExtent*)(HHDM+phys);
+        extent->pages=count;extent->next=next;*link=extent;
+        if(next&&phys+count*PAGE_SIZE==(uint64_t)next-HHDM){
+            extent->pages+=next->pages;extent->next=next->next;
+        }
+    }
+    pmm_free_count+=count;
+}
+
 // Caller holds PmmGuard. Allocate from the end so the extent header stays put.
 static uint64_t pmm_take_extent(uint64_t count) {
     for(auto** link=&pmm_free_extents;*link;link=&(*link)->next){
@@ -274,6 +296,13 @@ uint64_t alloc_phys_pages(uint64_t count) {
                 r.bump += size;
                 break;
             }
+            // Preserve shorter usable tails for smaller requests rather than
+            // silently dropping them from accounting when advancing regions.
+            if(r.bump<r.end){
+                uint64_t pages=(r.end-r.bump)/PAGE_SIZE;
+                pmm_return_extent(r.bump,pages);r.bump=r.end;
+                addr=pmm_take_extent(count);
+            }
             pmm_cur_region++;
         }
     }
@@ -307,9 +336,7 @@ static void free_phys_pages(uint64_t phys,uint64_t count) {
     if(!count)return;
     if(count==1){free_phys_page(phys);return;}
     PmmGuard guard;
-    auto* extent=(PhysFreeExtent*)(HHDM+phys);
-    extent->pages=count;extent->next=pmm_free_extents;
-    pmm_free_extents=extent;pmm_free_count+=count;
+    pmm_return_extent(phys,count);
 }
 
 // ── Memory Usage Helpers ─────────────────────────────────────────────────────

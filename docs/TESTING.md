@@ -41,6 +41,61 @@ Fresh processes must recover the new marker and document unchanged. Independent
 
 ## Boot memory
 
+### Active playback and application closure
+
+`python3 tests/qemu_playback_memory_test.py` plays an original 720p clip with
+audio and closes while frames are still playing, repeating four times by
+default. It records PMM/live/free heap and new live metadata blocks, checks
+audio/retirement ownership and rejects cumulative PMM growth above 1 MiB after
+warmup. `--observe` records a baseline; `--cycles N` sets repetitions. Fixtures
+and the USB clone are private. Evidence: `playback-memory-current.json`.
+
+`python3 tests/qemu_app_lifecycle_test.py --cycles 2` loads images/text/ZIPs,
+captures, plays music/video and opens the remaining bundled apps/console host.
+It closes each and compares another full cycle against warmed shared resources,
+checking no retired windows/surfaces or audio owners remain. It uses the helper
+in `qemu_memory_probe.py` for consistent paused snapshots; no physical USB is
+written. Prepare the original playback clip with the playback test first.
+CPU-only QEMU cannot establish Intel decode/presentation retirement. GPU host
+tests simulate repeated playback close/reopen, incomplete engines, held readers,
+producer restart during collection, unmap failures and boot-pinned resources.
+Physical allocator tests also reproduce the native small-window/full-display
+resize pattern 128 times without consuming new bump RAM, verify coalescing on
+both sides, preserve holes and account for short tails across region changes.
+
+For exact ownership use `--physical` on the app lifecycle test. A temporary
+shared RAM backend lets it compare free-page inventories and check that newly
+retained pages after warmup belong only to the live launcher Terminal. Terminal
+scrollback growth is recorded separately from app closure. In the final two
+cycles, the 256 KiB residual matches that Terminal's 64 -> 320 KiB heap, with
+zero newly retained pages outside its address space. Normal mode keeps the
+lighter RAM-budget check. `qemu_physical_lifetime_probe.py` also checks direct
+editor open/save/close; `--document-launch` uses the launcher fixture prepared
+by the mixed-app test. Both three-cycle runs return identical physical free
+sets after every close and after idle.
+
+### Capture closure and selection cursor
+
+`python3 tests/qemu_screenshot_memory_test.py` cold boots a private 1080p USB
+clone, uses Win+Shift+S, accepts a region, maximizes/restores and closes Screenshot
+three times. It checks enlarged preview pixels against the frozen source and
+the rendered app canvas, including pixels beyond the former 720x400 cap.
+It checks capture pages/owners and retired window queues, live heap and PMM
+close-time budgets, and writes `.storage-test/screenshot-memory-current.json`.
+`--observe` records accounting without enforcing the RAM budgets for baseline
+comparisons. Physical-page tests include repeated same-size contiguous reuse;
+desktop-service tests verify exact span returns and failed-DMA pin retention.
+`make test-gpu-render` also checks upload page ownership across repeated growth/
+retirement cycles, incomplete retirement, allocation/unmap failure and partial
+mapping failure with both spans retained. QEMU does not exercise Intel DMA.
+
+`make test-app-memory` guards loader-backed data+BSS for all bundled apps and
+the console, plus ABI 25/26 declarations. `tests/qemu_apps_memory_test.py` boots a
+private 1080p USB clone, checks empty image/capture/list heaps and bounded
+Notepad layout, and measures two launch/close cycles across six desktop apps.
+Evidence goes to `.storage-test/apps-memory-current.json`. See
+[Application memory](APP_MEMORY.md) for the migration/audit and retained budgets.
+
 `make test-heap-regions test-physical-pages` covers boot heap page detachment,
 live neighbors and split headers, exact PMM accounting, contiguous reuse,
 zeroing, separated extents and concurrent ownership. `make test-gpu-render`
@@ -381,6 +436,13 @@ mismatch. The captured result is `.storage-test/caret-pointer-passed.png`.
   Unchanged overlays can skip writes, but scene blits must force their reapplication
   to avoid missing cursor/outline pixels. Check `qemu_pointer_perf_test.py` and
   `window_overlay_test.cpp` if trails, corners or CPU costs regress.
+- **Screenshot selection tearing:** ABI 26 publishes complete rectangle metadata
+  instead of modifying the visible capture in multiple repair steps. Sanitized
+  overlay tests validate every transition write, hint clipping, 4K perimeter-only
+  work and ink-only drawing on a hidden GPU scene with a poisoned retained master.
+  `qemu_desktop_capture_test.py` checks all non-cursor pixels while reversing,
+  shrinking, crossing the instruction panel and expanding the rectangle. Physical
+  Intel vblank behavior still requires laptop testing.
 - **Shell caret and thin-line artifact:** inactive/covered carets stop blinking.
   The line exposing a background window came from dropping the last window-copy
   row of a tiny caret repaint. `wm.h` now converts inclusive damage maxima to

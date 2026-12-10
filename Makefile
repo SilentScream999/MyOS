@@ -456,6 +456,10 @@ test-console:
 	.storage-test/console-render-test
 .PHONY: test-console
 
+.PHONY: test-app-memory
+test-app-memory: $(addsuffix .elf,settings image_viewer screenshot explorer notepad archive_manager extract doom video_player music_player file_search task_manager glass_test) build/console.elf
+	python3 tests/app_memory_budget_test.py
+
 test-resize:
 	mkdir -p .storage-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/window_resize_test.cpp -o .storage-test/window-resize-test
@@ -488,6 +492,8 @@ bundle_demo.elf: user/bundle_demo.o
 user/explorer.o user/archive_manager.o user/extract.o: user/native_dialog.h
 user/explorer.o: user/explorer_listing.h user/native_list.h user/explorer_preferences.h src/core/file_exchange_protocol.h
 user/archive_manager.o user/extract.o: user/native_list.h
+user/settings.o user/image_viewer.o user/screenshot.o user/explorer.o user/notepad.o user/archive_manager.o user/extract.o user/console.o: user/native_memory.h
+user/image_viewer.o: user/native_image_heap.h
 user/explorer.o user/notepad.o user/archive_manager.o user/extract.o: src/gui/window_input.h
 
 user/explorer.o: user/explorer.cpp user/file_search_engine.h user/zip_create.h user/zip_deflate.h user/zip_archive.h user/native_file_dialog.h user/native_tools.h user/explorer_trash.h user/native_ui.h user/native_audio.h user/native_text.h user/native_controls.h src/fs/fileinfo.h src/gui/window_input.h src/gui/power_icons.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/gui/ui_font.h src/gui/ui_font_data.h
@@ -507,7 +513,7 @@ settings.elf: user/settings.o user/image_codec.o
 user/screenshot.o: user/screenshot.cpp user/native_desktop.h src/gui/desktop_protocol.h user/png_stream.h user/zip_deflate.h user/native_ui.h user/native_file_dialog.h user/native_text.h user/native_controls.h user/native_dialog.h src/gui/ui_font.h src/gui/ui_font_data.h .storage-test/user-config
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-user/screenshot.o: user/screenshot_overlay.h user/snip_selection.h
+user/screenshot.o: user/screenshot_overlay.h user/snip_selection.h src/gui/selection_outline.h
 
 screenshot.elf: user/screenshot.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
@@ -540,6 +546,9 @@ test-desktop-tools:
 .PHONY: test-desktop-tools
 
 test-desktop-capture:
+	mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/native_memory_test.cpp -o .storage-test/native-memory-test
+	.storage-test/native-memory-test
 	python3 tests/run_desktop_capture_tests.py
 .PHONY: test-desktop-capture
 

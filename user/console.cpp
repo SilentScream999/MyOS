@@ -1,13 +1,14 @@
 #include "user/native_ui.h"
 #include "src/gui/font8x8_basic.h"
 #include "src/core/app.h"
+#include "user/native_memory.h"
 // Match the shell: an unstretched 8x8 bitmap in an 8x10 character cell.
 constexpr int CELL_W=8,CELL_H=10,MAX_COLS=480,MAX_ROWS=216,HISTORY_ROWS=500;
 static int W=800,H=600,COLS=100,ROWS=60;
 static char cells[MAX_ROWS][MAX_COLS];static int col=0,row=0,escape=0;
 static uint32_t colors[MAX_ROWS][MAX_COLS];
-static char history[HISTORY_ROWS][MAX_COLS];
-static uint32_t history_colors[HISTORY_ROWS][MAX_COLS];
+struct HistoryLine {char cells[MAX_COLS];uint32_t colors[MAX_COLS];};
+static NativeBuffer<HistoryLine,HISTORY_ROWS> history;
 static int history_start=0,history_size=0,view_offset=0;
 static uint32_t text_color=0xffffffff;
 static char transcript[262144];static unsigned transcript_start=0,transcript_size=0;
@@ -60,8 +61,12 @@ static void terminal_char(char ch) {
     else if((unsigned char)ch>=32){cells[row][col]=ch;colors[row][col]=text_color;if(++col==COLS){col=0;++row;}}
     if(row==ROWS){
         int saved=(history_start+history_size)%HISTORY_ROWS;
-        for(int x=0;x<COLS;++x){history[saved][x]=cells[0][x];history_colors[saved][x]=colors[0][x];}
-        if(history_size<HISTORY_ROWS)++history_size;else history_start=(history_start+1)%HISTORY_ROWS;
+        unsigned capacity=history.capacity?history.capacity:16;
+        if((unsigned)saved>=capacity){capacity*=2;if(capacity>HISTORY_ROWS)capacity=HISTORY_ROWS;}
+        if(history.ensure(capacity)){
+            for(int x=0;x<COLS;++x){history[saved].cells[x]=cells[0][x];history[saved].colors[x]=colors[0][x];}
+            if(history_size<HISTORY_ROWS)++history_size;else history_start=(history_start+1)%HISTORY_ROWS;
+        }
         if(view_offset&&view_offset<history_size)++view_offset;
         for(int y=1;y<ROWS;++y)for(int x=0;x<COLS;++x){cells[y-1][x]=cells[y][x];colors[y-1][x]=colors[y][x];}
         for(int x=0;x<COLS;++x)cells[ROWS-1][x]=0;row=ROWS-1;}
@@ -88,8 +93,8 @@ static void render(uint64_t win) {
         bool past=source<history_size;
         int saved=(history_start+source)%HISTORY_ROWS;
         int live=source-history_size;
-        unsigned char c=past?history[saved][x]:cells[live][x];if(c<32||c>126)continue;
-        uint32_t color=past?history_colors[saved][x]:colors[live][x];
+        unsigned char c=past?history[saved].cells[x]:cells[live][x];if(c<32||c>126)continue;
+        uint32_t color=past?history[saved].colors[x]:colors[live][x];
         for(int gy=0;gy<8;++gy)for(int gx=0;gx<8;++gx)if(font8x8_basic[c][gy]&(1u<<gx))
             screen.rect(x*CELL_W+gx,y*CELL_H+gy,1,1,color);}
     cursor_drawn=running&&active&&!view_offset&&cursor_visible;

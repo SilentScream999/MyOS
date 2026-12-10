@@ -94,19 +94,22 @@ hidden from Start**, rather than starting and crashing.
 Task Manager requires ABI 16. Its GPU tab uses syscall 228 to read device
 identity, clock samples and measured render and blit engine times. ABI 15
 added CPU topology, and ABI 10 added timestamped process categories.
-Video Player requires ABI 25. Syscall 238 allocates zeroed private user pages
+Video Player, Settings, Image Viewer, Explorer, Notepad, Archive
+Manager, Extract and Doom require ABI 25. Syscall 238 allocates zeroed private user pages
 inside a bounded 192 MiB arena, preserving existing ELF/window mappings.
 The runtime requests pages explicitly in small growth chunks and reuses freed
 blocks. All arena pages carry process ownership and are reclaimed at exit.
-Settings requires ABI 23; Screenshot requires ABI 24 for the dimmed selection
-overlay and hidden window creation. Syscall 237 provides owned-window
+Wallpaper staging arrived in ABI 23 and hidden screenshot selection in ABI 24.
+Screenshot requires ABI 26 for compositor-owned immutable selection outlines;
+it also uses ABI 25 private allocation.
+Syscall 237 provides owned-window
 wallpaper staging/publication and bounded desktop capture/read/release; image
 preparation and PNG saving run in userspace. See [Desktop tools](DESKTOP_TOOLS.md).
 ABI 6 added common file-dialog window identity.
 ABI 5 added document launch paths and Open with.
 ABI 4 added native window resizing; ABI 3 added independent desktop launches and
 private console sessions. ABI 1 through 6 packages remain supported; File Explorer
-and Notepad require ABI 7. Older windowed
+and Notepad originally required ABI 7 and now use ABI 25 allocation. Older windowed
 apps can still be resized through compositor scaling.
 
 Use `type=gui` for windowed apps or `type=console` for terminal programs. An

@@ -15,6 +15,8 @@ build/doom/%.o: third_party/doomgeneric/%.c
 build/doom/runtime.o build/doom/sound.o build/doom/music.o build/doom/gm.o build/doom/wad.o: build/doom/%.o: user/doom/%.c
 	@mkdir -p build/doom
 	$(CC) $(DOOM_FLAGS) -std=gnu11 -MMD -MP -c $< -o $@
+build/doom/runtime.o: DOOM_FLAGS += -DDOOM_HEAP_DYNAMIC
+build/doom/runtime.o: user/doom/doom.mk
 build/doom/opal.o: third_party/opal/opal.c third_party/opal/opal.h
 	@mkdir -p build/doom
 	$(CC) $(DOOM_FLAGS) -std=gnu11 -MMD -MP -c $< -o $@

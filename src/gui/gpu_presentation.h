@@ -72,6 +72,7 @@ static inline bool gpu_scanout_use_streaming_copy(bool readback_ok,uint64_t cpu_
 }
 
 static inline bool gpu_overlay_equal(const OverlayFrame& a,const OverlayFrame& b) {
+    if(!selection_outline_equal(a.selection,b.selection))return false;
     if(a.cursor.x!=b.cursor.x || a.cursor.y!=b.cursor.y ||
        a.cursor.edges!=b.cursor.edges || a.cursor.buttons!=b.cursor.buttons || a.count!=b.count||!drag_badge_equal(a.badge,b.badge))return false;
     for(unsigned i=0;i<a.count;++i){

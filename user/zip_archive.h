@@ -1,6 +1,7 @@
 #ifndef WYZAR_ZIP_ARCHIVE_H
 #define WYZAR_ZIP_ARCHIVE_H
 #include "native_tools.h"
+#include "native_memory.h"
 // ZIP record layout: https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
 // Bounded single-disk ZIP32/ZIP64, stored/Deflate, ASCII paths only.
 static uint16_t zip16(const uint8_t* p){return p[0]|(uint16_t)p[1]<<8;}
@@ -38,7 +39,7 @@ struct ZipArchive {
     // The VFS seek ABI is signed 64-bit. Keep every range and sum within it.
     static constexpr uint64_t max_compressed=INT64_MAX,max_output=INT64_MAX,
         max_total=INT64_MAX,max_archive=INT64_MAX;
-    ZipEntry entries[max_entries]{};
+    NativeBuffer<ZipEntry,max_entries> entries;
     int64_t fd=-1;uint64_t bytes=0,central=0,central_end=0,cursor=0,total=0;
     unsigned count=0,expected=0;bool indexing=false,ready=false,is_zip64=false;
     char path[256]{};const char* error="Open a ZIP archive.";
@@ -124,6 +125,7 @@ struct ZipArchive {
         else if(disk||directory_disk||disk_entries!=all_entries)return fail("Split archives are not supported.");
         if(entry_count>max_entries)return fail("Archive exceeds the 4,096-entry application limit.");
         if(central>end_offset||size>end_offset-central||size!=end_offset-central)return fail("Invalid ZIP directory bounds.");
+        if(!entries.ensure(entry_count))return fail("Not enough memory for the archive directory.");
         expected=(unsigned)entry_count;central_end=end_offset;cursor=central;indexing=true;error="Reading archive directory...";return true;
     }
     void step(unsigned budget=16){

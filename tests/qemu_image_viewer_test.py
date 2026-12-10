@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Explorer image launch, PNG/JPEG viewing, dialogs, zoom and warm Start cache.
 
-Build: make iso PERSIST_DISK=.storage-test/viewer-seed.img ROOT_MIB=64
+Build: make iso
 Run: python3 tests/qemu_image_viewer_test.py
 """
 from pathlib import Path
@@ -20,7 +20,7 @@ from image_io import copy_sparse
 
 def main():
     fixtures()
-    seed=OUT/'viewer-seed.img';image=OUT/'viewer-qemu.img';partition=OUT/'viewer-partition.img'
+    seed=ROOT/'wyzar-usb.img';image=OUT/'viewer-qemu.img';partition=OUT/'viewer-partition.img'
     with seed.open('rb') as source,image.open('wb') as target:
         copy_sparse(source,target,seed.stat().st_size)
     with image.open('rb') as source,partition.open('wb') as target:
@@ -148,7 +148,13 @@ def main():
         _,(x,y,w,h)=windows()['Image Viewer'];title=scalar('g_title_h');pad=max(2,title//10);bw=title+8
         click(x+w-pad-2*bw-2+bw//2,y-title//2);time.sleep(.3)
         assert windows()['Image Viewer'][1][2]==1280,'Maximize/resize failed';capture('viewer-maximized')
-        click(30,780);time.sleep(.4);stamp=scalar('g_resource_refresh_ticks',8)
+        # The full USB catalog refreshes asynchronously. Observe its completed
+        # publication before testing cached reopenings, rather than assuming
+        # every installed app/icon can be refreshed in a fixed 400 ms.
+        time.sleep(5.2);previous_stamp=scalar('g_resource_refresh_ticks',8)
+        click(30,780)
+        wait_for(lambda:scalar('g_resource_refresh_ticks',8)!=previous_stamp,'Start catalog refresh did not finish')
+        stamp=scalar('g_resource_refresh_ticks',8)
         click(30,780);click(30,780);time.sleep(.3)
         assert scalar('g_resource_refresh_ticks',8)==stamp,'Rapid Start reopening refreshed disk resources'
         click(30,780)
@@ -163,7 +169,7 @@ def main():
             click(x+260,y+150);click(x+260,y+150)
             wait_for(lambda:'Image Viewer' in windows(),'Viewer did not reopen')
             time.sleep(.4);opened=free_ram()
-            assert baseline-opened>48*1024*1024,'Viewer arena was not allocated'
+            assert 0<baseline-opened<16*1024*1024,('Small-image viewer reserved excessive RAM',baseline-opened)
             close_viewer();closed=free_ram()
             print(f'Viewer RAM cycle {cycle+1}: allocated {(baseline-opened)//1024} KiB, residual {(baseline-closed)//1024} KiB',flush=True)
             assert baseline-closed<=256*1024,'Viewer leaked RAM after close'

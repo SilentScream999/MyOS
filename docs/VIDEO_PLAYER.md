@@ -163,8 +163,10 @@ Clearing hands off the kernel gate every 64 KiB; the compositor never allocates
 or clears these buffers. PPGTT table structure is reserved at boot, and the
 desktop installs each pair's leaf mappings before its first draw. Filling jobs
 remain private across allocation, and window ownership/geometry is rechecked
-afterward. Buffers remain pinned once allocated, so steady playback adds no
-allocation or trim cycle. This defers about 34.1 MiB at boot.
+afterward. Buffers remain backed throughout active playback, so steady playback
+adds no allocation or trim cycle. Runtime pairs own physical page spans and can
+return them after the last playback client closes; the boot verification pair
+remains pinned. This defers about 34.1 MiB at boot.
 
 The player paints the fullscreen panel, exit hint and central play button
 into transparent patches of its canvas. Syscall 235 snapshots only their
@@ -217,17 +219,39 @@ retired without copying to userspace. Older kernels use synchronous submission.
 
 ### Direct decode surfaces on the E470
 
-When the GGTT and heap have room, 16 additional pinned surfaces can use about
+When the GGTT and physical allocator have room, 16 decode surfaces can use about
 47.8 MiB. Their GGTT addresses are reserved at boot, while only the two frames
 needed by the existing non-adjacent prediction/readback checks are backed then
 (slots 15 and 1, about 6 MiB). Each remaining frame is allocated by the decoder
-on first use and remains pinned. This defers about 41.8 MiB. RCS maps each frame
+on first use and stays pinned while referenced. This defers about 41.8 MiB. RCS maps each frame
 independently at first draw, using page-table structure reserved at boot.
 VCS0 writes Y-tiled NV12. RCS maps those same pages and samples
 luma and interleaved chroma directly, using the coded height for the UV offset.
 Boot checks a 1080p prediction from VCS0 and a scaled color pattern in all
 four matrices. Look for 'GPU: Gen9 tiled NV12 direct sampling PASSED'.
 If direct sampling is unavailable the player can still stage I420.
+
+Runtime decode surfaces and presentation pairs now own page spans rather than
+anonymous aligned kernel-heap allocations. Process exit retires user tokens
+even when another producer holds the VCS lock; outstanding decoder tickets and
+RCS reader pins remain intact. After window/frame retirement the compositor
+returns at most one presentation pair or one decode surface per frame. It must
+hold the VCS lock, observe no pending decoder ticket/prediction owner, confirm
+VCS ring stop/disable and prior RCS fence/context/saved-HEAD retirement, and find
+all presentation jobs free and surface tokens/owners/readers zero. It clears
+PPGTT/GGTT bindings before free, invalidates source epochs and requires a TLB
+invalidation on the next RCS submission. New producers reinstall a complete
+input/output mapping pair. Boot decode slots 1/15, boot presentation slot 0,
+contexts, commands, scanouts and uncertain/failure buffers remain pinned.
+Allocation/zeroing stays in producers; steady playback buffers remain ready.
+
+`tests/qemu_playback_memory_test.py` closes an active 720p video with audio,
+checks repeated PMM/heap/owner accounting and uses a disposable 1080p USB clone.
+CPU-only baseline/final runs plateau at about 70.7 MiB after first-use shared
+capacity, with no repeated PMM growth and every audio owner released. QEMU does
+not exercise the E470's VCS/RCS hardware. Sanitized GPU presentation tests
+simulate 600 frames, repeated close/reopen and restart during collection,
+engine/reader/producer/lock pins, unmap failures and boot-pin survival.
 
 After IDR and P verification, FFmpeg and the queue retain process-owned
 surface tokens. Syscall 235 pins a surface until the draw completes or is

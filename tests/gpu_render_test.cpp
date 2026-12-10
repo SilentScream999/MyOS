@@ -50,6 +50,7 @@ static void kbl_clock_test(){
 #include "src/gui/gpu_compositor.h"
 #include "src/gui/window_alpha.h"
 #include "src/drivers/gpu_upload_cache.h"
+#include "src/drivers/gpu_upload_storage.h"
 #include "src/drivers/gpu_alpha_coverage.h"
 #include "src/gui/gpu_deferred_alpha.h"
 #include "src/gui/published_pixels.h"
@@ -841,6 +842,37 @@ static void deferred_alpha_test(){
     assert(!deferred.append_opaque(opaque,&opaque,1,animation)&&!deferred.count);
     puts("Deferred alpha: repair + animation batching, frame-pinned publication race, source/layout/overlap/grip guards passed.");
 }
-int main(){gen9_workaround_test();reset_handshake_test();texture_state_test();logical_context_test();sustained_ring_test();readback_sampling_test();scissor_geometry_test();scaled_occlusion_test();resized_shape_test();retained_mixed_scene_test();window_alpha_test();immutable_upload_test();animation_batch_test();alpha_coverage_test();alpha_merge_test();deferred_alpha_test();
+static void upload_storage_test(){
+    struct IO {
+        bool complete=true,mapped=true,cleared=true,allocation=true;
+        uint64_t cursor=4096,live=0,frees=0,maps=0,unmaps=0,bound=0;
+        bool idle(){return complete;}
+        uint64_t allocate(uint64_t pages){if(!allocation)return 0;auto p=cursor;cursor+=pages*4096;live+=pages;return p;}
+        uint8_t* cpu(uint64_t physical){return (uint8_t*)(physical+0x100000000ull);}
+        bool map(uint8_t* pixels,uint64_t){++maps;bound=(uint64_t)pixels-0x100000000ull;return mapped;}
+        bool unmap(uint64_t){++unmaps;if(cleared)bound=0;return cleared;}
+        void free(uint64_t physical,uint64_t pages){assert(complete&&physical!=bound&&pages<=live);live-=pages;++frees;}
+    } io;
+    GpuUploadStorage upload;
+    for(unsigned cycle=0;cycle<4;++cycle){
+        assert(upload.reserve(640*400*4,io));auto first=upload.physical;
+        upload.cache.record((void*)0x2000,640*400*4,1,1);
+        upload.retire((void*)0x3000);assert(!upload.retired);
+        io.complete=false;assert(!upload.reserve(1920*1080*4,io)&&upload.physical==first&&!upload.collect(io));
+        io.complete=true;assert(upload.reserve(1920*1080*4,io)&&io.live==2048);
+        assert(upload.physical!=first&&upload.capacity==8*1024*1024);
+        upload.retire((void*)0x2000);io.complete=false;
+        auto frees=io.frees,unmaps=io.unmaps;assert(!upload.collect(io)&&io.frees==frees&&io.unmaps==unmaps);
+        io.complete=true;io.cleared=false;assert(!upload.collect(io)&&io.frees==frees&&io.live==2048);
+        io.cleared=true;assert(upload.collect(io)&&!io.live&&!upload.pixels&&!upload.cache.source);
+    }
+    io.allocation=false;assert(!upload.reserve(4096,io)&&!upload.physical&&!io.live);
+    io.allocation=true;assert(upload.reserve(4096,io));auto first=upload.physical;
+    io.mapped=false;auto frees=io.frees;
+    assert(!upload.reserve(1920*1080*4,io)&&upload.physical==first&&io.frees==frees);
+    assert(io.live==256+2048); // Partial map failure pins both spans.
+    puts("Upload storage: bounded growth, source retirement, no early free, unmap/allocation failure and DMA quarantine passed.");
+}
+int main(){upload_storage_test();gen9_workaround_test();reset_handshake_test();texture_state_test();logical_context_test();sustained_ring_test();readback_sampling_test();scissor_geometry_test();scaled_occlusion_test();resized_shape_test();retained_mixed_scene_test();window_alpha_test();immutable_upload_test();animation_batch_test();alpha_coverage_test();alpha_merge_test();deferred_alpha_test();
     kbl_clock_test();
     puts("Gen9 texture/scaling/alpha state, logical contexts and occlusion tests passed.");}

@@ -1,11 +1,156 @@
 # Project handoff
 
-Updated 2026-12-08. Start with the current status below.
+Updated 2026-12-09. Start with the current status below.
+
+Selection tearing fix: Screenshot no longer paints strip repairs into its
+visible fullscreen bitmap. ABI 26 adds `SNIP_SET_SELECTION`: an owned Screenshot
+overlay publishes validated 32-byte immutable rectangle/hint metadata. The
+compositor snapshots it with IRQ exclusion, repairs previous/new perimeters and
+tracks it per scanout. CPU scene spans include the complete next outline; Intel
+draws the hidden scanout before the existing vblank flip. Direct GPU selection
+uses ink-only writes after old-overlay scene repair, bypassing cursor-save and
+never reading a stale retained master. No extra image allocation/copy per move.
+Screenshot's manifest and packer/kernel ABI are 26; other allocation apps stay
+25. Host overlay checks include every write, stale-master poisoning and bounded
+4K perimeter work. Logs: `.storage-test/snip-atomic-{host,gpu,wiz,build,qemu}.log`.
+Physical laptop frame pacing still needs validation.
+The full native Settings/Screenshot QEMU suite passes, including pixel-exact
+reverse/shrink/hint-crossing/expand frames, crop/save/cancel and wallpaper reboot
+persistence. Three 1080p capture/maximize/restore/close cycles each return to the
+same 68,784,128-byte PMM total as boot, with no capture allocation or retired
+window/surface left. Evidence: `.storage-test/snip-atomic-close-memory.log`.
+Sanitized resize/overlay/desktop tests, GPU/render/video tests, package tests,
+app memory budgets and syscall stack checks pass (dispatch remains 968 bytes).
+Main USB/ISO are rebuilt with user data preserved; package/kernel/content
+verification passes. This checkpoint includes the source, tests and rebuilt
+tracked boot artifacts; the USB image remains local under the existing ignore rule.
+
+Current work: Win+Shift+S uses a centered, light/dark plus pointer through the
+existing cached software sprite and prebuilt Intel cursor atlas (9 images,
+including transparent). No overlay repaints/allocations on pointer movement.
+Video Player hardware-close growth: lazy video decode/presentation buffers were
+session-pinned. Runtime allocations now own physical spans; process departure
+requests deferred collection and retires user tokens even if VCS lock is busy.
+At a safe frame boundary after video service, collection requires the VCS lock,
+no ticket/prediction owner, VCS stop/disable, RCS fence/context/saved-HEAD proof,
+free presentation jobs and zero surface token/PID/reader holds. One pair or
+decode surface returns per frame, after GPU unbinding/epoch invalidation; pairs
+remap together if a producer restarts. Boot pair 0, decode slots 1/15 and every
+uncertain/failure DMA allocation remain pinned. This supersedes earlier pinned
+runtime-video notes. GPU host tests exercise 600 frames, repeated close/reopen,
+restart amid collection, unmap failure, lock/readers/busy engines and boot pins.
+Four CPU-only active 720p/audio close cycles plateau at 70.69 MiB (first-use
+shared heap/DMA capacity); owners/retirement queues clear and private ~40.8 MiB
+heaps return. Logs: `.storage-test/playback-memory-{before,after}.log/json`,
+`playback-retirement-*-host.log`. The app lifecycle audit covers all 14 bundled
+GUI/helper/console paths with real file/playback/capture workloads. Its helper
+must use SYS_LAUNCH=213 for no document, SYS_OPEN_WITH=216 for a real document;
+passing an empty string as a document resolves to `/` and breaks Doom. Console
+title is `Console - bundle_demo.wiz`. This work is included in the current checkpoint.
+Shared allocator audit also found non-coalescing free spans and dropped short
+region tails. `pmm_return_extent` now sorts/coalesces physical neighbors, and
+contiguous allocation returns unused region tails before advancing. The real
+PMM test failed against the old code, then passed exact tail/holes, both-neighbor
+joins and 128 native small/expand/close shapes without consuming new bump RAM.
+Concurrent allocator, heap/boot reclamation and GPU tests pass. Final USB/ISO
+include this change; all-app lifecycle checks are repeated on this final build.
+Native crosshair/Settings/Screenshot tests pass: hotspot plus pixels on all four
+arms, 2,621 changed pixels for the selection drag, exact undimmed PNG crop,
+cancellation, wallpaper apply/reset and reboot persistence. Logs:
+`.storage-test/crosshair-desktop-qemu.log`, `extent-reuse-{before,after}.log`.
+Final two-cycle 14-app audit passes on the coalescing allocator: unadjusted PMM
+68.77 -> 69.02 MiB. Exact physical inventories prove all 64 added pages belong
+to the open Terminal's scrollback (native heap 64 -> 128 -> 320 KiB, capacity
+16 -> 32 -> 64 rows). Zero newly retained pages belong to closed apps/other
+owners. Do not misdiagnose the launch harness's live console history as an app
+leak. `qemu_app_lifecycle_test.py --cycles 2 --physical` records inventories,
+Terminal heap and verifies net new pages against the Terminal's owned page
+tables. `.storage-test/app-physical-ownership-check.log` checks the observed
+records; `.storage-test/terminal-owned-pages.json` is its captured live owner.
+`qemu_physical_lifetime_probe.py` uses a shared /tmp RAM backend (removed on exit),
+and both direct and document-launch three-cycle editor runs return the exact
+original physical page set, including idle. Avoid huge QMP memsave dumps on
+NTFS: use the shared backend; free-list pages may be above the PMM bump mark.
+Final USB/ISO package/kernel/content checks and 968-byte syscall stack check
+pass. Hardware E470 repeated video close/reopen remains the owner's next check.
+
+New hardware report: Screenshot capture/close retained 23–33 MiB; maximizing
+added temporary RAM and the preview remained small. CPU publication snapshots
+now own physical page spans, freed at existing retirement boundaries, instead
+of retaining image-sized kmalloc arenas. Intel upload staging now tracks page
+ownership; growth remaps before freeing old pages, and source retirement marks
+matching copies for frame-boundary collection. Reclaim requires prior fence +
+schedule-out success, idle engine, matching saved ring HEAD, and no quarantine.
+Leaves are cleared before free; next submission invalidates the TLB. Context,
+ring, scanout, video and recovery buffers remain pinned. Partial map/unmap or
+submission failure retains pages. Screenshot preview now fits its available
+viewport; resize backing prepares in 256 KiB steps and resamples <=16K pixels /
+four rows per step, keeping source/export pixels intact. This supersedes the
+older no-upload-eviction statements below. Three 1080p CPU-only cycles now return
+to exactly the 67.59 MiB boot PMM total after capture/select/maximize/restore/close;
+preview grows 632x356 -> 1447x814 with source/cache/canvas pixel checks. Live heap
+adds 12,320 bytes of UI metadata, no extra PMM reservation. Sanitized 4K capture
+and preview, GPU upload ownership/quarantine, capture/PMM/heap/compositor checks
+pass. Main USB/ISO are rebuilt preserving user data; package/content/kernel
+byte checks pass and syscall stack is 968 bytes (limit 1024). Evidence:
+`.storage-test/screenshot-retire-*`, `screenshot-preview-host.log`, and
+`screenshot-memory-three-cycles.json`. Publication growth rechecks quarantine
+and the retired-frame stamp after page-zeroing gate handoffs, before touching
+the previous allocation. The final build's additional smoke cycle also returns
+to 67.59 MiB (`screenshot-retire-final-qemu.log`). Native Settings/Screenshot
+capture/save/exact crop, cancellation, wallpaper apply/default reset and reboot
+persistence all pass (`screenshot-retire-desktop-qemu.log`). Hardware validation
+is still needed.
+
+Screenshot close RAM: its capture image was released logically, but kmalloc
+left an approximately 8 MiB free arena counted in PMM use after close. Snapshot
+backing now owns an explicit physical page range, returned on successful release;
+failed/in-flight DMA remains pinned. Window/overlay retirement returns complete
+physical ranges after the existing surface-epoch invalidation and quarantine
+guard, preserving contiguous reuse and avoiding per-page close work. There is
+no runtime heap trim or GPU cache eviction. CPU-only 1080p three-cycle capture/
+region/close test: 67.57 MiB boot, 69.08 MiB closed each cycle, versus 75.52 MiB
+closed previously. Capture owner/pages and retirement queues are zero. Evidence:
+`.storage-test/screenshot-memory-after.log` and `screenshot-memory-current.json`.
+Host physical allocation, desktop capture/ownership/pinning and GPU render/
+compositor regression checks pass. Intel cached upload buffers retain their
+existing pinned lifetime; hardware close-time RAM can differ.
+The native Settings/Screenshot apply/save/crop/cancel/reset/reboot suite also
+passes after this change. Main USB/ISO are rebuilt with user data preserved;
+all migrated packages, console, kernel and bundled-content byte checks pass.
+
+Shared app memory now uses `user/native_memory.h`: reusable coalescing heaps
+and bounded typed buffers backed explicitly by ABI 25. Settings/Image Viewer
+keep their 48 MiB image limits; Explorer backs its 24 MiB slab pool on demand.
+Screenshot defers display-sized pixels and preview, preparing at most 256 KiB
+per work step while retaining the kernel snapshot and immediate Escape routing.
+Preparation cancellation releases capture; display growth is checked before
+reading into prepared storage. Undo snapshots/layout, ZIP creation/directory/row
+tables and console scrollback are lazy too. Doom selects the growing runtime
+with its existing 24 MiB limit. Reusable capacity persists until process exit;
+GPU-owned resources and compositor retirement are unchanged.
+See [Application memory](APP_MEMORY.md) for all before/after data+BSS figures.
+`make test-app-memory` guards every bundled app/console and ABI declarations.
+Host image/capture, editor/layout, Explorer/selection/transfer, archive/ZIP,
+console and Doom checks pass. Two private 1080p QEMU launch/close cycles for
+six desktop apps pass: 8.47–11.40 MiB launch deltas including window/loader
+costs, no empty image/capture/list heaps, and 64 KiB initial Notepad layout.
+Evidence: `.storage-test/apps-memory-current.json`, `app-memory-audit.json`,
+and `apps-lazy-*` logs. Main USB preserves files/settings. Initial boot/video
+fixes were pushed as `776d179` before this migration; migration work is local.
+Native Settings/Screenshot capture/save/overlay/reset/reboot and Doom
+gameplay/audio/save/load/relaunch pass. Image Viewer PNG/JPEG/failure/resize,
+Start caching and three small-image launch/close cycles pass: 4,640 KiB per
+cycle and zero residual PMM allocation relative to the warmed baseline. Its
+test now uses the current USB image, waits for asynchronous catalog publication,
+and checks lazy allocation instead of requiring the former 48 MiB arena.
+Native two-process Explorer copy/cut/paste, Ctrl/Shift drag/drop, Escape cancel
+and clipboard survival after source closure pass with the lazy slab pool.
 
 Video Player empty-launch memory uses ABI 25: syscall 238 explicitly commits
 private zeroed pages in a bounded 192 MiB user arena, refuses existing mappings,
-and marks pages process-owned for normal exit cleanup. The player alone selects
-the growing Doom runtime variant; Doom retains its fixed arena. Runtime growth
+and marks pages process-owned for normal exit cleanup. Both Video Player and
+Doom select the growing runtime variant. Video Player runtime growth
 is 64 KiB, capped at 160 MiB including the previously separate cache/YUV/RGBA
 workspace. Source dimensions size picture storage before queue use; steady
 frames reuse it. NV12 readback scratch is lazy. Stop/EOF retain reusable storage;

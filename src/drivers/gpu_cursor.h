@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "gpu_display.h"
+#include "../gui/cursor_shape.h"
 
 namespace gpu_cursor {
 constexpr uint32_t control=0x70080,base=0x70084,position=0x70088,live=0x700ac;
@@ -8,12 +9,13 @@ constexpr uint32_t mode_mask=0x27, argb64=0x27;
 constexpr uint32_t buffer_config=0x7017c, watermark0=0x70140;
 constexpr uint32_t buffer_fields=0x03ff03ff, wm_enable=1u<<31;
 constexpr unsigned display_buffer_blocks=896-4;
-constexpr unsigned size=64, stride=65536, images=8, bytes=images*stride;
-constexpr unsigned hidden=7;
+constexpr unsigned size=64, stride=65536, images=9, bytes=images*stride;
+constexpr unsigned crosshair=7,hidden=8;
 
 static inline unsigned image(unsigned edges,uint8_t buttons){
     // Default arrow (three button colors), horizontal and vertical resize,
-    // then the two diagonals. The last image is completely transparent.
+    // then the two diagonals and selection crosshair. Last is transparent.
+    if(edges==CURSOR_CROSSHAIR)return crosshair;
     if(!edges)return (buttons&1)?1:(buttons&2)?2:0;
     if(!(edges&12))return 3;
     if(!(edges&3))return 4;

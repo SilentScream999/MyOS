@@ -120,9 +120,8 @@ a launched document selects its item even when it lies beyond the first page.
 
 Memory stays bounded: one displayed page, one candidate heap and a shared
 24 MiB slab workspace for selected records, clipboard paths, ZIP sources and
-operation plans. Slabs are acquired and recycled as lists grow. Native programs
-currently have no userspace heap syscall: this arena is BSS reserved at launch,
-not physical memory allocated on demand. Selecting all temporarily keeps both
+operation plans. ABI 25 backs and recycles slabs as lists grow, using explicit
+private allocation instead of reserving 24 MiB in launch BSS. Selecting all temporarily keeps both
 the old and new selection so a failed/cancelled scan can roll back. The maximum
 selection therefore depends on other live workspace users. A full workspace
 reports an error before preparing an incomplete filesystem operation. Each page rescans the

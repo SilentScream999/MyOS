@@ -13,6 +13,10 @@ static uint32_t cursor_color(const OverlayCursor& c,int x,int y) {
     return pixel==2?0xFFF8F3FF:pixel==1?0xFF17121E:0;
 }
 static uint32_t reference(const OverlayFrame& f,int x,int y,uint32_t background) {
+    const auto& s=f.selection;
+    bool hint=x>=s.hint_x&&x<s.hint_x+s.hint_w&&y>=s.hint_y&&y<s.hint_y+s.hint_h;
+    if(s.active()&&!hint&&x>=s.x&&x<s.x+s.w&&y>=s.y&&y<s.y+s.h&&
+       (x<s.x+2||x>=s.x+s.w-2||y<s.y+2||y>=s.y+s.h-2))background=0xffe7d9ff;
     for(unsigned i=0;i<f.count;++i){auto r=f.outlines[i];
         if(r.w>0&&r.h>0&&x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h&&
            (x<r.x+2||x>=r.x+r.w-2||y<r.y+2||y>=r.y+r.h-2))background=0xFFFFFFFF;
@@ -35,6 +39,7 @@ int main(){
         f.outlines[0]={cx-2,cy-2,270,60};
         // Exercise thin/tiny/clipped outlines and overlapping corners.
         f.outlines[1]={(int)(random()%width)-10,(int)(random()%height)-10,(int)(random()%550),(int)(random()%100)};
+        if(trial%4)f.selection={10,12,(int)(random()%600)+1,(int)(random()%80)+1,100,16,400,38};
         screen=background;expected=background;
         for(int y=0;y<height;++y)for(int x=0;x<width;++x)
             expected[y*stride+x]=reference(f,x,y,background[y*stride+x]);
@@ -76,7 +81,9 @@ int main(){
             next.outlines[i]={(int)(random()%(width+40))-20,(int)(random()%(height+40))-20,
                               (int)(random()%width)+1,(int)(random()%height)+1};
         if(step%5)next.badge={next.cursor.x+17,next.cursor.y+12,(unsigned)step*131+1,(unsigned)step%3};
-        if(step==239){next.badge={};next.count=0;next.cursor={-999,-999,0,0};}
+        if(step%4)next.selection={(int)(random()%width),(int)(random()%height),
+            (int)(random()%width)+1,(int)(random()%height)+1,100,16,400,38};
+        if(step==239){next.selection={};next.badge={};next.count=0;next.cursor={-999,-999,0,0};}
         expected=background;
         for(int y=0;y<height;++y)for(int x=0;x<width;++x)
             expected[y*stride+x]=reference(next,x,y,background[y*stride+x]);
@@ -101,6 +108,12 @@ int main(){
         overlay_render_transition(target,previous,next,sprite,false);
         __asm__ volatile("sfence" ::: "memory");
         assert(rendered==expected);
+        // Direct GPU scenes already contain the repaired background. A stale
+        // retained master must never replace it while drawing the new ink.
+        auto direct=background;std::vector<uint32_t> poison(background.size(),0xffaa0055);
+        OverlayTarget hidden{(uint8_t*)direct.data(),(const uint8_t*)poison.data(),width,height,stride*4};
+        overlay_render_ink(hidden,next,sprite);
+        assert(direct==expected);
         previous=next;
     }
     assert(screen==background);
@@ -111,6 +124,15 @@ int main(){
     overlay_transition(still,moved,height,[&](int,int,int){++spans;});assert(spans<=64);
     spans=0;overlay_transition(still,still,height,[&](int,int,int){++spans;},true);
     assert(spans>64); // Scene damage must reapply even unchanged overlays.
+    auto selecting=still;selecting.selection={5,5,600,80,100,16,400,38};
+    assert(!gpu_overlay_equal(still,selecting));auto hint_changed=selecting;hint_changed.selection.hint_y++;
+    assert(!gpu_overlay_equal(selecting,hint_changed));
+    spans=0;overlay_transition(selecting,selecting,height,[&](int,int,int){++spans;});assert(!spans);
+    // A 4K drag touches old/new perimeters, never the selected interior.
+    OverlayFrame a{{-999,-999,0,0},{},0},b=a;
+    a.selection={0,0,3840,2160};b.selection={1,1,3838,2158};
+    uint64_t pixels=0;overlay_transition(a,b,2160,[&](int left,int right,int){pixels+=right-left;});
+    assert(pixels<=8ull*(3840+2160)&&pixels<3840ull*2160/100);
     auto badge_frame=still;badge_frame.badge={100,20,32768,1};auto mode_changed=badge_frame;mode_changed.badge.mode=2;
     assert(!gpu_overlay_equal(badge_frame,mode_changed));unsigned badge_spans=0;
     overlay_transition(badge_frame,mode_changed,height,[&](int left,int right,int){assert(left==100&&right==100+DRAG_BADGE_WIDTH);++badge_spans;});assert(badge_spans==2*DRAG_BADGE_HEIGHT);

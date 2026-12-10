@@ -18,6 +18,7 @@ struct Job {
     video_pool::Surface* surface;
     uint8_t* input;
     uint8_t* output;
+    uint64_t input_physical,output_physical;
     bool mapped;
     uint64_t revision;
     unsigned pid;
@@ -25,6 +26,7 @@ struct Job {
     enum State {Free,Filling,Ready,Drawing,Published} state;
 };
 static Job jobs[slots];
+static bool cleanup_pending;
 static_assert(staging_bytes<=step&&output_bytes<=target_step);
 static uint32_t mapped_source(const void* pixels,uint64_t revision){
     if(revision)for(unsigned i=0;i<slots;++i){
@@ -181,8 +183,8 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
     Job& j=*job;
     // Producer-owned Filling jobs are invisible to service(). Clearing can
     // hand off the kernel gate every 64 KiB without blocking desktop drawing.
-    if(!j.input)j.input=gpu_alloc_video(staging_bytes);
-    if(!j.output)j.output=gpu_alloc_video(output_bytes);
+    if(!j.input)j.input=gpu_alloc_video(staging_bytes,j.input_physical);
+    if(!j.output)j.output=gpu_alloc_video(output_bytes,j.output_physical);
     if(!j.input||!j.output){release(j);return -1;}
     // Allocations may yield. Reacquire the window instead of retaining a
     // pointer across closure, resize or a process-exit cleanup.
@@ -293,5 +295,47 @@ static void service(){
         }
     }
     j.state=Job::Free;
+}
+static void task_departed(unsigned){
+    // An interrupted producer may not have published its PID yet. Request
+    // collection whenever runtime backing exists; active clients still pin it.
+    for(auto& j:jobs)if(j.input_physical||j.output_physical)cleanup_pending=true;
+    for(unsigned i=0;i<video_pool::count;++i)
+        if(!video_pool::boot_pinned(i)&&video_pool::physical[i])cleanup_pending=true;
+}
+static void release_pages(uint8_t*& pixels,uint64_t& physical,uint64_t bytes){
+    render_retire_upload(pixels);++g_gpu_surface_epoch;
+    free_phys_pages(physical,(bytes+4095)/4096);pixels=nullptr;physical=0;
+}
+// Existing frame boundary only, after service() retired jobs of closed windows.
+// Reclaim at most one job or decode surface per frame: no allocation, clearing, GPU wait
+// or reset here. Keep boot probes, active clients and uncertain DMA pinned.
+static void collect(){
+    if(!cleanup_pending||!available())return;
+    TtyIrqGuard guard;
+    if(__atomic_exchange_n(&vcs_runtime::lock,1,__ATOMIC_ACQUIRE))return;
+    vcs_runtime::Unlock unlock;
+    if(!vcs_runtime::retirement_ready()||!render_retirement_idle())return;
+    for(auto& j:jobs)if(j.state!=Job::Free)return;
+    for(auto& s:video_pool::surfaces)if(s.token||s.pid||s.readers)return;
+    vcs_runtime::last_surface=0;
+    for(unsigned i=0;i<slots;++i){auto& j=jobs[i];
+        if(j.input_physical||j.output_physical){
+            // Retire the pair together. A new producer must either reuse both
+            // mappings or install both, even if it starts on the next frame.
+            if(j.mapped&&(!render_unmap(base+i*step,staging_bytes)||
+                          !render_unmap(target+i*target_step,output_bytes)))return;
+            if(j.input_physical)release_pages(j.input,j.input_physical,staging_bytes);
+            if(j.output_physical)release_pages(j.output,j.output_physical,output_bytes);
+            j.mapped=false;return;
+        }
+    }
+    for(unsigned i=0;i<video_pool::count;++i){
+        if(video_pool::boot_pinned(i)||!video_pool::physical[i])continue;
+        if(!gpu_video_unbind_decode(i))return;
+        release_pages(video_pool::pixels[i],video_pool::physical[i],video_pool::stride);
+        video_pool::surfaces[i]={};return;
+    }
+    cleanup_pending=false;
 }
 }

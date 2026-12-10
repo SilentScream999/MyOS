@@ -418,6 +418,11 @@ static void hardware_cursor_test(){
     assert(image(1,0)==image(2,1)&&image(4,0)==image(8,2));
     assert(image(5,0)==image(10,0)&&image(6,0)==image(9,0));
     assert(image(5,0)!=image(6,0));
+    for(unsigned buttons=0;buttons<4;++buttons)assert(image(CURSOR_CROSSHAIR,buttons)==crosshair);
+    assert(crosshair!=hidden&&hidden<images);
+    assert(selection_cursor_pixel(0,0)==0xfff8f3ff&&selection_cursor_pixel(8,0)==0xfff8f3ff);
+    assert(selection_cursor_pixel(0,-8)==0xfff8f3ff&&selection_cursor_pixel(1,8)==0xff17121e);
+    assert(!selection_cursor_pixel(2,2)&&!selection_cursor_pixel(0,10));
     using Write=std::pair<uint32_t,uint32_t>;
     std::vector<Write> writes;
     arm([&](uint32_t reg,uint32_t value){writes.emplace_back(reg,value);},
@@ -474,6 +479,7 @@ static void complete_frame_flip_test(){
         engine.execute();
         OverlayFrame overlay{{(int)(iteration*5%110)-10,(int)(iteration*3%72)-4,iteration%3,0},{},1};
         overlay.outlines[0]={8,9,42,29};
+        if(iteration%4)overlay.selection={2,3,80-(int)(iteration%20),55-(int)(iteration%12),20,3,35,10};
         auto color=[](const OverlayCursor&,int x,int y)->uint32_t{
             return x>=0&&x<5&&y>=0&&y<8?0xFFBBCCDD:0;
         };
@@ -484,6 +490,10 @@ static void complete_frame_flip_test(){
         },true);
         auto expected=master;
         for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+            const auto s=overlay.selection;
+            bool hint=(int)x>=s.hint_x&&(int)x<s.hint_x+s.hint_w&&(int)y>=s.hint_y&&(int)y<s.hint_y+s.hint_h;
+            if(s.active()&&!hint&&(int)x>=s.x&&(int)x<s.x+s.w&&(int)y>=s.y&&(int)y<s.y+s.h&&
+               ((int)x<s.x+2||(int)x>=s.x+s.w-2||(int)y<s.y+2||(int)y>=s.y+s.h-2))expected[y*W+x]=0xffe7d9ff;
             const auto r=overlay.outlines[0];
             if((int)x>=r.x && (int)x<r.x+r.w && (int)y>=r.y && (int)y<r.y+r.h &&
                ((int)x<r.x+2||(int)x>=r.x+r.w-2||(int)y<r.y+2||(int)y>=r.y+r.h-2))expected[y*W+x]=0xFFFFFFFF;

@@ -153,7 +153,10 @@ Local engine changes: remove the unused SDL sound-header dependency; terminate
 after I_Quit; drain key releases in the same tick; display native fatal errors;
 honor the save directory; check save flush/close errors and safely publish staged
 saves. Other platform backends are not built. The private C runtime has a reusable
-24 MiB arena and bounded file caches; it is not a general userspace heap API.
+24 MiB heap limit and bounded file caches. ABI 25 commits that heap on demand
+in 64 KiB growth units instead of backing 24 MiB in launch BSS. Blocks remain
+reusable until process exit, with the engine/audio budgets preserved. See
+[Application memory](APP_MEMORY.md).
 
 ```sh
 make test-doom

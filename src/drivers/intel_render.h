@@ -4,19 +4,21 @@
 #include "gpu_render_reset.h"
 #include "gpu_gen9_workarounds.h"
 #include "gpu_upload_cache.h"
+#include "gpu_upload_storage.h"
 #include "gpu_alpha_coverage.h"
 #include "gpu_alpha_tail_wait.h"
 #include "power_diag.h"
 
-// One kernel-owned logical RCS context. All allocations stay pinned until
-// reboot, so neither a delayed context save nor a late GPU write can hit freed
-// memory. Submission is serial and waits for both its fence and schedule-out.
+// One kernel-owned logical RCS context. Context and command storage stay pinned
+// until reboot. Upload copies can retire only after fence, schedule-out and
+// saved ring HEAD agree; every uncertain/failure path retains their pages.
 static uint8_t* g_render_storage=nullptr;
 static uint64_t g_render_pml4=0;
 static unsigned g_render_tail=0;
 static uint32_t g_render_sequence=0;
 static uint32_t g_render_power_request=0;
 static bool g_render_ready=false,g_render_busy=false;
+static bool g_render_uploads_safe=true;
 static bool g_render_cached_sources=false;
 static bool g_render_l3_available=false,g_render_l3_alpha=false;
 struct AlphaClockSample {uint32_t actual=0,requested=0;bool valid=false;};
@@ -26,10 +28,8 @@ static unsigned g_render_ps_threads=16;
 static uint64_t g_render_timestamp_hz=0;
 static bool g_render_timestamp_ready=false;
 static GpuExecutionTiming g_render_timing_probe{};
-struct RenderUpload {
-    uint8_t* pixels=nullptr;
-    uint64_t capacity=0,last_used=0;
-    GpuUploadCache cache{};
+struct RenderUpload : GpuUploadStorage {
+    uint64_t last_used=0;
     GpuAlphaCoverage coverage{};
     unsigned width=0,height=0,pitch=0;
 };
@@ -160,6 +160,7 @@ static bool render_map(uint64_t address,const uint8_t* cpu,uint64_t bytes) {
     gpu_mfence();return true;
 }
 static bool render_stop(const char* reason,const char* code="RCSFAIL") {
+    g_render_uploads_safe=false;
     gpu_release_clock();
     gpu_direct_end();
     if(g_render_isolated_probe){
@@ -308,6 +309,7 @@ static bool render_submit(bool texture,bool timing_probe=false,int glass_pass=-1
     gpu_trace_stage("RING");
     if(g_render_busy || !g_render_storage)return false;
     g_render_busy=true;
+    g_render_uploads_safe=false;
     auto* ring=(uint32_t*)(g_render_storage+RENDER_RING_OFFSET);
     auto* state=(uint32_t*)(g_render_storage+4096);
     // The previous submit waited for both fence and schedule-out. Confirm
@@ -478,7 +480,7 @@ static bool render_submit(bool texture,bool timing_probe=false,int glass_pass=-1
 #if GPU_FRAME_DIAGNOSTICS
             if(capture)g_gpu_timeline.slowest_rcs=completion;
 #endif
-            g_render_tlb_dirty=false;g_render_busy=false;return true;
+            g_render_tlb_dirty=false;g_render_uploads_safe=true;g_render_busy=false;return true;
         }
         // Always sample completion after waking, even if scheduling delayed
         // this task past its deadline.
@@ -831,6 +833,48 @@ static bool render_staged_texture(const GpuTextureDraw& draw,uint64_t destinatio
         return render_stop("GPU: staged render copy failed","TILECOPY");
     return true;
 }
+static bool render_unmap(uint64_t address,uint64_t bytes){
+    // Already reserved tables only. Idle callers clear leaves before freeing;
+    // next submission invalidates the context TLB before accessing a source.
+    for(uint64_t off=0;off<bytes;off+=4096){
+        uint64_t va=address+off;
+        auto* table=(uint64_t*)(HHDM+g_render_pml4);
+        for(int shift=39;shift>=21;shift-=9){
+            uint64_t entry=table[(va>>shift)&511];
+            if(!(entry&1))return render_stop("GPU: retirement mapping is incomplete","UPLOADMAP");
+            table=(uint64_t*)(HHDM+(entry&0x0000FFFFFFFFF000ULL));
+        }
+        table[(va>>12)&511]=0;gpu_clflush_nofence(table+((va>>12)&511),8);
+    }
+    gpu_mfence();g_render_tlb_dirty=true;return true;
+}
+struct RenderUploadIO {
+    unsigned slot;
+    bool idle(){
+        if(!g_render_storage||g_render_busy||!g_render_uploads_safe||g_gpu_quarantine_sources)return false;
+        auto* state=(uint32_t*)(g_render_storage+4096);
+        gpu_clflush_nofence(state,64);gpu_mfence();
+        return (((volatile uint32_t*)state)[5]&GPU_HEAD_MASK)==g_render_tail;
+    }
+    uint64_t allocate(uint64_t pages){return alloc_phys_pages(pages);}
+    uint8_t* cpu(uint64_t physical){return (uint8_t*)(HHDM+physical);}
+    void free(uint64_t physical,uint64_t pages){free_phys_pages(physical,pages);}
+    bool map(uint8_t* pixels,uint64_t bytes){return render_map(render_source_address(slot),pixels,bytes);}
+    bool unmap(uint64_t bytes){
+        return render_unmap(render_source_address(slot),bytes);
+    }
+};
+static void render_retire_upload(const void* source){
+    for(auto& upload:g_render_uploads)upload.retire(source);
+}
+static void render_collect_uploads(){
+    if(!g_render_ready)return;
+    for(unsigned i=0;i<4;++i){RenderUploadIO io{i};
+        if(g_render_uploads[i].collect(io)){
+            g_render_uploads[i].width=0;g_render_uploads[i].last_used=0;
+        }
+    }
+}
 static bool render_upload_source(const void* source,uint64_t bytes,uint64_t revision=0) {
     GpuPerfTimer timer(g_gpu_perf.upload_ticks);
     if(!source||!bytes||bytes>GPU_SOURCE_BYTES)
@@ -849,17 +893,16 @@ static bool render_upload_source(const void* source,uint64_t bytes,uint64_t revi
     if(bytes>upload.capacity){
         uint64_t capacity=1024*1024;
         while(capacity<bytes)capacity*=2;
-        auto* pixels=gpu_alloc_aligned(capacity);
-        if(!pixels||!render_map(render_source_address(slot),pixels,capacity))
+        RenderUploadIO io{slot};
+        if(!upload.reserve(capacity,io))
             return render_stop("GPU: RCS upload allocation/mapping failed","UPLOAD");
-        // Old allocations remain pinned, as with the private context itself.
-        upload.pixels=pixels;upload.capacity=capacity;
         ++g_render_map_updates;
     }else ++g_render_map_reuses;
     memcpy(upload.pixels,source,bytes);
     upload.width=0;
     gpu_clflush_nofence(upload.pixels,bytes);gpu_mfence();
     upload.cache.record(source,bytes,revision,g_gpu_surface_epoch);
+    upload.retired=false;
     ++g_gpu_perf.uploads;g_gpu_perf.upload_bytes+=bytes;
     return true;
 }
@@ -1299,6 +1342,14 @@ static bool render_probe_alpha_destination(){
     print((char*)(g_render_l3_alpha?"GPU: scanout alpha selected L3":"GPU: scanout alpha selected UC"));
     return true;
 }
+static bool render_retirement_idle(){RenderUploadIO io{0};return io.idle();}
+static bool gpu_video_unbind_decode(unsigned index){
+    uint64_t address=g_vcs_base+IGPU_RING_BYTES+4096+video_pool::surfaces[index].offset();
+    if(address>=gtt_max_gfx_address()||video_pool::stride>gtt_max_gfx_address()-address)return false;
+    if(video_pool::mapped[index]&&!render_unmap(video_pool::va+index*video_pool::stride,video_pool::stride))return false;
+    for(unsigned off=0;off<video_pool::stride;off+=4096)*gtt_pte_ptr(address+off)=0;
+    gtt_flush();video_pool::mapped[index]=false;return true;
+}
 #include "gpu_video_present.h"
 static int64_t sys_video_present(int id,uint64_t addr,uint64_t size){
     return gpu_video::publish(id,addr,size);
@@ -1487,6 +1538,8 @@ static bool gpu_render_initialize() {
     g_render_isolated_probe=false;
     if(!video_ok)return false;
     g_render_ready=true;
+    g_gpu_retire_upload_hook=render_retire_upload;
+    g_gpu_collect_uploads_hook=render_collect_uploads;
     print((char*)"GPU: RCS textured copy, scaling and premultiplied alpha readback PASSED");
     if(GPU_RCS_ALPHA)print((char*)"GPU: RCS interior alpha gap readback PASSED");
     if(GPU_RCS_ALPHA)print((char*)(g_render_cached_sources?

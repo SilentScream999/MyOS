@@ -1,7 +1,7 @@
 id=doom
 name=Doom
 version=0.1.0
-abi=21
+abi=25
 type=gui
 description=Native Doomgeneric port. Requires a separate Doom-compatible IWAD.
 icon=win_test

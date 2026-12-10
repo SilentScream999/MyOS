@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include "src/drivers/gpu_render_commands.h"
 #include "src/drivers/gpu_cmds.h"
 constexpr unsigned PAGE_SIZE=4096;
@@ -29,20 +30,41 @@ static void kfree(void* p){free(p);}
 static bool vcs_user_span(uint64_t a,unsigned n){return a>4096&&n<=1920*1080*3/2;}
 static uint8_t* gpu_alloc_aligned(unsigned n){return (uint8_t*)calloc(n,1);}
 static unsigned lazy_allocations;
+static unsigned page_frees,unmaps,decode_unmaps;
+static bool rcs_idle=true,vcs_idle=true,unmap_ok=true;
+static std::map<uint64_t,uint8_t*> bindings;
 static bool close_during_allocation;
-static uint8_t* gpu_alloc_video(unsigned n){
+static uint8_t* gpu_alloc_video(unsigned n,uint64_t& physical){
     ++lazy_allocations;
     if(close_during_allocation)closed=true;
-    return gpu_alloc_aligned(n);
+    auto* pixels=gpu_alloc_aligned(n);physical=(uintptr_t)pixels;return pixels;
 }
 static bool render_reserve(uint64_t,unsigned){return true;}
-static bool render_map(uint64_t,uint8_t*,unsigned){return true;}
+static bool render_map(uint64_t address,uint8_t* pixels,unsigned){bindings[address]=pixels;return true;}
+static bool render_unmap(uint64_t address,unsigned){++unmaps;if(!unmap_ok)return false;bindings.erase(address);return true;}
+static bool render_retirement_idle(){return rcs_idle;}
+static void render_retire_upload(const void*){}
+static void free_phys_pages(uint64_t physical,unsigned){
+    assert(rcs_idle&&vcs_idle);for(auto& item:bindings)assert((uintptr_t)item.second!=physical);
+    ++page_frees;free((void*)physical);
+}
+static bool gpu_video_unbind_decode(unsigned);
 static void gpu_log_hex(const char*,unsigned){}
 static void print(char*){}
 static bool render_texture(const GpuTextureDraw&);
-namespace vcs_runtime { static void invalidate(uint8_t*,unsigned){} }
+namespace vcs_runtime {
+    static unsigned lock,last_surface;
+    static void invalidate(uint8_t*,unsigned){}
+    static bool retirement_ready(){return vcs_idle;}
+    struct Unlock{~Unlock(){lock=0;}};
+}
 #define GPU_RCS_ALPHA 1
 #include "src/drivers/gpu_video_present.h"
+static bool gpu_video_unbind_decode(unsigned index){
+    ++decode_unmaps;
+    if(video_pool::mapped[index]&&!render_unmap(video_pool::va+index*video_pool::stride,video_pool::stride))return false;
+    video_pool::mapped[index]=false;return true;
+}
 static unsigned blends;
 static bool pass=true;
 static bool render_texture(const GpuTextureDraw& draw){
@@ -133,9 +155,48 @@ int main(){
     canvas[4*64+10]=0x55555555;ui.source={f,0};
     ++g_compositor_frame;assert(!overlay());service();assert(blends==2);
     ++g_compositor_frame;assert(!send());service();assert(blends==2);
-    ++g_compositor_frame;assert(!send());pass=false;service();assert(send()==-1);
+    // Closed playback releases runtime backing only after all frame/engine
+    // readers retire. Boot-tested backing remains available for the next run.
+    closed=true;++g_compositor_frame;service();
+    s.token=0;s.pid=0;video_pool::physical[2]=(uintptr_t)video_pool::pixels[2];
+    for(unsigned index:{1u,15u}){
+        video_pool::pixels[index]=gpu_alloc_aligned(video_pool::stride);
+        video_pool::physical[index]=(uintptr_t)video_pool::pixels[index];
+    }
+    auto* boot_decode=video_pool::pixels[1];auto* boot_prediction=video_pool::pixels[15];
+    auto* boot_input=jobs[0].input;auto* boot_output=jobs[0].output;
+    task_departed(7);assert(cleanup_pending);
+    auto before=page_frees;rcs_idle=false;collect();assert(page_frees==before);
+    rcs_idle=true;vcs_idle=false;collect();assert(page_frees==before);vcs_idle=true;
+    vcs_runtime::lock=1;collect();assert(page_frees==before);vcs_runtime::lock=0;
+    s.readers=1;collect();assert(page_frees==before);s.readers=0;
+    jobs[1].state=Job::Filling;collect();assert(page_frees==before);jobs[1].state=Job::Free;
+    unmap_ok=false;collect();assert(page_frees==before);unmap_ok=true;
+    unsigned iterations=0;
+    while(cleanup_pending){auto freed=page_frees;collect();assert(page_frees-freed<=2&&++iterations<32);}
+    assert(page_frees-before==2*(slots-1)+1&&!video_pool::pixels[2]&&!video_pool::mapped[2]);
+    assert(video_pool::pixels[1]==boot_decode&&video_pool::pixels[15]==boot_prediction);
+    assert(jobs[0].input==boot_input&&jobs[0].output==boot_output&&jobs[0].mapped);
+    for(unsigned i=1;i<slots;++i)assert(!jobs[i].input&&!jobs[i].output&&!jobs[i].mapped);
+    closed=false;
+    // A producer can restart between cleanup frames. Its pair must be mapped
+    // again; collection cannot free it while the job or another client is live.
+    for(unsigned cycle=0;cycle<4;++cycle){
+        for(unsigned i=0;i<slots;++i)assert(!send());
+        ++g_compositor_frame;service();
+        for(unsigned i=1;i<slots;++i)assert(jobs[i].input&&jobs[i].output);
+        closed=true;++g_compositor_frame;service();task_departed(7);
+        collect();assert(!jobs[1].input&&!jobs[1].output&&!jobs[1].mapped);
+        closed=false;assert(!send()); // boot slot 0; it now pins the remaining jobs
+        before=page_frees;collect();assert(page_frees==before);
+        ++g_compositor_frame;service();closed=true;++g_compositor_frame;service();
+        while(cleanup_pending)collect();closed=false;
+    }
+    ++g_compositor_frame;assert(!send()&&!send());assert(jobs[1].input_physical);
+    pass=false;service();assert(send()==-1);
+    task_departed(7);before=page_frees;collect();assert(page_frees==before); // failure pins every span
     for(auto& j:jobs){free(j.input);free(j.output);}
     for(auto* p:video_pool::pixels)free(p);
     for(auto& s:win.published)free(s.allocation);
-    puts("PASS: video queue ownership, snapshot rotation, clipping, fallback and stale-frame rejection");
+    puts("PASS: video queue ownership, repeated active close/reopen, bounded retirement, boot pins, reader/engine/lock/failure retention and mapping reuse");
 }

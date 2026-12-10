@@ -1,7 +1,7 @@
 id=settings
 name=Settings
 version=1.0.0
-abi=23
+abi=25
 type=gui
 icon=settings
 description=Adjust wallpaper, system output volume and mute.

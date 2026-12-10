@@ -77,17 +77,26 @@ static void abort_pending(){
 // Called by the desktop watchdog or on process exit. Never access user
 // memory when retiring an abandoned submission.
 static void reap(unsigned pid){
+    if(pid){
+        // Retire user holds even when another producer owns the VCS lock.
+        // Outstanding hardware/jobs keep their independent ticket/reader pins.
+        TtyIrqGuard guard;
+        if(owner==pid)owner=0;
+        for(auto& s:video_pool::surfaces)if(s.pid==pid){s.token=0;s.pid=0;}
+    }
     uint64_t since=__atomic_load_n(&active_since,__ATOMIC_ACQUIRE);
     if(!pid&&(!since||gpu_tsc()-since<=GPU_TIMEOUT_TSC))return;
     if(__atomic_exchange_n(&lock,1,__ATOMIC_ACQUIRE))return;
     Unlock unlock;
     if(pending.ticket&&(pid?pending.pid==pid:gpu_tsc()-pending.started>GPU_TIMEOUT_TSC))
         finish(0);
-    if(pid&&owner==pid)owner=0;
-    if(pid){
-        TtyIrqGuard guard;
-        for(auto& s:video_pool::surfaces)if(s.pid==pid){s.token=0;s.pid=0;}
-    }
+}
+// Caller owns lock. A failed retirement clears vcs_memory and cannot reclaim.
+static bool retirement_ready(){
+    if(!vcs_memory||pending.ticket||owner)return false;
+    auto* regs=(volatile uint32_t*)(g_igpu.mmio_virt+0x12000);
+    uint32_t control=regs[GPU_RING_CTL/4],mode=regs[GPU_RING_MI_MODE/4];
+    return control!=UINT32_MAX&&mode!=UINT32_MAX&&!(control&GPU_RING_VALID)&&(mode&(1u<<9));
 }
 }
 static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t size,uint64_t try_collect=0){

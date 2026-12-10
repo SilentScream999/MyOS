@@ -34,6 +34,7 @@
 static bool wm_fullscreen_active();
 static uint32_t wm_effective_taskbar_h();
 static bool wm_relative_active();
+static bool wm_taskbar_popup_open();
 static void wm_relative_release();
 #include "window_decorations.h"
 #include "window_overlay.h"
@@ -46,6 +47,8 @@ static void wm_desktop_close(int id);
 static bool g_snip_requested=false;
 static uint32_t g_snip_target_pid=0;
 static int g_snip_owner=0;
+static int g_snip_outline_owner=0;
+static SelectionOutline g_snip_outline{};
 #include "../drivers/audio_volume.h"
 #include "../drivers/battery.h"
 #include "clipboard_icons.h"
@@ -1472,7 +1475,12 @@ static bool wm_update_hardware_cursor(){
 
 static void wm_capture_overlay(OverlayFrame* frame,const OverlayCursor& cursor) {
     static_assert(OverlayFrame::capacity>=MAX_WINDOWS);
-    frame->cursor=cursor;frame->count=0;frame->badge={};
+    frame->cursor=cursor;frame->count=0;frame->badge={};frame->selection={};
+    {TtyIrqGuard guard;
+    if(auto* win=wm_find_window(g_snip_outline_owner))
+        if(win->snip_overlay&&win->visible&&!win->minimized&&g_focused_win_id==win->id&&
+           !g_clipboard_open&&!g_menu_open&&!wm_taskbar_popup_open())frame->selection=g_snip_outline;
+    }
     if(wm_update_hardware_cursor()||wm_cursor_hidden()){
         frame->cursor.x=-999;
         frame->cursor.y=-999;
@@ -1582,6 +1590,8 @@ static inline void wm_draw_rainbow_content(uint32_t* row, int32_t rw, uint32_t b
 // Both compositor presentation and the direct VRAM overlay use this sprite.
 // Resize cursors are centered on the actual edge/corner, unlike the arrow's tip.
 static unsigned wm_cursor_edges(int mx,int my) {
+    auto* focused=wm_find_window(g_focused_win_id);
+    if(focused&&focused->snip_overlay&&focused->visible&&!focused->minimized)return CURSOR_CROSSHAIR;
     for(int i=0;i<g_window_count;++i)if(g_window_list[i]->resize_edges)return g_window_list[i]->resize_edges;
     if(g_menu_open){
         bool in_panel=false;
@@ -1598,6 +1608,7 @@ static unsigned wm_cursor_edges(int mx,int my) {
     return 0;
 }
 static uint32_t wm_cursor_color(unsigned edges,int x,int y,uint8_t buttons) {
+    if(edges==CURSOR_CROSSHAIR)return selection_cursor_pixel(x,y);
     if(edges){unsigned pixel=resize_cursor_pixel(edges,x,y);
         return pixel==2?0xFFF8F3FF:pixel==1?0xFF17121E:0;}
     if(x<0||x>=CURSOR_W||y<0||y>=CURSOR_H)return 0;
@@ -1820,6 +1831,12 @@ struct RetiredWindowSurface { uint64_t physical,pages; };
 static RetiredWindowSurface g_retired_surfaces[64];
 static unsigned g_retired_surface_count=0;
 static Window* g_retired_windows=nullptr;
+static void wm_release_publication(PublishedPixels& slot){
+    if(!slot.allocation)return;
+    if(g_gpu_retire_upload_hook)g_gpu_retire_upload_hook(slot.pixels);
+    free_phys_pages((uint64_t)slot.allocation-HHDM,slot.capacity/PAGE_SIZE);
+    slot={};
+}
 // Run only at the compositor's frame boundary: a preempted frame may still
 // have a pointer into the previous surface, even on a single-core machine.
 static void wm_collect_retired_surfaces() {
@@ -1831,17 +1848,21 @@ static void wm_collect_retired_surfaces() {
     // Invalidate cached GGTT bindings before any backing pages can be reused,
     // including a new window reusing an identical pointer and allocation size.
     if(g_retired_surface_count || g_retired_windows)++g_gpu_surface_epoch;
-    for(unsigned i=0;i<g_retired_surface_count;++i)
-        for(uint64_t p=0;p<g_retired_surfaces[i].pages;++p)free_phys_page(g_retired_surfaces[i].physical+p*PAGE_SIZE);
+    for(unsigned i=0;i<g_retired_surface_count;++i){
+        if(g_gpu_retire_upload_hook)g_gpu_retire_upload_hook((void*)(HHDM+g_retired_surfaces[i].physical));
+        free_phys_pages(g_retired_surfaces[i].physical,g_retired_surfaces[i].pages);
+    }
     g_retired_surface_count=0;
     while(g_retired_windows){Window* win=g_retired_windows;g_retired_windows=win->retired_next;
         if(win->titlebar_cache){
             g_titlebar_cache_bytes-=win->titlebar_cache->capacity;
             kfree(win->titlebar_cache->pixels);kfree(win->titlebar_cache);
         }
-        for(auto& slot:win->published)if(slot.allocation)kfree(slot.allocation);
-        if(win->buffer_phys){for(uint64_t p=0;p<win->buffer_pages;++p)free_phys_page(win->buffer_phys+p*PAGE_SIZE);}
+        for(auto& slot:win->published)wm_release_publication(slot);
+        if(g_gpu_retire_upload_hook)g_gpu_retire_upload_hook(win->buffer);
+        if(win->buffer_phys)free_phys_pages(win->buffer_phys,win->buffer_pages);
         else kfree(win->buffer);kfree(win);}
+    if(g_gpu_collect_uploads_hook)g_gpu_collect_uploads_hook();
 }
 static bool wm_enable_native_resize(Window* win,int minw,int minh) {
     if(!win||win->is_system||!g_current_task||win->owner_pid!=g_current_task->pid||minw<32||minh<32||
@@ -2222,6 +2243,7 @@ static inline void wm_overlay_present_unlocked(const OverlayFrame& frame,bool sc
         }
         g_gpu_present_pending=false;
         g_presented_overlay.badge=frame.badge;g_presented_overlay.cursor=frame.cursor;g_presented_overlay.count=frame.count;
+        g_presented_overlay.selection=frame.selection;
         for(unsigned i=0;i<frame.count;++i)g_presented_overlay.outlines[i]=frame.outlines[i];
         return;
     }
@@ -2231,6 +2253,7 @@ static inline void wm_overlay_present_unlocked(const OverlayFrame& frame,bool sc
     // Remember exactly what these writes presented, never re-read live windows
     // here: input can change them between a scene snapshot and its final blit.
     g_presented_overlay.badge=frame.badge;g_presented_overlay.cursor=frame.cursor;
+    g_presented_overlay.selection=frame.selection;
     g_presented_overlay.count=frame.count;
     for(unsigned i=0;i<frame.count;++i)g_presented_overlay.outlines[i]=frame.outlines[i];
     vram_fence();
@@ -4718,12 +4741,12 @@ retry_scene:
     // loop if the hook is unset or the GPU reported a problem. Active outlines
     // use the CPU span compositor so each blit includes their final pixels.
     bool gpu_done = false;
-    if (g_gpu_flip_hook && !overlays.count&&!overlays.badge.count) gpu_done = g_gpu_flip_hook(min_x_aligned, min_y, max_x_aligned, max_y + 1);
+    if (g_gpu_flip_hook && !overlays.count&&!overlays.badge.count&&!overlays.selection.active()) gpu_done = g_gpu_flip_hook(min_x_aligned, min_y, max_x_aligned, max_y + 1);
     if (!gpu_done) {
         for (uint32_t y = min_y; y <= max_y; y++) {
             uint8_t* dst = (uint8_t*)fb->address + (uint64_t)y * ptch + (uint64_t)min_x_aligned * 4;
             uint8_t* src = g_master_backbuffer   + (uint64_t)y * ptch + (uint64_t)min_x_aligned * 4;
-            if(overlays.count||overlays.badge.count)vram_present_span(min_x_aligned,max_x_aligned,y,overlays);
+            if(overlays.count||overlays.badge.count||overlays.selection.active())vram_present_span(min_x_aligned,max_x_aligned,y,overlays);
             else memcpy_vram_sse_headless(dst, src, bw_aligned);
         }
     }

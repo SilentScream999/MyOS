@@ -5,6 +5,7 @@
 static std::string host_file(const std::string& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
 static bool index_zip(const std::string& data){
     files["/home/test.zip"]={data};assert(archive.open("/home/test.zip")||!archive.indexing);
+    if(archive.indexing)assert(rows.ensure(archive.expected));
     for(unsigned i=0;archive.indexing&&i<2048;++i)archive.step(1);assert(!archive.indexing);return archive.ready;
 }
 static void finish_extract(){for(unsigned i=0;extraction.active()&&i<200000;++i)extraction.step();assert(!extraction.active());}

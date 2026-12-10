@@ -95,6 +95,10 @@ struct MasterScanoutDamage {
 inline MasterScanoutDamage g_master_scanout_damage{};
 extern bool g_gpu_quarantine_sources;
 extern uint64_t g_gpu_surface_epoch;
+// Retirement notification only marks copies; reclamation runs at the existing
+// compositor frame boundary, never inside a publisher or an in-flight draw.
+inline void (*g_gpu_retire_upload_hook)(const void*)=nullptr;
+inline void (*g_gpu_collect_uploads_hook)()=nullptr;
 
 // Append disjoint clips for one source at its stack position. No submission
 // occurs until the whole layer is ready; overflow must restart on the CPU.

@@ -34,13 +34,14 @@ transparent edges, zoom/pan and large-image responsiveness. The app has no
 editing, saving, EXIF rotation or color management.
 
 Encoded files are limited to 8 MiB and decoded images to 4,194,304 pixels and
-8192 per dimension. A reusable, coalescing 48 MiB userspace arena contains input,
-decoder scratch and pixels, because the platform has no userspace heap syscall.
+8192 per dimension. A reusable, coalescing userspace heap capped at 48 MiB contains
+input, decoder scratch and pixels, growing on demand through ABI 25 syscall 238.
 An image within the dimensional limits can still fail if it needs too much
-scratch or cannot coexist with the current image. The arena is reserved in the
-app's BSS for its lifetime; it is separate from the desktop's icon caches.
-The loader marks its ELF and stack pages as process-owned. On task reap, the
-kernel releases those pages (including this arena) and private user page tables.
+scratch or cannot coexist with the current image. An empty viewer commits no
+image heap; allocated capacity remains reusable until exit. It is separate from
+the desktop's icon caches. See [Application memory](APP_MEMORY.md).
+The loader marks ELF/stack pages as process-owned, and syscall 238 does the same
+for heap pages. On task reap, the kernel releases all owned pages and private user page tables.
 Window-surface pages have separate compositor ownership and are retired at a
 frame boundary. The arena remains allocated while the viewer is running.
 

@@ -2,29 +2,42 @@
 #include "native_file_dialog.h"
 #include "native_dialog.h"
 #include "png_stream.h"
+#include "native_memory.h"
 
 namespace {
 NativeSurface surface{};uint64_t window;NativeFileDialog picker;DesktopInfo desktop{};
-alignas(16) uint32_t pixels[DESKTOP_MAX_PIXELS];
+NativeBuffer<uint32_t,DESKTOP_MAX_PIXELS> pixels;
 bool dirty=true,exiting=false,has_picture=false,dragging=false,confirm_replace=false;
-enum Job {IDLE,CAPTURING,READING,SAVING};Job job=IDLE;
+enum Job {IDLE,PREPARING,CAPTURING,READING,SAVING};Job job=IDLE;
 uint64_t read_offset,save_fd=(uint64_t)-1;unsigned frames=0;
 char message[192]="Capture the desktop, then drag on the preview to select a region.";
 char target[256]="/home/screenshot.png",staged[256];
 uint8_t output[65536];unsigned output_used=0;
 PngStream encoder;
-uint32_t preview_pixels[720*400];int preview_row;bool preview_pending=false;
+NativeBuffer<uint32_t,DESKTOP_MAX_PIXELS> preview_pixels;int preview_row;bool preview_pending=false;
 struct Region {int x,y,w,h;};Region selection{};int drag_x,drag_y;
 void note(const char* text){native_copy(message,sizeof(message),text);dirty=true;}
 #include "screenshot_overlay.h"
 Region preview(){
     int w=surface.w-40,h=surface.h-164;
-    if(w>720)w=720;if(h>400)h=400;
+    if(w<1)w=1;if(h<1)h=1;
     if(desktop.width&&desktop.height){if((uint64_t)w*desktop.height<(uint64_t)h*desktop.width)h=(uint64_t)w*desktop.height/desktop.width;else w=(uint64_t)h*desktop.width/desktop.height;}
+    if(w<1)w=1;if(h<1)h=1;
     return {(surface.w-w)/2,76+(surface.h-164-h)/2,w,h};
 }
 void preview_work(){
-    if(!preview_pending)return;auto r=preview();int end=preview_row+4;if(end>r.h)end=r.h;
+    if(!preview_pending)return;auto r=preview();uint64_t count=(uint64_t)r.w*r.h;
+    if(count>DESKTOP_MAX_PIXELS){preview_pending=false;note("Preview is too large. The original capture can still be saved.");return;}
+    if(preview_pixels.capacity<count){
+        // The old preview is invalid after resize. Release it before growing,
+        // keeping a full 8 MP capture plus its preview within the 64 MiB heap.
+        preview_pixels.reset();
+        int rc=native_app_heap.prepare(count*4,256*1024);if(rc>0)return;
+        if(rc<0||!preview_pixels.ensure(count,false)){preview_pending=false;note("Not enough preview memory. The original capture can still be saved.");return;}
+        return;
+    }
+    int rows=16384/r.w;if(rows<1)rows=1;if(rows>4)rows=4;
+    int end=preview_row+rows;if(end>r.h)end=r.h;
     for(int y=preview_row;y<end;++y)for(int x=0;x<r.w;++x)
         preview_pixels[y*r.w+x]=pixels[(uint64_t)y*desktop.height/r.h*desktop.width+(uint64_t)x*desktop.width/r.w]|0xff000000;
     preview_row=end;if(end==r.h){preview_pending=false;dirty=true;}
@@ -35,7 +48,7 @@ void cleanup_save(){
 }
 void cancel(){
     native_desktop(0,SNIP_TAKE_REQUEST);
-    if(job==CAPTURING||job==READING)native_desktop(window,CAPTURE_RELEASE);
+    if(job==PREPARING||job==CAPTURING||job==READING)native_desktop(window,CAPTURE_RELEASE);
     if(job==SAVING)cleanup_save();if(snip_mode)finish_snip(false);
     job=IDLE;dragging=false;note("Cancelled.");
 }
@@ -53,9 +66,11 @@ bool sink(void*,const uint8_t* data,unsigned bytes){
 void begin_capture(bool snip=false){
     if(job!=IDLE)return;
     if(!native_desktop_info(window,desktop)||(uint64_t)desktop.width*desktop.height>DESKTOP_MAX_PIXELS){native_desktop(window,SNIP_SHOW_WINDOW);note("Capture supports displays up to 8 MP.");return;}
+    // Claim the frozen snapshot and Escape routing immediately. User backing
+    // is prepared in bounded steps while the existing capture service runs.
     if(native_desktop(window,CAPTURE_BEGIN,nullptr,snip?1:0)!=0){native_desktop(window,SNIP_SHOW_WINDOW);note("Capture is busy or there is not enough memory. Try again.");return;}
     snip_mode=snip;
-    has_picture=false;preview_pending=false;job=CAPTURING;note("Capturing desktop...");
+    has_picture=false;preview_pending=false;job=PREPARING;note("Preparing capture...");
 }
 void begin_save(){
     confirm_replace=false;if(job!=IDLE||!has_picture)return;
@@ -74,13 +89,23 @@ void begin_save(){
 }
 void save_picker(){if(job==IDLE&&has_picture&&!picker.show(true,target))note("Could not open the save dialog.");}
 void work(){
-    if(job==CAPTURING){
+    if(job==PREPARING){
+        uint64_t count=(uint64_t)desktop.width*desktop.height;
+        if(pixels.capacity<count){
+            int rc=native_app_heap.prepare(count*4,256*1024);
+            if(rc>0)return;
+            if(rc<0||!pixels.ensure(count,false)){cancel();native_desktop(window,SNIP_SHOW_WINDOW);note("Not enough capture memory.");return;}
+            return;
+        }
+        job=CAPTURING;note("Capturing desktop...");
+    }else if(job==CAPTURING){
         if(!native_desktop_info(window,desktop)){cancel();note("Could not obtain capture status.");return;}
+        if((uint64_t)desktop.width*desktop.height>pixels.capacity){cancel();note("Display changed. Capture again.");return;}
         if(desktop.capture_state==3){cancel();note("Capture failed; the desktop is still available.");}
         else if(desktop.capture_state==2){job=READING;read_offset=0;}
     }else if(job==READING){
         uint64_t total=(uint64_t)desktop.width*desktop.height*4,n=total-read_offset;if(n>DESKTOP_CHUNK)n=DESKTOP_CHUNK;
-        if(native_desktop(window,CAPTURE_READ,(uint8_t*)pixels+read_offset,read_offset,n)!=(int64_t)n){cancel();note("Could not read the captured image.");return;}
+        if(native_desktop(window,CAPTURE_READ,(uint8_t*)pixels.data+read_offset,read_offset,n)!=(int64_t)n){cancel();note("Could not read the captured image.");return;}
         read_offset+=n;
         if(read_offset==total){native_desktop(window,CAPTURE_RELEASE,nullptr,snip_mode?1:0);job=IDLE;has_picture=true;preview_pending=!snip_mode;preview_row=0;selection={};note("Captured. Drag on the preview for a region, or save the full desktop.");}
     }else if(job==SAVING){
@@ -105,7 +130,7 @@ NativeToolbarButton control(int i){
 void draw(){
     surface.rect(0,0,surface.w,surface.h,0xff1a1925);auto r=preview();
     surface.rect(20,70,surface.w-40,surface.h-152,0xff252335);
-    if(has_picture){if(!preview_pending)for(int y=0;y<r.h;++y)memcpy(surface.pixels+(r.y+y)*surface.w+r.x,preview_pixels+y*r.w,r.w*4);
+    if(has_picture){if(!preview_pending&&preview_pixels.capacity>=(uint64_t)r.w*r.h)for(int y=0;y<r.h;++y)memcpy(surface.pixels+(r.y+y)*surface.w+r.x,preview_pixels+y*r.w,r.w*4);
         if(selection.w&&selection.h){int x=r.x+(int64_t)selection.x*r.w/desktop.width,y=r.y+(int64_t)selection.y*r.h/desktop.height;
             int w=(int64_t)selection.w*r.w/desktop.width,h=(int64_t)selection.h*r.h/desktop.height;
             surface.rect(x,y,w,2,0xffc9b5ff);surface.rect(x,y+h-2,w,2,0xffc9b5ff);surface.rect(x,y,2,h,0xffc9b5ff);surface.rect(x+w-2,y,2,h,0xffc9b5ff);}
@@ -174,7 +199,7 @@ extern "C" void _start(){
         if(snip_mode)native_desktop(0,SNIP_TAKE_REQUEST);
         else if(job==IDLE&&!picker.window&&!confirm_replace&&native_desktop(0,SNIP_TAKE_REQUEST)==1)begin_capture(true);
         work();overlay_work();if(!snip_mode){preview_work();if(dirty)draw();}if(picker.window){picker.tick(frames);if(picker.dirty)picker.render();}
-        ++frames;native_call(35,job==IDLE&&!preview_pending&&(!snip_mode||overlay_visible&&!snip_repair.pending())?16:2);
+        ++frames;native_call(35,job==IDLE&&!preview_pending&&(!snip_mode||overlay_visible&&!snip_outline_pending())?16:2);
     }
     cancel();picker.hide();native_call(60,0);for(;;){}
 }

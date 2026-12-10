@@ -2,6 +2,8 @@
 #define WYZAR_PUBLISHED_PIXELS_H
 #include <stdint.h>
 struct PublishedPixels {
+    // CPU snapshots own page-aligned physical spans (capacity is page-rounded).
+    // Return them only after the existing compositor-frame retirement check.
     void* allocation;
     uint32_t* pixels;
     uint64_t capacity,retired_frame;

@@ -46,7 +46,10 @@ New lines use LF. Unicode and larger documents remain future work.
 
 ## Undo and redo
 
-History retains up to 32 edit steps in a shared, fixed-size ring (about 2 MiB).
+History retains up to 32 edit steps in a shared ring (about 2 MiB at maximum).
+ABI 25 allocates snapshot text on use and grows layout storage geometrically;
+an empty editor initially commits only 64 KiB for layout. Reusable capacities
+remain until exit. See [Application memory](APP_MEMORY.md).
 Continuous typing, backspacing or forward deletion groups into a step until a
 short pause, caret/selection movement or another command. Newlines, tabs, paste,
 cut, selection replacements and Replace all are separate steps. Undo and redo

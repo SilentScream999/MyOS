@@ -10,7 +10,9 @@ static_assert(!(stride%4096)&&!(avc_probe::bytes%4096));
 // GGTT addresses stay fixed, but physical frames are backed on first use.
 // Boot verification needs only slots 15 and 1, not the entire 48 MiB pool.
 static uint8_t* pixels[count];
+static uint64_t physical[count];
 static bool mapped[count];
+static bool boot_pinned(unsigned index){return index==1||index==15;}
 static bool ready;
 struct Surface {
     uint64_t token;

@@ -4,15 +4,16 @@
 #include "user/native_text.h"
 #include "user/native_document.h"
 #include "src/gui/window_input.h"
+#include "user/native_memory.h"
 constexpr unsigned CAP=native_text_document_limit;
 static char text[CAP+1], staging[CAP+1], clip[CAP+1];
 static unsigned length=0,caret=0,anchor=0;
 static bool modified=false,dirty=true,exiting=false;
 // One shared ring holds undo and redo states, with a fixed ~2 MiB budget.
-// Swapping a state on traversal preserves the opposite direction without a
-// second stack or allocations. Oldest states are evicted only on new edits.
+// Traversal swaps states in the same slots; storage grows only when a snapshot
+// needs more room. Oldest states are evicted only on new edits.
 static constexpr unsigned HISTORY_LIMIT=32;
-struct EditState {char text[CAP+1];unsigned length,caret,anchor;uint64_t revision;};
+struct EditState {NativeBuffer<char,CAP+1> text;unsigned length,caret,anchor;uint64_t revision;};
 static EditState history[HISTORY_LIMIT];
 static unsigned history_start=0,history_count=0,history_at=0;
 static uint64_t revision=0,next_revision=0,saved_revision=0;
@@ -62,7 +63,7 @@ static TextRow text_row(unsigned start){
     }
     return {start,end,end<length&&text[end]=='\n'?end+1:end};
 }
-static TextRow layout[CAP+1];
+static NativeBuffer<TextRow,CAP+1> layout;
 static unsigned layout_count=0;
 static int layout_width=0;
 static bool layout_complete=false;
@@ -76,13 +77,18 @@ static void ensure_layout(){
     if(layout_width!=text_width()){layout_count=0;layout_complete=false;layout_width=text_width();}
     if(layout_complete)return;
     unsigned start=layout_count?layout[layout_count-1].next:0;
-    do{TextRow line=text_row(start);
+    do{
+        if(layout_count==layout.capacity){
+            unsigned capacity=layout.capacity?layout.capacity*2:64;if(capacity>CAP+1)capacity=CAP+1;
+            if(!layout.ensure(capacity)){note("Not enough memory for text layout.");layout_complete=true;return;}
+        }
+        TextRow line=text_row(start);
         line.number=layout_count?layout[layout_count-1].number+(start&&text[start-1]=='\n'):1;
         layout[layout_count++]=line;start=line.next;
         if(line.end==length){layout_complete=true;break;}}while(layout_count<=CAP);
 }
 static TextRow row_at(int row){
-    ensure_layout();if(row<0)row=0;if((unsigned)row>=layout_count)row=layout_count-1;
+    ensure_layout();if(!layout_count)return text_row(0);if(row<0)row=0;if((unsigned)row>=layout_count)row=layout_count-1;
     return layout[row];
 }
 static int caret_row(){
@@ -104,10 +110,12 @@ static void reveal(){
     dirty=true;
 }
 static void clear_history(){history_start=history_count=history_at=0;edit_group=SEPARATE;revision=saved_revision=++next_revision;modified=false;}
-static void snapshot(EditKind kind=SEPARATE){
+static bool snapshot(EditKind kind=SEPARATE){
     bool join=kind!=SEPARATE&&kind==edit_group&&history_at==history_count&&history_at&&
         caret==anchor&&caret==group_caret&&anchor==group_anchor&&frame-group_frame<=45;
     if(!join){
+        auto& next=history[(history_start+history_at)%HISTORY_LIMIT];
+        if(!next.text.ensure(length+1)){note("Not enough undo memory. Document kept.");return false;}
         history_count=history_at;
         if(history_count==HISTORY_LIMIT){history_start=(history_start+1)%HISTORY_LIMIT;--history_count;--history_at;}
         auto& state=history[(history_start+history_at)%HISTORY_LIMIT];
@@ -115,12 +123,14 @@ static void snapshot(EditKind kind=SEPARATE){
         ++history_at;history_count=history_at;
     }
     edit_group=kind;
+    return true;
 }
 static void finish_edit(){revision=++next_revision;modified=revision!=saved_revision;group_frame=frame;group_caret=caret;group_anchor=anchor;reveal();}
 static void restore_history(bool redo){
     edit_group=SEPARATE;
     if(redo?history_at==history_count:!history_at)return;
     auto& state=history[(history_start+(redo?history_at:history_at-1))%HISTORY_LIMIT];
+    if(!state.text.ensure(length+1)){note("Not enough undo memory. Document kept.");return;}
     memcpy(staging,text,length+1);unsigned old_length=length,old_caret=caret,old_anchor=anchor;uint64_t old_revision=revision;
     invalidate_layout();memcpy(text,state.text,state.length+1);length=state.length;caret=state.caret;anchor=state.anchor;revision=state.revision;
     memcpy(state.text,staging,old_length+1);state.length=old_length;state.caret=old_caret;state.anchor=old_anchor;state.revision=old_revision;
@@ -130,7 +140,7 @@ static bool same_bytes(const char* a,const char* b,unsigned count){for(unsigned 
 static void replace_range(unsigned first,unsigned last,const char* value,unsigned count,EditKind kind=SEPARATE){
     if(length-(last-first)+count>CAP){note("Document limit is 64 KiB.");return;}
     if(count==last-first&&same_bytes(text+first,value,count))return;
-    snapshot(kind);
+    if(!snapshot(kind))return;
     invalidate_layout(first);
     if(count>last-first){for(unsigned i=length+1;i>last;--i)text[i-1-(last-first)+count]=text[i-1];}
     else {for(unsigned i=last;i<=length;++i)text[first+count+i-last]=text[i];}
@@ -172,7 +182,7 @@ static void replace_all(){
     }
     if(!count){note("Text not found.");return;}
     staging[out]=0;if(out==length&&same_bytes(staging,text,out)){note("Replacement made no changes.");return;}
-    snapshot();invalidate_layout();memcpy(text,staging,out+1);length=out;
+    if(!snapshot())return;invalidate_layout();memcpy(text,staging,out+1);length=out;
     caret=anchor=0;finish_edit();char number[24],summary[80]="Replaced ";native_number(count,number);
     unsigned at=native_length(summary);native_copy(summary+at,sizeof(summary)-at,number);
     at=native_length(summary);native_copy(summary+at,sizeof(summary)-at," occurrence(s).");note(summary);

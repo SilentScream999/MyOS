@@ -10,7 +10,7 @@ struct ZipCreator {
     enum Stage { IDLE, SCAN, PREPARE, HEADER, INPUT, OUTPUT, DESCRIPTOR, DIRECTORY, END } stage=IDLE;
     struct Entry {char source[256],name[256];uint64_t identity,revision,size,offset,compressed;uint32_t crc;uint16_t method,time,date;bool directory,wide;};
     struct Folder {char source[256],name[256];uint64_t next;};
-    Entry entries[ZipArchive::max_entries]{};Folder stack[128]{};
+    NativeBuffer<Entry,ZipArchive::max_entries> entries;Folder stack[128]{};
     NativeList<NativePath> roots;char base[256]{},target[256]{},temporary[256]{};
     unsigned root_count=0,root_index=0,depth=0,count=0,index=0,central_index=0,nonce=0;
     uint64_t total=0,done=0,position=0,central_offset=0;
@@ -48,6 +48,10 @@ struct ZipCreator {
     bool add(const char* path,const char* name,uint64_t type){
         if(type!=1&&type!=2){finish("Only regular files and folders can be zipped.");return false;}
         if(count==ZipArchive::max_entries){finish("Selection exceeds the 4,096-entry ZIP limit.");return false;}
+        unsigned capacity=entries.capacity?entries.capacity:32;
+        if(count==entries.capacity&&!entries.ensure(capacity<ZipArchive::max_entries?capacity*2:capacity)){
+            finish("Not enough memory for ZIP entries.");return false;
+        }
         char stored[256];if(!native_copy(stored,256,name))return false;
         if(type==2){unsigned n=native_length(stored);if(n>=254){finish("An archive folder path is too long.");return false;}stored[n++]='/';stored[n]=0;}
         if(!zip_path(stored,type==2)){finish("A source name is unsupported in ZIP (ASCII, no trailing dots/spaces).");return false;}

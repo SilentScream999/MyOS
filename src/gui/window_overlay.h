@@ -2,6 +2,8 @@
 #define WYZAR_WINDOW_OVERLAY_H
 #include <stdint.h>
 #include "drag_badge.h"
+#include "cursor_shape.h"
+#include "selection_outline.h"
 
 constexpr int CURSOR_SPRITE_SIZE=32,CURSOR_SPRITE_ORIGIN=12;
 struct OverlayCursor { int x,y; unsigned edges; uint8_t buttons; };
@@ -12,6 +14,7 @@ struct OverlayFrame {
     OverlayOutline outlines[capacity];
     unsigned count;
     DragBadge badge{};
+    SelectionOutline selection{};
 };
 
 // One slot per private scanout. Store only inked cursor pixels. Offsets
@@ -83,6 +86,14 @@ static void overlay_transition(const OverlayFrame& previous,const OverlayFrame& 
         }
     };
     outlines(previous,next);outlines(next,previous);
+    if(scene_changed||!selection_outline_equal(previous.selection,next.selection)){
+        const SelectionOutline* selections[]={&previous.selection,&next.selection};
+        for(const auto* r:selections){
+            if(!r->active())continue;
+            int top=r->y<0?0:r->y,bottom=r->y+r->h;if(bottom>height)bottom=height;
+            for(int y=top;y<bottom;++y)selection_outline_spans(*r,y,[&](int left,int right){present(left,right,y);});
+        }
+    }
     if(scene_changed||!drag_badge_equal(previous.badge,next.badge)){
         auto badge=[&](const DragBadge& b){if(!b.count)return;int top=b.y<0?0:b.y,bottom=b.y+DRAG_BADGE_HEIGHT;if(bottom>height)bottom=height;
             for(int y=top;y<bottom;++y)present(b.x,b.x+DRAG_BADGE_WIDTH,y);};
@@ -104,12 +115,17 @@ static void overlay_present_row(uint32_t* destination,const uint32_t* source,
         int end=x+256;if(end>right)end=right;
         bool cursor_row=y>=cursor.y-CURSOR_SPRITE_ORIGIN&&y<cursor.y+CURSOR_SPRITE_SIZE-CURSOR_SPRITE_ORIGIN;
         bool affected=frame.badge.count&&y>=frame.badge.y&&y<frame.badge.y+DRAG_BADGE_HEIGHT&&x<frame.badge.x+DRAG_BADGE_WIDTH&&end>frame.badge.x;
+        selection_outline_spans(frame.selection,y,[&](int a,int b){if(a<end&&b>x)affected=true;});
         affected|=cursor_row&&x<cursor.x+CURSOR_SPRITE_SIZE-CURSOR_SPRITE_ORIGIN&&end>cursor.x-CURSOR_SPRITE_ORIGIN;
         for(unsigned i=0;i<frame.count;++i)overlay_outline_spans(frame.outlines[i],y,[&](int a,int b){
             if(a<end&&b>x)affected=true;
         });
         if(!affected){write(destination+x,source+x,(end-x)*4);x=end;continue;}
         for(int px=x;px<end;++px)pixels[px-x]=source[px];
+        selection_outline_spans(frame.selection,y,[&](int a,int b){
+            if(a<x)a=x;if(b>end)b=end;
+            for(int px=a;px<b;++px)pixels[px-x]=0xffe7d9ff;
+        });
         for(unsigned i=0;i<frame.count;++i)overlay_outline_spans(frame.outlines[i],y,[&](int a,int b){
             if(a<x)a=x;if(b>end)b=end;
             for(int px=a;px<b;++px)pixels[px-x]=0xFFFFFFFF;

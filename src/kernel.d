@@ -35,7 +35,8 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/gui/parallel_alpha.h src/gui/window_shadow.h src/gui/title_bar.h \
   src/gui/ui_font.h src/gui/ui_font_data.h src/gui/image.h \
   src/gui/gpu_presentation.h src/gui/window_overlay.h \
-  src/gui/drag_badge.h src/gui/../core/frame_gap_trace.h \
+  src/gui/drag_badge.h src/gui/cursor_shape.h \
+  src/gui/selection_outline.h src/gui/../core/frame_gap_trace.h \
   src/gui/truetype.h src/gui/resources.h src/gui/../core/app.h \
   src/gui/../core/wiz.h src/gui/window_resize.h src/gui/window_input.h \
   src/gui/relative_input.h src/gui/window_decorations.h \
@@ -56,9 +57,10 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/audio_volume.h src/drivers/hda_pcm_ring.h \
   src/drivers/pcm_mixer.h src/drivers/hda_pcm.h src/core/firmware_diag.h \
   src/drivers/power_diag.h src/fs/file_operations.h src/gui/game_input.h \
-  src/fs/ramfs.h src/fs/file_time.h src/fs/../arch/rtc.h \
-  src/fs/recovery.h src/arch/boot_module.h src/arch/../../limine.h \
-  src/fs/ext4_vfs.h third_party/lwext4/include/ext4.h \
+  src/core/user_arena.h src/fs/ramfs.h src/fs/file_time.h \
+  src/fs/../arch/rtc.h src/fs/recovery.h src/arch/boot_module.h \
+  src/arch/../../limine.h src/fs/ext4_vfs.h \
+  third_party/lwext4/include/ext4.h \
   third_party/lwext4/include/ext4_config.h \
   third_party/lwext4/include/ext4_types.h \
   third_party/lwext4/include/ext4_blockdev.h \
@@ -80,13 +82,14 @@ src/kernel.o: src/kernel.cpp src/core/helpers.h src/core/structures.h \
   src/drivers/gpu_cmds.h src/drivers/gpu_scene_commands.h \
   src/drivers/gpu_address_space.h src/drivers/gpu_mapping_cache.h \
   src/drivers/gpu_display.h src/drivers/gpu_cursor.h \
-  src/drivers/gpu_avc_probe.h src/drivers/../core/avc.h \
-  src/drivers/gpu_video_surfaces.h src/drivers/gpu_kbl_clock.h \
-  src/drivers/gpu_vcs_test.h src/drivers/gpu_avc_runtime.h \
-  src/drivers/intel_render.h src/drivers/gpu_render_commands.h \
-  src/drivers/gpu_gen9_pipeline.h src/drivers/gen9_glass_shader.h \
-  src/drivers/gen9_video_shader.h src/drivers/gpu_render_reset.h \
-  src/drivers/gpu_gen9_workarounds.h src/drivers/gpu_upload_cache.h \
+  src/drivers/../gui/cursor_shape.h src/drivers/gpu_avc_probe.h \
+  src/drivers/../core/avc.h src/drivers/gpu_video_surfaces.h \
+  src/drivers/gpu_kbl_clock.h src/drivers/gpu_vcs_test.h \
+  src/drivers/gpu_avc_runtime.h src/drivers/intel_render.h \
+  src/drivers/gpu_render_commands.h src/drivers/gpu_gen9_pipeline.h \
+  src/drivers/gen9_glass_shader.h src/drivers/gen9_video_shader.h \
+  src/drivers/gpu_render_reset.h src/drivers/gpu_gen9_workarounds.h \
+  src/drivers/gpu_upload_cache.h src/drivers/gpu_upload_storage.h \
   src/drivers/gpu_alpha_coverage.h src/drivers/gpu_alpha_tail_wait.h \
   src/drivers/gpu_video_present.h src/drivers/../core/video_present.h \
   src/arch/apic_timer.h src/core/smp_foundation_test.h \
@@ -296,6 +299,10 @@ src/gui/window_overlay.h:
 
 src/gui/drag_badge.h:
 
+src/gui/cursor_shape.h:
+
+src/gui/selection_outline.h:
+
 src/gui/../core/frame_gap_trace.h:
 
 src/gui/truetype.h:
@@ -388,6 +395,8 @@ src/fs/file_operations.h:
 
 src/gui/game_input.h:
 
+src/core/user_arena.h:
+
 src/fs/ramfs.h:
 
 src/fs/file_time.h:
@@ -472,6 +481,8 @@ src/drivers/gpu_display.h:
 
 src/drivers/gpu_cursor.h:
 
+src/drivers/../gui/cursor_shape.h:
+
 src/drivers/gpu_avc_probe.h:
 
 src/drivers/../core/avc.h:
@@ -499,6 +510,8 @@ src/drivers/gpu_render_reset.h:
 src/drivers/gpu_gen9_workarounds.h:
 
 src/drivers/gpu_upload_cache.h:
+
+src/drivers/gpu_upload_storage.h:
 
 src/drivers/gpu_alpha_coverage.h:
 

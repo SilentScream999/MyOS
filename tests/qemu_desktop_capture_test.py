@@ -106,9 +106,27 @@ def main():
             assert not q.monitor('sendkey meta_l-shift-s 80');wait_overlay();move(100,120)
             q.capture('snip-overlay-idle')
             before=(smoke.OUT/'snip-overlay-idle.ppm').read_bytes().split(b'\n',3)[3]
+            def cursor_pixel(x,y):return before[(y*1280+x)*3:(y*1280+x)*3+3]
+            assert cursor_pixel(100,120)==bytes((248,243,255))
+            assert cursor_pixel(92,120)==cursor_pixel(108,120)==cursor_pixel(100,112)==cursor_pixel(100,128)==bytes((248,243,255)),'Selection cursor is not a centered plus'
             q.monitor('mouse_button 1');time.sleep(.1);move(480,360);time.sleep(.3);q.capture('snip-overlay-drag')
             after=(smoke.OUT/'snip-overlay-drag.ppm').read_bytes().split(b'\n',3)[3]
             changed=sum(before[i:i+3]!=after[i:i+3] for i in range(0,len(before),3));assert 0<changed<6000,('Overlay repainted more than outline/cursor',changed)
+            def check_outline(mx,my,label):
+                move(mx,my)
+                left,top=min(100,mx),min(120,my);width,height=abs(mx-100),abs(my-120)
+                wait_for(lambda:struct.unpack('<4i',memory(address('g_snip_outline'),16))==(left,top,width,height),'complete selection metadata')
+                time.sleep(.2);q.capture('snip-outline-'+label)
+                frame=(smoke.OUT/('snip-outline-'+label+'.ppm')).read_bytes().split(b'\n',3)[3]
+                for sy in range(800):
+                    for sx in range(1280):
+                        if any(cx-12<=sx<cx+20 and cy-12<=sy<cy+20 for cx,cy in ((100,120),(mx,my))):continue
+                        at=(sy*1280+sx)*3;hint=430<=sx<850 and 16<=sy<54
+                        edge=left<=sx<left+width and top<=sy<top+height and (sx<left+2 or sx>=left+width-2 or sy<top+2 or sy>=top+height-2)
+                        expected=bytes((231,217,255)) if edge and not hint else before[at:at+3]
+                        assert frame[at:at+3]==expected,(label,sx,sy,'incomplete outline or leftover border')
+            check_outline(40,60,'reverse');check_outline(110,130,'shrink')
+            check_outline(700,30,'hint-crossing');check_outline(480,360,'expand')
             q.monitor('mouse_button 0');wait_for(lambda:'Select screenshot region' not in windows(),'selection accepted')
             save('/home/overlay-test.png');x,y,w,h=window('Screenshot');click(x+380,y+34);save('/home/overlay-full-test.png')
             q.monitor('sendkey meta_l-shift-s 80');wait_overlay();q.monitor('sendkey esc 80');wait_for(lambda:'Select screenshot region' not in windows(),'cancel selection');close('Screenshot')

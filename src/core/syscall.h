@@ -794,8 +794,9 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
     switch (nr) {
         case SYS_USER_ALLOC:return sys_user_alloc(a1);
         case SYS_DESKTOP: {
-            if(a2>SNIP_SHOW_WINDOW)return (uint64_t)-1;
+            if(a2>SNIP_SET_SELECTION)return (uint64_t)-1;
             bool screenshot=g_current_task&&strcmp(g_current_task->executable,"/bin/screenshot.wiz")==0;
+            if(a2==SNIP_SET_SELECTION&&!screenshot)return (uint64_t)-1;
             if(a2==SNIP_TAKE_REQUEST&&screenshot&&!a1&&!a5){
                 TtyIrqGuard guard;bool pending=g_snip_requested&&(!g_snip_target_pid||g_snip_target_pid==g_current_task->pid);
                 if(pending){g_snip_requested=false;g_snip_target_pid=0;}return pending;
@@ -1005,12 +1006,17 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             uint64_t bytes=(uint64_t)win->buffer_pitch*win->canvas_height;
             if(bytes>win->buffer_pages*PAGE_SIZE)return (uint64_t)-1;
             if(bytes>slot.capacity){
-                void* allocation=kmalloc(bytes+63);
-                if(!allocation)return (uint64_t)-1;
-                if(slot.allocation){++g_gpu_surface_epoch;kfree(slot.allocation);}
-                slot.allocation=allocation;
-                slot.pixels=(uint32_t*)(((uintptr_t)allocation+63)&~uintptr_t(63));
-                slot.capacity=bytes;
+                uint64_t pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE,physical=alloc_phys_pages(pages);
+                if(!physical)return (uint64_t)-1;
+                // Page clearing can hand off the kernel gate. A failure or
+                // video publication during that handoff must not release a
+                // snapshot newly pinned by the compositor or quarantined DMA.
+                if(g_gpu_quarantine_sources){free_phys_pages(physical,pages);return sys_win_sync(a1);}
+                if(slot.retired_frame==g_compositor_frame){free_phys_pages(physical,pages);return (uint64_t)-1;}
+                if(slot.allocation){++g_gpu_surface_epoch;wm_release_publication(slot);}
+                slot.allocation=(void*)(HHDM+physical);
+                slot.pixels=(uint32_t*)slot.allocation;
+                slot.capacity=pages*PAGE_SIZE;
             }
             memcpy(slot.pixels,win->buffer,bytes);
             slot.video=nullptr;

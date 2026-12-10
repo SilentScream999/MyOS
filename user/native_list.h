@@ -1,19 +1,22 @@
 #ifndef WYZAR_NATIVE_LIST_H
 #define WYZAR_NATIVE_LIST_H
 #include "native_ui.h"
-// The current native runtime has no userspace heap syscall. Reserve one bounded
-// workspace, and acquire/recycle slabs as lists grow rather than duplicating
-// maximum-sized selection, clipboard and operation arrays in each controller.
+#include "native_memory.h"
+// Back slabs on first use, preserving the shared 24 MiB workspace bound.
 static constexpr unsigned native_list_slab_bytes=16384,native_list_slabs=1536;
-alignas(16) static uint8_t native_list_memory[native_list_slab_bytes*native_list_slabs];
+static void* native_list_memory[native_list_slabs];
 static bool native_list_used[native_list_slabs];
 static unsigned native_list_in_use=0;
 static void* native_list_allocate(){
-    for(unsigned i=0;i<native_list_slabs;++i)if(!native_list_used[i]){native_list_used[i]=true;++native_list_in_use;
-        void* block=native_list_memory+i*native_list_slab_bytes;memset(block,0,native_list_slab_bytes);return block;}return nullptr;
+    for(unsigned i=0;i<native_list_slabs;++i)if(!native_list_used[i]){
+        if(!native_list_memory[i])native_list_memory[i]=native_app_heap.allocate(native_list_slab_bytes);
+        void* block=native_list_memory[i];if(!block)return nullptr;
+        native_list_used[i]=true;++native_list_in_use;
+        memset(block,0,native_list_slab_bytes);return block;}return nullptr;
 }
-static void native_list_release(void* block){if(!block)return;unsigned i=((uint8_t*)block-native_list_memory)/native_list_slab_bytes;
-    if(i<native_list_slabs&&native_list_used[i]){native_list_used[i]=false;--native_list_in_use;}}
+static void native_list_release(void* block){if(!block)return;
+    for(unsigned i=0;i<native_list_slabs;++i)if(native_list_memory[i]==block){
+        if(native_list_used[i]){native_list_used[i]=false;--native_list_in_use;}return;}}
 template<class T> struct NativeList {
     static constexpr unsigned per_slab=native_list_slab_bytes/sizeof(T);
     static_assert(per_slab>0);

@@ -223,6 +223,7 @@ console app; `run /bin/win_test.elf` demonstrates mapped GUI surfaces.
 | [File Search](docs/FILE_SEARCH.md) | Recursive filename search, limits and result opening |
 | [Archive Manager](docs/ARCHIVE_MANAGER.md) | ZIP browsing, extraction, limits and failure behavior |
 | [Image Viewer](docs/IMAGE_VIEWER.md) | PNG/JPEG viewing, zoom, pan and memory limits |
+| [Application memory](docs/APP_MEMORY.md) | Lazy allocation, per-app budgets, launch/close measurements and lifetime rules |
 | [Common file dialogs](docs/FILE_DIALOGS.md) | Reusable Open/Save As browser for native apps |
 | [Images/icons](docs/IMAGES.md) | Runtime resources, formats, themes, caching and memory lifetime |
 | [Fonts](docs/FONTS.md) | Runtime TTF selection and limits |

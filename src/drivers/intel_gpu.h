@@ -635,23 +635,18 @@ static uint8_t* gpu_alloc_aligned(uint64_t bytes) {
 
 // Lazy video allocations run in the producer, never the compositor/IRQ path.
 // Bound clearing between kernel-gate handoffs; retain pages for GPU lifetime.
-static uint8_t* gpu_alloc_video(uint64_t bytes) {
-    auto* raw=(uint8_t*)kmalloc(bytes+4096);
-    if(!raw)return nullptr;
-    auto* pixels=(uint8_t*)(((uint64_t)raw+4095)&~4095ULL);
-    for(uint64_t off=0;off<bytes;){
-        uint64_t n=bytes-off>65536?65536:bytes-off;
-        memset(pixels+off,0,n);off+=n;
-        kernel_gate_checkpoint();
-    }
-    return pixels;
+static uint8_t* gpu_alloc_video(uint64_t bytes,uint64_t& physical) {
+    // PMM zeroing already hands off the gate every 64 KiB. Track the exact
+    // page owner so idle, retired runtime buffers can return to the PMM.
+    if(!physical)physical=alloc_phys_pages((bytes+4095)/4096);
+    return physical?(uint8_t*)(HHDM+physical):nullptr;
 }
 
 static bool gpu_video_surface_allocate(unsigned index) {
     if(index>=video_pool::count ||
        vcs_bytes<=IGPU_RING_BYTES+4096+avc_probe::bytes)return false;
     if(video_pool::pixels[index])return true;
-    auto* pixels=gpu_alloc_video(video_pool::stride);
+    auto* pixels=gpu_alloc_video(video_pool::stride,video_pool::physical[index]);
     if(!pixels)return false;
     // Clearing may let the desktop process a GPU failure/firmware rollback.
     // Never install a late mapping after that ownership has been released.
@@ -1322,7 +1317,7 @@ static void gpu_cursor_prepare(){
         print((char*)"GPU: hardware cursor surface unavailable");
         return;
     }
-    constexpr unsigned edges[]={0,0,0,RESIZE_LEFT,RESIZE_TOP,RESIZE_LEFT|RESIZE_TOP,RESIZE_RIGHT|RESIZE_TOP};
+    constexpr unsigned edges[]={0,0,0,RESIZE_LEFT,RESIZE_TOP,RESIZE_LEFT|RESIZE_TOP,RESIZE_RIGHT|RESIZE_TOP,CURSOR_CROSSHAIR};
     for(unsigned i=0;i<gpu_cursor::hidden;++i){
         auto* out=(uint32_t*)(pixels+i*gpu_cursor::stride);
         auto* in=wm_cursor_sprite({0,0,edges[i],(uint8_t)(i<3?i:0)});
@@ -1679,11 +1674,12 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
         GpuPerfTimer overlay_timer(g_gpu_perf.overlay_ticks);
 #if GPU_CURSOR_SAVE
         g_gpu_cursor_save[back].surface=nullptr;
-        if(g_gpu_direct_back==back&&!frame.count&&!frame.badge.count){
+        if(g_gpu_direct_back==back&&!frame.count&&!frame.badge.count&&!frame.selection.active()){
             g_gpu_cursor_save[back].paint(target.destination,target.width,target.height,target.pitch,frame.cursor,sprite);
         }else
 #endif
-        overlay_render_transition(target,g_gpu_direct_back<0?g_gpu_scanout_overlay[back]:empty,frame,sprite,true);
+        if(g_gpu_direct_back==back&&frame.selection.active())overlay_render_ink(target,frame,sprite);
+        else overlay_render_transition(target,g_gpu_direct_back<0?g_gpu_scanout_overlay[back]:empty,frame,sprite,true);
         gpu_mfence(); // WC overlay stores must reach RAM before the display reads.
     }
     GpuPerfTimer flip_timer(g_gpu_perf.flip_ticks);

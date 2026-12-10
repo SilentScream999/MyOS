@@ -1,7 +1,7 @@
 id=notepad
 name=Notepad
 version=1.0.0
-abi=7
+abi=25
 type=gui
 icon=notepad
 description=Edit text documents with atomic saving and unsaved-change protection.
