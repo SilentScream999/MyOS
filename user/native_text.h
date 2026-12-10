@@ -1,41 +1,46 @@
 #ifndef WYZAR_NATIVE_TEXT_H
 #define WYZAR_NATIVE_TEXT_H
 #include "native_ui.h"
+#include "../src/gui/caret_blink.h"
 
-// Shared insertion caret. Cache the covered column during a normal repaint so
+// Shared insertion caret. Cache the covered pixels during a normal repaint so
 // idle blinking can restore text pixels without redrawing the app or its field.
 struct NativeTextCursor {
-    unsigned epoch=0;
     bool visible=true;
 private:
-    uint32_t background[64],ink=0;
+    // Native controls are serviced by the app's nominal 60 Hz frame loop.
+    CaretBlink<unsigned, caret_half_period_ms * 60 / 1000> blink;
+    uint32_t background[64][text_caret_width];
     uint32_t* pixels=nullptr;
-    int width=0,height=0,left=0,top=0,rows=0;
+    int width=0,height=0,left=0,top=0,rows=0,columns=0;
     bool cached=false;
 public:
-    void reset(unsigned frame){epoch=frame;visible=true;}
+    void reset(unsigned frame){blink.reset(frame);visible=true;}
     bool tick(unsigned frame,bool active=true){
-        bool next=active&&((frame-epoch)/30%2==0);
+        bool next=blink.visible(frame,active);
         bool changed=next!=visible;visible=next;return changed;
     }
-    void draw(NativeSurface& surface,int x,int y,int caret_height,uint32_t color=0xffe9bd70){
+    void draw(NativeSurface& surface,int x,int y,int caret_height){
         pixels=surface.pixels;width=surface.w;height=surface.h;left=x;top=y<0?0:y;
         int bottom=y+caret_height;if(bottom>height)bottom=height;
-        rows=bottom-top;ink=color;
-        cached=pixels&&x>=0&&x<width&&rows>0&&rows<=64;
-        if(cached)for(int r=0;r<rows;++r)background[r]=pixels[(top+r)*width+left];
-        if(visible)surface.rect(x,y,1,caret_height,color);
+        rows=bottom-top;
+        columns=width-x<text_caret_width?width-x:text_caret_width;
+        cached=pixels&&x>=0&&columns>0&&rows>0&&rows<=64;
+        if(cached)for(int r=0;r<rows;++r)for(int c=0;c<columns;++c)
+            background[r][c]=pixels[(top+r)*width+left+c];
+        if(visible)surface.rect(x,y,text_caret_width,caret_height,text_caret_color);
     }
     // Run before the owner's normal repaint. A pending repaint invalidates the
-    // old column (including on resize/focus changes); draw captures it again.
+    // old pixels (including on resize/focus changes); draw captures them again.
     // Return true only when a changed caret needs a normal repaint as fallback.
     bool animate(NativeSurface& surface,uint64_t window,unsigned frame,bool active,bool repaint_pending){
         bool changed=tick(frame,active);
         if(repaint_pending){cached=false;return false;}
         if(!changed)return false;
         if(!cached||surface.pixels!=pixels||surface.w!=width||surface.h!=height)return active;
-        for(int r=0;r<rows;++r)pixels[(top+r)*width+left]=visible?ink:background[r];
-        native_call(204,window,left,top,1,rows);
+        for(int r=0;r<rows;++r)for(int c=0;c<columns;++c)
+            pixels[(top+r)*width+left+c]=visible?text_caret_color:background[r][c];
+        native_call(204,window,left,top,columns,rows);
         if(!active)cached=false;
         return false;
     }
@@ -141,7 +146,7 @@ struct NativeTextInput {
         surface.rect(x,y,right-x,font->height,background);
         if(first>position)first=position;
         int width=0;for(unsigned i=first;i<position;++i)width+=ui_font_glyph(font,text[i])->advance;
-        while(first<position&&width>=right-x-1)width-=ui_font_glyph(font,text[first++])->advance;
+        while(first<position&&width>right-x-text_caret_width)width-=ui_font_glyph(font,text[first++])->advance;
         unsigned start=low(),end=high();
         if(start!=end&&end>first){
             int left=x,after=x;
@@ -153,7 +158,7 @@ struct NativeTextInput {
             surface.rect(left,y,after-left,font->height,0xff665384);
         }
         ui_text_draw(surface.pixels,surface.w,surface.h,surface.w,font,x,y,text+first,ink,x,y,right,y+font->height);
-        if(x+width<right)cursor.draw(surface,x+width,y,font->height);
+        if(x+width+text_caret_width<=right)cursor.draw(surface,x+width,y,font->height);
         if(window)native_call(204,window,x,y,right-x,font->height);
     }
 };

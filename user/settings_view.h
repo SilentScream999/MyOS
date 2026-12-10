@@ -10,7 +10,17 @@ struct SettingsLayout {
             {left,surface.h-108,width,36},{left,surface.h-52,width,48},
             {left,112,width,180},{left,308,width,88}};
     }
-    NativeDialogRect navigation(bool wallpaper)const{return {12,wallpaper?122:218,side-24,42};}
+    NativeDialogRect navigation(SettingsPage page)const{
+        int y=page==WALLPAPER_PAGE?122:page==START_PAGE?168:264;
+        return {12,y,side-24,42};
+    }
+    NativeDialogRect start_choice(unsigned style)const{
+        constexpr int gap=12;
+        int available=width-(START_STYLE_COUNT-1)*gap;
+        int x=available*(int)style/START_STYLE_COUNT;
+        int end=available*((int)style+1)/START_STYLE_COUNT;
+        return {left+x+(int)style*gap,150,end-x,133};
+    }
     NativeDialogRect mode(unsigned m)const{
         int gap=4,w=(placement.w-36-3*gap)/4;
         return {placement.x+18+(int)m*(w+gap),placement.y+40,w,32};
@@ -36,21 +46,76 @@ static void settings_button(NativeDialogRect r,const char* label,bool enabled=tr
     surface.rounded(r.x,r.y,r.w,r.h,5,edge);surface.rounded(r.x+1,r.y+1,r.w-2,r.h-2,4,fill);
     surface.centered_text(r.x,r.y,r.w,r.h,label,!enabled?0xff837a92:primary?0xff21182f:ink,12);
 }
-static void settings_page(bool wallpaper){
-    wallpaper_page=wallpaper;volume_drag=false;hovered=-1;dirty=true;
-    if(wallpaper&&!picture.pixels&&job==IDLE&&native_image_file(candidate.path))begin_load(candidate.path);
+
+static void settings_start_preview(NativeDialogRect r,StartButtonStyle style){
+    constexpr int button_h=32;
+    bool compact=style==START_ICON_ONLY;
+    int w=compact?button_h:98;
+    int x=r.x+6,y=r.y+r.h-button_h-5;
+    surface.rounded(r.x,r.y,r.w,r.h,5,0xff171c31);
+    surface.rect(r.x+1,y-5,r.w-2,1,0xff5a6490);
+    surface.rect(r.x+1,y-4,r.w-2,button_h+8,0xff20243c);
+
+    auto colors=start_button_colors(style);
+    if(compact){
+        surface.rounded(x,y,w,button_h,6,colors.top);
+    }else{
+        surface.rect(x,y,w,button_h,colors.edge);
+        for(int row=1;row<button_h-1;++row)
+            surface.rect(x+1,y+row,w-2,1,ui_font_blend(colors.top,colors.bottom,row*255/(button_h-1)));
+        surface.rect(x,y+button_h-1,w,1,0xff101828);
+    }
+    const UiFont* font=ui_font_for_pixels(14);
+    auto c=start_button_content(style,w,button_h,ui_text_width(font,"START"),font->height,7);
+    surface.wizard(x+c.logo_x,y+c.logo_y,c.logo_size);
+    if(!compact)surface.text(x+c.label_x,y+c.label_y,"START",colors.ink,x+w-4,14);
+}
+
+static void settings_draw_start(const SettingsLayout& layout){
+    surface.text(layout.left,111,"Start button style",ink,surface.w-28,18);
+    const char* titles[]={"Blue + START","Muted + START","Icon only"};
+    const char* details[]={"Classic blue","Subtle navy","Compact taskbar button"};
+    for(unsigned i=0;i<START_STYLE_COUNT;++i){
+        auto r=layout.start_choice(i);
+        bool selected=start_style==(int)i;
+        bool hover=hovered==15+(int)i;
+        uint32_t edge=selected?0xffaf98df:hover?0xff655a79:0xff41394f;
+        uint32_t fill=selected?0xff332a44:hover?0xff30283c:panel;
+        surface.rounded(r.x,r.y,r.w,r.h,8,edge);
+        surface.rounded(r.x+1,r.y+1,r.w-2,r.h-2,7,fill);
+        settings_start_preview({r.x+10,r.y+10,r.w-20,60},(StartButtonStyle)i);
+        int radio_x=r.x+12,radio_y=r.y+83;
+        surface.rounded(radio_x,radio_y,15,15,7,selected?0xffc6aff2:0xff7e718f);
+        surface.rounded(radio_x+1,radio_y+1,13,13,6,fill);
+        if(selected)surface.rounded(radio_x+4,radio_y+4,7,7,3,0xffdac7ff);
+        surface.text(r.x+35,r.y+81,titles[i],ink,r.x+r.w-8,14);
+        surface.text(r.x+12,r.y+107,details[i],muted,r.x+r.w-8,12);
+    }
+    const char* status=start_save_failed?"Could not save the Start button style.":
+        start_style<0?"The Start button style is unavailable.":"Changes apply immediately.";
+    surface.text(layout.left,302,status,start_save_failed?0xfff2b9b9:muted,surface.w-28,14);
+}
+
+static void settings_page(SettingsPage next){
+    page=next;volume_drag=false;hovered=-1;dirty=true;
+    if(page==WALLPAPER_PAGE&&!picture.pixels&&job==IDLE&&native_image_file(candidate.path))begin_load(candidate.path);
+    if(page==START_PAGE)refresh();
 }
 static int settings_hit(int x,int y){
     auto l=SettingsLayout::current();
-    if(l.navigation(true).contains(x,y))return 0;
-    if(l.navigation(false).contains(x,y))return 1;
-    if(wallpaper_page){
+    if(l.navigation(WALLPAPER_PAGE).contains(x,y))return 0;
+    if(l.navigation(SOUND_PAGE).contains(x,y))return 1;
+    if(l.navigation(START_PAGE).contains(x,y))return 14;
+    if(page==WALLPAPER_PAGE){
         if(job==IDLE){
             if(l.reset().contains(x,y))return 13;
             if(l.choose().contains(x,y))return 2;
             if(picture.pixels&&l.apply().contains(x,y))return 3;
             for(unsigned m=0;m<4;++m)if(l.mode(m).contains(x,y))return 4+m;
         }else if(job!=COMMITTING&&l.cancel().contains(x,y))return 8;
+    }else if(page==START_PAGE){
+        for(unsigned i=0;start_style>=0&&i<START_STYLE_COUNT;++i)
+            if(l.start_choice(i).contains(x,y))return 15+i;
     }else if(mixer>=0){
         if(l.lower().contains(x,y)&&(mixer&255)>0)return 9;
         if(l.raise().contains(x,y)&&(mixer&255)<100)return 10;
@@ -60,7 +125,7 @@ static int settings_hit(int x,int y){
     return -1;
 }
 void preview_work(){
-    if(!preview_pending||!wallpaper_page)return;
+    if(!preview_pending||page!=WALLPAPER_PAGE)return;
     auto l=SettingsLayout::current();int pw=l.preview.w-28,ph=l.preview.h-28;
     if(pw>600)pw=600;if(ph>300)ph=300;
     if(desktop.width&&desktop.height){if((uint64_t)pw*desktop.height<(uint64_t)ph*desktop.width)ph=(uint64_t)pw*desktop.height/desktop.width;else pw=(uint64_t)ph*desktop.width/desktop.height;}
@@ -76,17 +141,21 @@ void draw(){
     surface.rect(0,0,l.side,surface.h,0xff211e2d);surface.rect(l.side-1,0,1,surface.h,0xff363041);
     surface.text(22,28,"Settings",ink,l.side-12,24);
     surface.text(22,100,"PERSONALIZATION",0xff93879f,l.side-10,10);
-    surface.text(22,196,"SYSTEM",0xff93879f,l.side-10,10);
-    for(unsigned i=0;i<2;++i){bool wallpaper=i==0,selected=wallpaper_page==wallpaper;auto r=l.navigation(wallpaper);
-        if(selected||hovered==(int)i)surface.rounded(r.x,r.y,r.w,r.h,5,selected?0xff40334f:0xff302a3d);
+    surface.text(22,242,"SYSTEM",0xff93879f,l.side-10,10);
+    const char* page_names[]={"Wallpaper","Sound","Start"};
+    const int page_hits[]={0,1,14};
+    for(unsigned i=0;i<3;++i){bool selected=page==(SettingsPage)i;auto r=l.navigation((SettingsPage)i);
+        if(selected||hovered==page_hits[i])surface.rounded(r.x,r.y,r.w,r.h,5,selected?0xff40334f:0xff302a3d);
         if(selected)surface.rounded(r.x,r.y+11,3,r.h-22,1,0xffc8a5ee);
-        native_draw_icon(surface,wallpaper?NativeIcon::Fit:NativeIcon::Music,r.x+13,r.y+12,18,selected?0xffddc6f6:muted);
-        surface.text(r.x+42,r.y+13,wallpaper?"Wallpaper":"Sound",selected?ink:muted,r.x+r.w-8,14);
+        if(i==START_PAGE)surface.wizard(r.x+13,r.y+12,18);
+        else native_draw_icon(surface,i==WALLPAPER_PAGE?NativeIcon::Fit:NativeIcon::Music,r.x+13,r.y+12,18,selected?0xffddc6f6:muted);
+        surface.text(r.x+42,r.y+13,page_names[i],selected?ink:muted,r.x+r.w-8,14);
     }
     surface.text(22,surface.h-44,"WyzarOS",muted,l.side-12,12);
-    surface.text(l.left,24,wallpaper_page?"Wallpaper":"Sound",ink,surface.w-28,28);
-    surface.text(l.left,65,wallpaper_page?"Choose the backdrop for your desktop.":"Manage your system's audio output.",muted,surface.w-28,14);
-    if(wallpaper_page){
+    surface.text(l.left,24,page_names[page],ink,surface.w-28,28);
+    const char* descriptions[]={"Choose the backdrop for your desktop.","Manage your system's audio output.","Choose how Start appears on the taskbar."};
+    surface.text(l.left,65,descriptions[page],muted,surface.w-28,14);
+    if(page==WALLPAPER_PAGE){
         settings_card(l.preview);
         int px=l.preview.x+(l.preview.w-preview_w)/2,py=l.preview.y+(l.preview.h-preview_h)/2;
         if(picture.pixels&&!preview_pending){
@@ -112,6 +181,8 @@ void draw(){
         settings_button(l.apply(),job==COMMITTING?"Applying...":"Apply wallpaper",job==IDLE&&picture.pixels,true,false,hovered==3);
         if(job!=IDLE&&job!=COMMITTING)settings_button(l.cancel(),"Cancel",true,false,false,hovered==8);
         native_dialog_wrap(message,l.status.w,&surface,l.status.x,l.status.y,0,2,muted);
+    }else if(page==START_PAGE){
+        settings_draw_start(l);
     }else{
         settings_card(l.volume);
         native_draw_icon(surface,NativeIcon::Music,l.volume.x+22,l.volume.y+22,24,0xffc9b0e5);
@@ -143,8 +214,13 @@ bool event(const NativeEvent& e){
     if(e.type==8&&native_accept_resize(window,surface))prepare_preview();
     if(picker.window)return true;
     if(e.type==5){
-        if((e.mods&1)&&e.key=='1')settings_page(true);
-        if((e.mods&1)&&e.key=='2')settings_page(false);
+        if((e.mods&1)&&e.key=='1')settings_page(WALLPAPER_PAGE);
+        if((e.mods&1)&&e.key=='2')settings_page(SOUND_PAGE);
+        if((e.mods&1)&&e.key=='3')settings_page(START_PAGE);
+        if(page==START_PAGE&&!e.mods&&start_style>=0&&(e.key==0x1044||e.key==0x1043)){
+            int step=e.key==0x1044?-1:1;
+            select_start_style((start_style+step+START_STYLE_COUNT)%START_STYLE_COUNT);
+        }
         if(e.key==27&&job!=IDLE&&job!=COMMITTING){cancel();note("Cancelled. Current wallpaper was kept.");}
     }
     if(e.type==2)volume_drag=false;
@@ -154,7 +230,9 @@ bool event(const NativeEvent& e){
     }
     if(e.type==1&&e.key==1){
         int hit=settings_hit(e.x,e.y);
-        if(hit==0)settings_page(true);else if(hit==1)settings_page(false);
+        if(hit==0)settings_page(WALLPAPER_PAGE);else if(hit==1)settings_page(SOUND_PAGE);
+        else if(hit==14)settings_page(START_PAGE);
+        else if(hit>=15&&hit<15+START_STYLE_COUNT)select_start_style(hit-15);
         else if(hit==2){if(!picker.show(false,candidate.path[0]?candidate.path:"/home/"))note("Could not open the image browser.");}
         else if(hit==3)apply();
         else if(hit>=4&&hit<=7){candidate.mode=hit-4;prepare_preview();}

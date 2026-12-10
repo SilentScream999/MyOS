@@ -2,6 +2,7 @@
 #define TERMINAL_H
 
 #include "framebufferstuff.h"
+#include "../gui/caret_blink.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -19,7 +20,8 @@ static uint32_t term_y = 0;
 static uint32_t term_color = 0xFFFFFFFF; // White
 static bool term_cursor_enabled=false,term_cursor_visible=false;
 static uint64_t term_cursor_transitions=0;
-static uint64_t term_cursor_epoch=0,term_cursor_now=0;
+static CaretBlink<uint64_t> term_caret;
+static uint64_t term_cursor_now=0;
 
 static bool term_escape = false;
 static bool term_escape_bracket = false;
@@ -312,8 +314,8 @@ static void term_render_cursor() {
 // scanlines are damaged on a blink; output restarts the visible half-period.
 static void term_cursor_tick(uint64_t milliseconds,bool active) {
     term_cursor_now=milliseconds;
-    if(active&&!term_cursor_enabled)term_cursor_epoch=milliseconds;
-    bool visible=active&&((milliseconds-term_cursor_epoch)/500%2==0);
+    if(active&&!term_cursor_enabled)term_caret.reset(milliseconds);
+    bool visible=term_caret.visible(milliseconds,active);
     bool changed=visible!=term_cursor_visible||active!=term_cursor_enabled;
     term_cursor_enabled=active;term_cursor_visible=visible;
     if(changed){++term_cursor_transitions;term_erase_cursor();term_render_cursor();g_needs_refresh=true;}
@@ -348,7 +350,7 @@ static void term_process_ring_buffer() {
     }
 
     if (moved) {
-        term_cursor_epoch=term_cursor_now;term_cursor_visible=term_cursor_enabled;
+        term_caret.reset(term_cursor_now);term_cursor_visible=term_cursor_enabled;
         term_render_cursor();
         term_dirty_all(); // efficient batch update
         g_needs_refresh = true;

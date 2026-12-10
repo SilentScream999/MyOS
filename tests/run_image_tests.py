@@ -78,7 +78,10 @@ def main():
     recovery=ROOT/'.storage-test/recovery-test'
     subprocess.run(flags+['-iquote','src/core','-iquote','src/drivers','tests/recovery_test.cpp','-o',str(recovery)],cwd=ROOT,check=True)
     subprocess.run([str(recovery)],cwd=ROOT,check=True)
-    print('Image, lazy resource and recovery lifecycle sanitizer tests passed.',flush=True)
+    menu=ROOT/'.storage-test/start-menu-list-test'
+    subprocess.run(flags+['tests/start_menu_list_test.cpp','-o',str(menu)],cwd=ROOT,check=True)
+    subprocess.run([str(menu)],cwd=ROOT,check=True)
+    print('Image, lazy resource, Start menu viewport and recovery lifecycle sanitizer tests passed.',flush=True)
 
 
 if __name__ == '__main__':

@@ -322,7 +322,7 @@ int main(int argc,char** argv) {
     for(frame=101;frame<=160;++frame)render_frame();
     assert(!dirty&&presents==full_before&&partial_presents==partial_before+2);
     assert(pixels==visible_pixels);
-    assert(damage_w==1);
+    assert(damage_w==text_caret_width);
     auto edit_frame=[&](uint32_t key,uint32_t mods,uint64_t x,uint64_t y,uint64_t w){
         repaint({5,0,0,key,mods,0},x,y,w,text_h);
     };

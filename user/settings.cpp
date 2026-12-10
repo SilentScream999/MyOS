@@ -5,12 +5,17 @@
 #include "native_dialog.h"
 #include "native_image_heap.h"
 #include "src/gui/wallpaper.h"
+#include "src/gui/start_button_visuals.h"
 
 namespace {
 constexpr uint32_t background=0xff1a1925,panel=0xff2b273b,ink=0xffeeebf8,muted=0xffb9aecb;
 NativeSurface surface{};uint64_t window;NativeFileDialog picker;
 DesktopInfo desktop{};WallpaperConfig candidate{};Image picture{};
-bool dirty=true,exiting=false,wallpaper_page=true;int64_t mixer=-1;
+enum SettingsPage { WALLPAPER_PAGE, SOUND_PAGE, START_PAGE };
+SettingsPage page=WALLPAPER_PAGE;
+bool dirty=true,exiting=false;int64_t mixer=-1;
+int start_style=-1;
+bool start_save_failed=false;
 char message[192]="Choose a PNG or JPEG, then apply your preferred placement.";
 enum Job {IDLE,READING,DECODING,RAW_DECODING,UPLOADING,COMMITTING};Job job=IDLE;
 bool reset_request=false;Image preparing{};uint64_t raw_done;
@@ -19,7 +24,19 @@ char loading_path[256];uint32_t upload_row;alignas(16) uint32_t row_pixels[16384
 uint32_t preview_pixels[600*300];int preview_w,preview_h,preview_row;bool preview_pending=true;
 void prepare_preview(){preview_row=0;preview_pending=true;dirty=true;}
 void note(const char* text){native_copy(message,sizeof(message),text);dirty=true;}
-void refresh(){int64_t next=NativeAudio::control(NativeAudio::Mixer);if(next!=mixer)dirty=true;mixer=next;}
+void refresh(){
+    int64_t next=NativeAudio::control(NativeAudio::Mixer);if(next!=mixer)dirty=true;mixer=next;
+    if(page==START_PAGE){
+        int64_t style=native_desktop(window,START_STYLE_GET);
+        int current=style>=0&&style<START_STYLE_COUNT?(int)style:-1;
+        if(current!=start_style){start_style=current;dirty=true;}
+    }
+}
+void select_start_style(unsigned style){
+    start_save_failed=native_desktop(window,START_STYLE_SET,nullptr,style)!=0;
+    refresh();
+    dirty=true;
+}
 void cancel(){
     if(fd!=(uint64_t)-1)sys_close(fd);fd=-1;image_deallocate(input);input=nullptr;
     image_free(&preparing);reset_request=false;
@@ -98,7 +115,7 @@ extern "C" void _start(){
     if(!surface.pixels){native_call(60,1);for(;;){}}
     native_enable_resize(window,720,560,surface);native_desktop_info(window,desktop);candidate=desktop.wallpaper;refresh();
     char document[256]{};
-    if((int64_t)native_call(215,(uint64_t)document,sizeof(document))>0){wallpaper_page=true;begin_load(document);}
+    if((int64_t)native_call(215,(uint64_t)document,sizeof(document))>0)begin_load(document);
     unsigned frame=0;
     while(!exiting){NativeEvent e{};
         for(int n=0;n<64&&native_call(205,window,(uint64_t)&e);++n)if(!event(e))exiting=true;
@@ -107,7 +124,7 @@ extern "C" void _start(){
         if(exiting)break;
         work();preview_work();if(frame%30==0)refresh();if(dirty)draw();
         if(picker.window){picker.tick(frame);if(picker.dirty)picker.render();}
-        ++frame;native_call(35,job==IDLE&&(!preview_pending||!wallpaper_page)?16:2);
+        ++frame;native_call(35,job==IDLE&&(!preview_pending||page!=WALLPAPER_PAGE)?16:2);
     }
     picker.hide();cancel();image_free(&picture);native_call(60,0);for(;;){}
 }

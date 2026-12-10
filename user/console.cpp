@@ -1,4 +1,5 @@
 #include "user/native_ui.h"
+#include "src/gui/caret_blink.h"
 #include "src/gui/font8x8_basic.h"
 #include "src/core/app.h"
 #include "user/native_memory.h"
@@ -16,7 +17,8 @@ static bool changed=true,running=true;static uint64_t exit_code=0;
 static NativeSurface screen{};
 static bool interactive=false;
 static unsigned escape_value=0;
-static uint64_t cursor_epoch=0,now=0;
+static CaretBlink<uint64_t> caret;
+static uint64_t now=0;
 static bool cursor_visible=true,cursor_drawn=false,active=true;
 static void scroll_view(int delta) {
     view_offset+=delta;
@@ -75,7 +77,7 @@ static void terminal_char(char ch) {
 static void put(char ch) {
     if(transcript_size==sizeof(transcript)){transcript_start=(transcript_start+1)%sizeof(transcript);--transcript_size;}
     transcript[(transcript_start+transcript_size++)%sizeof(transcript)]=ch;terminal_char(ch);
-    cursor_epoch=now;
+    caret.reset(now);
 }
 static void layout_console(int width,int height) {
     W=width;H=height;COLS=W/CELL_W;ROWS=H/CELL_H;
@@ -152,7 +154,7 @@ extern "C" void _start() {
         if(running&&(int64_t)native_call(212,child,(uint64_t)&exit_code)>0){running=false;changed=true;
             put('\n');const char* message="Process exited with code ";while(*message)put(*message++);
             char number[24];native_number(exit_code,number);for(const char* p=number;*p;++p)put(*p);put('.');put('\n');}
-        cursor_visible=((now-cursor_epoch)/500%2)==0;
+        cursor_visible=caret.visible(now);
         bool draw_cursor=running&&active&&!view_offset&&cursor_visible;
         if(changed)render(win);
         else if(draw_cursor!=cursor_drawn){
@@ -161,7 +163,10 @@ extern "C" void _start() {
             cursor_drawn=draw_cursor;
         }
         uint64_t state=native_call(214,7,win);
-        now=state>>1;active=(state&1)!=0;
+        now=state>>1;
+        bool focused=(state&1)!=0;
+        if(focused&&!active)caret.reset(now);
+        active=focused;
     }
 }
 #endif

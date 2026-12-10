@@ -5,6 +5,10 @@ A hobby x86-64 operating system with a C++ kernel, C userspace and
 desktop, preemptive tasks, native ELF applications and persistent USB storage.
 The long-term target is a Windows-like, GPU-composited desktop.
 
+The [Start menu](docs/START_MENU.md) supports a growing app catalog, scrolling
+and page navigation. That guide also explains task sleep and the current
+absence of whole-machine suspend/resume.
+
 ## CPU power management: support and verification TODO
 
 > [!IMPORTANT]

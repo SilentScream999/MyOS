@@ -90,8 +90,15 @@ int main(){ printf("%zu %zu %zu %zu %zu %zu %zu %zu %zu %zu %zu",sizeof(resource
                 return target.read_bytes()
 
             def catalog():
-                pointer=struct.unpack('<Q',memory(address('g_resources_catalog'),8))[0]
-                return memory(pointer,total)
+                q.command('stop')
+                try:
+                    pointer=struct.unpack('<Q',memory(address('g_resources_catalog'),8))[0]
+                    header=memory(pointer,total)
+                    count=struct.unpack_from('<I',header)[0]
+                    entries=struct.unpack_from('<Q',header,apps)[0]
+                    return header[:apps]+(memory(entries,count*entry_size) if count else b'')
+                finally:
+                    q.command('cont')
 
             def move(x,y):
                 # Avoid saturating the virtual HID's report queue with a large
@@ -178,7 +185,7 @@ int main(){ printf("%zu %zu %zu %zu %zu %zu %zu %zu %zu %zu %zu",sizeof(resource
                 # Launch the manifest-backed entry through the actual menu.
                 before_windows=struct.unpack('<I',memory(address('g_window_count'),4))[0]
                 bar=struct.unpack('<I',memory(address('g_taskbar_h'),4))[0]
-                row=max(26,768*38//1080); header=max(44,768*56//1080); pad=max(10,768*14//1080)
+                row=max(26,768*38//1080); header=max(44,768*56//1080)+max(38,768*48//1080); pad=max(10,768*14//1080)
                 panel_y=768-bar-min(header+max(1,count)*row+pad*2+max(52,768*64//1080),768*740//1080)-768*4//1080
                 target_y=panel_y+header+pad+row//2
                 move(20,target_y)

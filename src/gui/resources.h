@@ -7,7 +7,7 @@
 // Runtime desktop resources. Only the resource worker calls these functions;
 // the compositor consumes immutable Catalog snapshots containing cached pixels.
 namespace resources {
-constexpr unsigned max_apps = 16, max_cache = 32;
+constexpr unsigned max_cache = 32;
 struct IO {
     // Returned bytes belong to image_allocate/image_deallocate. No implicit NUL.
     uint8_t* (*read)(const char*, uint64_t limit, uint64_t* size);
@@ -230,12 +230,32 @@ constexpr unsigned system_icon_count = 6, file_dialog_icon = 5;
 // `apps` is the Start menu. `extra` holds portable packages that are running
 // from somewhere else (USB stick, Downloads): they are not in the menu but
 // their windows still get the package's own name and icons.
-struct Catalog { unsigned count; Entry apps[max_apps]; unsigned extra_count; Entry extra[max_extra];
+struct Catalog { unsigned count, capacity; Entry* apps; unsigned extra_count; Entry extra[max_extra];
                  Icons system[system_icon_count]; char theme[64]; };
+constexpr unsigned menu_query_size = 64;
+
+static char search_lower(char c) { return c>='A' && c<='Z' ? c+'a'-'A' : c; }
+static bool search_contains(const char* text,const char* query) {
+    for (; *text; ++text) {
+        const char* candidate=text;
+        const char* term=query;
+        while (*term && search_lower(*candidate)==search_lower(*term)) {
+            ++candidate;
+            ++term;
+        }
+        if (!*term) return true;
+    }
+    return !*query;
+}
+static bool menu_matches(const App& app,const char* query) {
+    return !*query || search_contains(app.name,query) || search_contains(app.id,query);
+}
 struct Demand {
     unsigned menu_rows, window_count;
     char executables[32][256];
     bool system[system_icon_count];
+    unsigned menu_first;
+    char menu_query[menu_query_size];
     bool has_window(const char* executable) const {
         for (unsigned i=0;i<window_count && i<32;++i)
             if (equal(executables[i],executable)) return true;
@@ -245,10 +265,29 @@ struct Demand {
 static void release_icons(Icons& icons) { image_free(&icons.menu); image_free(&icons.title); image_free(&icons.task); image_free(&icons.popup); }
 static void release(Catalog* catalog) {
     if (!catalog) return;
-    for (auto& entry:catalog->apps) release_icons(entry.icons);
+    for (unsigned i=0;i<catalog->count;++i) release_icons(catalog->apps[i].icons);
+    image_deallocate(catalog->apps);
     for (auto& entry:catalog->extra) release_icons(entry.icons);
     for (auto& icons:catalog->system) release_icons(icons);
     image_deallocate(catalog);
+}
+// Grow metadata independently of icon pixels; allocation failure leaves the
+// previous published snapshot intact rather than publishing a truncated list.
+static bool reserve_apps(Catalog* catalog,unsigned needed) {
+    if (needed<=catalog->capacity) return true;
+    unsigned capacity=catalog->capacity ? catalog->capacity*2 : 32;
+    if(capacity<needed)capacity=needed;
+    auto* apps=(Entry*)image_allocate((uint64_t)capacity*sizeof(Entry));
+    if(!apps)return false;
+    for(unsigned i=0;i<catalog->count;++i)apps[i]=catalog->apps[i];
+    image_deallocate(catalog->apps);
+    catalog->apps=apps;catalog->capacity=capacity;
+    return true;
+}
+static bool append_app(Catalog* catalog,const App& app) {
+    if(!reserve_apps(catalog,catalog->count+1))return false;
+    catalog->apps[catalog->count++]={app,{}};
+    return true;
 }
 static void load_icons(Store& store, const char* theme, const char* name, Icons& out,
                        uint32_t menu, uint32_t title, uint32_t task,
@@ -262,7 +301,7 @@ static void load_icons(Store& store, const char* theme, const char* name, Icons&
         if(store.io.checkpoint)store.io.checkpoint();
     };
     // Keep previously demanded Start icons warm while the menu is closed.
-    // At most max_apps small menu images survive; window icons stay lazy.
+    // Only visited menu rows acquire images; window icons stay lazy.
     if (menu_visible || (cached && cached->menu.pixels)) variant(menu,out.menu,cached ? &cached->menu : nullptr);
     if (window_visible) {
         variant(title,out.title,cached ? &cached->title : nullptr);
@@ -306,8 +345,8 @@ static Catalog* build(Store& store, uint32_t menu, uint32_t title, uint32_t task
     char* theme=catalog->theme; copy(theme,sizeof(catalog->theme),"hicolor");
     if (known) {
         copy(theme,sizeof(catalog->theme),known->theme);
-        catalog->count=known->count;
-        for (unsigned i=0;i<known->count;++i) catalog->apps[i].app=known->apps[i].app;
+        for (unsigned i=0;i<known->count;++i)
+            if(!append_app(catalog,known->apps[i].app)){release(catalog);return nullptr;}
     } else {
         uint64_t size=0; uint8_t* data=store.io.read("/etc/icons.cfg",sizeof(catalog->theme)-1,&size);
         if (data) {
@@ -317,7 +356,7 @@ static Catalog* build(Store& store, uint32_t menu, uint32_t title, uint32_t task
             image_deallocate(data);
         }
         char name[256]; bool directory=false;
-        for (unsigned i=0;i<4096 && catalog->count<max_apps && store.io.list("/apps",i,name,&directory)>0;++i) {
+        for (unsigned i=0;i<4096 && store.io.list("/apps",i,name,&directory)>0;++i) {
             if (!directory || !identifier(name) || length(name)>=96) continue;
             char path[256]; copy(path,sizeof(path),"/apps/");
             if (!append(path,sizeof(path),name) || !append(path,sizeof(path),"/app.manifest")) continue;
@@ -337,10 +376,10 @@ static Catalog* build(Store& store, uint32_t menu, uint32_t title, uint32_t task
                 if (pinned && store.io.read_at && !file_exists(store.io,app.exec)) app.available=false;
                 if (has_package(catalog,app.pkgid)) continue;
             }
-            catalog->apps[catalog->count++].app=app;
+            if(!append_app(catalog,app)){release(catalog);return nullptr;}
         }
         for (const char* root:scan_roots) {
-            for (unsigned i=0;i<4096 && catalog->count<max_apps && store.io.list(root,i,name,&directory)>0;++i) {
+            for (unsigned i=0;i<4096 && store.io.list(root,i,name,&directory)>0;++i) {
                 if (directory || !app_name_supported(name)) continue;
                 App app{}; copy(app.exec,sizeof(app.exec),root);
                 if (!append(app.exec,sizeof(app.exec),"/") || !append(app.exec,sizeof(app.exec),name)) continue;
@@ -361,14 +400,21 @@ static Catalog* build(Store& store, uint32_t menu, uint32_t title, uint32_t task
                     if (status==WIZ_E_ABI) continue;
                     if (has_package(catalog,app.pkgid)) continue;
                 }
-                catalog->apps[catalog->count++].app=app;
+                if(!append_app(catalog,app)){release(catalog);return nullptr;}
             }
         }
     }
-    for (unsigned i=0;i<catalog->count;++i)
+    unsigned result=0;
+    for (unsigned i=0;i<catalog->count;++i) {
+        bool visible=false;
+        if (demand.menu_rows && menu_matches(catalog->apps[i].app,demand.menu_query)) {
+            visible=result>=demand.menu_first && result-demand.menu_first<demand.menu_rows;
+            ++result;
+        }
         load_icons(store,theme,catalog->apps[i].app.icon,catalog->apps[i].icons,menu,title,task,
-                    i<demand.menu_rows,demand.has_window(catalog->apps[i].app.exec),
+                    visible,demand.has_window(catalog->apps[i].app.exec),
                     known ? &known->apps[i].icons : nullptr,&catalog->apps[i].app);
+    }
     // Portable packages running from outside the menu keep their own identity.
     for (unsigned i=0;i<demand.window_count && i<32 && catalog->extra_count<max_extra;++i) {
         const char* exec=demand.executables[i];

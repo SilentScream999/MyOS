@@ -333,6 +333,10 @@ USER_CFLAGS = $(USER_OPT) -g -ffreestanding -fno-stack-protector -fno-pic -fno-p
 include user/doom/doom.mk
 include user/video/video.mk
 
+user/console.o user/explorer.o user/notepad.o user/settings.o user/screenshot.o \
+user/image_viewer.o user/music_player.o user/file_search.o user/archive_manager.o \
+user/extract.o build/doom/platform.o build/video/player.o: src/gui/caret_blink.h
+
 # packaged in a freshly built ISO. Keep the stamp stable for identical flags.
 .PHONY: FORCE_USER_CONFIG
 FORCE_USER_CONFIG:
@@ -505,7 +509,8 @@ explorer.elf: user/explorer.o
 user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.h user/native_file_dialog.h user/native_text.h src/gui/image.h src/gui/desktop_protocol.h user/native_audio.h user/native_controls.h user/native_ui.h src/gui/window_alpha.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h
+user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h src/gui/wiz_icon.h src/gui/start_button_visuals.h
+user/explorer.o: src/gui/wiz_icon.h
 
 settings.elf: user/settings.o user/image_codec.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^

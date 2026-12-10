@@ -121,7 +121,7 @@ def main():
         else:raise AssertionError('Start menu did not build its pixel cache')
         catalog=value('g_resources_catalog')
         app_count=int.from_bytes(debug.read(catalog,4),'little');assert app_count>0
-        header=max(44,800*56//1080);row=max(26,800*38//1080);pad=max(10,800*14//1080)
+        header=max(44,800*56//1080)+max(38,800*48//1080);row=max(26,800*38//1080);pad=max(10,800*14//1080)
         height=min(header+max(1,app_count)*row+2*pad+max(52,800*64//1080),800*740//1080,800-taskbar-12)
         top=max(0,800-taskbar-height-800*4//1080)
         hover_x=6+pad+2;hover_y=top+header+pad+row//2

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-labelledby="logo-title logo-description">
+  <title id="logo-title">Wyzar</title>
+  <desc id="logo-description">A lavender wizard hat with a star cutout.</desc>
+  <path fill="#D2C2FF" fill-rule="evenodd"
+        d="M 1,20 2,18 7,16 10,7 15,2 21,3 16,7 18,16 22,18 23,20 21,21 3,21 Z
+           M 13,8 14,11 16,12 14,13 13,16 12,13 10,12 12,11 Z"/>
+</svg>

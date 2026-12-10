@@ -440,7 +440,25 @@ static bool desktop_queue_launch(const char* path) {
     desktop_wake_launchers();
     return true;
 }
+static void desktop_launch_menu_app(int index) {
+    const auto& app=g_resources_catalog->apps[index].app;
+    if (!app.available) {
+        print((char*)"[launcher] That app is unavailable (its file or drive is missing).");
+    } else if (!desktop_queue_launch(app.exec)) {
+        print((char*)"[launcher] Launch queue is full.");
+    }
+    wm_menu_close();
+}
+
 static bool desktop_shortcut(char key,uint32_t mods,bool repeat,uint32_t usage) {
+    if (g_menu_open && !mods && (key=='\r' || key=='\n')) {
+        ResourceRead read;
+        if (!repeat && *g_menu_query) {
+            int index=wm_menu_catalog_index(wm_menu_list().item(0),g_menu_query);
+            if (index>=0) desktop_launch_menu_app(index);
+        }
+        return true;
+    }
     if((key=='t'||key=='T')&&mods==(WIN_MOD_CTRL|WIN_MOD_ALT)){
         if(!repeat)desktop_queue_launch("/bin/init.elf");
         return true;
@@ -850,6 +868,7 @@ extern "C" void mouse_process_scroll(int8_t scroll_dy) {
     if(wm_relative_active())return; // Captured games must not scroll desktop clients.
     if(g_taskbar_popup){wm_taskbar_scroll(scroll_dy);return;}
     if(g_clipboard_open){wm_clipboard_scroll(scroll_dy);return;}
+    if(g_menu_open){wm_menu_scroll(scroll_dy);return;}
     if (!fb) return;
     int32_t mx = g_mouse_x, my = g_mouse_y;
     int idx = wm_find_top_window(mx, my);
@@ -890,6 +909,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
     static bool clipboard_press=false;
 
     // 1. Move cursor (clamped to screen)
+    bool start_hover=wm_start_button_hit(g_mouse_x,g_mouse_y);
     auto clipboard_hover=wm_clipboard_hit(g_mouse_x,g_mouse_y);
     int previous_menu_item=g_menu_open?wm_menu_hit_test(g_mouse_x,g_mouse_y):-1;
     int previous_popup_item=wm_taskbar_popup_hover(g_mouse_x,g_mouse_y);
@@ -901,6 +921,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
     if (g_mouse_x >= (int32_t)fb->width)  g_mouse_x = fb->width  - 1;
     if (g_mouse_y < 0) g_mouse_y = 0;
     if (g_mouse_y >= (int32_t)fb->height) g_mouse_y = fb->height - 1;
+    if (start_hover!=wm_start_button_hit(g_mouse_x,g_mouse_y)) wm_start_button_damage();
     if((dx||dy)&&g_clipboard_open&&clipboard_hover!=wm_clipboard_hit(g_mouse_x,g_mouse_y))
         wm_clipboard_damage();
 
@@ -917,7 +938,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
         
         // Taskbar / Start button
         if (!wm_fullscreen_active() && my >= (int32_t)fb->height - (int32_t)g_taskbar_h) {
-            if (mx >= 6 && mx <= (int32_t)(6 + g_sb_w)) {
+            if (wm_start_button_hit(mx,my)) {
                 // Start button toggles the menu
                 if (g_menu_open) wm_menu_close();
                 else            wm_menu_open();
@@ -928,18 +949,13 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
         } else {
             bool in_menu=false;
             int menu_hit = wm_menu_hit_test(mx, my, &in_menu);
-            if(menu_hit==MENU_RESTART||menu_hit==MENU_SHUTDOWN) {
+            if(menu_hit==MENU_PREVIOUS||menu_hit==MENU_NEXT){
+                wm_menu_scroll((menu_hit==MENU_NEXT?1:-1)*wm_menu_list().rows);
+            } else if(menu_hit==MENU_RESTART||menu_hit==MENU_SHUTDOWN) {
                 wm_menu_close();
                 desktop_queue_power(menu_hit);
-            } else if (menu_hit >= 0 && !g_resources_catalog->apps[menu_hit].app.available) {
-                // Pinned app whose file or drive is missing: nothing to launch.
-                print((char*)"[launcher] That app is unavailable (its file or drive is missing).");
-                wm_menu_close();
             } else if (menu_hit >= 0) {
-                // Launch the selected app (installed, pinned, or found in /bin or /home/Applications)
-                if (!desktop_queue_launch(g_resources_catalog->apps[menu_hit].app.exec))
-                    print((char*)"[launcher] Launch queue is full.");
-                wm_menu_close();
+                desktop_launch_menu_app(menu_hit);
             } else if (g_menu_open) {
                 if(!in_menu)wm_menu_close();
             } else {
@@ -1244,9 +1260,10 @@ void compositor_thread_main() {
         }
 
         Window* cursor_window=wm_find_window(g_focused_win_id);
-        term_cursor_tick(now_refresh/(tsc_hz/1000),tty_raw_mode&&g_term_view_offset==0&&
+        term_cursor_tick(now_refresh/(tsc_hz/1000),!g_menu_open&&tty_raw_mode&&g_term_view_offset==0&&
             cursor_window&&cursor_window->visible&&!cursor_window->minimized&&cursor_window->is_system&&cursor_window->type==WIN_TYPE_TERM&&
             wm_client_rect_exposed(cursor_window,g_term_ox+term_x*8,g_term_oy+term_y*10+8,8,2));
+        wm_menu_caret_tick();
         bool fps_only_refresh=false;
         if(now_refresh-fps_sample_begin>=tsc_hz){
             uint64_t elapsed=now_refresh-fps_sample_begin;
@@ -2015,6 +2032,7 @@ extern "C" void kmain(void) {
         print((char*)"[font] Load/bake milliseconds:"); print(asset_elapsed);
 #endif
         boot_splash_stage("[boot] Loading wallpaper and desktop resources...");
+        wm_load_start_style();
         if (disk_root_active) wm_load_disk_wallpaper();
         else print((char*)"[wallpaper] RAM recovery root active; using generated wallpaper.");
         g_resources_requested=false;
@@ -2455,7 +2473,7 @@ extern "C" void kmain(void) {
 									if(key<0x4F||key>0x52)key_down_at[k][key]=0;
 									continue;
 								}
-								if (key >= 0x4F && key <= 0x52) {
+								if (!g_menu_open && key >= 0x4F && key <= 0x52) {
 									Window* focused = wm_find_window(g_focused_win_id);
 									if (focused && focused->is_system && focused->type == WIN_TYPE_TERM) {
 										// Shift + Up/Down = Terminal Scrollback
@@ -2666,7 +2684,7 @@ extern "C" void kmain(void) {
 							char c = shift ? hid_to_ascii_shift[key] : hid_to_ascii[key];
 							if(desktop_shortcut(c,mods,true,key))continue;
 							if(wm_clipboard_key(c,key,mods,true))continue;
-							if (key >= 0x4F && key <= 0x52) {
+							if (!g_menu_open && key >= 0x4F && key <= 0x52) {
 								Window* focused = wm_find_window(g_focused_win_id);
 								if (focused && focused->is_system && focused->type == WIN_TYPE_TERM) {
 									// Shift + Up/Down = Terminal Scrollback

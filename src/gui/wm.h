@@ -28,6 +28,11 @@
 #include "ui_font.h"
 #include "truetype.h"
 #include "resources.h"
+#include "start_menu_list.h"
+#include "start_button_visuals.h"
+#include "wyzar_logo.h"
+#include "wiz_icon.h"
+#include "caret_blink.h"
 #include "window_resize.h"
 #include "window_input.h"
 #include "relative_input.h"
@@ -411,10 +416,55 @@ static uint32_t wm_win_x, wm_win_y, wm_win_w, wm_win_h;
 static uint32_t g_taskbar_h = 40; // Default, will be recalculated in wm_init
 static uint32_t g_sb_w = 92;
 static uint32_t g_wbtn_w = 124;
+static StartButtonStyle g_start_style = START_BLUE;
+
+static void wm_set_start_style(StartButtonStyle style) {
+    g_start_style=style;
+    uint32_t wide=fb->height*138/1080;
+    g_sb_w=style==START_ICON_ONLY ? g_taskbar_h-10 : wide<80 ? 80 : wide;
+    wm_dirty_add(0,fb->width-1,fb->height-g_taskbar_h,fb->height-1);
+    g_needs_refresh=true;
+}
+
+static void wm_load_start_style() {
+    char bytes[2];
+    file config{};
+    if (vfs_open(start_style_path,0,&config)!=0) return;
+    uint64_t size=config.vn->size;
+    if (size && size<=sizeof(bytes) && vfs_read(&config,bytes,size)==size)
+        wm_set_start_style(start_style_parse(bytes,(unsigned)size));
+    vfs_close(&config);
+}
+
+static VisibleRect wm_start_button_rect() {
+    constexpr int left=6, inset=5;
+    return {left,(int)fb->height-(int)g_taskbar_h+inset,
+            left+(int)g_sb_w,(int)fb->height-inset};
+}
+
+static bool wm_start_button_hit(int x,int y) {
+    if (!fb || wm_fullscreen_active()) return false;
+    auto button=wm_start_button_rect();
+    return x>=button.x1 && x<button.x2 && y>=button.y1 && y<button.y2;
+}
+
+static void wm_start_button_damage() {
+    if (!fb) return;
+    auto button=wm_start_button_rect();
+    if (!visibility_valid(button)) return;
+    wm_dirty_add(button.x1,button.x2-1,button.y1,button.y2-1);
+    g_needs_refresh=true;
+}
 
 // ── Start Menu (taskbar popup) ────────────────────────────────
 #define g_menu_app_count ((int)g_resources_catalog->count)
 static bool  g_menu_open = false;
+static int g_menu_first = 0;
+static char g_menu_query[resources::menu_query_size]{};
+static int g_menu_matches = 0;
+static uint64_t g_menu_query_revision = 0;
+static CaretBlink<uint64_t> g_menu_caret;
+static bool g_menu_caret_visible = false;
 // Shell popups are mutually exclusive and share one WB surface.
 struct MenuPixelCache { uint8_t* pixels=nullptr;uint64_t capacity=0,key=0,popup_key=0; };
 static MenuPixelCache g_menu_pixel_cache{};
@@ -431,6 +481,7 @@ static bool wm_taskbar_popup_open();
 static bool wm_taskbar_escape(char c,uint32_t mods);
 // Action IDs never overlap catalog indices.
 static constexpr int MENU_RESTART = -2, MENU_SHUTDOWN = -3;
+static constexpr int MENU_PREVIOUS = -4, MENU_NEXT = -5;
 static inline int32_t wm_menu_scale(int32_t value, int32_t minimum) {
     int32_t scaled = (int32_t)(fb->height * value / 1080);
     return scaled < minimum ? minimum : scaled;
@@ -439,6 +490,8 @@ static inline int32_t wm_menu_header() { return wm_menu_scale(56, 44); }
 static inline int32_t wm_menu_footer() { return wm_menu_scale(64, 52); }
 static inline int32_t wm_menu_row() { return wm_menu_scale(38, 26); }
 static inline int32_t wm_menu_pad() { return wm_menu_scale(14, 10); }
+static inline int32_t wm_menu_search_band() { return wm_menu_scale(48, 38); }
+static inline int32_t wm_menu_list_inset() { return wm_menu_header()+wm_menu_search_band()+wm_menu_pad(); }
 
 // Panel geometry (scaled like the rest of the UI). The app list starts below the header.
 static inline void wm_menu_geom(int32_t* px, int32_t* py, int32_t* pw, int32_t* ph) {
@@ -448,7 +501,7 @@ static inline void wm_menu_geom(int32_t* px, int32_t* py, int32_t* pw, int32_t* 
     int32_t hdr_h = wm_menu_header(), row_h = wm_menu_row(), pad = wm_menu_pad();
 
     int rows = g_menu_app_count > 0 ? g_menu_app_count : 1;
-    int32_t h = hdr_h + rows * row_h + pad * 2 + wm_menu_footer();
+    int32_t h = hdr_h + wm_menu_search_band() + rows * row_h + pad * 2 + wm_menu_footer();
     int32_t max_h = (int32_t)((sn * 740) / sd);
     int32_t available = (int32_t)fb->height - (int32_t)g_taskbar_h - 12;
     if (max_h > available) max_h = available;
@@ -460,6 +513,26 @@ static inline void wm_menu_geom(int32_t* px, int32_t* py, int32_t* pw, int32_t* 
     *px = x; *py = y; *pw = w; *ph = h;
 }
 
+static StartMenuList wm_menu_list() {
+    int x,y,w,h;wm_menu_geom(&x,&y,&w,&h);
+    int rows=(h-wm_menu_list_inset()-wm_menu_footer()-wm_menu_pad())/wm_menu_row();
+    if(rows<1)rows=1;
+    return {*g_menu_query ? g_menu_matches : g_menu_app_count,rows,g_menu_first};
+}
+
+static void wm_menu_count_matches() {
+    g_menu_matches=0;
+    if (!*g_menu_query) return;
+    for (int i=0;i<g_menu_app_count;++i)
+        if (resources::menu_matches(g_resources_catalog->apps[i].app,g_menu_query)) ++g_menu_matches;
+}
+
+static int wm_menu_catalog_index(int result,const char* query) {
+    if (result<0 || !*query) return result;
+    for (int i=0;i<g_menu_app_count;++i)
+        if (resources::menu_matches(g_resources_catalog->apps[i].app,query) && result--==0) return i;
+    return -1;
+}
 // Item index under the cursor, or -1. in_panel reports whether the point is inside the panel.
 static inline int wm_menu_hit_test(int32_t mx, int32_t my, bool* in_panel = nullptr) {
     if (!g_menu_open || !fb) { if (in_panel) *in_panel = false; return -1; }
@@ -470,6 +543,12 @@ static inline int wm_menu_hit_test(int32_t mx, int32_t my, bool* in_panel = null
     if (!inside) return -1;
 
     int32_t hdr_h = wm_menu_header(), row_h = wm_menu_row(), pad = wm_menu_pad();
+    auto list=wm_menu_list();
+    if(list.count>list.rows && my>=py+8 && my<py+hdr_h-8){
+        int right=px+pw-pad;
+        if(mx>=right-68 && mx<right-36 && list.clamped()>0)return MENU_PREVIOUS;
+        if(mx>=right-32 && mx<right && list.clamped()<list.limit())return MENU_NEXT;
+    }
     int32_t footer_top = py + ph - wm_menu_footer();
     if (my >= footer_top + pad && my < py + ph - pad) {
         int32_t button_w = (pw - pad * 3) / 2;
@@ -478,12 +557,11 @@ static inline int wm_menu_hit_test(int32_t mx, int32_t my, bool* in_panel = null
     }
     if (mx < px + pad || mx >= px + pw - pad) return -1;
 
-    int32_t list_top = py + hdr_h + pad;
-    int32_t visible_rows = (footer_top - pad - list_top) / row_h;
+    int32_t list_top = py + wm_menu_list_inset();
+    int32_t visible_rows = list.rows;
     if (my < list_top || my >= list_top + visible_rows * row_h) return -1;
-    int idx = (my - list_top) / row_h;
-    if (idx < 0 || idx >= g_menu_app_count) return -1;
-    return idx;
+    if (my>=footer_top-pad) return -1;
+    return wm_menu_catalog_index(list.item((my-list_top)/row_h),g_menu_query);
 }
 
 // Rebuild the app list: /apps registrations, then /bin and /home/Applications (.wiz and .elf), excluding the shell.
@@ -508,10 +586,57 @@ static inline void wm_menu_dirty_rect() {
     g_needs_refresh = true;
 }
 
+static void wm_menu_scroll(int delta) {
+    if(!g_menu_open||!fb)return;
+    auto list=wm_menu_list();
+    int next=list.scrolled(delta);
+    if(next==list.clamped())return;
+    g_menu_first=next;
+    ++g_resource_demand_generation;g_resources_requested=true;
+    wm_menu_dirty_rect();
+}
+
+static void wm_menu_reset_caret() {
+    g_menu_caret.reset(g_tick_count);
+    g_menu_caret_visible=true;
+}
+
+static void wm_menu_caret_tick() {
+    if (!g_menu_open) return;
+    TtyIrqGuard guard;
+    if (!g_menu_open) return;
+    bool visible=g_menu_caret.visible(g_tick_count);
+    if (visible==g_menu_caret_visible) return;
+    g_menu_caret_visible=visible;
+
+    int x,y,w,h;
+    wm_menu_geom(&x,&y,&w,&h);
+    int search_top=y+wm_menu_header();
+    wm_dirty_add(x,x+w-1,search_top,search_top+wm_menu_search_band()-1);
+    g_needs_refresh=true;
+}
+
+static void wm_menu_query_changed() {
+    wm_menu_reset_caret();
+    g_menu_first=0;
+    wm_menu_count_matches();
+    ++g_menu_query_revision;
+    ++g_resource_demand_generation;
+    g_resources_requested=true;
+    wm_menu_dirty_rect();
+}
+
 static inline void wm_menu_open() {
     gpu_menu_begin();
     wm_taskbar_close();
     g_menu_open = true;
+    wm_menu_reset_caret();
+    g_menu_first=0;
+    if (*g_menu_query) {
+        *g_menu_query=0;
+        ++g_menu_query_revision;
+    }
+    ++g_resource_demand_generation;g_resources_requested=true;
     // Rapid reopenings reuse the complete snapshot. Refresh at the next open
     // after five seconds, preserving discovery of externally replaced assets.
     uint64_t now=rdtsc_val();
@@ -526,6 +651,7 @@ static inline void wm_menu_open() {
     if (refresh)
         wm_menu_refresh();
     // Menu icons are already part of the resident catalog demand.
+    wm_start_button_damage();
     wm_menu_dirty_rect();
 }
 
@@ -535,19 +661,26 @@ static inline void wm_menu_close() {
     GpuGapScope closing(GpuGapActivity::StartClose);
 #endif
     g_menu_open = false;
+    wm_start_button_damage();
     wm_menu_dirty_rect(); // geometry unchanged: the list stays cached until next open
 }
 
 static inline void wm_menu_hover_dirty(int previous,int current){
     if(previous==current||!g_menu_open)return;
+    if (*g_menu_query) { wm_menu_dirty_rect(); return; }
     int x,y,w,h;wm_menu_geom(&x,&y,&w,&h);
     int pad=wm_menu_pad();
     auto damage_item=[&](int item){
         if(item==-1)return;
         int left=x+pad,right=x+w-pad,top,bottom;
         if(item>=0){
-            top=y+wm_menu_header()+pad+item*wm_menu_row();
+            auto list=wm_menu_list();
+            int row=item-list.clamped();
+            if(row<0||row>=list.rows)return;
+            top=y+wm_menu_list_inset()+row*wm_menu_row();
             bottom=top+wm_menu_row()-3;
+        }else if(item==MENU_PREVIOUS||item==MENU_NEXT){
+            top=y+8;bottom=y+wm_menu_header()-8;
         }else{
             int width=(w-3*pad)/2;
             if(item==MENU_SHUTDOWN)left+=width+pad;
@@ -737,9 +870,10 @@ static void wm_resources_reload() {
     generation=g_resource_demand_generation;
     refresh=g_resources_refresh; g_resources_refresh=false;
     {
-        int32_t header=wm_menu_header(), pad=wm_menu_pad();
-        int32_t room=(int32_t)(fb->height*740/1080)-header-pad*2-wm_menu_footer();
-        if (room>0) demand.menu_rows=(room+row-1)/row;
+        auto list=wm_menu_list();
+        demand.menu_rows=list.rows;
+        demand.menu_first=list.clamped();
+        resources::copy(demand.menu_query,sizeof(demand.menu_query),g_menu_query);
     }
     for (int i=0;i<g_window_count;++i) {
         const Window* win=g_window_list[i];
@@ -794,6 +928,14 @@ static void wm_resources_reload() {
 #endif
                 if (g_menu_open) wm_menu_dirty_rect();
                 previous=g_resources_catalog; g_resources_catalog=next;++g_decoration_epoch;
+                wm_menu_count_matches();
+                auto list=wm_menu_list();
+                g_menu_first=list.clamped();
+                // Discovery can change the viewport size or clamp its first
+                // row. Resolve those newly visible icons in the next snapshot.
+                if(demand.menu_first!=(unsigned)g_menu_first || demand.menu_rows!=(unsigned)list.rows){
+                    ++g_resource_demand_generation;g_resources_requested=true;
+                }
                 if(menu_trace)menu_trace->resource_commit=rdtsc_val();
                 if (refresh) g_resource_refresh_ticks=rdtsc_val();
                 wm_damage_catalog_ui(previous);
@@ -1975,7 +2117,26 @@ static inline void wm_dispatch_key(char c, uint32_t scancode, bool is_down, uint
     if(g_desktop_shortcut_hook&&g_desktop_shortcut_hook(c,mods,repeat,scancode))return;
     if(wm_taskbar_escape(c,mods))return;
     if(wm_clipboard_key(c,scancode,mods,repeat))return;
-    if(g_menu_open&&c==27&&!mods){wm_menu_close();return;}
+    if (g_menu_open) {
+        if (mods & (WIN_MOD_CTRL|WIN_MOD_ALT|WIN_MOD_GUI)) return;
+        auto list=wm_menu_list();
+        if(scancode==0x4b){wm_menu_scroll(-list.rows);return;} // Page Up
+        if(scancode==0x4e){wm_menu_scroll(list.rows);return;} // Page Down
+        if(scancode==0x4a){wm_menu_scroll(-list.limit());return;} // Home
+        if(scancode==0x4d){wm_menu_scroll(list.limit());return;} // End
+        unsigned length=resources::length(g_menu_query);
+        if (c==27) {
+            if (!length) { wm_menu_close(); return; }
+            *g_menu_query=0;
+        } else if (c=='\b' && length) {
+            g_menu_query[length-1]=0;
+        } else if (c>=' ' && c<='~' && length+1<sizeof(g_menu_query)) {
+            g_menu_query[length]=c;
+            g_menu_query[length+1]=0;
+        } else return;
+        wm_menu_query_changed();
+        return;
+    }
     Window* focused = wm_find_window(g_focused_win_id);
     if(focused&&focused->fullscreen&&!focused->snip_overlay&&c==27)wm_set_fullscreen(focused,false);
     if(focused&&focused->is_system&&focused->type==WIN_TYPE_TERM&&tty_raw_mode&&
@@ -2295,9 +2456,8 @@ static inline void wm_init() {
     if (g_border < 1)     g_border = 1;
     if (g_pad < 1)        g_pad = 1;
     
-    g_sb_w   = (sn * 138) / sd;
+    wm_set_start_style(g_start_style);
     g_wbtn_w = (sn * 186) / sd;
-    if (g_sb_w < 80)   g_sb_w = 80;
     if (g_wbtn_w < 110) g_wbtn_w = 110;
 
     uint32_t desired_test_w = (sn * 800) / sd;
@@ -2367,17 +2527,19 @@ static uint32_t g_overlay_backup[256];
 // With present=false, prepare the backbuffer only (boot's first desktop frame).
 // When several rects are composed in one frame the caller passes do_overlay=true only for the LAST one:
 // each completed blit presents/tracks its own snapshot; the final call reports completion.
-static uint64_t wm_menu_pixel_key(int px,int py,int pw,int ph,int hover){
+static uint64_t wm_menu_pixel_key(int px,int py,int pw,int ph,int hover,int first,
+                                  uint64_t query_revision,bool caret_visible){
     uint64_t key=1469598103934665603ULL;
     auto hash=[&](uint64_t value){key=(key^value)*1099511628211ULL;};
     hash(fb->width);hash(fb->height);hash(fb->pitch);
     hash((uint32_t)px);hash((uint32_t)py);hash(pw);hash(ph);
-    hash((uint32_t)hover);hash(g_font_scale_100);hash(g_decoration_epoch);
+    hash((uint32_t)hover);hash(g_font_scale_100);hash(g_decoration_epoch);hash(first);hash(query_revision);hash(caret_visible);
     return key;
 }
 static uint64_t wm_menu_pixel_key(){
     int px,py,pw,ph;wm_menu_geom(&px,&py,&pw,&ph);
-    return wm_menu_pixel_key(px,py,pw,ph,wm_menu_hit_test(g_mouse_x,g_mouse_y));
+    return wm_menu_pixel_key(px,py,pw,ph,wm_menu_hit_test(g_mouse_x,g_mouse_y),
+                            wm_menu_list().clamped(),g_menu_query_revision,g_menu_caret_visible);
 }
 // top_c/bot_c are the gradient endpoints; edge_c is the 1px border;
 // shine=true draws a bright highlight row on top (glass effect).
@@ -2415,6 +2577,78 @@ static void wm_draw_button(uint32_t min_y,uint32_t max_y,int32_t bx, int32_t by,
         edge_px(by,        edge_c);
         edge_px(by + bh - 1, 0xFF101828);
     }
+}
+
+static void wm_draw_start_button(uint32_t min_y,uint32_t max_y) {
+    auto button=wm_start_button_rect();
+    int width=button.x2-button.x1, height=button.y2-button.y1;
+    if (!visibility_valid(button)) return;
+    bool open=g_menu_open;
+    bool hover=wm_start_button_hit(g_mouse_x,g_mouse_y);
+    auto style=g_start_style;
+    bool compact=style==START_ICON_ONLY;
+    auto colors=start_button_colors(style,open,hover);
+    if (compact) {
+        int radius=height/5;
+        for (int y=0;y<height;++y) {
+            int row=button.y1+y;
+            if (row<(int)min_y || row>(int)max_y || row<0 || row>=(int)fb->height) continue;
+            auto* pixels=(uint32_t*)(g_master_backbuffer+(uint64_t)row*fb->pitch);
+            for (int x=0;x<width && button.x1+x<(int)fb->width;++x) {
+                unsigned coverage=0;
+                for(int sy=1;sy<4;sy+=2)for(int sx=1;sx<4;sx+=2){
+                    int dx=radius*4-x*4-sx;
+                    if(dx<0)dx=x*4+sx-(width-radius)*4;
+                    if(dx<0)dx=0;
+                    int dy=radius*4-y*4-sy;
+                    if(dy<0)dy=y*4+sy-(height-radius)*4;
+                    if(dy<0)dy=0;
+                    if(dx*dx+dy*dy<=radius*radius*16)++coverage;
+                }
+                auto& pixel=pixels[button.x1+x];
+                if(coverage)pixel=ui_font_blend(pixel,colors.top,(uint8_t)(coverage*255/4));
+            }
+        }
+    } else {
+        wm_draw_button(min_y,max_y,button.x1,button.y1,width,height,
+                       colors.top,colors.bottom,colors.edge,style==START_BLUE);
+    }
+
+    const char* label="START";
+    int label_width=wm_text_width(label,g_font_scale_100);
+    int label_height=wm_text_height(g_font_scale_100);
+    auto content=start_button_content(style,width,height,label_width,label_height,wm_menu_scale(10,5));
+    int label_x=button.x1+content.label_x;
+    int icon_size=content.logo_size;
+    int left=button.x1+content.logo_x;
+    int icon_y=button.y1+content.logo_y;
+    if (icon_size>=12 && height>=icon_size) {
+        static uint8_t mask[5][32][32];
+        static int cached_size=0;
+        unsigned layer=0;
+        wiz_icon_layers<WyzarLogoPoint>([&](const auto& outline,uint32_t color){
+            auto& coverage=mask[layer++];
+            if (cached_size!=icon_size) {
+                for (int y=0;y<icon_size;++y) for (int x=0;x<icon_size;++x) {
+                    unsigned hits=0;
+                    for(int sy=1;sy<4;sy+=2)for(int sx=1;sx<4;sx+=2)
+                        hits+=wyzar_logo_contains(outline,(x*4+sx)*32,(y*4+sy)*32,icon_size*4);
+                    coverage[y][x]=(uint8_t)(hits*255/4);
+                }
+            }
+            for (int y=0;y<icon_size;++y) {
+                int row=icon_y+y;
+                if (row<(int)min_y || row>(int)max_y || row<0 || row>=(int)fb->height) continue;
+                auto* pixels=(uint32_t*)(g_master_backbuffer+(uint64_t)row*fb->pitch);
+                for (int x=0;x<icon_size && left+x<(int)fb->width;++x)
+                    if (coverage[y][x]) pixels[left+x]=ui_font_blend(pixels[left+x],color,coverage[y][x]);
+            }
+        });
+        cached_size=icon_size;
+    }
+    if (!compact && label_x>=button.x1+4 && label_height<=height)
+        wm_draw_string(label_x,button.y1+content.label_y,label,colors.ink,
+                       g_font_scale_100,button.x2-label_x-4);
 }
 // A separate count keeps grouped windows visible even when their title is
 // shortened. Return the title's right edge so text cannot run into the badge.
@@ -2466,9 +2700,21 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
     int32_t px, py, pw, ph;
     wm_menu_geom(&px, &py, &pw, &ph);
     int32_t pad=wm_menu_pad(), header=wm_menu_header(), row_h=wm_menu_row();
-    int32_t footer_top=py+ph-wm_menu_footer(), list_top=py+header+pad;
+    int32_t footer_top=py+ph-wm_menu_footer(), list_top=py+wm_menu_list_inset();
     int32_t char_h=(int32_t)wm_text_height(g_font_scale_100);
-    int hover=wm_menu_hit_test(g_mouse_x,g_mouse_y);
+    int hover;
+    StartMenuList list;
+    char query[sizeof(g_menu_query)];
+    uint64_t query_revision;
+    bool caret_visible;
+    {
+        TtyIrqGuard guard;
+        hover=wm_menu_hit_test(g_mouse_x,g_mouse_y);
+        list=wm_menu_list();
+        resources::copy(query,sizeof(query),g_menu_query);
+        query_revision=g_menu_query_revision;
+        caret_visible=g_menu_caret_visible;
+    }
     GpuPerfTimer menu_timer(g_gpu_perf.menu_ticks);
     auto render_menu=[&](){
         // Every primitive respects the current damage band and framebuffer bounds.
@@ -2490,13 +2736,51 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
         wm_draw_button(min_y,max_y,px,py,pw,ph,0xFF23283D,0xFF181C30,0xFF303560,false);
         wm_draw_button(min_y,max_y,px+1,py+1,pw-2,header,0xFF3D4D80,0xFF28366A,0xFF5568B0,true);
         int32_t section_y=py+(header-char_h)/2;
-        text(px+pad+8,section_y,"All apps",0xFFEEEEFF,pw-pad*2-8);
-        char count[16];to_str((uint64_t)g_menu_app_count,count);
+        char count[40];
+        if(list.count>list.rows){
+            char value[16];to_str((uint64_t)(list.clamped()+1),count);
+            resources::append(count,sizeof(count),"-");to_str((uint64_t)(list.clamped()+list.rows),value);resources::append(count,sizeof(count),value);
+            resources::append(count,sizeof(count)," / ");to_str((uint64_t)list.count,value);resources::append(count,sizeof(count),value);
+        }else to_str((uint64_t)list.count,count);
         int32_t count_w=wm_text_width(count,g_font_scale_100);
-        text(px+pw-pad-8-count_w,section_y,count,0xFFB9C5EE,count_w);
+        int32_t count_right=px+pw-pad-8-(list.count>list.rows?76:0);
+        text(px+pad+8,section_y,*query?"Results":"All apps",0xFFEEEEFF,count_right-count_w-(px+pad+8)-8);
+        text(count_right-count_w,section_y,count,0xFFB9C5EE,count_w);
+        if(list.count>list.rows)for(int i=0;i<2;++i){
+            int bx=px+pw-pad-68+i*36,by=py+8,bh=header-16;
+            int action=i?MENU_NEXT:MENU_PREVIOUS;
+            bool enabled=i?list.clamped()<list.limit():list.clamped()>0;
+            bool hov=hover==action;
+            wm_draw_button(min_y,max_y,bx,by,32,bh,hov?0xFF3D4D80:0xFF23283D,
+                           0xFF181C30,0xFF5568B0,hov);
+            text(bx+(32-wm_text_width(i?">":"<",g_font_scale_100))/2,
+                 by+(bh-char_h)/2,i?">":"<",enabled?0xFFE6E8FF:0xFF8888AA,32);
+        }
 
-        for(int i=0;i<g_menu_app_count;++i) {
-            int32_t ry=list_top+i*row_h;
+        int search_y=py+header+5, search_h=wm_menu_search_band()-7;
+        int search_width=pw-2*pad-16;
+        const char* search_text=query;
+        while (*search_text && wm_text_width(search_text,g_font_scale_100)>search_width-text_caret_width-2) ++search_text;
+        wm_draw_button(min_y,max_y,px+pad,search_y,pw-2*pad,search_h,
+                       0xFF171C30,0xFF171C30,0xFF5568B0,false);
+        int search_text_y=search_y+(search_h-char_h)/2;
+        int search_text_x=px+pad+8;
+        if (*query) {
+            text(search_text_x,search_text_y,search_text,0xFFE6E8FF,search_width);
+        } else {
+            // Leave room for the insertion point even when showing the hint.
+            text(search_text_x+6,search_text_y,"Search apps",0xFF9FA6CC,search_width-6);
+        }
+        if (caret_visible) {
+            int caret_x=search_text_x+(*query?wm_text_width(search_text,g_font_scale_100)+1:0);
+            rect(caret_x,search_text_y,text_caret_width,char_h,text_caret_color);
+        }
+
+        int i=wm_menu_catalog_index(list.item(0),query);
+        for(int row=0;row<list.rows && i>=0 && i<g_menu_app_count;++row,++i) {
+            while (i<g_menu_app_count && !resources::menu_matches(g_resources_catalog->apps[i].app,query)) ++i;
+            if (i==g_menu_app_count) break;
+            int32_t ry=list_top+row*row_h;
             if(ry+row_h>footer_top-pad)break;
             const auto& entry=g_resources_catalog->apps[i];
             bool hov=hover==i;
@@ -2516,8 +2800,8 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
             text(ix+isz+10,ty,entry.app.name,entry.app.available?0xFFE6E8FF:0xFF8888AA,
                  pw-pad*2-isz-26);
         }
-        if(!g_menu_app_count)
-            text(px+pad+8,list_top+(row_h-char_h)/2,"No installed apps",0xFF9FA6CC,pw-pad*2-16);
+        if(!list.count)
+            text(px+pad+8,list_top+(row_h-char_h)/2,*query?"No matching apps":"No installed apps",0xFF9FA6CC,pw-pad*2-16);
 
         wm_draw_button(min_y,max_y,px+1,footer_top,pw-2,wm_menu_footer()-1,
                  0xFF252A42,0xFF1A1F35,0xFF303560,false);
@@ -2551,7 +2835,7 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
     // independent of the WC scanout that will receive the finished menu.
     auto& cache=g_menu_pixel_cache;
     uint64_t bytes=(uint64_t)fb->pitch*fb->height;
-    uint64_t current=wm_menu_pixel_key(px,py,pw,ph,hover);
+    uint64_t current=wm_menu_pixel_key(px,py,pw,ph,hover,list.clamped(),query_revision,caret_visible);
     if(!cache.pixels || cache.capacity<bytes){
         if(cache_only)return;
         render_menu();
@@ -2764,11 +3048,11 @@ static uint64_t wm_retained_popup_layout(){
 static uint64_t wm_retained_animation_layout(){
     uint64_t value=1469598103934665603ULL;
     auto hash=[&](uint64_t part){value=(value^part)*1099511628211ULL;};
-    hash(g_menu_open);hash(g_clipboard_open);hash(g_taskbar_popup);
+    hash(g_menu_open);hash(g_clipboard_open);hash(g_taskbar_popup);hash(g_start_style);
     hash(wm_retained_popup_layout());
 #if GPU_RETAINED_MENU
     if(g_menu_open){int x,y,w,h;wm_menu_geom(&x,&y,&w,&h);hash(x);hash(y);hash(w);hash(h);
-        hash(g_decoration_epoch);hash(g_font_scale_100);}
+        hash(g_decoration_epoch);hash(g_font_scale_100);hash(wm_menu_list().clamped());hash(g_menu_query_revision);}
 #endif
     hash(g_title_h);hash(wm_effective_taskbar_h());hash(fb->width);hash(fb->height);
     for(int s=0;s<g_window_count;++s){
@@ -4556,21 +4840,10 @@ retry_scene:
         }
 
         // ── Start button ─────────────────────────────────────────────────────
-        const int32_t PAD = 5;
-        int32_t sb_x = 6,   sb_y = tb_y + PAD;
-        int32_t sb_h = (int32_t)g_taskbar_h - PAD * 2;
-
-        wm_draw_button(min_y,max_y,sb_x, sb_y, g_sb_w, sb_h,
-                0xFF4a7ad8, 0xFF2a50b0,   // blue gradient
-                0xFF1a3a90,               // dark blue border
-                true);
-
-        // "# START" label, centered
-        const char* start_lbl   = "# START";
+        auto start_button=wm_start_button_rect();
+        int32_t sb_x=start_button.x1, sb_y=start_button.y1, sb_h=start_button.y2-start_button.y1;
+        wm_draw_start_button(min_y,max_y);
         uint32_t char_h = wm_text_height(g_font_scale_100);
-        wm_draw_string(sb_x + ((int32_t)g_sb_w - wm_text_width(start_lbl, g_font_scale_100)) / 2,
-                    sb_y + (int32_t)(sb_h - char_h) / 2,
-                    start_lbl, 0xFFFFFFFF, g_font_scale_100);
         
         wm_draw_taskbar_tray({0,tbr1,(int)fb->width,tbr2+1},false);
 

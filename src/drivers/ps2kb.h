@@ -109,6 +109,7 @@ void ps2kb_irq_handler() {
     if (scancode == 0x48 || scancode == 0x50 || scancode == 0x4B || scancode == 0x4D) {
         uint32_t key=scancode==0x48?0x52:scancode==0x50?0x51:scancode==0x4B?0x50:0x4F;
         if(wm_clipboard_key(0,key,mods,repeat))return;
+        if(g_menu_open)return;
         Window* focused = wm_find_window(g_focused_win_id);
         if (focused && focused->is_system && focused->type == WIN_TYPE_TERM) {
             if (ps2_shift_held && scancode == 0x48)      term_scroll_view(-1);
@@ -141,6 +142,7 @@ void ps2kb_irq_handler() {
 
     if(was_e0&&(scancode==0x49||scancode==0x51)){
         if(wm_clipboard_key(0,scancode==0x49?0x4b:0x4e,mods,repeat))return;
+        if(g_menu_open){wm_dispatch_key(0,scancode==0x49?0x4b:0x4e,true,mods,repeat);return;}
         Window* focused=wm_find_window(g_focused_win_id);
         if(focused&&!focused->is_system){WinEvent ev{};ev.type=WIN_EVENT_KEY_DOWN;ev.mods=mods;
             ev.key=scancode==0x49?WIN_KEY_PAGE_UP:WIN_KEY_PAGE_DOWN;
@@ -149,6 +151,7 @@ void ps2kb_irq_handler() {
 
     if(was_e0&&(scancode==0x47||scancode==0x4f||scancode==0x53)){
         if(wm_clipboard_key(0,scancode==0x53?0x4c:scancode==0x47?0x4a:0x4d,mods,repeat))return;
+        if(g_menu_open){wm_dispatch_key(0,scancode==0x53?0x4c:scancode==0x47?0x4a:0x4d,true,mods,repeat);return;}
         Window* focused=wm_find_window(g_focused_win_id);
         if(focused&&!focused->is_system){WinEvent ev{};ev.type=WIN_EVENT_KEY_DOWN;ev.mods=mods;
             ev.key=scancode==0x47?WIN_KEY_HOME:scancode==0x4f?WIN_KEY_END:WIN_KEY_DELETE;

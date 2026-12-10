@@ -454,7 +454,7 @@ static uint64_t sys_console_wait(uint64_t win_id) {
     auto* console=(AppConsole*)self->console;
     if(console->host_pid!=self->pid)return (uint64_t)-1;
     TtyIrqGuard guard;
-    uint64_t deadline=g_tick_count+500;
+    uint64_t deadline=g_tick_count+caret_half_period_ms;
     while(!self->interrupt_requested&&console->output_head==console->output_tail&&!console->child_exited&&
           win->event_head==win->event_tail&&!win->close_pending&&!win->resize_pending&&g_tick_count<deadline){
         self->waiting_console=true;self->wake_at_tick=deadline;self->state=TaskState::BLOCKED;
@@ -462,7 +462,7 @@ static uint64_t sys_console_wait(uint64_t win_id) {
         self->waiting_console=false;
     }
     console->child_exited=false;
-    bool cursor=win->visible&&!win->minimized&&win->id==g_focused_win_id&&console->raw;
+    bool cursor=!g_menu_open&&win->visible&&!win->minimized&&win->id==g_focused_win_id&&console->raw;
     return (g_tick_count<<1)|(cursor?1:0);
 }
 // Called from the naked entry stub.  Returns the value to place in RAX.
@@ -794,7 +794,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
     switch (nr) {
         case SYS_USER_ALLOC:return sys_user_alloc(a1);
         case SYS_DESKTOP: {
-            if(a2>SNIP_SET_SELECTION)return (uint64_t)-1;
+            if(a2>START_STYLE_SET)return (uint64_t)-1;
             bool screenshot=g_current_task&&strcmp(g_current_task->executable,"/bin/screenshot.wiz")==0;
             if(a2==SNIP_SET_SELECTION&&!screenshot)return (uint64_t)-1;
             if(a2==SNIP_TAKE_REQUEST&&screenshot&&!a1&&!a5){
@@ -804,6 +804,19 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             if(a2==SNIP_CREATE_TOOL&&screenshot&&!a1&&!a5){uint64_t id=sys_create_owned_window("Screenshot",180,90,760,520,true);if(id)g_snip_owner=id;return id;}
             Window* win=wm_find_window((int)a1);
             if(a1>0x7fffffffu||!win||win->is_system||!g_current_task||win->owner_pid!=g_current_task->pid)return (uint64_t)-1;
+            if(a2==START_STYLE_GET)return !a3&&!a4&&!a5 ? (uint64_t)g_start_style : (uint64_t)-1;
+            if(a2==START_STYLE_SET){
+                if(a3||a5||a4>=START_STYLE_COUNT||!fb||!g_desktop_ready)return (uint64_t)-1;
+                storage_guard storage;
+                auto style=(StartButtonStyle)a4;
+                if(style==g_start_style)return 0;
+                const char config[]={(char)('0'+style),'\n'};
+                if(vfs_mkdir_p("/etc")!=0||vfs_replace(start_style_path,config,sizeof(config))!=0)return (uint64_t)-1;
+                TtyIrqGuard guard;
+                wm_taskbar_close();
+                wm_set_start_style(style);
+                return 0;
+            }
             if(a2==SNIP_CREATE_OVERLAY&&screenshot&&!a5){
                 if(!fb||fb->width>3840||fb->height>2160||(uint64_t)fb->width*fb->height>DESKTOP_MAX_PIXELS)return (uint64_t)-1;
                 uint64_t id=sys_create_owned_window("Select screenshot region",0,0,fb->width,fb->height,true);

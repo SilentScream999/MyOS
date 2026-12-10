@@ -6,7 +6,15 @@ constexpr unsigned DESKTOP_SYSCALL=237;
 constexpr uint64_t DESKTOP_MAX_PIXELS=8ull*1024*1024,DESKTOP_CHUNK=65536;
 enum DesktopOperation { DESKTOP_INFO, WALLPAPER_BEGIN, WALLPAPER_WRITE, WALLPAPER_COMMIT,
     WALLPAPER_CANCEL, CAPTURE_BEGIN, CAPTURE_READ, CAPTURE_RELEASE,
-    SNIP_TAKE_REQUEST, SNIP_CREATE_TOOL, SNIP_CREATE_OVERLAY, SNIP_SHOW_WINDOW, SNIP_SET_SELECTION };
+    SNIP_TAKE_REQUEST, SNIP_CREATE_TOOL, SNIP_CREATE_OVERLAY, SNIP_SHOW_WINDOW, SNIP_SET_SELECTION,
+    START_STYLE_GET, START_STYLE_SET };
+enum StartButtonStyle : uint8_t { START_BLUE, START_MUTED, START_ICON_ONLY, START_STYLE_COUNT };
+constexpr char start_style_path[]="/etc/start.cfg";
+static StartButtonStyle start_style_parse(const char* bytes,unsigned size) {
+    if (!bytes || (size!=1 && (size!=2 || bytes[1]!='\n'))) return START_BLUE;
+    unsigned value=(unsigned)(bytes[0]-'0');
+    return value<START_STYLE_COUNT ? (StartButtonStyle)value : START_BLUE;
+}
 enum WallpaperMode : uint32_t { WALL_FILL,WALL_FIT,WALL_STRETCH,WALL_CENTER };
 struct WallpaperConfig { char path[256]; uint32_t mode; };
 struct DesktopInfo {

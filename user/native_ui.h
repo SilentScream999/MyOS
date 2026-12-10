@@ -4,6 +4,7 @@
 #include "src/fs/fileinfo.h"
 #include "src/gui/ui_font.h"
 #include "src/gui/window_alpha.h"
+#include "src/gui/wiz_icon.h"
 
 struct NativeEvent { uint32_t type; int32_t x, y; uint32_t key, mods; int32_t delta; };
 #ifndef NATIVE_HOST_TEST
@@ -195,14 +196,7 @@ struct NativeSurface {
         polygon(x,y,size,light,0xffedc985);
     }
     void wizard(int x,int y,int size=28) {
-        static const Point brim[]={{2,23},{7,20},{23,19},{30,23},{28,26},{19,28},{8,27}};
-        static const Point crown[]={{7,21},{12,9},{18,3},{25,4},{20,8},{24,21},{17,24}};
-        static const Point light[]={{12,10},{18,3},{22,4},{17,9},{13,21},{8,21}};
-        static const Point band[]={{8,18},{22,17},{24,21},{17,24},{7,21}};
-        static const Point star[]={{26,7},{27,10},{30,11},{27,12},{26,15},{25,12},{22,11},{25,10}};
-        polygon(x,y,size,brim,0xff7b65bb);polygon(x,y,size,crown,0xff9a82db);
-        polygon(x,y,size,light,0xffbba4f4);polygon(x,y,size,band,0xffedc985);
-        polygon(x,y,size,star,0xffffdf9b);
+        wiz_icon_layers<Point>([&](const auto& points,uint32_t color){polygon(x,y,size,points,color);});
     }
     void document(int x,int y,uint32_t accent=0xff8598b5) {
         rect(x+4,y+2,19,25,0xffd9e1ed);rect(x+17,y+2,6,6,0xff9eacc1);

@@ -59,7 +59,7 @@ int main(){
     assert(input.key(words,sizeof(words),0x1044,replace,13,3)&&input.position==4);
     assert(input.key(words,sizeof(words),0x1044,replace,14,3)&&input.low()==0&&input.high()==4);
     input.draw(surface,4,2,36,words,replace);
-    assert(pixels[(2+ui_font_for_pixels(14)->height-1)*40+5]==0xff665384);
+    assert(pixels[(2+ui_font_for_pixels(14)->height-1)*40+4+text_caret_width]==0xff665384);
     assert(input.insert(words,sizeof(words),"newer ",6,replace,15)&&!strcmp(words,"newer two three"));
     assert(input.key(words,sizeof(words),0x1043,replace,16,3));
     assert(input.key(words,sizeof(words),0x1102,replace,17)&&!strcmp(words,"newer three"));
@@ -76,15 +76,17 @@ int main(){
     assert(!shell_line_paste(prompt,sizeof(prompt),&length,&position,"b\n",2)&&!strcmp(prompt,"ac"));
     assert(shell_line_paste(prompt,sizeof(prompt),&length,&position,"b",1)&&!strcmp(prompt,"abc"));
     // Blinking restores the exact glyph/background pixels and submits only the
-    // caret column. Unchanged frames do no presentation work.
+    // caret pixels. Unchanged frames do no presentation work.
     for(unsigned i=0;i<pixels.size();++i)pixels[i]=0xff000000|i;
     auto original=pixels;NativeTextCursor blinking;
     assert(!blinking.animate(surface,1,0,true,true));blinking.draw(surface,10,2,14);
     auto shown=pixels;
+    for(int column=0;column<text_caret_width;++column)
+        assert(shown[2*40+10+column]==text_caret_color);
     for(unsigned f=1;f<30;++f)assert(!blinking.animate(surface,1,f,true,false));
     assert(damages==0&&pixels==shown);
     assert(!blinking.animate(surface,1,30,true,false));
-    assert(damages==1&&pixels==original&&damage_x==10&&damage_y==2&&damage_w==1&&damage_h==14);
+    assert(damages==1&&pixels==original&&damage_x==10&&damage_y==2&&damage_w==text_caret_width&&damage_h==14);
     assert(!blinking.animate(surface,1,60,true,false));assert(damages==2&&pixels==shown);
     assert(!blinking.animate(surface,1,61,false,false));assert(damages==3&&pixels==original);
     assert(!blinking.animate(surface,1,100,false,false));assert(damages==3);

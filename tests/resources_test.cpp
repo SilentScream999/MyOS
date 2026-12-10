@@ -12,9 +12,14 @@
 #include "../src/gui/resources.h"
 
 static int live=0;
+static int allocations_before_failure=-1;
 static unsigned checkpoints=0;
 static void checkpoint(){++checkpoints;}
-void* image_allocate(uint64_t size) { void* p=std::malloc(size); if(p) ++live; return p; }
+void* image_allocate(uint64_t size) {
+    if(allocations_before_failure==0)return nullptr;
+    if(allocations_before_failure>0)--allocations_before_failure;
+    void* p=std::malloc(size); if(p) ++live; return p;
+}
 void image_deallocate(void* p) { if(p) { --live; std::free(p); } }
 static std::map<std::string,std::vector<uint8_t>> files;
 static std::map<std::string,std::vector<std::pair<std::string,bool>>> directories;
@@ -157,5 +162,41 @@ int main(int argc,char** argv) {
     auto* dialog_again=resources::build(store,24,16,24,demand,catalog);
     assert(dialog_again&&reads.empty()&&store.decodes==decodes);
     resources::release(dialog_again);resources::release(catalog);
+    // Discovery grows through several allocations and spans all scan roots.
+    directories.clear();files.erase("/etc/icons.cfg");
+    for(int i=0;i<150;++i){
+        auto id="app"+std::to_string(i);
+        directories["/apps"].push_back({id,true});
+        auto manifest="name=App "+std::to_string(i)+"\nexec=/apps/"+id+"/main.elf\nicon=pictures\n";
+        text(("/apps/"+id+"/app.manifest").c_str(),manifest.c_str());
+    }
+    directories["/bin"]={{"extra.elf",false},{"init.elf",false}};
+    directories["/home/Applications"]={{"personal.elf",false}};
+    demand={};demand.menu_first=148;demand.menu_rows=5;
+    catalog=resources::build(store,24,16,24,demand);
+    assert(catalog&&catalog->count==153);
+    assert(!catalog->apps[147].icons.menu.pixels&&catalog->apps[148].icons.menu.pixels);
+    assert(resources::equal(catalog->apps[152].app.exec,"/home/Applications/personal.elf"));
+    demand.menu_first=0;demand.menu_rows=3;
+    auto* first_page=resources::build(store,24,16,24,demand,catalog);
+    assert(first_page&&first_page->count==153&&first_page->apps[0].icons.menu.pixels);
+    assert(first_page->apps[148].icons.menu.pixels==catalog->apps[148].icons.menu.pixels);
+    resources::release(first_page);
+    int before=live;
+    // Fail initial metadata allocation and each subsequent growth allocation.
+    for(int allowed=1;allowed<=4;++allowed){
+        allocations_before_failure=allowed;
+        assert(!resources::build(store,24,16,24,{},catalog));
+        allocations_before_failure=-1;
+        assert(live==before&&catalog->count==153&&catalog->apps[148].icons.menu.pixels[0]);
+    }
+    resources::release(catalog);
+    demand={}; demand.menu_rows=1;
+    resources::copy(demand.menu_query,sizeof(demand.menu_query),"APP 149");
+    catalog=resources::build(store,24,16,24,demand);
+    assert(catalog&&catalog->apps[149].icons.menu.pixels&&!catalog->apps[0].icons.menu.pixels);
+    assert(resources::menu_matches(catalog->apps[152].app,"PERSONAL"));
+    assert(!resources::menu_matches(catalog->apps[149].app,"App 149x"));
+    resources::release(catalog);
     store.clear(); assert(live==0 && checkpoints>0);
 }
