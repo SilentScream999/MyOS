@@ -34,4 +34,24 @@ static unsigned power_icon_coverage(bool shutdown,int x,int y,int size) {
     }
     return coverage;
 }
+static unsigned sleep_icon_coverage(int x,int y,int size){
+    unsigned coverage=0;
+    for(int sy=0;sy<4;++sy)for(int sx=0;sx<4;++sx){
+        int px=(x*8+sx*2+1)*24/size-96, py=(y*8+sy*2+1)*24/size-96;
+        int cut_x=px-30, cut_y=py+28;
+        if(px*px+py*py<=67*67&&cut_x*cut_x+cut_y*cut_y>=58*58)++coverage;
+    }
+    return coverage;
+}
+static unsigned settings_icon_coverage(int x,int y,int size){
+    unsigned coverage=0;
+    for(int sy=0;sy<4;++sy)for(int sx=0;sx<4;++sx){
+        int px=(x*8+sx*2+1)*24/size-96, py=(y*8+sy*2+1)*24/size-96;
+        int ax=px<0?-px:px, ay=py<0?-py:py;
+        int r2=ax*ax+ay*ay;
+        bool tooth=ax<15||ay<15||(ax>32&&ay>32&&ax-ay<13&&ay-ax<13);
+        if(r2>=28*28&&r2<=(tooth?76*76:58*58))++coverage;
+    }
+    return coverage;
+}
 #endif

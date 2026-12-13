@@ -46,7 +46,153 @@ struct Ec {
         return writing ? protocol.write(0x30, value) : protocol.read(0x30, value);
     }
 };
+// Event-silent EC model: ordinary transactions remain possible after S3,
+// but runtime events resume only after the explicit burst-disable command.
+struct BurstEc {
+    uint8_t status=0x40,ack=0x90;
+    bool expired=false,no_ack=false,stuck_input=false,stuck_burst=false,reporting=false;
+    unsigned reads=0;
+    std::vector<uint8_t> commands;
+    ThinkpadEcEvents events;
+    uint8_t input(uint16_t port){
+        if(port==0x66){events.observe(status);return status;}
+        assert(port==0x62&&(status&1));
+        ++reads;status&=~1u;
+        if(expired)status&=~0x10u;
+        return ack;
+    }
+    void output(uint16_t port,uint8_t command){
+        assert(port==0x66&&!(status&2)); // No EC register writes or QR_EC.
+        commands.push_back(command);
+        if(command==0x82){
+            status|=0x10;
+            if(!no_ack)status|=1;
+            if(stuck_input)status|=2;
+        }else{
+            assert(command==0x83);
+            if(!stuck_burst){status&=~0x10u;reporting=true;}
+        }
+    }
+    ThinkpadEcBurstResult resume(){
+        auto in=[&](uint16_t port){return input(port);};
+        auto out=[&](uint16_t port,uint8_t value){output(port,value);};
+        auto wait=[](auto read,unsigned mask,unsigned expected){
+            for(unsigned i=0;i<8;++i)if((read()&mask)==expected)return true;
+            return false;
+        };
+        return ThinkpadEcProtocol<decltype(in),decltype(out),decltype(wait)>{0x62,0x66,in,out,wait}.rearm_events();
+    }
+};
 int main(int argc,char** argv) {
+    for(bool expired:{false,true}){
+        BurstEc ec;ec.expired=expired;ec.status|=0x20;
+        auto result=ec.resume();
+        assert(result.success()&&ec.reporting&&ec.reads==1);
+        assert((ec.commands==std::vector<uint8_t>{0x82,0x83}));
+        assert(ec.events.pending&&ec.events.begin_query(0)); // Preserve a real pending event.
+        ec.events.finish_query();
+        ec.events.observe(0);ec.events.observe(ec.reporting?0x20:0);
+        assert(ec.events.begin_query(0)); // Newly generated event can reach the worker.
+    }
+    for(uint8_t busy:{1,2,3}){
+        BurstEc ec;ec.status|=busy;
+        auto result=ec.resume();
+        assert(!result.enable_sent&&!result.success()&&ec.commands.empty()&&!ec.reads);
+    }
+    {
+        BurstEc ec;ec.ack=0xff;
+        auto result=ec.resume();
+        assert(!result.success()&&result.exited&&ec.reporting&&ec.reads==1);
+    }
+    {
+        BurstEc ec;ec.no_ack=true;
+        auto result=ec.resume();
+        assert(!result.success()&&!result.ack_received&&result.exited&&!ec.reads);
+        assert((ec.commands==std::vector<uint8_t>{0x82,0x83}));
+    }
+    {
+        BurstEc ec;ec.stuck_input=true;
+        auto result=ec.resume();
+        assert(result.enable_sent&&!result.disable_sent&&!result.exited&&!ec.reads&&!ec.reporting);
+    }
+    {
+        BurstEc ec;ec.stuck_burst=true;
+        auto result=ec.resume();
+        assert(result.disable_sent&&!result.exited&&!result.success()&&!ec.reporting);
+    }
+    {
+        ThinkpadEcEvents events;
+        ThinkpadEcDelivery delivery;
+        assert(!delivery.may_arm(true)); // No unowned IRQ may be enabled.
+        delivery.installed=true;
+        assert(delivery.may_arm(true));
+        // SCI_EVT exists only briefly between two 20-ms worker polls.
+        // The IRQ samples it before hardware clears the indication.
+        delivery.interrupt(events,0x20);
+        events.observe(0);
+        assert(!delivery.may_arm(true)&&events.pending);
+        assert(events.begin_query(0));events.finish_query();
+        delivery.serviced();assert(delivery.may_arm(true));
+        // Completion interrupts must never be interpreted as key events.
+        delivery.interrupt(events,1);
+        assert(!events.pending&&!events.begin_query(0));
+        delivery.pause();delivery.serviced();
+        assert(!delivery.may_arm(true)); // Worker cannot undo suspend masking.
+        delivery.resume();
+        assert(!delivery.may_arm(false)); // Failed EC remains masked.
+        assert(delivery.may_arm(true)&&delivery.interrupts==2);
+        delivery.pause();
+        delivery.interrupt(events,0x20);
+        events.observe(0);delivery.serviced();
+        assert(events.pending&&!delivery.may_arm(true));
+        delivery.resume();
+        assert(events.begin_query(0));events.finish_query();
+        delivery.interrupt(events,0x40); // SMI_EVT alone is not an SCI query.
+        assert(!events.pending&&!events.begin_query(0));
+    }
+    {
+        // A battery/audio status read consumes the hardware's SCI indication.
+        // The query worker later sees an idle status register.
+        ThinkpadEcEvents events;
+        uint8_t hardware_status=0x20;
+        auto read_status=[&](){
+            uint8_t value=hardware_status;
+            hardware_status&=~0x20u;
+            events.observe(value);
+            return value;
+        };
+        assert(read_status()==0x20);
+        assert(read_status()==0 && events.pending);
+        // Contended ownership does not consume the pending event.
+        assert(!events.begin_query(2) && events.pending);
+        assert(!events.begin_query(1) && events.pending);
+        assert(events.begin_query(read_status()));
+        assert(!events.pending && events.querying);
+        assert(!events.begin_query(0)); // Never overlap a query.
+        events.observe(1); // Query reply ready, no new SCI event.
+        events.finish_query();
+        assert(!events.begin_query(read_status()));
+        assert(events.latched_queries==1 && events.observations==1);
+        // A read with no indication must never invent a pending query.
+        ThinkpadEcEvents idle;
+        idle.observe(0);idle.observe(2);idle.observe(1);
+        assert(!idle.begin_query(0) && !idle.latched_queries);
+        // A level held through a query is the event already acknowledged.
+        ThinkpadEcEvents level;
+        level.observe(0x20);
+        assert(level.begin_query(0x20));
+        level.observe(0x20);level.observe(0x21);level.observe(0);
+        level.finish_query();
+        assert(!level.pending && !level.begin_query(0));
+        // A new low-to-high indication during a query survives its completion.
+        events.observe(0x20);
+        assert(events.begin_query(0x20));
+        events.observe(0);events.observe(0x20);events.observe(0);
+        events.finish_query();
+        assert(events.pending && events.begin_query(0));
+        events.finish_query();
+        assert(!events.pending && events.latched_queries==3);
+    }
     // Firmware owns SCI_EN: only the FADT enable command is written. Preserve
     // all PM1 control bits; wait for both PM1 blocks when a second is present.
     for(unsigned completion : {0,1,3,300,301}){
@@ -147,6 +293,14 @@ int main(int argc,char** argv) {
             assert(before==state && after==((state&0x9f)|0x40));
             assert((before&0x9f)==(after&0x9f) && writes==(unsigned)expected);
             assert(thinkpad_ec_hotkey_update(read,write,before,after)==0 && writes==(unsigned)expected);
+            assert(thinkpad_ec_hotkey_update(read,write,before,after,ThinkpadKeySetup::Resume)==1 && writes==(unsigned)expected+1);
+            unsigned step=0;
+            auto wake_write=[&](unsigned a,uint8_t v){
+                assert(v==((state&0x9f)|(step==0?0x60:0x40)));
+                ++step;return write(a,v);
+            };
+            assert(thinkpad_ec_hotkey_update(read,wake_write,before,after,ThinkpadKeySetup::ResumeFromBootMode3)==1);
+            assert(step==2 && actual==((state&0x9f)|0x40));
         }
         uint8_t actual = state, before = 0, after = 0;
         unsigned writes = 0;

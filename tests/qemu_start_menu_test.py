@@ -22,12 +22,20 @@ def main():
     with tempfile.TemporaryDirectory(dir=OUT) as directory:
         media = Path(directory)
         (media/'boot').mkdir()
-        for name in ('wyzar', 'init.elf', 'initrd.tar'):
+        for name in ('wyzar', 'init.elf'):
             shutil.copyfile(ROOT/name, media/'boot'/name)
         shutil.copyfile(ROOT/'limine.conf', media/'limine.conf')
         shutil.copyfile(ROOT/'limine/limine-uefi-cd.bin', media/'limine-uefi-cd.bin')
-        with tarfile.open(media/'boot/initrd.tar', 'a', format=tarfile.USTAR_FORMAT) as archive:
-            archive.add(ROOT/'settings.elf', arcname='bin/settings-test.elf')
+        package=OUT/'start-settings-test.wiz'
+        subprocess.run(['python3',str(ROOT/'tools/wiz_pack.py'),'pack','--elf',str(ROOT/'settings.elf'),
+                        '--manifest',str(ROOT/'assets/apps/settings/app.manifest'),'-o',str(package)],
+                       check=True,stdout=subprocess.DEVNULL)
+        with tarfile.open(ROOT/'initrd.tar') as source, \
+             tarfile.open(media/'boot/initrd.tar', 'w', format=tarfile.USTAR_FORMAT) as archive:
+            for item in source:
+                if item.name.removeprefix('./')!='bin/settings.wiz':
+                    archive.addfile(item,source.extractfile(item) if item.isfile() else None)
+            archive.add(package, arcname='bin/settings.wiz')
             for index in range(40):
                 base = f'apps/menu-test{index:02}'
                 for name, data in (
@@ -125,6 +133,24 @@ def main():
             rows = (panel_height-header-search-footer-2*pad)//row
             panel_width = max(290, height*380//1080)
             assert scalar('g_menu_first') == 0
+            power_right=6+panel_width-pad
+            power_y=top+panel_height-footer//2
+            q.capture(f'start-footer-{height}')
+            click(power_right-40,power_y)
+            assert scalar('g_menu_power_open',1) and not scalar('g_sleep_available',1)
+            power_row=max(32,height*40//1080)
+            flyout_top=top+panel_height-footer+pad-5-3*power_row-12
+            q.capture(f'start-power-{height}')
+            click(power_right-55,flyout_top+6+power_row//2)  # Unavailable Sleep row
+            assert scalar('g_menu_power_open',1) and scalar('g_menu_open',1)
+            key('esc'); assert not scalar('g_menu_power_open',1) and scalar('g_menu_open',1)
+            key('esc')  # Return keyboard focus to search.
+            key('tab'); key('tab'); key('ret')
+            assert scalar('g_menu_power_open',1) and scalar('g_menu_power_selected')==1
+            key('down'); assert scalar('g_menu_power_selected')==2
+            key('down'); assert scalar('g_menu_power_selected')==1  # Skip Sleep
+            key('esc'); key('esc')
+            assert scalar('g_menu_open',1)
             # Verify actual display pixels while the empty field idles.
             screenshot=OUT/f'start-menu-caret-{height}.ppm'
             caret_x=6+pad+8
@@ -201,9 +227,11 @@ def main():
             print(f'Start menu QEMU {width}x{height}: button states, navigation, live search, and launch passed', flush=True)
             if height==768:
                 click(45,height-bar//2)
-                q.type('settings-test',pause=.2)
-                key('ret')
+                before=scalar('g_window_count')
+                click(66,power_y)  # Settings shortcut
                 time.sleep(1)
+                assert not scalar('g_menu_open',1) and scalar('g_window_count')>before
+                settings_window=scalar('g_focused_win_id')
                 click(188,260)  # Settings > Start
                 q.capture('start-style-preferences')
                 click(650,280)  # Muted + START
@@ -217,6 +245,11 @@ def main():
                 click(440,280)  # Blue + START
                 assert scalar('g_start_style',1)==0 and scalar('g_sb_w')==button_right-6
                 assert pixel(start_pixels('blue-restored'),14,button_top)==bytes((0x1a,0x3a,0x90))
+                before=scalar('g_window_count')
+                click(45,height-bar//2)
+                key('tab'); key('ret')
+                assert not scalar('g_menu_open',1) and scalar('g_window_count')==before
+                assert scalar('g_focused_win_id')==settings_window
                 print('Settings > Start switched all three styles live, including the compact hit area',flush=True)
         finally:
             q.close()

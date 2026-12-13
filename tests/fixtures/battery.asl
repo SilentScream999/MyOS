@@ -2,6 +2,23 @@
 // Injected by -acpitable. No persistent disk or real EC is accessed.
 DefinitionBlock ("", "SSDT", 2, "WYZAR", "BATTEST", 1) {
     Scope (\_SB) {
+        Device (TEC0) {
+            Name (_HID, "PNP0C09")
+            Name (_CRS, ResourceTemplate () {
+                IO (Decode16, 0x62, 0x62, 1, 1)
+                IO (Decode16, 0x66, 0x66, 1, 1)
+            })
+            OperationRegion (DUM0, EmbeddedControl, 0, 1)
+            Field (DUM0, ByteAcc, NoLock, Preserve) { DUMY,8 }
+            OperationRegion (TST0, SystemMemory, 0x80020, 4)
+            Field (TST0, DWordAcc, NoLock, Preserve) { ARGT,32 }
+            Method (_REG,2) {
+                // Called from native code with space=3 and connection=1.
+                // Match the E470 MHKM pattern that modifies its argument.
+                Decrement (Arg0)
+                Store (Add (Arg0, Arg1), ARGT)
+            }
+        }
         Device (TAC0) {
             Name (_HID, "ACPI0003")
             OperationRegion (MBX0, SystemMemory, 0x80000, 32)

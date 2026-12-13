@@ -482,6 +482,30 @@ static bool wm_taskbar_escape(char c,uint32_t mods);
 // Action IDs never overlap catalog indices.
 static constexpr int MENU_RESTART = -2, MENU_SHUTDOWN = -3;
 static constexpr int MENU_PREVIOUS = -4, MENU_NEXT = -5;
+static constexpr int MENU_SLEEP = -6, MENU_POWER = -7, MENU_POWER_DISMISS = -8;
+static constexpr int MENU_SETTINGS = -9;
+static constexpr int menu_power_actions[]={MENU_SLEEP,MENU_SHUTDOWN,MENU_RESTART};
+static bool g_menu_power_open=false, g_sleep_available=false;
+enum class SleepBlock : uint8_t { Firmware, NeedsS3, MultipleCpus, Graphics, Registers, WakeFailed, None,
+                                  S3Platform, S3Usb, S3Disk, S3Display, S3Renderer };
+static SleepBlock g_sleep_block=SleepBlock::Firmware;
+static const char* wm_sleep_block_label(SleepBlock block){
+    switch(block){
+        case SleepBlock::NeedsS3: return "Needs S3 support";
+        case SleepBlock::MultipleCpus: return "Multiple CPUs active";
+        case SleepBlock::Graphics: return "GPU acceleration active";
+        case SleepBlock::Registers: return "Firmware incompatible";
+        case SleepBlock::WakeFailed: return "Wake check failed";
+        case SleepBlock::S3Platform: return "S3 platform check";
+        case SleepBlock::S3Usb: return "USB controller";
+        case SleepBlock::S3Disk: return "USB system disk";
+        case SleepBlock::S3Display: return "Display mapping";
+        case SleepBlock::S3Renderer: return "Renderer not ready";
+        default: return "Unavailable";
+    }
+}
+static int g_menu_footer_focus=-1;
+static int g_menu_power_selected=-1;
 static inline int32_t wm_menu_scale(int32_t value, int32_t minimum) {
     int32_t scaled = (int32_t)(fb->height * value / 1080);
     return scaled < minimum ? minimum : scaled;
@@ -492,6 +516,25 @@ static inline int32_t wm_menu_row() { return wm_menu_scale(38, 26); }
 static inline int32_t wm_menu_pad() { return wm_menu_scale(14, 10); }
 static inline int32_t wm_menu_search_band() { return wm_menu_scale(48, 38); }
 static inline int32_t wm_menu_list_inset() { return wm_menu_header()+wm_menu_search_band()+wm_menu_pad(); }
+
+static VisibleRect wm_power_button(int x,int y,int w,int h){
+    int pad=wm_menu_pad();
+    int right=x+w-pad;
+    return {right-wm_menu_scale(110,100),y+h-wm_menu_footer()+pad,right,y+h-pad};
+}
+static VisibleRect wm_settings_button(int x,int y,int w,int h){
+    auto power=wm_power_button(x,y,w,h);
+    int left=x+wm_menu_pad();
+    int right=left+wm_menu_scale(126,108);
+    if(right>power.x1-6)right=power.x1-6;
+    return {left,power.y1,right,power.y2};
+}
+static int wm_power_row_height(){return wm_menu_scale(40,32);}
+static VisibleRect wm_power_panel(VisibleRect button){
+    int bottom=button.y1-5;
+    return {button.x2-wm_menu_scale(242,220),bottom-3*wm_power_row_height()-12,button.x2,bottom};
+}
+static bool wm_power_contains(VisibleRect r,int x,int y){return x>=r.x1&&x<r.x2&&y>=r.y1&&y<r.y2;}
 
 // Panel geometry (scaled like the rest of the UI). The app list starts below the header.
 static inline void wm_menu_geom(int32_t* px, int32_t* py, int32_t* pw, int32_t* ph) {
@@ -542,6 +585,17 @@ static inline int wm_menu_hit_test(int32_t mx, int32_t my, bool* in_panel = null
     if (in_panel) *in_panel = inside;
     if (!inside) return -1;
 
+    auto power=wm_power_button(px,py,pw,ph);
+    if(wm_power_contains(power,mx,my))return MENU_POWER;
+    if(wm_power_contains(wm_settings_button(px,py,pw,ph),mx,my))return MENU_SETTINGS;
+    if(g_menu_power_open){
+        auto panel=wm_power_panel(power);
+        if(!wm_power_contains(panel,mx,my))return MENU_POWER_DISMISS;
+        int offset=my-panel.y1-6;
+        if(offset>=0&&offset<3*wm_power_row_height())return menu_power_actions[offset/wm_power_row_height()];
+        return -1;
+    }
+
     int32_t hdr_h = wm_menu_header(), row_h = wm_menu_row(), pad = wm_menu_pad();
     auto list=wm_menu_list();
     if(list.count>list.rows && my>=py+8 && my<py+hdr_h-8){
@@ -550,11 +604,6 @@ static inline int wm_menu_hit_test(int32_t mx, int32_t my, bool* in_panel = null
         if(mx>=right-32 && mx<right && list.clamped()<list.limit())return MENU_NEXT;
     }
     int32_t footer_top = py + ph - wm_menu_footer();
-    if (my >= footer_top + pad && my < py + ph - pad) {
-        int32_t button_w = (pw - pad * 3) / 2;
-        if (mx >= px + pad && mx < px + pad + button_w) return MENU_RESTART;
-        if (mx >= px + pad * 2 + button_w && mx < px + pw - pad) return MENU_SHUTDOWN;
-    }
     if (mx < px + pad || mx >= px + pw - pad) return -1;
 
     int32_t list_top = py + wm_menu_list_inset();
@@ -587,12 +636,19 @@ static inline void wm_menu_dirty_rect() {
 }
 
 static void wm_menu_scroll(int delta) {
-    if(!g_menu_open||!fb)return;
+    if(!g_menu_open||!fb||g_menu_power_open)return;
     auto list=wm_menu_list();
     int next=list.scrolled(delta);
     if(next==list.clamped())return;
     g_menu_first=next;
     ++g_resource_demand_generation;g_resources_requested=true;
+    wm_menu_dirty_rect();
+}
+
+static void wm_menu_show_power(bool show,bool keyboard=false){
+    g_menu_power_open=show;
+    g_menu_footer_focus=keyboard?MENU_POWER:-1;
+    g_menu_power_selected=show&&keyboard ? (g_sleep_available?0:1) : -1;
     wm_menu_dirty_rect();
 }
 
@@ -602,7 +658,7 @@ static void wm_menu_reset_caret() {
 }
 
 static void wm_menu_caret_tick() {
-    if (!g_menu_open) return;
+    if (!g_menu_open || g_menu_power_open || g_menu_footer_focus!=-1) return;
     TtyIrqGuard guard;
     if (!g_menu_open) return;
     bool visible=g_menu_caret.visible(g_tick_count);
@@ -630,6 +686,9 @@ static inline void wm_menu_open() {
     gpu_menu_begin();
     wm_taskbar_close();
     g_menu_open = true;
+    g_menu_power_open=false;
+    g_menu_footer_focus=-1;
+    g_menu_power_selected=-1;
     wm_menu_reset_caret();
     g_menu_first=0;
     if (*g_menu_query) {
@@ -661,13 +720,18 @@ static inline void wm_menu_close() {
     GpuGapScope closing(GpuGapActivity::StartClose);
 #endif
     g_menu_open = false;
+    g_menu_power_open=false;
+    g_menu_footer_focus=-1;
     wm_start_button_damage();
     wm_menu_dirty_rect(); // geometry unchanged: the list stays cached until next open
 }
 
 static inline void wm_menu_hover_dirty(int previous,int current){
     if(previous==current||!g_menu_open)return;
-    if (*g_menu_query) { wm_menu_dirty_rect(); return; }
+    if (*g_menu_query || g_menu_power_open || previous==MENU_POWER || current==MENU_POWER ||
+        previous==MENU_SETTINGS || current==MENU_SETTINGS) {
+        wm_menu_dirty_rect();return;
+    }
     int x,y,w,h;wm_menu_geom(&x,&y,&w,&h);
     int pad=wm_menu_pad();
     auto damage_item=[&](int item){
@@ -681,12 +745,7 @@ static inline void wm_menu_hover_dirty(int previous,int current){
             bottom=top+wm_menu_row()-3;
         }else if(item==MENU_PREVIOUS||item==MENU_NEXT){
             top=y+8;bottom=y+wm_menu_header()-8;
-        }else{
-            int width=(w-3*pad)/2;
-            if(item==MENU_SHUTDOWN)left+=width+pad;
-            right=left+width;
-            top=y+h-wm_menu_footer()+pad;bottom=y+h-pad;
-        }
+        }else return;
         if(right>left&&bottom>top)wm_dirty_add(left,right-1,top,bottom-1);
     };
     damage_item(previous);damage_item(current);g_needs_refresh=true;
@@ -2119,6 +2178,30 @@ static inline void wm_dispatch_key(char c, uint32_t scancode, bool is_down, uint
     if(wm_clipboard_key(c,scancode,mods,repeat))return;
     if (g_menu_open) {
         if (mods & (WIN_MOD_CTRL|WIN_MOD_ALT|WIN_MOD_GUI)) return;
+        if(g_menu_power_open){
+            if(c==27||c=='\t'){wm_menu_show_power(false,true);return;}
+            if(scancode==0x51||scancode==0x52){
+                int first=g_sleep_available?0:1;
+                int next=g_menu_power_selected;
+                if(next<first)next=scancode==0x51?first:2;
+                else if(scancode==0x51)next=next==2?first:next+1;
+                else next=next==first?2:next-1;
+                g_menu_power_selected=next;
+                wm_menu_dirty_rect();
+            }
+            return;
+        }
+        if(c=='\t'){
+            constexpr int order[]={-1,MENU_SETTINGS,MENU_POWER};
+            int index=g_menu_footer_focus==MENU_SETTINGS?1:g_menu_footer_focus==MENU_POWER?2:0;
+            g_menu_footer_focus=order[(index+((mods&WIN_MOD_SHIFT)?2:1))%3];
+            wm_menu_reset_caret();wm_menu_dirty_rect();return;
+        }
+        if(g_menu_footer_focus!=-1){
+            if(c==27){wm_menu_show_power(false);wm_menu_reset_caret();return;}
+            if(c>=' '&&c<='~')g_menu_footer_focus=-1;
+            else return;
+        }
         auto list=wm_menu_list();
         if(scancode==0x4b){wm_menu_scroll(-list.rows);return;} // Page Up
         if(scancode==0x4e){wm_menu_scroll(list.rows);return;} // Page Down
@@ -2527,19 +2610,25 @@ static uint32_t g_overlay_backup[256];
 // With present=false, prepare the backbuffer only (boot's first desktop frame).
 // When several rects are composed in one frame the caller passes do_overlay=true only for the LAST one:
 // each completed blit presents/tracks its own snapshot; the final call reports completion.
+static unsigned wm_menu_power_state(){
+    return (g_menu_power_open?1u:0u)|(g_menu_footer_focus==MENU_POWER?2u:0u)|(g_sleep_available?4u:0u)|
+           (g_menu_footer_focus==MENU_SETTINGS?32u:0u)|
+           ((unsigned)(g_menu_power_selected+1)<<3)|((unsigned)g_sleep_block<<6);
+}
 static uint64_t wm_menu_pixel_key(int px,int py,int pw,int ph,int hover,int first,
-                                  uint64_t query_revision,bool caret_visible){
+                                  uint64_t query_revision,bool caret_visible,unsigned power_state){
     uint64_t key=1469598103934665603ULL;
     auto hash=[&](uint64_t value){key=(key^value)*1099511628211ULL;};
     hash(fb->width);hash(fb->height);hash(fb->pitch);
     hash((uint32_t)px);hash((uint32_t)py);hash(pw);hash(ph);
-    hash((uint32_t)hover);hash(g_font_scale_100);hash(g_decoration_epoch);hash(first);hash(query_revision);hash(caret_visible);
+    hash((uint32_t)hover);hash(g_font_scale_100);hash(g_decoration_epoch);hash(first);hash(query_revision);hash(caret_visible);hash(power_state);
     return key;
 }
 static uint64_t wm_menu_pixel_key(){
     int px,py,pw,ph;wm_menu_geom(&px,&py,&pw,&ph);
     return wm_menu_pixel_key(px,py,pw,ph,wm_menu_hit_test(g_mouse_x,g_mouse_y),
-                            wm_menu_list().clamped(),g_menu_query_revision,g_menu_caret_visible);
+                            wm_menu_list().clamped(),g_menu_query_revision,
+                            g_menu_caret_visible&&!g_menu_power_open&&g_menu_footer_focus==-1,wm_menu_power_state());
 }
 // top_c/bot_c are the gradient endpoints; edge_c is the 1px border;
 // shine=true draws a bright highlight row on top (glass effect).
@@ -2707,13 +2796,15 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
     char query[sizeof(g_menu_query)];
     uint64_t query_revision;
     bool caret_visible;
+    unsigned power_state;
     {
         TtyIrqGuard guard;
         hover=wm_menu_hit_test(g_mouse_x,g_mouse_y);
         list=wm_menu_list();
         resources::copy(query,sizeof(query),g_menu_query);
         query_revision=g_menu_query_revision;
-        caret_visible=g_menu_caret_visible;
+        power_state=wm_menu_power_state();
+        caret_visible=g_menu_caret_visible&&!(power_state&35);
     }
     GpuPerfTimer menu_timer(g_gpu_perf.menu_ticks);
     auto render_menu=[&](){
@@ -2805,29 +2896,56 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
 
         wm_draw_button(min_y,max_y,px+1,footer_top,pw-2,wm_menu_footer()-1,
                  0xFF252A42,0xFF1A1F35,0xFF303560,false);
-        int32_t button_w=(pw-pad*3)/2,button_h=wm_menu_footer()-pad*2;
-        for(int i=0;i<2;++i) {
-            int action=i?MENU_SHUTDOWN:MENU_RESTART;
-            int32_t bx=px+pad+i*(button_w+pad),by=footer_top+pad;
-            bool hov=hover==action;
-            wm_draw_button(min_y,max_y,bx,by,button_w,button_h,
-                     hov?0xFF3D4D80:0xFF23283D,hov?0xFF28366A:0xFF181C30,
-                     hov?0xFF5568B0:0xFF2C3258,hov);
-            int32_t icon_size=wm_menu_scale(20,16),ix=bx+10,iy=by+(button_h-icon_size)/2;
+        auto power=wm_power_button(px,py,pw,ph);
+        auto icon=[&](int action,int ix,int iy,int icon_size,uint32_t ink){
             for(int y=0;y<icon_size;++y)for(int x=0;x<icon_size;++x) {
                 int yy=iy+y,xx=ix+x;
                 if(yy<(int32_t)min_y||yy>(int32_t)max_y||yy<0||yy>=(int32_t)fb->height||
                    xx<0||xx>=(int32_t)fb->width)continue;
-                unsigned alpha=power_icon_coverage(i!=0,x,y,icon_size);
+                unsigned alpha=action==MENU_SETTINGS?settings_icon_coverage(x,y,icon_size):
+                               action==MENU_SLEEP?sleep_icon_coverage(x,y,icon_size):
+                                                  power_icon_coverage(action!=MENU_RESTART,x,y,icon_size);
                 if(!alpha)continue;
                 uint32_t* pixel=(uint32_t*)(g_master_backbuffer+(uint64_t)yy*fb->pitch)+xx;
-                uint32_t color=0xFF000000;
-                for(unsigned shift=0;shift<24;shift+=8)
-                    color|=(((((*pixel>>shift)&255)*(16-alpha)+0xEE*alpha+8)/16)<<shift);
-                *pixel=color;
+                *pixel=ui_font_blend(*pixel,ink,(uint8_t)(alpha*255/16));
             }
-            int32_t label_x=ix+icon_size+6;
-            text(label_x,by+(button_h-char_h)/2,i?"Shut down":"Restart",0xFFE6E8FF,bx+button_w-label_x-6);
+        };
+        int icon_size=wm_menu_scale(20,16);
+        auto footer_button=[&](VisibleRect r,int action,const char* label,bool active){
+            int h=r.y2-r.y1;
+            wm_draw_button(min_y,max_y,r.x1,r.y1,r.x2-r.x1,h,
+                           active?0xff3d4d80:0xff23283d,active?0xff28366a:0xff181c30,
+                           active?0xff5568b0:0xff2c3258,active);
+            icon(action,r.x1+8,r.y1+(h-icon_size)/2,icon_size,0xffeeeeff);
+            int label_x=r.x1+icon_size+14;
+            text(label_x,r.y1+(h-char_h)/2,label,0xffe6e8ff,r.x2-label_x-6);
+        };
+        footer_button(wm_settings_button(px,py,pw,ph),MENU_SETTINGS,"Settings",hover==MENU_SETTINGS||(power_state&32));
+        footer_button(power,MENU_POWER,"Power",hover==MENU_POWER||(power_state&3));
+
+        if(power_state&1){
+            auto panel=wm_power_panel(power);
+            int row_h=wm_power_row_height();
+            int selected=(int)((power_state>>3)&3)-1;
+            const char* labels[]={"Sleep","Shut down","Restart"};
+            wm_draw_button(min_y,max_y,panel.x1,panel.y1,panel.x2-panel.x1,panel.y2-panel.y1,
+                           0xff252a42,0xff191e31,0xff5568a0,false);
+            for(int row=0;row<3;++row){
+                int y=panel.y1+6+row*row_h;
+                bool enabled=row!=0||(power_state&4);
+                if(enabled&&(selected==row||hover==menu_power_actions[row]))
+                    wm_draw_button(min_y,max_y,panel.x1+5,y,panel.x2-panel.x1-10,row_h,
+                                   0xff3d4d80,0xff28366a,0xff5568b0,false);
+                uint32_t ink=enabled?0xffe6e8ff:0xff919ab6;
+                icon(menu_power_actions[row],panel.x1+12,y+(row_h-icon_size)/2,icon_size,ink);
+                int label_x=panel.x1+icon_size+22;
+                text(label_x,y+(row_h-char_h)/2,labels[row],ink,panel.x2-label_x-10);
+                if(!enabled){
+                    const char* reason=wm_sleep_block_label((SleepBlock)(power_state>>6));
+                    int width=wm_text_width(reason,g_font_scale_100);
+                    text(panel.x2-12-width,y+(row_h-char_h)/2,reason,ink,width);
+                }
+            }
         }
     };
     // Absolute screen coordinates are shared with the existing text/icon
@@ -2835,7 +2953,7 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
     // independent of the WC scanout that will receive the finished menu.
     auto& cache=g_menu_pixel_cache;
     uint64_t bytes=(uint64_t)fb->pitch*fb->height;
-    uint64_t current=wm_menu_pixel_key(px,py,pw,ph,hover,list.clamped(),query_revision,caret_visible);
+    uint64_t current=wm_menu_pixel_key(px,py,pw,ph,hover,list.clamped(),query_revision,caret_visible,power_state);
     if(!cache.pixels || cache.capacity<bytes){
         if(cache_only)return;
         render_menu();

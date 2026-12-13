@@ -180,10 +180,33 @@ The explicitly armed capture stores up to 512 raw PS/2 bytes/changed firmware
 samples with stage/time markers. On the exact E470 identity it samples the
 documented ThinkPad mixer status at CMOS `0x6e` (Linux NVRAM offset `0x60` plus
 14), EC event flags and read-only EC audio byte `0x30`, with existing bounded
-protocol/Global Lock handling. It does not consume EC queries or change CMOS,
-SCI or GPE configuration. The normal audio probe runs before recording, including
+protocol/Global Lock handling. After profiled E470 hotkey initialization, the ACPI
+worker services the matching EC's pending queries during normal operation and
+runs the corresponding firmware `_Qxx` methods. Fn+Esc events also read
+`HKEY.GMKS` to update firmware media-key status. Captures record the returned
+query codes. For a wake comparison, save the first capture under
+a separate filename before repeating the command after wake.
+The normal audio probe runs before recording, including
 the firmware-profiled SAUM setup described below. On other machines only raw keys and tables
 are captured. Normal use never enables this recorder.
+
+For the remaining special row, `audio specialkeys` runs a separate 14-stage
+capture lasting about 42 seconds and saves `/home/specialkeys.bin`. It tests
+plain A, Fn+F4 through Fn+F12, plain F5/F6, Fn+K, and plain A again. Follow
+the prompts even if a key has no visible effect. FnLock is not toggled.
+The capture format uses flag bit 3 to identify these stage labels; the legacy
+volume-key capture remains unchanged. The reader selects labels from that
+flag, and both commands retain the existing bounds and Ctrl+C cancellation.
+Save the first file as `special-before.bin` before sleeping, repeat after
+wake and save it as `special-after.bin`. Compare raw keyboard codes and EC
+events, rather than relying only on brightness, microphone or app actions
+that Wyzar may not implement. Ordinary A and Fn+K serve as delivery controls.
+The helper must be installed into both initrd and the USB ext4 root at
+`/share/system/fn_special_diag.elf`. The initial special-key image omitted
+the ext4 install entry even though its diskless capture test passed. The
+packager now requires the helper for both creation and refresh, and
+`qemu_specialkeys_usb_test.py IMAGE` boots the actual USB root, runs the
+command and validates its persisted capture after clean shutdown.
 
 The November 25 E470 capture has no dropped events: Fn combinations emit only
 `E0 63` / `E0 E3` (Fn make/break); plain F1–F3 emit their standard scan codes.
@@ -310,16 +333,250 @@ Ordinary F1/F2/F3 are not intercepted for audio. The queue
 logs received/dropped keys and does not leak multimedia codes into terminal
 text. Firmware unmute is performed when opening E470 music playback.
 
-Wyzar still has no general AML interpreter or ACPI HKEY/GPE event dispatcher.
-Its narrow captured-E470 backend now reproduces SAUM(2) and the paired Linux
+Wyzar uses uACPI for AML and a serialized polling worker for EC queries and
+HKEY events. Its captured-E470 backend reproduces SAUM(2) and the paired Linux
 UCMS initialization, preceded by the FADT ACPI mode transition with the SCI
-IRQ kept masked; GPE masks remain unchanged. If the E470 delivers
-these keys only as ACPI events, use `audio unmute`
-directly; zero PS/2 key counts distinguish that case. If ECDT/FACS are absent,
-the backend declines access and a wider ACPI integration is still needed.
+IRQ initially masked. The native E470 event backend below owns and rearms
+that IRQ once its handler is installed. If ECDT/FACS are absent, the backend
+declines access.
+
+The December 10 Windows wake trace contains 19,260 events with no reported
+loss. It records `_PTS`, then `\\_SI._SST`, followed after S3 by `_WAK` and
+another `_SST`. Windows' keyboard and Synaptics stacks receive D0 requests
+after these calls. The built-in mute key subsequently invokes EC `_Q43`.
+The trace records top-level method names and timing, not their arguments,
+nested AML calls, or individual PS/2 commands. It contains no top-level
+wake-time MHKC/MHKM/SAUM call, which does not rule out boot-time setup.
+
+The S3 path now supplies the missing optional `_SST(3)` sleeping and `_SST(1)`
+working notifications in that order. These argument values come from the ACPI
+specification, not from ETW. The captured E470 AML implements them using EC
+LED and beep commands. This repairs a demonstrated handoff omission but is
+not evidence that it fixes volume keys. Readbacks now also include HCMU
+(EC 0x3a bit 0), which `_PTS(3)` sets and `_WAK(3)` clears. No direct write or
+guessed repair of that field is performed.
+
+Run `qemu_e470_compositor_resume_test.py IMAGE --exfat --firmware-status` with
+`IASL` pointing to iasl to check real AML `_SST` arguments across three wakes,
+alongside multicore, compositor, audio, volume-key delivery and exFAT checks.
+The injected SSDT records the calls in a RAM mailbox. This test fails against
+the preceding image at its first sleep. Physical E470 validation is still
+required to establish whether its special keyboard row resumes.
+
+Windows also invokes xHCI/root-hub power methods and the EC USB power resource.
+Their omission remains a separate device-power gap. They are not replayed as
+an unproven keyboard fix while Wyzar has live USB storage.
+
+Further offline keyboard-driver investigation used Microsoft's symbol server
+and public PDB for `i8042prt.sys` file version 10.0.19041.1030. This is a
+Windows 10 19041-family reference, not a verified copy of the E470's loaded
+binary. The reported 10.0.19041.1 keyboard INF version alone does not establish
+the installed SYS file version. The symbol-server binary SHA256 is
+`13e5e0adf3074d2bfea9beb9ee8298d7fa7d932f7dc4ab3fec7d4724ac9cd737`.
+Its public PDB identifier is `78E1AA6CCD405C59D4AB30403B8B3B1D1`.
+No downloaded driver was installed or loaded.
+
+`I8xPowerUpToD0Complete` queues `I8xReinitializeHardware`, which reaches
+`I8xInitializeHardware` and `I8xInitializeKeyboard`. In that last routine,
+RVA 0x143ab supplies an AND mask of 0xbf to clear controller translation after
+the keyboard's reset/BAT. RVA 0x14410 sends F3 and then the converted stored
+repeat setting, RVA 0x1452c sends ED and the stored LED byte, and RVA 0x1476d
+supplies an OR mask of 0x40 to restore translation on the normal translated
+path. Conditional Japanese-keyboard and failed-translation fallbacks are not
+general E470 initialization requirements.
+
+Wyzar previously sent FF/F4 on the native E470 path without the intervening
+repeat/LED programming. The next candidate adds acknowledged F3/0x2b (PS/2
+default repeat) and ED/0 (Wyzar has no lock-LED state), with translation off
+during those transactions and restored afterward. The QEMU wake regression
+requires successful repeat and indicator handshakes on every cycle. This
+closes a confirmed initialization gap; physical testing is required to
+determine whether it restores the special row.
+
+The matching Lenovo SynTP 19.3.4.229 binary also has a conditional OEM KBC
+notification path. Registry loading at RVA 0x67a47 defaults its notification
+command to 0x97, stored at object offset 0x2d4; code at RVA 0x6a0ac gates
+notification writes on KBCNotifyConfig. The E470's LEN2043 Group39 install
+section selects PseudoSuspend_HotKey_V1 and later
+DisableKBCQueryCommand_AddReg. These request KBCNotifyConfig=3 followed by 1,
+and PseudoSuspendConfig=1 followed by 0. An earlier manual reading missed
+those names in the long AddReg line. The supplied Windows report lacks
+effective SynTP registry parameters, and ETW lacks the actual port writes.
+Neither strings nor these conditional branches establish that Windows sends
+0x97 on this E470. Do not replay it as an unconditional hotkey-enable command.
+
+The version 2 `tools/collect_e470_windows.ps1` report now includes actual SYS
+file versions/hashes, SynTP service parameters (including per-device subkeys),
+SynTP install settings and the relevant ACPI device settings. Missing values,
+zero values, access failures and truncated trees remain distinguishable.
+This is a read-only Windows snapshot; no extra sleep or ETW session is needed.
+
+Microsoft also documents repeat-rate and LED programming in its
+[keyboard initialization callback contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntdd8042/nc-ntdd8042-pi8042_keyboard_initialization_routine).
+That contract describes the interface; the offline call-chain inspection
+above establishes its connection to the reference driver's D0 resume worker.
+
+The follow-up Linux comparison uses the fixed v6.8 sources for
+[atkbd](https://github.com/torvalds/linux/blob/v6.8/drivers/input/keyboard/atkbd.c),
+[i8042](https://github.com/torvalds/linux/blob/v6.8/drivers/input/serio/i8042.c),
+[serio](https://github.com/torvalds/linux/blob/v6.8/drivers/input/serio/serio.c),
+[psmouse](https://github.com/torvalds/linux/blob/v6.8/drivers/input/mouse/psmouse-base.c),
+[Synaptics](https://github.com/torvalds/linux/blob/v6.8/drivers/input/mouse/synaptics.c),
+[libps2](https://github.com/torvalds/linux/blob/v6.8/drivers/input/serio/libps2.c)
+and [thinkpad-acpi](https://github.com/torvalds/linux/blob/v6.8/drivers/platform/x86/thinkpad_acpi.c).
+
+| Stage | Linux behavior | Wyzar comparison |
+| --- | --- | --- |
+| Keyboard boot | Probe ID, deactivate, select protocol, initialize LEDs/repeat, activate | `ps2kb_init` only registers IRQ1 and relies on BIOS state. This remains a boot initialization gap. |
+| Keyboard suspend | serio cleanup calls `atkbd_cleanup`, which sends F6 defaults | Previously absent; the new handoff candidate sends acknowledged F6. |
+| Touchpad suspend | Disable stream, Synaptics mode zero, F6 defaults, F4 enable | Previously left absolute mode active; the candidate restores relative mode before firmware ownership. |
+| Controller suspend | Disable both ports/IRQs, self-test for S3 by default, restore BIOS CTR | Previously restored BIOS CTR without a pre-sleep controller self-test. The candidate adds it after device cleanup. |
+| Keyboard resume | Reprobe, F5 deactivate, restore LEDs/repeat, reset software parser, F4 activate; FF optional on x86 | Wyzar already verifies FF/BAT, repeat, LEDs, CTR and F4. It does not perform Linux's complete ID probe/F5 reconnect sequence. |
+| Synaptics framing | `ps2_sliced_command` starts with E6, then four E8/value pairs | E6 was missing from boot and wake setup; the candidate adds this prefix to both and to suspend mode-zero setup. |
+| ThinkPad resume | MHKC(1), restore runtime hotkey mask, restore SAUM software-mute mode when active | Wyzar already restores MHKC, its saved masks and SAUM(2), with readback. Linux's default mask policy differs from Wyzar's preserve-boot policy. |
+
+There is no generic Fn-enable command in Linux's translated-keyboard path.
+`atkbd_select_set` returns set 2 immediately for translated keyboards, before
+its optional extra-key command. On the captured E470, MHKC/MHKM manipulate AML
+variables and MHKQ queue filtering; their verified state alone does not prove
+that the EC is producing physical keyboard events. `_WAK` also restores MHKE.
+The two-wake keyboard-init hardware log confirms successful initialization
+and healthy EC polling, but no additional media codes or SCI observations.
+
+The Linux-handoff candidate addresses the concrete pre-sleep ownership gap
+and missing Synaptics command prefix. IRQ1 and IRQ12 stay masked across the
+firmware handoff so relative-mode bytes cannot reach the absolute-mode parser;
+their saved PIC masks are restored after wake's device setup. It does not claim that every keyboard
+or ThinkPad initialization step is now implemented, or that the volume-key
+root cause is proven. The repeated-wake QEMU test requires cleanup completion
+before each suspend as well as the existing post-wake keyboard handshakes,
+multicore, audio and exFAT checks. The preceding image fails that new check.
+
+The repeated special-row capture records Fn make/break and Fn+K after wake,
+but no EC queries for Fn+F4--F12. Before sleep the same row produces nine
+queries (6a, 15, 14, 16, 64, 66, 67, 68, 69). There are no dropped records.
+The live EC event worker, stable SAUM mode and successful HKEY readbacks do
+not establish that interrupt delivery was correctly restored.
+
+Linux's [EC driver](https://github.com/torvalds/linux/blob/v6.8/drivers/acpi/ec.c)
+installs an EC GPE handler and explicitly restores event delivery at resume.
+Wyzar previously had only the EC operation-region handler and a 20-ms SCI
+poll, with the actual SCI interrupt masked. The SCI-rearm candidate installs
+a raw level handler for the validated E470 GPE 0x20 and an IRQ9 observer.
+The observer samples EC status into the existing SCI latch and masks IRQ9.
+It executes no AML, allocation, EC command or query. The existing serialized
+worker dispatches SCI, clears the owned GPE status and services only genuinely
+observed SCI queries, then unmasks the level-triggered PIC line. Completion
+interrupts and SMI_EVT alone never authorize QR_EC. IRQ guards now protect
+query state transitions against the new observer.
+
+The observer is enabled only for the captured E470 firmware, matching EC
+ports and GPE, FADT I/O GPE block and initially masked/unowned SCI IRQ9.
+Other machines retain polling. The S3 path marks delivery suspended and masks
+IRQ9 before saving PIC state. After firmware, device and HKEY restoration it
+resumes the owned GPE, checks pending status and rearms delivery. Wake logs
+include IRQ/GPE counts, PIC masking and suspend/pending state. No EC event
+enable bit is blindly toggled; the firmware's EVNT(1) already runs in _WAK.
+
+Sanitized host regressions cover a transient SCI pulse between worker polls,
+completion interrupts, no queries for SMI_EVT alone, pending indications
+across suspend/resume, unowned interrupts and failed-backend gating. QEMU
+checks repeated wake, audio/exFAT and the helper from the packaged USB root.
+QEMU does not emulate this E470's EC interrupt source; the new native delivery
+path still requires physical validation with volume keys and the special-row
+capture. Firmware still producing no SCI events remains a possible outcome.
 
 References: [Linux thinkpad-acpi mute-byte and HAUM/SAUM handling](https://github.com/torvalds/linux/blob/v6.8/drivers/platform/x86/thinkpad_acpi.c)
 and [ACPI EC transactions and Global Lock ownership](https://uefi.org/specs/ACPI/6.5/12_Embedded_Controller_Interface_Specification.html).
+
+### EC burst rearm candidate (December 11)
+
+The SCI-rearm hardware capture verifies IRQ9 unmasked and GPE 0x20 enabled
+after wake, but IRQ/GPE counts do not advance when the special keys are
+pressed. EC reads still succeed, status remains 0x40 without SCI_EVT, and
+HCMU is restored to zero. Host-side delivery rearming alone did not fix it.
+
+[FreeBSD review D60131](https://reviews.freebsd.org/D60131) describes the same
+readable-but-event-silent state on a ThinkPad E14 H8 EC. Its proposed resume
+workaround performs burst enable, consumes the acknowledgement, then sends
+burst disable while still polling, before re-enabling the EC GPE. The rearm
+effect is an empirical finding in a patch review, not a documented E470
+requirement or a proven fix for this machine. The commands themselves are
+standard ACPI BE_EC (0x82, acknowledgement 0x90) and BD_EC (0x83). Linux v6.8
+also uses burst transactions for operation-region access during busy polling;
+Wyzar's byte-only EC backend previously never issued either command.
+
+The new image tries this handshake once per wake only on the already validated
+E470 native-event backend. EC ownership and the firmware Global Lock serialize
+it; PIC IRQ9 and the GPE remain masked throughout. Each wait busy-polls for at
+most 20 ms. An initially occupied output buffer is never drained. Disable is
+attempted even when burst mode expires or its acknowledgement times out;
+unrelated SCI indications remain latched. An incomplete command state leaves
+the EC backend disabled and its IRQ masked. Logs distinguish command/ACK/exit
+success from actual key delivery. No speculative QR_EC or EC register writes
+are added. Host regressions cover pending events, auto-expiry, wrong/missing
+ACKs, occupied buffers and stuck input/burst state.
+
+Physical validation must include volume keys and `audio specialkeys` after
+two separate sleeps, with the exported boot log. QEMU cannot emulate this
+firmware event engine. If the handshake succeeds without restoring keys,
+remaining investigations include ECMM S3ST/S3RM readback, the Windows-loaded
+Synaptics registry/configuration (the v2 report), and USB power-resource AML
+ordering. Neither an undocumented OEM keyboard command nor a firmware flash
+is justified by the existing evidence.
+
+Candidate validation: ASan/UBSan protocol tests passed against the captured
+E470 DSDT; the kernel build passed. The packaged image passed three QEMU
+wakes with four CPUs online, compositor on CPU 2, recorded audio, exFAT
+storage and actual `_SST` arguments. A separate USB-root boot verified the
+packaged special-key helper matches the build, captures all 14 stages and
+raw keys, persists its output and shuts down cleanly. Physical EC rearm
+remains unverified. Image: `wyzar-e470-ec-burst-rearm.img` (403701760 bytes),
+SHA-256 `197ae1f5c509bb3ef846ea101cceb927d019385648b4fcca523a564864e4569d`.
+
+The owner subsequently confirmed that the built-in volume keys work after
+both the first and second sleep/wake with this image. This validates the
+burst-rearm candidate on this E470; it does not independently establish
+which earlier initialization experiments are necessary.
+
+### Held-key repeat audit
+
+There is a known boot/wake policy mismatch: `ps2kb_init` retains the BIOS's
+typematic setting, while `restore_ps2_keyboard` resets the device and sends
+F3/0x2b, selecting a 500 ms initial delay and about 10.9 repeats per second.
+F6 during suspend and FF during resume also restore keyboard defaults. If
+the BIOS selected a faster setting, held letters, backspace and arrows can
+therefore slow down after the first wake. Removing only F3 would not preserve
+the previous rate because the resets remain. The PS/2 protocol provides no
+standard readback of the previous typematic parameter.
+
+Ordinary character makes continue directly through the IRQ handler and
+window/terminal routing; the audio queue's 400/80 ms repeat policy applies
+only to volume keys. The EC worker's 20 ms polling interval is not the PS/2
+keyboard repeat interval. A future repeat-policy change should explicitly
+initialize one setting at boot and restore that same setting on wake, then
+measure held-key delay and make-code intervals on hardware. The current
+image has not been retuned during this audit.
+
+The owner then reported slow held-key repeat both before and after wake.
+The fast-repeat update explicitly programs F3/0x00 at boot and after every
+wake: 250 ms delay and 30 characters per second. Both paths call the same
+acknowledged helper and increment a verification counter only after both
+command and parameter succeed. The boot transaction runs before IRQ1 is
+registered, with interrupts guarded; auxiliary data is routed through the
+existing touchpad parser. Failed boot programming attempts a bounded reset,
+self-test and scanning-enable recovery. The wake path retains its existing
+failure recovery. USB software repeat and multimedia repeat are unchanged.
+The QEMU repeated-wake regression now requires one successful boot
+configuration plus one successful reconfiguration per wake, alongside
+ordinary keyboard input, audio, storage, multicore and compositor checks.
+
+The fast-repeat kernel build and packaged-image regression passed: the boot
+configuration and all three wake reconfigurations were acknowledged, all four
+cores remained online, the compositor stayed on CPU 2, recorded audio and
+exFAT writes passed. Hardware timing/feel still needs owner confirmation.
+Image: `wyzar-e470-fast-repeat.img` (403701760 bytes), SHA-256
+`56a75c226449296e0c8273909b57b11da08c0103a58bdfee3038379cff6e62f8`.
 Host ASan/UBSan tests exercise byte-protocol ordering, each failed wait stage,
 all 256 original audio-byte values, readback mismatch, identity gates, Global
 Lock state transitions and multimedia queue behavior. QEMU checks playback,

@@ -6,6 +6,7 @@
 #include "acpi_mode.h"
 #include "acpi.h"
 #include "timer.h"
+#include "power_diagnostics.h"
 
 // Narrow E470 backend: standard ECDT resources and FACS Global Lock, with the
 // hardware mute byte documented by Linux thinkpad-acpi, plus fingerprinted
@@ -21,13 +22,27 @@ struct Ecdt {
 } __attribute__((packed));
 static_assert(offsetof(Ecdt, path) == 65);
 static bool initialized = false, supported = false, busy = false, failed = false;
+static void (*sci_observer)()=nullptr;
 static uint16_t data_port = 0, control_port = 0, pm1a = 0, pm1b = 0;
+static ThinkpadEcEvents ec_events{};
+static uint8_t ec_input(uint16_t port){
+    TtyIrqGuard guard;
+    uint8_t value=inb(port);
+    if(supported&&port==control_port)ec_events.observe(value);
+    return value;
+}
 static volatile uint32_t* global_lock = nullptr;
 static bool hotkey_attempted = false;
+static bool hotkey_boot_mode3 = false;
 static bool hotkey_mode_ready = false, linux_hotkey_attempted = false;
+static bool linux_hotkey_ready = false;
 static bool acpi_mode_attempted = false;
 static void log_hex(const char* label, uint64_t value) {
     char buffer[32]; to_hex(value, buffer); print((char*)label); print(buffer);
+}
+static void log_result(bool ok,const char* success,const char* failure) {
+    if(ok){POWER_DETAIL(print((char*)success));}
+    else print((char*)failure);
 }
 static bool valid_table(const ACPISDTHeader* h, unsigned minimum) {
     if (!h || h->length < minimum || h->length > 4096) return false;
@@ -72,20 +87,20 @@ static bool hotkey_firmware() {
     auto* dsdt=hotkey_dsdt();
     return dsdt && thinkpad_hotkey_profile((const uint8_t*)dsdt,dsdt->length);
 }
-static void configure_acpi_mode() {
-    if(acpi_mode_attempted || !supported || failed) return;
+static void configure_acpi_mode(bool waking=false) {
+    if((acpi_mode_attempted&&!waking) || !supported || failed) return;
     acpi_mode_attempted=true;
-    // This staged backend polls and does not yet implement a general SCI/GPE
-    // dispatcher. Only the captured E470's unused, already masked PIC IRQ9 is
-    // accepted. Never steal a registered/shared SCI or unmask an interrupt
-    // with no handler. Pending ACPI events are left intact for diagnostics.
+    // Accept the initially masked IRQ or our own registered E470 observer.
+    // Mode changes keep it masked until the EC worker rearms delivery.
+    // Never steal another driver's SCI or acknowledge pending events here.
     auto* fadt=find_fadt();
+    bool owns_sci=sci_observer&&g_irq_handlers[9]==sci_observer;
     if(!hotkey_firmware() || !fadt || fadt->SCI_Interrupt!=9 ||
-       g_irq_handlers[9] || !(inb(PIC2_DATA)&2)) {
+       (g_irq_handlers[9]&&!owns_sci) || (!(inb(PIC2_DATA)&2)&&!owns_sci)) {
         print((char*)"ThinkPad hotkeys: ACPI entry skipped; firmware/SCI ownership unsupported");return;
     }
-    log_hex("ThinkPad hotkeys: PM1 control before ACPI entry",inw_acpi(pm1a));
-    log_hex("ThinkPad hotkeys: FADT ACPI enable command",fadt->AcpiEnable);
+    POWER_DETAIL(log_hex("ThinkPad hotkeys: PM1 control before ACPI entry",inw_acpi(pm1a)));
+    POWER_DETAIL(log_hex("ThinkPad hotkeys: FADT ACPI enable command",fadt->AcpiEnable));
     uint64_t start=g_tick_count;
     int rc=acpi_enter_mode({fadt->SMI_CommandPort,pm1a,pm1b,fadt->AcpiEnable},
         [](uint16_t port){return inw_acpi(port);},
@@ -93,16 +108,17 @@ static void configure_acpi_mode() {
         [&](){if(g_tick_count-start>=300)return false;sleep_ms(1);return g_tick_count-start<300;});
     // Firmware mode transition must not leave the unhandled SCI unmasked.
     {TtyIrqGuard guard;outb(PIC2_DATA,inb(PIC2_DATA)|2u);}
-    log_hex("ThinkPad hotkeys: PM1 control after ACPI entry",inw_acpi(pm1a));
-    log_hex("ThinkPad hotkeys: SCI PIC mask (kept masked)",inb(PIC2_DATA)&2);
-    print((char*)(rc>=0 ? "ThinkPad hotkeys: ACPI mode active; SCI delivery remains masked" :
+    POWER_DETAIL(log_hex("ThinkPad hotkeys: PM1 control after ACPI entry",inw_acpi(pm1a)));
+    POWER_DETAIL(log_hex("ThinkPad hotkeys: SCI PIC mask during mode setup",inb(PIC2_DATA)&2));
+    log_result(rc>=0,"ThinkPad hotkeys: ACPI mode active; SCI rearm deferred to EC worker",
         rc==-3 ? "ThinkPad hotkeys: invalid ACPI mode resources; entry skipped" :
-        "ThinkPad hotkeys: ACPI mode entry timed out"));
+        "ThinkPad hotkeys: ACPI mode entry timed out");
 }
-static void configure_linux_hotkeys() {
+static void configure_linux_hotkeys(bool waking=false) {
     {TtyIrqGuard guard;
-     if(busy || linux_hotkey_attempted || !supported || failed || !hotkey_mode_ready) return;
+     if(busy || (linux_hotkey_attempted&&!(waking&&linux_hotkey_ready)) || !supported || failed || !hotkey_mode_ready) return;
      busy=true;linux_hotkey_attempted=true;}
+    linux_hotkey_ready=false;
     auto* dsdt=hotkey_dsdt();
     uint64_t base=dsdt ? thinkpad_linux_hotkey_mailbox((const uint8_t*)dsdt,dsdt->length) : 0;
     if(!base || !map_firmware(base,4096,true)) {
@@ -122,13 +138,14 @@ static void configure_linux_hotkeys() {
         auto pause=[&](){if(g_tick_count-start>=50)return false;sleep_ms(1);return g_tick_count-start<50;};
         uint32_t status=0,result=0;
         int rc=thinkpad_linux_hotkey_init(read,write,trigger,pause,status,result);
-        log_hex("ThinkPad hotkeys: Linux-init mailbox physical address",base+0xfc0);
-        log_hex("ThinkPad hotkeys: UCMS(0x1c) firmware status",status);
-        log_hex("ThinkPad hotkeys: UCMS(0x1c) result",result);
-        print((char*)(rc==0 ? "ThinkPad hotkeys: firmware Linux-init sequence completed; key delivery needs verification" :
+        linux_hotkey_ready=rc==0;
+        POWER_DETAIL(log_hex("ThinkPad hotkeys: Linux-init mailbox physical address",base+0xfc0));
+        POWER_DETAIL(log_hex("ThinkPad hotkeys: UCMS(0x1c) firmware status",status));
+        POWER_DETAIL(log_hex("ThinkPad hotkeys: UCMS(0x1c) result",result));
+        log_result(rc==0,"ThinkPad hotkeys: firmware Linux-init sequence completed",
             rc==-2 ? "ThinkPad hotkeys: firmware mailbox busy; UCMS skipped" :
             rc==-1 ? "ThinkPad hotkeys: firmware Linux-init timeout; no further calls this boot" :
-            "ThinkPad hotkeys: firmware Linux-init returned an error"));
+            "ThinkPad hotkeys: firmware Linux-init returned an error");
     }
     {TtyIrqGuard guard;busy=false;}
 }
@@ -174,12 +191,12 @@ static void initialize(bool identity) {
     data_port = (uint16_t)ec->data.address; control_port = (uint16_t)ec->control.address;
     pm1a = (uint16_t)fadt->PM1aControlBlock; pm1b = (uint16_t)fadt->PM1bControlBlock;
     supported = true;
-    log_hex("ThinkPad audio: ECDT data/control ports", ((uint32_t)data_port << 16) | control_port);
-    log_hex("ThinkPad audio: ECDT GPE (not enabled by this backend)", ec->gpe);
-    log_hex("ThinkPad audio: FADT SCI interrupt", fadt->SCI_Interrupt);
-    log_hex("ThinkPad audio: firmware SCI_EN", inw_acpi(pm1a) & 1u);
-    print((char*)"ThinkPad audio: ECDT namespace path"); print(ec->path);
-    print((char*)"ThinkPad audio: E470 hardware mute backend ready (EC 0x30 bit 6)");
+    POWER_DETAIL(log_hex("ThinkPad audio: ECDT data/control ports", ((uint32_t)data_port << 16) | control_port));
+    POWER_DETAIL(log_hex("ThinkPad audio: ECDT GPE (not enabled by this backend)", ec->gpe));
+    POWER_DETAIL(log_hex("ThinkPad audio: FADT SCI interrupt", fadt->SCI_Interrupt));
+    POWER_DETAIL(log_hex("ThinkPad audio: firmware SCI_EN", inw_acpi(pm1a) & 1u));
+    POWER_DETAIL(print((char*)"ThinkPad audio: ECDT namespace path"); print(ec->path));
+    POWER_DETAIL(print((char*)"ThinkPad audio: E470 hardware mute backend ready (EC 0x30 bit 6)"));
 }
 template<class Read> static bool wait(Read read, unsigned mask, unsigned value) {
     uint64_t start = g_tick_count;
@@ -206,7 +223,7 @@ static void unlock() {
         if (pm1b) outw_acpi(pm1b, inw_acpi(pm1b) | 4u);
     }
 }
-static int64_t control(bool identity, unsigned mode) {
+static int64_t control(bool identity, unsigned mode, bool waking=false) {
     // Internal mode 3 configures software keys without changing hardware mute.
     if (mode > 3) return -4;
     { TtyIrqGuard guard; if (busy) return -2; busy = true; }
@@ -214,24 +231,29 @@ static int64_t control(bool identity, unsigned mode) {
     int64_t result = -6;
     if (supported && !failed) {
         // ACPI ownership precedes the firmware's _INI-equivalent mode setup.
-        if(mode) configure_acpi_mode();
+        if(mode) configure_acpi_mode(waking);
         if (!lock()) { result = -1; print((char*)"ThinkPad audio: firmware Global Lock timeout"); }
         else {
-            auto input = [](uint16_t port) { return inb(port); };
+            auto input = [](uint16_t port) { return ec_input(port); };
             auto output = [](uint16_t port, uint8_t value) { outb(port, value); };
             auto waiting = [](auto read, unsigned mask, unsigned value) { return wait(read, mask, value); };
             ThinkpadEcProtocol<decltype(input), decltype(output), decltype(waiting)> protocol{data_port, control_port, input, output, waiting};
             bool hotkey_ok=true;
-            if(mode && !hotkey_attempted){
+            if(mode && (!hotkey_attempted || (waking && hotkey_mode_ready))){
                 hotkey_attempted=true;
                 if(hotkey_firmware()){
                     uint8_t old_mode=0,new_mode=0;
+                    auto setup=ThinkpadKeySetup::Boot;
+                    if(waking)setup=hotkey_boot_mode3 ? ThinkpadKeySetup::ResumeFromBootMode3 : ThinkpadKeySetup::Resume;
                     hotkey_ok=thinkpad_ec_hotkey_update(
                         [&](uint8_t address,uint8_t& value){return protocol.read(address,value);},
-                        [&](uint8_t address,uint8_t value){return protocol.write(address,value) && (sleep_ms(1),true);},old_mode,new_mode)>=0;
+                        [&](uint8_t address,uint8_t value){return protocol.write(address,value) && (sleep_ms(1),true);},old_mode,new_mode,setup)>=0;
+                    if(!waking&&hotkey_ok)hotkey_boot_mode3=(old_mode&0x60)==0x60;
+                    if(hotkey_ok&&setup==ThinkpadKeySetup::ResumeFromBootMode3&&(old_mode&0x60)==0x40)
+                        POWER_DETAIL(print((char*)"ThinkPad hotkeys: replayed and verified EC audio mode 3 to 2 on wake"));
                     hotkey_mode_ready=hotkey_ok;
-                    log_hex("ThinkPad hotkeys: EC 0x03 before SAUM(2)",old_mode);
-                    log_hex("ThinkPad hotkeys: EC 0x03 readback",new_mode);
+                    POWER_DETAIL(log_hex("ThinkPad hotkeys: EC 0x03 before SAUM(2)",old_mode));
+                    POWER_DETAIL(log_hex("ThinkPad hotkeys: EC 0x03 readback",new_mode));
                     print((char*)(hotkey_ok ? "ThinkPad hotkeys: software-key mode verified (SAUM 2)" : "ThinkPad hotkeys: mode transaction/readback failed"));
                 }else print((char*)"ThinkPad hotkeys: unrecognized firmware; software key setup skipped");
             }
@@ -247,9 +269,9 @@ static int64_t control(bool identity, unsigned mode) {
                 print((char*)"ThinkPad audio: EC transaction/readback failed; backend disabled until reboot");
             } else if(mode==3) result=0;
             else {
-                log_hex("ThinkPad audio: EC audio byte before", before);
-                log_hex("ThinkPad audio: EC audio byte after", after);
-                print((char*)((after & 0x40) ? "ThinkPad audio: EC mute bit is SET" : "ThinkPad audio: EC mute bit is CLEAR"));
+                POWER_DETAIL(log_hex("ThinkPad audio: EC audio byte before", before));
+                POWER_DETAIL(log_hex("ThinkPad audio: EC audio byte after", after));
+                POWER_DETAIL(print((char*)((after & 0x40) ? "ThinkPad audio: EC mute bit is SET" : "ThinkPad audio: EC mute bit is CLEAR")));
                 result = mode ? 0 : after;
             }
         }

@@ -1,3 +1,4 @@
+#define WYZAR_S3_RUNTIME 1
 #include <stddef.h>
 #include <stdbool.h>
 
@@ -42,6 +43,7 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "core/smp_foundation_test.h"
 #include "drivers/power_diag_collect.h"
 #include "drivers/battery_acpi.h"
+#include "drivers/acpi_s1.h"
 
 static bool desktop_capture_pixels(uint8_t* output){
     uint64_t bytes=(uint64_t)fb->width*fb->height*4;
@@ -433,12 +435,29 @@ static void desktop_queue_power(int action) {
     desktop_power_action=action;
     desktop_wake_launchers();
 }
+static void desktop_menu_power(int action){
+    if(action==MENU_SLEEP&&!g_sleep_available)return;
+    wm_menu_close();
+    desktop_queue_power(action);
+}
 static bool desktop_queue_launch(const char* path) {
     TtyIrqGuard guard;unsigned next=(desktop_launch_head+1)%8;
     if(next==desktop_launch_tail||!path||strlen(path)>=256)return false;
     strcpy(desktop_launch_paths[desktop_launch_head],path);desktop_launch_head=next;
     desktop_wake_launchers();
     return true;
+}
+static void desktop_menu_settings(){
+    constexpr char path[]="/bin/settings.wiz";
+    wm_menu_close();
+    for(int i=0;i<g_window_count;++i){
+        auto* win=g_window_list[i];
+        if(win&&!win->is_system&&strcmp(win->executable,path)==0){
+            wm_raise_window(i);
+            return;
+        }
+    }
+    if(!desktop_queue_launch(path))print((char*)"[launcher] Launch queue is full.");
 }
 static void desktop_launch_menu_app(int index) {
     const auto& app=g_resources_catalog->apps[index].app;
@@ -452,6 +471,12 @@ static void desktop_launch_menu_app(int index) {
 
 static bool desktop_shortcut(char key,uint32_t mods,bool repeat,uint32_t usage) {
     if (g_menu_open && !mods && (key=='\r' || key=='\n')) {
+        if(g_menu_power_open){
+            if(!repeat&&g_menu_power_selected>=0)desktop_menu_power(menu_power_actions[g_menu_power_selected]);
+            return true;
+        }
+        if(g_menu_footer_focus==MENU_POWER){if(!repeat)wm_menu_show_power(true,true);return true;}
+        if(g_menu_footer_focus==MENU_SETTINGS){if(!repeat)desktop_menu_settings();return true;}
         ResourceRead read;
         if (!repeat && *g_menu_query) {
             int index=wm_menu_catalog_index(wm_menu_list().item(0),g_menu_query);
@@ -485,6 +510,10 @@ static bool desktop_shortcut(char key,uint32_t mods,bool repeat,uint32_t usage) 
     if(!desktop_queue_launch(path))print((char*)"[launcher] Desktop shortcut: launch queue is full.");
     return true;
 }
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+namespace acpi_s3_probe { static bool queue_runtime(); }
+#endif
+
 static void desktop_launch_worker() {
     // A fresh kernel task enters from schedule() with IRQs masked.
     // USB reads must be preemptible, including the first queued launch.
@@ -501,6 +530,13 @@ static void desktop_launch_worker() {
         // Filesystem shutdown may sleep; never run it in the pointer handler.
         if(power==MENU_SHUTDOWN){sys_shutdown();continue;}
         if(power==MENU_RESTART){storage_prepare_poweroff();hardware_reset();continue;}
+        if(power==MENU_SLEEP){
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+            if(acpi_s3_probe::queue_runtime())continue;
+#endif
+            acpi_s1::sleep();
+            continue;
+        }
         bool gui=false;if(launch_program(path,true,&gui)<0)print((char*)"[launcher] App launch failed.");
     }
 }
@@ -773,6 +809,9 @@ volatile uint32_t g_mouse_btns_prev = 0;
 #include "drivers/mouse.h"
 #include "drivers/synaptics.h"
 #include "drivers/ps2kb.h"
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+#include "drivers/acpi_s3_probe.h"
+#endif
 
 // Phase 18: High-precision TSC calibration against PIT
 static bool calibrate_tsc_pit() {
@@ -951,9 +990,14 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
             int menu_hit = wm_menu_hit_test(mx, my, &in_menu);
             if(menu_hit==MENU_PREVIOUS||menu_hit==MENU_NEXT){
                 wm_menu_scroll((menu_hit==MENU_NEXT?1:-1)*wm_menu_list().rows);
-            } else if(menu_hit==MENU_RESTART||menu_hit==MENU_SHUTDOWN) {
-                wm_menu_close();
-                desktop_queue_power(menu_hit);
+            } else if(menu_hit==MENU_POWER) {
+                wm_menu_show_power(!g_menu_power_open);
+            } else if(menu_hit==MENU_SETTINGS) {
+                desktop_menu_settings();
+            } else if(menu_hit==MENU_POWER_DISMISS) {
+                wm_menu_show_power(false);
+            } else if(menu_hit==MENU_RESTART||menu_hit==MENU_SHUTDOWN||menu_hit==MENU_SLEEP) {
+                desktop_menu_power(menu_hit);
             } else if (menu_hit >= 0) {
                 desktop_launch_menu_app(menu_hit);
             } else if (g_menu_open) {
@@ -1151,6 +1195,9 @@ void compositor_thread_main() {
     wm_overlay_update(g_mouse_x, g_mouse_y, g_mouse_buttons);
     g_desktop_ready = true;
     hda::desktop_ready();
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+    if (acpi_s3_probe::resumed) acpi_s3_probe::trace("s3: desktop presented after wake\n");
+#endif
 #ifdef GPU_COMPOSITOR_TEST
     gpu_test_install();
 #endif
@@ -1164,6 +1211,32 @@ void compositor_thread_main() {
     uint64_t fps_presentations=0;
 
     while (true) {
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+        if(acpi_s3_probe::pause_frames){
+            if(g_smp_compositor_cpu){
+                // Save this task's context before the BSP can enter S3.
+                // While paused, the AP services IPIs without taking the kernel gate.
+                TtyIrqGuard guard;
+                if(acpi_s3_probe::pause_frames){
+                    auto& cpu=g_smp_cpus[cpu_local().index];
+                    __atomic_store_n(&cpu.pinned_dispatch_paused,true,__ATOMIC_RELEASE);
+                    acpi_s3_probe::frames_paused=true;
+                    smp_schedule_pinned();
+                }
+            }else{
+                acpi_s3_probe::frames_paused=true;
+                while(acpi_s3_probe::pause_frames)task_sleep_ms(5);
+            }
+            // Firmware can change the TSC origin during S3. Never schedule
+            // the next frame against a timestamp from the previous epoch.
+            uint64_t now=rdtsc();
+            acpi_s3_probe::wake_timing.old_deadline_ms=target_tsc>now?(target_tsc-now)/(tsc_hz/1000):0;
+            target_tsc=rainbow_epoch=fps_sample_begin=now;
+            fps_presentations=0;
+            previous_frame=last_clock_tick=last_hud_tick=0;
+            acpi_s3_probe::frames_paused=false;
+        }
+#endif
         uint64_t frame_started=stall_clock();
         if(previous_frame)g_frame_intervals.add(frame_started-previous_frame);
         previous_frame=frame_started;
@@ -1519,6 +1592,14 @@ void compositor_thread_main() {
             TtyIrqGuard guard;
             gpu_launch_skipped_loop(rain_region.count!=0);
         }
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+        if(acpi_s3_probe::wake_timing.graphics&&!acpi_s3_probe::wake_timing.first_frame&&
+           (software_presented||g_gpu_present_count!=frame_present_count)){
+            acpi_s3_probe::wake_timing.first_frame=rdtsc();
+            if(g_smp_compositor_cpu&&cpu_local().index==g_smp_compositor_cpu)
+                acpi_s3_probe::trace("s3: compositor presented on its secondary CPU\n");
+        }
+#endif
         if(!fps_only_refresh&&(software_presented||g_gpu_present_count!=frame_present_count))
             ++fps_presentations;
         if(GPU_RCS_ALPHA){
@@ -1695,7 +1776,12 @@ extern "C" void kmain(void) {
     // the heap, scheduler or devices; idle workers sleep on work IPIs.
     {
         uint64_t flags;__asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+        // The early hardware test saves only the bootstrap processor.
+        init_smp(acpi_s3_probe::e470_requested()&&!acpi_s3_probe::multicore_requested()?0:tsc_hz);
+#else
         init_smp(tsc_hz);
+#endif
         __asm__ volatile("pushq %0; popfq"::"r"(flags):"memory","cc");
     }
 #if SMP_SELF_TEST
@@ -1783,6 +1869,9 @@ extern "C" void kmain(void) {
     scheduler_add_task(task_create(hda::service_task,16,"Audio service"));
     boot_splash_stage("[boot] Loading ACPI battery support...");
     battery_acpi::initialize();
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+    if(!acpi_s3_probe::display_test_requested())acpi_s3_probe::boot();
+#endif
     scheduler_add_task(task_create(battery_acpi::service,32,"Battery service"));
 
 
@@ -1830,6 +1919,9 @@ extern "C" void kmain(void) {
 					uint32_t id = pci_cfg_read32(virt_base, start, bus, dev, fn, 0x00);
 					if (id == 0xFFFFFFFF) continue;
 					uint32_t class_reg = pci_cfg_read32(virt_base, start, bus, dev, fn, 0x08);
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+                    if(!acpi_s3_probe::desktop_requested()||acpi_s3_probe::multicore_requested())
+#endif
                     hda::discover(virt_base, seg, start, bus, dev, fn, id, class_reg);
 #if GPU_RENDER && GPU_TRACE
                     trace_pci_discover({virt_base,id,seg,start,(uint8_t)bus,dev,fn},class_reg);
@@ -1860,7 +1952,18 @@ extern "C" void kmain(void) {
 #if GPU_RENDER && GPU_TRACE
     trace_nvidia_power("GPU PCI power snapshot: boot");
 #endif
-	if (g_igpu.found) {
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+    if(acpi_s3_probe::display_test_requested())acpi_s3_probe::boot();
+    g_sleep_blitter=acpi_s3_probe::native_probe&&(acpi_s3_probe::requested("e470-s3-desktop-gpu")||
+                                                  acpi_s3_probe::requested("e470-s3-blitter"));
+    g_sleep_renderer=acpi_s3_probe::native_probe&&(acpi_s3_probe::automatic_runtime||acpi_s3_probe::requested("e470-s3")||
+                                                   acpi_s3_probe::requested("e470-s3-smp"));
+#endif
+	if (g_igpu.found
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+        &&!acpi_s3_probe::requested("e470-s3-desktop")
+#endif
+    ) {
         boot_splash_stage("[boot] Initializing graphics hardware...");
 		// Full bring-up + self-test (fill, copy, 64x backbuffer flip). Never halts: on any
 		// failure the compositor simply keeps using the CPU copy path.
@@ -1869,9 +1972,9 @@ extern "C" void kmain(void) {
             if(g_gpu_compose_ready)g_gpu_compose_hook=gpu_compose_scene;
             if(g_gpu_compose_ready&&(g_gpu_backdrop_native||g_gpu_cached_rain_stream))
                 g_gpu_backdrop_copy_hook=gpu_stream_backdrop;
-            if(GPU_RENDER && g_gpu_compose_ready && gpu_render_initialize())g_gpu_render_hook=gpu_render_scene;
+            if(GPU_RENDER && !g_sleep_blitter && g_gpu_compose_ready && gpu_render_initialize())g_gpu_render_hook=gpu_render_scene;
             if(g_gpu_render_hook&&g_gpu_direct_verified&&!g_gpu_glass_hook)gpu_probe_cpu_glass_stage();
-            gpu_cursor_prepare();
+            if(!g_sleep_blitter)gpu_cursor_prepare();
             if(g_gpu_present_ready)g_gpu_present_hook=gpu_present_frame;
             else if(!GPU_COMPOSE && g_gpu_flip_preferred)g_gpu_flip_hook=gpu_flip_rect;
         }
@@ -1893,11 +1996,18 @@ extern "C" void kmain(void) {
 	// needsResetting=true and breaks.  We jump back here, re-run setupUSB to
 	// re-enumerate all ports, reinitialise per-keyboard state, re-queue TRBs,
 	// and re-enter the main loop.
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+    bool s3_rearm_input=false;
+#endif
 	restart:
 #if BOOT_DIAGNOSTICS
 	uint64_t usb_scan_started = _usb_rdtsc();
 #endif
 	bool usb_restarted[MAX_CONTROLLERS] = {};
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+    usb_restarted[0]=s3_rearm_input;
+    s3_rearm_input=false;
+#endif
 	// Serialize controller resets against synchronous filesystem I/O. Existing
 	// mounted disks are offlined by setupUSB; never rebind an open vnode.
     // Discovery and hotplug can wait hundreds of milliseconds. The storage
@@ -1932,6 +2042,9 @@ extern "C" void kmain(void) {
     if (!storage_selected) {
         boot_splash_stage("[boot] Waiting for USB boot storage...");
         usb_wait_for_boot_storage();
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+        acpi_s3_probe::save_display_report();
+#endif
         boot_splash_stage("[boot] Probing and mounting system volume...");
         storage_selected = true;
         vnode* candidate = nullptr;
@@ -2033,6 +2146,17 @@ extern "C" void kmain(void) {
 #endif
         boot_splash_stage("[boot] Loading wallpaper and desktop resources...");
         wm_load_start_style();
+        g_sleep_block=acpi_s1::detect();
+        g_sleep_available=g_sleep_block==SleepBlock::None;
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+        acpi_s3_probe::enable_runtime();
+        if(acpi_s3_probe::runtime_available)print((char*)"[sleep] Desktop S3 enabled.");
+        else
+#endif
+        {
+            print((char*)(g_sleep_available?"[sleep] ACPI S1 available.":"[sleep] Sleep unavailable:"));
+            if(!g_sleep_available)print((char*)wm_sleep_block_label(g_sleep_block));
+        }
         if (disk_root_active) wm_load_disk_wallpaper();
         else print((char*)"[wallpaper] RAM recovery root active; using generated wallpaper.");
         g_resources_requested=false;
@@ -2045,6 +2169,10 @@ extern "C" void kmain(void) {
             scheduler_add_task(desktop_launcher_tasks[i]);
         }
         g_desktop_shortcut_hook=desktop_shortcut;
+        battery_acpi::power_button_action=[](){
+            if(!g_sleep_available)return false;
+            desktop_menu_power(MENU_SLEEP);return true;
+        };
         if (!g_wallpaper) {
 #if BOOT_DIAGNOSTICS
             uint64_t fallback_started = rdtsc();
@@ -2278,12 +2406,20 @@ extern "C" void kmain(void) {
         wm_dirty_add(0,fb->width-1,0,fb->height-1);
         g_needs_refresh=true;
 #if SMP_COMPOSITOR
-        if(!smp_migrate_compositor(compositor_task))print((char*)"[smp] Compositor stays on the BSP.");
+        if(!smp_migrate_compositor(compositor_task))
+            print((char*)"[smp] Compositor stays on the BSP.");
 #else
         print((char*)"[smp] Compositor stays on the BSP (SMP_COMPOSITOR=0).");
 #endif
     }
 	while (true) {
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+        battery_acpi::poll_wake_monitor();
+        if(acpi_s3_probe::service_runtime()){
+            s3_rearm_input=true;
+            goto restart;
+        }
+#endif
 		event_count = 0;
 
 		// Bound each batch so a noisy port cannot starve hotplug, input repeat
@@ -2311,7 +2447,7 @@ extern "C" void kmain(void) {
 			// Reset completion and link power changes also generate PSC. Acknowledge
 			// them here; the nonblocking sampler decides if presence changed.
 			if (resp.type == 34) {
-				uint32_t port_id = (resp.event->parameter >> 24) & 0xFF;
+				uint32_t port_id = (resp.parameter >> 24) & 0xFF;
 				XHCIController* hc = &xhci_hc[ctrl_idx];
 				if (port_id && port_id <= hc->max_ports) {
 					volatile uint32_t* portsc = (volatile uint32_t*)((uintptr_t)hc->ops + 0x400 + (port_id - 1) * 0x10);
@@ -2322,8 +2458,8 @@ extern "C" void kmain(void) {
 			}
 
 			if (resp.type == 32) {   // Transfer Event
-				uint32_t code    = (resp.event->status >> 24) & 0xFF;
-				uint64_t trb_ptr = resp.event->parameter;
+				uint32_t code    = (resp.status >> 24) & 0xFF;
+				uint64_t trb_ptr = resp.parameter;
 				uint32_t slot_from_event = (resp.ctrl >> 24) & 0xFF;
 
 				// ── Hub status-change interrupt ───────────────────────────────
@@ -2412,7 +2548,7 @@ extern "C" void kmain(void) {
 
 					if (which_kbd >= 0) {
 						uint32_t requested=completed_trb->status&0x1ffffu;
-						uint32_t remaining=resp.event->status&0xffffffu;
+						uint32_t remaining=resp.status&0xffffffu;
 						size_t report_bytes=requested<=k_hi->mps && remaining<=requested ? requested-remaining : 0;
 						if(k_hi->type==4 && k_hi->media_layout && k_hi->media_state){
 							uint8_t mask=0;
@@ -2526,7 +2662,7 @@ extern "C" void kmain(void) {
 					} else if (which_mouse >= 0) {
 						int m = which_mouse;
 						uint32_t requested = completed_trb->status & 0x1ffffu;
-						uint32_t remaining = resp.event->status & 0xffffffu;
+						uint32_t remaining = resp.status & 0xffffffu;
 						size_t report_bytes = requested <= m_hi->mps && remaining <= requested ? requested - remaining : 0;
 						if(m_hi->media_layout && m_hi->media_state){
 							uint8_t mask=0;

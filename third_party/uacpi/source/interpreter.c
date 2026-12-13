@@ -5570,8 +5570,13 @@ static uacpi_status prepare_method_call(
             uacpi_u8 i;
 
             for (i = 0; i < method->args; ++i) {
-                frame->args[i] = args->objects[i];
-                uacpi_object_ref(args->objects[i]);
+                frame->args[i] = uacpi_create_internal_reference(
+                    UACPI_REFERENCE_KIND_ARG, args->objects[i]
+                );
+                if (uacpi_unlikely(frame->args[i] == UACPI_NULL)) {
+                    ret = UACPI_STATUS_OUT_OF_MEMORY;
+                    goto method_dispatch_error;
+                }
             }
         }
     } else if (type == METHOD_CALL_AML) {

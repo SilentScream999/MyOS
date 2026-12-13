@@ -458,6 +458,40 @@ static void hardware_cursor_test(){
     regs[buffer_config]=0;
     regs[0x7027c]=(891u<<16)|100;
     assert(plan_buffer(read,0).config==((99u<<16)|68));
+
+    // Firmware must never inherit our sprite address or DBUF reservation.
+    // Model the CURBASE commit: all other state must be restored first.
+    for(unsigned pipe=0;pipe<3;++pipe){
+        unsigned offset=pipe*0x1000;
+        FirmwareState saved{0,0x40000,0x120034,0,0x4007};
+        for(unsigned dropped=0;dropped<=5;++dropped){
+            std::map<uint32_t,uint32_t> state{
+                {control+offset,argb64},{base+offset,0x180000},
+                {position+offset,0x800c800c},{buffer_config+offset,cursor},
+                {watermark0+offset,0x80004007}};
+            unsigned commands=0;bool commit_safe=false;
+            auto get=[&](uint32_t reg){return state[reg];};
+            auto put=[&](uint32_t reg,uint32_t value){
+                ++commands;
+                if(commands==dropped)return;
+                state[reg]=value;
+                if(reg==base+offset){
+                    commit_safe=state[control+offset]==saved.ctl&&
+                        state[position+offset]==saved.pos&&
+                        state[buffer_config+offset]==saved.buffer&&
+                        state[watermark0+offset]==saved.watermark;
+                }
+            };
+            assert(restore_firmware(get,put,pipe,saved)==!dropped);
+            assert(commands==5);
+            if(!dropped){
+                assert(commit_safe&&state[base+offset]==saved.surface);
+                // Releasing an already restored cursor does not change DBUF.
+                commands=0;
+                assert(restore_firmware(get,put,pipe,saved)&&commands==3);
+            }
+        }
+    }
 }
 
 static void complete_frame_flip_test(){

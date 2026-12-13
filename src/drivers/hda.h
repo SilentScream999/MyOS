@@ -252,9 +252,9 @@ static bool enumerate_group(unsigned group) {
         }
         if (w.type() == 4) {
             if (!parameter(nid, 0xc, w.pin_caps) || !verb(nid, 0xf1c, 0, w.config)) return false;
-            log_hex("Audio: pin NID", nid);
-            log_hex("Audio: pin default configuration", w.config);
-            log_hex("Audio: pin capabilities", w.pin_caps);
+            POWER_DETAIL(log_hex("Audio: pin NID", nid));
+            POWER_DETAIL(log_hex("Audio: pin default configuration", w.config));
+            POWER_DETAIL(log_hex("Audio: pin capabilities", w.pin_caps));
         }
         if (w.caps & (1u << 8)) {
             uint32_t length;
@@ -284,8 +284,8 @@ static bool probe_codec() {
     uint32_t groups;
     if (!parameter(0, 0, codec_id) || !parameter(0, 4, groups)) return false;
     if (!codec_id || codec_id == 0xffffffff) return false;
-    log_hex("Audio: codec address", codec);
-    log_hex("Audio: codec vendor/device", codec_id);
+    POWER_DETAIL(log_hex("Audio: codec address", codec));
+    POWER_DETAIL(log_hex("Audio: codec vendor/device", codec_id));
     unsigned first = (groups >> 16) & 255, count = groups & 255;
     if (!first || first + count > 256) return false;
     for (afg = first; afg < first + count; ++afg) {
@@ -293,17 +293,15 @@ static bool probe_codec() {
         if (!parameter(afg, 5, type)) return false;
         if ((type & 255) == 1 && enumerate_group(afg)) {
             ready = true;
-            log_hex("Audio: analog output mask (speaker=2 headphone=4 line=8)", available);
-            print((char*)"Audio: analog test output ready (not yet hardware verified)");
+            POWER_DETAIL(log_hex("Audio: analog output mask (speaker=2 headphone=4 line=8)", available));
+            POWER_DETAIL(print((char*)"Audio: analog output initialized"));
             return true;
         }
         if (transport_failed) return false;
     }
     return false;
 }
-static bool init_device(const Device& device, unsigned slot) {
-    active = device; transport_failed = false; immediate = false;
-    if (!bars[slot]) { print((char*)"Audio: unsupported/unassigned controller BAR"); return false; }
+static bool power_up_controller() {
     // Move a PCI power-management capability to D0 without touching vendor DSP
     // registers. Broken/cyclic capability lists are bounded.
     unsigned cap = pci_cfg_read16(active.ecam, active.start, active.bus, active.dev, active.fn, 6) & 0x10
@@ -313,15 +311,22 @@ static bool init_device(const Device& device, unsigned slot) {
         if ((header & 255) == 1 && cap <= 0xf8) {
             uint16_t pm = pci_cfg_read16(active.ecam, active.start, active.bus, active.dev, active.fn, cap + 4);
             pci_cfg_write16(active.ecam, active.start, active.bus, active.dev, active.fn, cap + 4, pm & ~0x8003u);
-            sleep_ms(10); break;
+            sleep_ms(10);
+            return !(pci_cfg_read16(active.ecam, active.start, active.bus, active.dev, active.fn, cap + 4)&3);
         }
         cap = (header >> 8) & 0xfc;
     }
+    return true;
+}
+static bool init_device(const Device& device, unsigned slot, bool waking=false) {
+    active = device; transport_failed = false; immediate = false;
+    if (!bars[slot]) { print((char*)"Audio: unsupported/unassigned controller BAR"); return false; }
+    if (!waking && !power_up_controller()) return false;
     mmio = mmio_base + slot * 0x10000;
     bus_master(true);
     if (!reset_controller()) return false;
     uint16_t caps = r16(0), codecs = r16(0xe) & 0x7fff;
-    log_hex("Audio: controller GCAP", caps); log_hex("Audio: codec mask", codecs);
+    POWER_DETAIL(log_hex("Audio: controller GCAP", caps)); POWER_DETAIL(log_hex("Audio: codec mask", codecs));
     if (!((caps >> 12) & 15) || !codecs) return false;
     if (!init_rings()) {
         if (!reset_controller()) return false;

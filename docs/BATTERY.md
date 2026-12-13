@@ -56,8 +56,35 @@ cached for five minutes, refreshed on removal/reinsertion or AC transitions, and
 previous poll finishes. EC handshakes spin for at most 50 microseconds before
 sleeping; the 20 ms handshake timeout remains bounded. The clock uses the
 boot-calibrated TSC frequency, avoiding repeated CPUID queries in wait loops.
-Idle SCI polling runs every 250 ms, and status-only changes damage the tray and
+Idle SCI scans run every 250 ms, and status-only changes damage the tray and
 open battery popup rather than repainting the entire desktop.
+The E470 additionally checks the cheap EC status port every 20 ms. Native SCI
+interrupts request immediate dispatch, and a consumed EC query immediately
+drains the HKEY queue. Empty HKEY AML is otherwise evaluated only every
+500 ms; it previously ran every 20 ms along with full SCI scans. This reduces
+idle firmware work without slowing the EC status check. Host regression tests
+cover idle scan counts, immediate interrupts/queries and delayed-worker catchup.
+Actual CPU improvement requires a native measurement rather than an emulator
+timing claim. `/run/battery.txt` includes cumulative `worker_cpu_us_total`,
+`worker_loops_total`, `hkey_polls_total` and `sci_dispatches_total` alongside
+the existing battery-sample counters; these include the worker's event work,
+which Task Manager accounts to the same battery task.
+
+Task Manager refreshes process CPU usage about once a second. Five-second
+battery samples and occasional firmware events can produce a brief peak in
+one refresh even when the intervening idle readings are low. For example,
+17 ms of scheduled CPU work in a one-second window is 1.7% of one logical
+processor. This explains a possible peak, rather than identifying a specific
+event from the percentage alone. Compare `sample_cpu_us` and changes in
+`worker_cpu_us_total` over a known interval if investigating sustained load.
+
+Verbose power logs are off by default. Build with `POWER_DIAGNOSTICS=1` to
+restore EC/HKEY register dumps, audio-control messages, Fn wake snapshots and
+the timed post-wake EC monitor. Disabled diagnostic blocks perform no extra
+EC reads or observational AML evaluations. Errors, timeouts, missing-drive
+warnings and basic sleep/resume messages remain enabled. `/run/battery.txt`
+and its CPU counters remain available in normal builds. This flag does not
+change the 20/250/500 ms event-service timings or five-second battery sampling.
 AC is read before and after the battery queries. If it changes during a sample,
 the UI waits for the next coherent status instead of displaying a mixed reading.
 
@@ -105,10 +132,12 @@ address/status; the tray reports unavailable readings. A wait always rechecks
 the controller after waking, even when another task delayed rescheduling past
 the timeout. This avoids rejecting a reply that arrived while the worker slept.
 
-This is a polling integration. The PIC SCI line stays masked, must be unclaimed,
-and its dispatcher is polled, including during Global Lock waits. General GPE
-delivery, EC query/event draining, suspend/resume and unrelated device `_INI`
-initialization are not implemented. Only EC `_REG` connections are initialized.
+Unmatched machines use polling: the PIC SCI line stays masked, must be unclaimed,
+and its dispatcher is polled, including during Global Lock waits. The validated
+E470 profile additionally initializes its namespace, owns a deferred SCI IRQ9
+observer and EC GPE 0x20, drains EC/HKEY events and rearms delivery after S3.
+This does not provide general interrupt routing or initialization support for
+other platforms. EC `_REG` connections are initialized before firmware use.
 Firmware needing other initialization, GPIO/GenericSerialBus/SMBus regions,
 non-PIC SCI routing, or nonzero PCI segments may report unavailable readings.
 These are hardware compatibility limits, not reasons to guess EC offsets.

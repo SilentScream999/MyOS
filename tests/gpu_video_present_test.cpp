@@ -8,6 +8,8 @@
 constexpr unsigned PAGE_SIZE=4096;
 #include "src/gui/published_pixels.h"
 struct TtyIrqGuard {};
+static void (*waiter)();
+static void sleep_ms(unsigned){assert(waiter);waiter();}
 struct Window{
     bool is_system;
     unsigned owner_pid,canvas_width,canvas_height,buffer_pitch,buffer_pages;
@@ -31,7 +33,7 @@ static bool vcs_user_span(uint64_t a,unsigned n){return a>4096&&n<=1920*1080*3/2
 static uint8_t* gpu_alloc_aligned(unsigned n){return (uint8_t*)calloc(n,1);}
 static unsigned lazy_allocations;
 static unsigned page_frees,unmaps,decode_unmaps;
-static bool rcs_idle=true,vcs_idle=true,unmap_ok=true;
+static bool rcs_idle=true,vcs_idle=true,unmap_ok=true,map_ok=true;
 static std::map<uint64_t,uint8_t*> bindings;
 static bool close_during_allocation;
 static uint8_t* gpu_alloc_video(unsigned n,uint64_t& physical){
@@ -40,7 +42,7 @@ static uint8_t* gpu_alloc_video(unsigned n,uint64_t& physical){
     auto* pixels=gpu_alloc_aligned(n);physical=(uintptr_t)pixels;return pixels;
 }
 static bool render_reserve(uint64_t,unsigned){return true;}
-static bool render_map(uint64_t address,uint8_t* pixels,unsigned){bindings[address]=pixels;return true;}
+static bool render_map(uint64_t address,uint8_t* pixels,unsigned){if(!map_ok)return false;bindings[address]=pixels;return true;}
 static bool render_unmap(uint64_t address,unsigned){++unmaps;if(!unmap_ok)return false;bindings.erase(address);return true;}
 static bool render_retirement_idle(){return rcs_idle;}
 static void render_retire_upload(const void*){}
@@ -141,9 +143,25 @@ int main(){
     s.pid=8;assert(submit()==-1);s.pid=7;
     s.w=16;assert(submit()==-1);s.w=32;
     assert(!submit()&&s.readers==1);
+    // Rebinding after S3 must not discard queued frames or reader ownership,
+    // allocate new pixels or rerun a destructive color probe over them.
+    unsigned saved_allocations=lazy_allocations;
+    auto saved_bindings=bindings;
+    Job::State saved_states[slots];
+    for(unsigned i=0;i<slots;++i)saved_states[i]=jobs[i].state;
+    bindings.clear();
+    assert(restore_mappings()&&lazy_allocations==saved_allocations&&s.readers==1);
+    for(auto& item:saved_bindings)assert(bindings[item.first]==item.second);
+    for(unsigned i=0;i<slots;++i)assert(jobs[i].state==saved_states[i]);
+    map_ok=false;assert(!restore_mappings()&&s.readers==1);map_ok=true;
+    sleeping=true;
+    waiter=[](){assert(gpu_video::sleeping);gpu_video::sleeping=false;};
+    assert(publish(5,0,1)==601); // Queries wait until the resume gate opens.
     closed=true;service();closed=false;assert(!s.readers);
     ++g_compositor_frame;assert(!submit()&&s.readers==1);
     s.token=0;service();assert(!s.readers&&win.gpu_video_frames==602);
+    bindings.clear();
+    assert(restore_mappings()&&bindings[video_pool::va+2*video_pool::stride]==video_pool::pixels[2]);
     assert(submit()==-1);
     VideoPresentControls ui{direct,1,{{10,4,6,3}}};
     auto overlay=[&](){return publish(5,(uintptr_t)&ui,sizeof(ui));};

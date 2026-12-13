@@ -41,12 +41,23 @@ static uint64_t thinkpad_linux_hotkey_mailbox(const uint8_t* table,size_t size) 
 }
 // ECOR starts at zero; HAUM occupies byte 3 bits 5..6 (Preserve).
 // Firmware SAUM(2) sets 0b10: mute/up/down are software keys.
+enum class ThinkpadKeySetup { Boot, Resume, ResumeFromBootMode3 };
 template<class Read, class Write>
-static int thinkpad_ec_hotkey_update(Read read, Write write, uint8_t& before, uint8_t& after) {
+static int thinkpad_ec_hotkey_update(Read read, Write write, uint8_t& before, uint8_t& after,
+                                    ThinkpadKeySetup setup=ThinkpadKeySetup::Boot) {
     if(!read(3,before)) return -1;
     after=before;
     uint8_t next=(before & 0x9fu) | 0x40u;
-    if(next==before) return 0;
+    if(next==before){
+        if(setup==ThinkpadKeySetup::Boot)return 0;
+        if(setup==ThinkpadKeySetup::ResumeFromBootMode3){
+            // The E470 retains mode 2 across S3 even when key delivery stops.
+            // Replay the observed cold-boot transition under the same lock.
+            uint8_t initial=before|0x20;
+            if(!write(3,initial)||!read(3,after))return -1;
+            if(after!=initial)return -2;
+        }
+    }
     if(!write(3,next) || !read(3,after)) return -1;
     return after==next ? 1 : -2;
 }

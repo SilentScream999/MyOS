@@ -24,9 +24,29 @@ extern "C" DRESULT disk_ioctl(BYTE id,BYTE op,void*out){
 }
 extern "C" DWORD get_fattime(){return (46u<<25)|(12u<<21)|(6u<<16);}
 int main(int argc,char**argv){
-    if(argc!=3)return 2;image=fopen(argv[1],"w+b");if(!image||ftruncate(fileno(image),sectors*512))return 1;
+    if(argc!=3&&argc!=4)return 2;image=fopen(argv[1],"w+b");if(!image||ftruncate(fileno(image),sectors*512))return 1;
     MKFS_PARM options{};options.fmt=(!strcmp(argv[2],"exfat")?FM_EXFAT:FM_FAT32)|FM_SFD;
     unsigned char work[65536];FRESULT result=f_mkfs("0:",&options,work,sizeof(work));
-    if(result==FR_OK){FATFS fs{};result=f_mount(&fs,"0:",1);if(result==FR_OK)result=f_setlabel("0:SAFETYUSB");f_mount(nullptr,"0:",0);}
+    if(result==FR_OK){
+        FATFS fs{};result=f_mount(&fs,"0:",1);
+        if(result==FR_OK)result=f_setlabel(argc==4?"0:470":"0:SAFETYUSB");
+        if(result==FR_OK&&argc==4){
+            FILE* source=fopen(argv[3],"rb");
+            if(!source)return 1;
+            FIL song{};result=f_open(&song,"0:/sleep.mp3",FA_CREATE_ALWAYS|FA_WRITE);
+            if(result==FR_OK){
+                size_t n;
+                while((n=fread(work,1,sizeof(work),source))){
+                    UINT written;
+                    result=f_write(&song,work,n,&written);
+                    if(result!=FR_OK||written!=n)return 1;
+                }
+                if(ferror(source))return 1;
+                result=f_close(&song);
+            }
+            fclose(source);
+        }
+        f_mount(nullptr,"0:",0);
+    }
     fclose(image);if(result!=FR_OK)fprintf(stderr,"Fixture format failed: %u\n",result);return result==FR_OK?0:1;
 }

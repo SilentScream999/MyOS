@@ -16,6 +16,8 @@ static void gpu_log_hex(const char*,unsigned){}
 namespace firmware_diag {static bool writable(uint64_t addr,uint64_t){return addr>=4096;}}
 struct TtyIrqGuard {};
 static bool gpu_video_surface_allocate(unsigned){return false;}
+static void (*waiter)();
+static void sleep_ms(unsigned){assert(waiter);waiter();}
 #include "src/drivers/gpu_avc_runtime.h"
 static void post(){
     using namespace vcs_runtime;
@@ -66,4 +68,25 @@ int main(){
     assert(pin&&pin->readers==1);
     op.pixels=0;assert(!access()&&access()==-4&&pin->readers==1);
     video_pool::drop(pin);assert(!video_pool::surfaces[0].readers);
+    // S3 retires hardware, but preserves the original caller's collection.
+    // The wake command probe may overwrite the old fence: never wait on it
+    // again or consume a different caller's completion after wake.
+    post();c={generation,(uintptr_t)(pixels+1)};
+    unsigned before=stops;uint64_t ticket=pending.ticket;
+    assert(!retire_pending()&&pending.retired&&pending.ticket==ticket);
+    assert(!owner&&!active_since&&stops==before+1);
+    assert(!retire_pending()&&stops==before+1); // Retire exactly once.
+    fence=0;
+    sleeping=true;
+    waiter=[](){assert(sleeping&&pending.ticket&&pending.retired);sleeping=false;};
+    assert(sys_avc_decode((uintptr_t)&c,sizeof(c),1)==ticket);
+    assert(owner==7&&!pending.ticket&&stops==before+1);
+    for(int i=1;i<=384;++i)assert(pixels[i]==77);
+    assert(collect()==-4);
+    // Closing during the sleep-owned lock records cleanup rather than
+    // losing it; release can discard the result without a second GPU wait.
+    fence=1;post();assert(!retire_pending());
+    before=stops;lock=1;reap(7);
+    assert(pending.ticket&&pending.abandoned&&pending.retired&&stops==before);
+    assert(finish(0)==-2&&!pending.ticket&&stops==before);lock=0;
 }

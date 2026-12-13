@@ -30,7 +30,7 @@ static void poll(){
     if(!thinkpad_audio::supported||thinkpad_audio::failed)return;
     unsigned sci=inw_acpi(thinkpad_audio::pm1a)&1;
     if(sci!=sci_last){TtyIrqGuard guard;g_fn_trace.append(g_tick_count,6,sci);sci_last=sci;}
-    unsigned status=inb(thinkpad_audio::control_port);
+    unsigned status=thinkpad_audio::ec_input(thinkpad_audio::control_port);
     // Record event flags, not transient IBF/OBF changes from our own reads.
     status&=0x60;
     if(status!=status_last){TtyIrqGuard guard;g_fn_trace.append(g_tick_count,2,status);status_last=status;}
@@ -42,7 +42,7 @@ static void poll(){
         thinkpad_audio::busy=true;
         int value=-1,mode=-1;
         if(thinkpad_audio::lock()){
-            auto input=[](uint16_t port){return inb(port);};
+            auto input=[](uint16_t port){return thinkpad_audio::ec_input(port);};
             auto output=[](uint16_t port,uint8_t byte){outb(port,byte);};
             auto waiting=[](auto read,unsigned mask,unsigned expected){return thinkpad_audio::wait(read,mask,expected);};
             ThinkpadEcProtocol<decltype(input),decltype(output),decltype(waiting)> protocol{thinkpad_audio::data_port,thinkpad_audio::control_port,input,output,waiting};

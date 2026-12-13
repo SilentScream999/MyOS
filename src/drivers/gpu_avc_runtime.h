@@ -15,11 +15,15 @@ namespace vcs_runtime {
 static unsigned lock,owner,last_w,last_h,last_number,slot,dirty_end;
 static uint64_t generation;
 static unsigned last_surface;
+static bool sleeping;
 struct Pending {
     GpuRing ring;
     avc_probe::Picture pic;
     unsigned pid,number,seq;
     uint64_t ticket,started;
+    int retirement=0;
+    bool retired=false;
+    bool abandoned=false;
 };
 static Pending pending;
 static uint64_t active_since;
@@ -40,8 +44,11 @@ static void read_pixels(uint64_t pixels,uint8_t* image,avc_probe::Picture pic){
     invalidate(image,pic.pitch()*(pic.uv()+((pic.h/2+31)&~31u)));
     avc_probe::detile((uint8_t*)pixels,image,pic);
 }
-static int64_t finish(uint64_t pixels,bool retain=false){
+// Retire hardware without consuming the caller's ticket or touching user
+// memory. S3 keeps this result until the original caller collects it.
+static int retire_pending(){
     auto& q=pending;
+    if(q.retired)return q.retirement;
     auto* regs=(volatile uint32_t*)g_igpu.mmio_virt;
     bool ok=gpu_fence_wait(&q.ring,q.seq)&&*q.ring.fence_cpu==q.seq;
     unsigned errors=ok?regs[0x12800/4]&0xfbff:0;
@@ -49,10 +56,17 @@ static int64_t finish(uint64_t pixels,bool retain=false){
     regs[0xa270/4]=0x10000;
     unsigned spins=1000000;
     while(spins&&(regs[0xd88/4]&1))--spins;
-    q.ticket=0;
+    q.retired=true;
     __atomic_store_n(&active_since,0,__ATOMIC_RELEASE);
-    if(!ok||!spins){vcs_memory=nullptr;return -5;}
-    if(errors){gpu_log_hex("VCS0 AVC decode error flags",errors);return -9;}
+    if(!ok||!spins){vcs_memory=nullptr;return q.retirement=-5;}
+    if(errors){gpu_log_hex("VCS0 AVC decode error flags",errors);return q.retirement=-9;}
+    return q.retirement=0;
+}
+static int64_t finish(uint64_t pixels,bool retain=false){
+    auto& q=pending;
+    int retired=retire_pending();
+    q.ticket=0;
+    if(retired)return retired;
     auto pic=q.pic;
     if(pic.destination){
         if(!retain)return -2;
@@ -83,6 +97,7 @@ static void reap(unsigned pid){
         TtyIrqGuard guard;
         if(owner==pid)owner=0;
         for(auto& s:video_pool::surfaces)if(s.pid==pid){s.token=0;s.pid=0;}
+        if(pending.ticket&&pending.pid==pid)pending.abandoned=true;
     }
     uint64_t since=__atomic_load_n(&active_since,__ATOMIC_ACQUIRE);
     if(!pid&&(!since||gpu_tsc()-since<=GPU_TIMEOUT_TSC))return;
@@ -101,6 +116,7 @@ static bool retirement_ready(){
 }
 static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t size,uint64_t try_collect=0){
     using namespace vcs_runtime;
+    while(__atomic_load_n(&sleeping,__ATOMIC_ACQUIRE))sleep_ms(1);
     // Completed surfaces remain readable even after a later engine failure.
     if(g_current_task&&size==sizeof(WyzAvcSurface)&&vcs_user_span(addr,size)){
         WyzAvcSurface op;
@@ -130,7 +146,7 @@ static __attribute__((noinline)) int64_t sys_avc_decode(uint64_t addr,uint64_t s
         if(!pending.ticket||pending.pid!=pid||pending.ticket!=c.ticket)return -4;
         // Let the caller sleep outside the kernel and VCS lock. Do the
         // output page walk only once the fence is ready for collection.
-        if(try_collect==1&&gpu_tsc()-pending.started<GPU_TIMEOUT_TSC){
+        if(try_collect==1&&!pending.retired&&gpu_tsc()-pending.started<GPU_TIMEOUT_TSC){
             gpu_clflush_nofence(pending.ring.fence_cpu,4);gpu_mfence();
             if(*pending.ring.fence_cpu!=pending.seq)return WYZ_AVC_PENDING;
         }

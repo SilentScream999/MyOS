@@ -29,6 +29,7 @@ struct alignas(64) SmpCpu {
     uint64_t interrupts,idle_entries,fault_vector,fault_rip;
     CpuMailbox mailbox;
     Task* pinned_task=nullptr;
+    bool pinned_dispatch_paused=false;
     uint64_t scheduler_rsp=0;
     uint32_t timer_count=0;
     bool fine_wait=false;
@@ -261,17 +262,18 @@ static bool smp_dispatch(ExceptionFrame* frame){
     for(;;)__asm__ volatile("cli; hlt":::"memory");
 }
 
-extern "C" [[noreturn]] __attribute__((used)) void smp_ap_main(struct LIMINE_MP(info)* info){
-    auto& cpu=*(SmpCpu*)info->extra_argument;
+extern "C" [[noreturn]] __attribute__((used)) void smp_ap_main(SmpCpu* processor){
+    auto& cpu=*processor;
     __asm__ volatile("cli; mov %0, %%cr3"::"r"(g_smp_kernel_cr3):"memory");
     uint64_t cr0,cr4;
     __asm__ volatile("mov %%cr0,%0; mov %%cr4,%1":"=r"(cr0),"=r"(cr4));
-    cr0=(cr0&~((1ull<<2)|(1ull<<3)))|(1ull<<1);
+    cr0=(cr0&~((1ull<<2)|(1ull<<3)|(1ull<<29)|(1ull<<30)))|(1ull<<1);
     cr4=(cr4| (1ull<<9)|(1ull<<10))&~((1ull<<20)|(1ull<<21));
     __asm__ volatile("mov %0,%%cr0; mov %1,%%cr4"::"r"(cr0),"r"(cr4):"memory");
     uint32_t mxcsr=0x1f80;__asm__ volatile("fninit; ldmxcsr %0"::"m"(mxcsr):"memory");
     init_cpu_gdt(cpu.gdt,cpu.tss,cpu.df_stack+sizeof(cpu.df_stack),cpu.nmi_stack+sizeof(cpu.nmi_stack));
     init_cpu_local(cpu.local,(unsigned)(&cpu-g_smp_cpus),&cpu.tss,cpu.stack_top);
+    if(cpu.pinned_task)cpu.local.info_flags=CPU_INFO_COMPOSITOR;
     __asm__ volatile("lidt %0"::"m"(g_idt_ptr):"memory");
     smp_write_msr(0x277,g_smp_pat);
     smp_write_msr(0x1b,smp_read_msr(0x1b)|(1u<<11));
@@ -296,7 +298,8 @@ extern "C" [[noreturn]] __attribute__((used)) void smp_ap_main(struct LIMINE_MP(
     __atomic_store_n(&g_cpu_registry[cpu.local.index],&cpu.local,__ATOMIC_RELEASE);
     __atomic_store_n(&cpu.online,1u,__ATOMIC_RELEASE);
     for(;;){
-        if(__atomic_load_n(&cpu.pinned_task,__ATOMIC_ACQUIRE)){
+        if(__atomic_load_n(&cpu.pinned_task,__ATOMIC_ACQUIRE)&&
+           !__atomic_load_n(&cpu.pinned_dispatch_paused,__ATOMIC_ACQUIRE)){
             kernel_gate_enter();
             Task* task=cpu.pinned_task;
             if(task->state==TaskState::READY){
@@ -327,7 +330,7 @@ extern "C" [[noreturn]] __attribute__((used)) void smp_ap_main(struct LIMINE_MP(
     }
 }
 __attribute__((naked)) static void smp_ap_entry(struct LIMINE_MP(info)*){
-    __asm__ volatile("cli; mov 24(%rdi),%rax; mov (%rax),%rsp; xor %rbp,%rbp; call smp_ap_main; ud2");
+    __asm__ volatile("cli; mov 24(%rdi),%rdi; mov (%rdi),%rsp; xor %rbp,%rbp; call smp_ap_main; ud2");
 }
 static_assert(__builtin_offsetof(struct LIMINE_MP(info),extra_argument)==24);
 static_assert(__builtin_offsetof(SmpCpu,stack_top)==0);

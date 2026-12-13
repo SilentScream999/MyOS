@@ -1,5 +1,8 @@
 #include <stdint.h>
 #include "src/drivers/fn_trace.h"
+#ifndef FN_SPECIAL_CAPTURE
+#define FN_SPECIAL_CAPTURE 0
+#endif
 // This helper intentionally uses only the existing file,
 // sleep/document syscalls and the bounded firmware diagnostic interface.
 static int64_t call(uint64_t n,uint64_t a=0,uint64_t b=0,uint64_t c=0,uint64_t d=0,uint64_t e=0){
@@ -17,13 +20,23 @@ struct Header {char magic[8];uint32_t trace_bytes,tables;};
 static int run(){
     char path[256];if(call(215,(uint64_t)path,sizeof(path))<=0)return 1;
     call(83,(uint64_t)"/home",0755); // RAM recovery may not have this directory yet.
-    int64_t started=call(225,0,40000);
+    int64_t started=call(225,0,FN_SPECIAL_CAPTURE?45000:40000,FN_SPECIAL_CAPTURE);
     if(started<0){text("Cannot start capture (another capture may still be active).\n");return 1;}
     text("Fn-key capture: follow each prompt once. Ctrl+C cancels.\n");
+#if FN_SPECIAL_CAPTURE
+    text("Keep FnLock unchanged. Each prompt lasts three seconds.\n");
+    text("A visible action is not required; raw key delivery is recorded.\n");
+    const char* stages[]={"Press plain A once.\n","Press Fn+F4 once.\n","Press Fn+F5 once.\n",
+        "Press Fn+F6 once.\n","Press Fn+F7 once.\n","Press Fn+F8 once.\n",
+        "Press Fn+F9 once.\n","Press Fn+F10 once.\n","Press Fn+F11 once.\n",
+        "Press Fn+F12 once.\n","Press plain F5 once.\n","Press plain F6 once.\n",
+        "Press Fn+K once.\n","Press plain A once again.\n"};
+#else
     const char* stages[]={"Press Fn+F1 once.\n","Press Fn+F2 once.\n","Press Fn+F3 once.\n",
         "Press Fn+Esc once.\n","Press Fn+F1 once again.\n","Press Fn+F2 once again.\n","Press Fn+F3 once again.\n",
         "Press plain F1 once.\n","Press plain F2 once.\n","Press plain F3 once.\n"};
-    for(unsigned i=0;i<10;++i){call(225,3,i);text(stages[i]);call(35,3000);}
+#endif
+    for(unsigned i=0;i<sizeof(stages)/sizeof(stages[0]);++i){call(225,3,i);text(stages[i]);call(35,3000);}
     call(225,4);
     int64_t size=call(225,1);
     if(size<16||size>sizeof(FnTrace)){text("Capture read failed.\n");return 1;}
@@ -51,7 +64,9 @@ static int run(){
     if(ok)ok=call(74,fd)==0; // FSYNC
     call(3,fd);
     text(ok?"Saved Fn-key capture: ":"Capture save failed: ");text(path);text("\n");
+#if !FN_SPECIAL_CAPTURE
     text("Fn+Esc may have changed FnLock; press it again if desired.\n");
+#endif
     return ok?0:1;
 }
 extern "C" __attribute__((noreturn)) void _start(){int result=run();call(60,result);for(;;){}}

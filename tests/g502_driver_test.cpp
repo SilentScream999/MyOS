@@ -29,10 +29,10 @@ static USB_Response do_control_transfer(USBDevice&, USBSetupPacket* request, vol
         }
     } else if (fail_protocol) event.status = 6u << 24;
     USB_Response result = {};
-    result.gotresponse = true; result.event = &event;
+    result.gotresponse = true; result.status = event.status;
     return result;
 }
-static bool usb_control_ok(const USB_Response& r) { return r.gotresponse && (r.event->status >> 24) == 1; }
+static bool usb_control_ok(const USB_Response& r) { return r.gotresponse && (r.status >> 24) == 1; }
 #include "src/drivers/logitech_g502.h"
 
 int main() {

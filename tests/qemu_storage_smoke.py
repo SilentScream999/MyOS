@@ -39,7 +39,7 @@ class Qemu:
             command += ['-vga', 'none', '-device', f'VGA,xres={resolution[0]},yres={resolution[1]}']
         if storage:
             command += ['-drive', f'if=none,id=stick,format=raw,file={IMAGE}',
-                        '-device', f'usb-storage,drive=stick,bootindex={2 if BOOT_ISO else 1}' + (f',bus=xhci.0,port={hub_port}' if hub_depth else '')]
+                        '-device', f'usb-storage,id=bootstick,drive=stick,bootindex={2 if BOOT_ISO else 1}' + (f',bus=xhci.0,port={hub_port}' if hub_depth else '')]
         if BOOT_ISO:
             command += ['-drive', f'if=none,id=bootcd,media=cdrom,readonly=on,file={ISO_PATH}',
                         '-device', 'ide-cd,drive=bootcd,bootindex=1']

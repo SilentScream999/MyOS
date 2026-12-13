@@ -37,6 +37,7 @@ static uint64_t pcm_progress_tick = 0;
 // High-frequency controls must not use print(): it synchronously redraws and
 // damages the Boot Log window. Keep these diagnostics in the memory boot log.
 static void control_log_hex(const char* label,uint64_t value){
+    if(!POWER_DIAGNOSTICS)return;
     char text[32];to_hex(value,text);
     klog_print(label);klog_putc('\n');klog_print(text);klog_putc('\n');
 }
@@ -145,6 +146,115 @@ static bool pcm_buffer_valid(uint64_t address, uint64_t bytes) {
     }
     return true;
 }
+static bool program_pcm_stream(const HdaRoute& route) {
+    if (!stop_stream()) return false;
+    w8(stream, 1);
+    bool self_clear = active.id == 0x26688086 && (codec_id >> 16) == 0x1af4 && !(r8(stream) & 1);
+    if (!self_clear && !wait([] { return r8(stream); }, 1, 1)) return false;
+    w8(stream, 0);
+    if (!wait([] { return r8(stream); }, 1, 0) || !configure_route(route, format)) return false;
+    if (!pcm_phys) pcm_phys = alloc_phys_pages(pcm.capacity / pcm.block);
+    if (!dma_address_ok(pcm_phys, pcm.capacity)) return false;
+    memset((void*)(HHDM + pcm_phys), 0, pcm.capacity); dma_flush(HHDM + pcm_phys, pcm.capacity);
+    struct Descriptor { uint64_t address; uint32_t length, flags; };
+    auto* bdl = (Descriptor*)(HHDM + dma_phys + 3072);
+    constexpr unsigned descriptors = HdaPcmRing::capacity / HdaPcmRing::block;
+    static_assert(3072 + descriptors * sizeof(Descriptor) <= 4096);
+    for (unsigned i = 0; i < descriptors; ++i) bdl[i] = {pcm_phys + i * 4096, 4096, 0};
+    dma_flush((uint64_t)bdl, descriptors * sizeof(Descriptor));
+    w32(stream + 0x18, (uint32_t)(dma_phys + 3072)); w32(stream + 0x1c, (dma_phys + 3072) >> 32);
+    w32(stream + 8, pcm.capacity); w16(stream + 0xc, descriptors - 1); w16(stream + 0x12, format);
+    w8(stream + 2, 0x10); w8(stream + 3, 0x1c);
+    pcm = {}; pcm_running = false; live_route = route;
+    return true;
+}
+// Hold the same hardware ownership used by the service and syscalls through
+// S3. Software queues, client identities and mixer settings stay in RAM.
+struct SleepAudio {
+    bool owned=false, parked=false, woke=false;
+    unsigned slot=0;
+    uint32_t bar_low=0,bar_high=0,old_codec=0;
+
+    bool acquire(){
+        if(!device_count)return true;
+        if(!attempted)control_legacy(0,0);
+        for(unsigned i=0;i<200;++i){
+            {
+                TtyIrqGuard guard;
+                if(!busy){busy=true;owned=true;return true;}
+            }
+            sleep_ms(5);
+        }
+        return false;
+    }
+
+    bool park(){
+        if(!owned||!mmio)return true;
+        if(!ready)return false;
+        // Only the already mixed tail is drained. Producers can continue to
+        // enqueue samples, and paused clients retain their original position.
+        while(pcm_running){
+            if(!pcm_service())return false;
+            if(pcm_running)sleep_ms(2);
+        }
+        slot=(mmio-mmio_base)/0x10000;
+        bar_low=pci_cfg_read32(active.ecam,active.start,active.bus,active.dev,active.fn,0x10);
+        bar_high=pci_cfg_read32(active.ecam,active.start,active.bus,active.dev,active.fn,0x14);
+        uint64_t physical=(bar_low&~15u);
+        if((bar_low&6)==4)physical|=(uint64_t)bar_high<<32;
+        if(slot>=device_count||physical!=bars[slot])return false;
+        old_codec=codec_id;
+        if(!stop_stream())return false;
+        parked=true;
+        w32(0x20,0);w8(0x4c,0);w8(0x5c,0);
+        bool stopped=wait([]{return r8(0x4c)|r8(0x5c);},2,0);
+        bus_master(false);
+        return stopped;
+    }
+
+    bool resume(){
+        auto read=[&](unsigned reg){return pci_cfg_read32(active.ecam,active.start,active.bus,active.dev,active.fn,reg);};
+        auto write=[&](unsigned reg,uint32_t value){pci_cfg_write32(active.ecam,active.start,active.bus,active.dev,active.fn,reg,value);};
+        if(read(0)!=active.id||!power_up_controller())return false;
+        pci_cfg_write16(active.ecam,active.start,active.bus,active.dev,active.fn,4,(uint16_t)read(4)&~6u);
+        if((bar_low&6)==4)write(0x14,bar_high);
+        write(0x10,bar_low);
+        if(read(0x10)!=bar_low||((bar_low&6)==4&&read(0x14)!=bar_high))return false;
+        if(!init_device(devices[slot],slot,true)||codec_id!=old_codec)return false;
+        if(woke && firmware_identity()){
+            int64_t result=-2;
+            for(unsigned i=0;i<100&&result==-2;++i){
+                result=thinkpad_audio::control(true,3,true);
+                if(result==-2)sleep_ms(2);
+            }
+            if(!result)thinkpad_audio::configure_linux_hotkeys(true);
+            else print((char*)"ThinkPad hotkeys: wake configuration failed");
+        }
+        if(pcm_device_open&&!pcm_fault){
+            HdaRoute route{};
+            if(!hda_select_output_route(widgets,pcm_kind,route)||!program_pcm_stream(route))return false;
+            pcm_clients.reset_timeline();
+            if(!apply_volume())return false;
+        }
+        return true;
+    }
+
+    ~SleepAudio(){
+        if(!owned)return;
+        if(parked){
+            if(resume()){POWER_DETAIL(print((char*)"Audio: HDA resumed"));}
+            else{
+                if(pci_cfg_read32(active.ecam,active.start,active.bus,active.dev,active.fn,0)==active.id)
+                    bus_master(false);
+                ready=false;pcm_fault=true;pcm_running=false;pcm_device_open=false;
+                live_route={};mmio=0;
+                print((char*)"Audio: HDA restore failed");
+            }
+        }
+        TtyIrqGuard guard;busy=false;audio_events::notify();
+    }
+};
+
 static int64_t pcm_open(unsigned kind, unsigned requested_rate) {
     if (!g_current_task||pcm_clients.find(g_current_task->pid)) return -2;
     if(pcm_device_open){
@@ -163,30 +273,11 @@ static int64_t pcm_open(unsigned kind, unsigned requested_rate) {
     HdaRoute route{};
     if (kind > 3 || !(available & (1u << kind)) || !hda_select_output_route(widgets, kind, route)) return -3;
     unsigned rate = 48000; // All clients negotiate this common mixing format.
-    unsigned stream_format = format;
     if (firmware_identity() && thinkpad_audio::control(true, 1) < 0) {
         print((char*)"Audio: firmware unmute failed; inspect ThinkPad audio diagnostics"); return -1;
     }
-    if (!stop_stream()) return -1;
-    w8(stream, 1);
-    bool self_clear = active.id == 0x26688086 && (codec_id >> 16) == 0x1af4 && !(r8(stream) & 1);
-    if (!self_clear && !wait([] { return r8(stream); }, 1, 1)) return -1;
-    w8(stream, 0);
-    if (!wait([] { return r8(stream); }, 1, 0) || !configure_route(route, stream_format)) return -1;
-    if (!pcm_phys) pcm_phys = alloc_phys_pages(pcm.capacity / pcm.block);
-    if (!dma_address_ok(pcm_phys, pcm.capacity)) return -1;
-    memset((void*)(HHDM + pcm_phys), 0, pcm.capacity); dma_flush(HHDM + pcm_phys, pcm.capacity);
-    struct Descriptor { uint64_t address; uint32_t length, flags; };
-    auto* bdl = (Descriptor*)(HHDM + dma_phys + 3072);
-    constexpr unsigned descriptors = HdaPcmRing::capacity / HdaPcmRing::block;
-    static_assert(3072 + descriptors * sizeof(Descriptor) <= 4096);
-    for (unsigned i = 0; i < descriptors; ++i) bdl[i] = {pcm_phys + i * 4096, 4096, 0};
-    dma_flush((uint64_t)bdl, descriptors * sizeof(Descriptor));
-    w32(stream + 0x18, (uint32_t)(dma_phys + 3072)); w32(stream + 0x1c, (dma_phys + 3072) >> 32);
-    w32(stream + 8, pcm.capacity); w16(stream + 0xc, descriptors - 1); w16(stream + 0x12, stream_format);
-    w8(stream + 2, 0x10); w8(stream + 3, 0x1c);
-    pcm = {}; pcm_fault = false; pcm_running = false; pcm_paused = false;
-    live_route = route; pcm_owner = g_current_task->pid;
+    if (!program_pcm_stream(route)) return -1;
+    pcm_fault = false; pcm_paused = false; pcm_owner = g_current_task->pid;
     pcm_percent=100;pcm_muted=false;++pcm_gain_revision;
     pcm_device_open=true;pcm_kind=kind;
     g_audio_mixer.applied=0; // Route setup resets amps; reapply the master gain.

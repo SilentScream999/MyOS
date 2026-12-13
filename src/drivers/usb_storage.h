@@ -15,7 +15,11 @@ struct usb_storage {
     block_device disk;
     bool sync_unsupported;
 };
-static usb_storage usb_disks[8] = {};
+static constexpr int USB_DISK_LIMIT=8;
+// The upper slots are temporary during S3 enumeration. Mounted filesystems
+// retain pointers to their original slots until the replacement is verified.
+static usb_storage usb_disks[2*USB_DISK_LIMIT] = {};
+static int usb_disk_limit=USB_DISK_LIMIT;
 static int usb_disk_count = 0;
 // One Normal TRB can describe up to 64 KiB without crossing a physical 64 KiB
 // boundary. Reserve alignment padding rather than assuming page alignment suffices.
@@ -27,7 +31,7 @@ static bool usb_storage_dispatch_completion(XHCIController* hc, const USB_Respon
     if (!r.gotresponse || (r.type != 32 && r.type != 33)) return false;
     unsigned slot = (r.ctrl >> 24) & 255, c = hc - xhci_hc;
     if (!usb_storage_completion_event(usb_storage_completions[c][slot], r.type,
-            r.event->parameter, r.ctrl, r.event->status)) return false;
+            r.parameter, r.ctrl, r.status)) return false;
     Task* waiter = usb_storage_waiters[c][slot];
     if (waiter && waiter->state == TaskState::BLOCKED) {
         waiter->state = TaskState::READY; waiter->wake_at_tick = 0;
@@ -264,7 +268,7 @@ static void usb_storage_reset_controller(XHCIController* hc) {
 }
 static bool usb_storage_configure(USBDevice* dev, uint8_t in_ep, uint16_t in_mps, uint8_t out_ep, uint16_t out_mps,
                                    uint8_t in_burst = 0, uint8_t out_burst = 0) {
-    if (usb_disk_count == 8 || !in_ep || !out_ep || !in_mps || !out_mps) return false;
+    if (usb_disk_count >= usb_disk_limit || !in_ep || !out_ep || !in_mps || !out_mps) return false;
     usb_storage* s = &usb_disks[usb_disk_count++];
     s->dev = dev; s->in_dci = in_ep * 2 + 1; s->out_dci = out_ep * 2; s->tag = 0;
     s->sync_unsupported = false;

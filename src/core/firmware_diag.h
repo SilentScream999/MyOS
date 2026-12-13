@@ -66,11 +66,12 @@ static int64_t control(uint64_t action,uint64_t arg,uint64_t buffer,uint64_t cap
         memcpy((void*)buffer,&sample,sizeof(sample));return sizeof(sample);
     }
     if(action==0){
-        if(arg<1000||arg>45000)return -4;
+        if(arg<1000||arg>45000||buffer>1)return -4;
         {TtyIrqGuard guard;if(starting||g_fn_trace.active(g_tick_count))return -2;starting=true;}
         hda::control(0,0);
         owner=g_current_task->pid;g_fn_trace_owner=owner;
         fn_probe::begin(hda::ready&&hda::firmware_identity(),arg);
+        if(buffer){TtyIrqGuard guard;g_fn_trace.flags|=8;} // Special-key stage profile.
         {TtyIrqGuard guard;starting=false;}return 0;
     }
     if(action==2){

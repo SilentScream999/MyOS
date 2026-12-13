@@ -61,6 +61,8 @@ def main():
     channel=None
     try:
         boot(q,'battery-laptop')
+        hhdm=int.from_bytes(read(q,address('HHDM'),8),'little')
+        assert int.from_bytes(read(q,hhdm+0x80020,4),'little')==3, 'Native AML arguments are not writable'
         channel=socket.create_connection(('127.0.0.1',45457),timeout=3).makefile('rwb')
         def mailbox(ac,present,state,rate,remaining,full=50000,fail=0,bix_fail=0):
             payload=struct.pack('<8I',ac,present,state,rate,remaining,full,fail,bix_fail)

@@ -5,7 +5,10 @@ from pathlib import Path
 import struct
 
 STAGES=['Fn+F1','Fn+F2','Fn+F3','Fn+Esc','Fn+F1 after FnLock','Fn+F2 after FnLock','Fn+F3 after FnLock','plain F1','plain F2','plain F3']
-KINDS=['PS2','NVRAM(CMOS 0x6e)','EC event flags','EC audio 0x30','STAGE','EC read error','SCI_EN','EC mode 0x03']
+SPECIAL_STAGES=['plain A','Fn+F4','Fn+F5','Fn+F6','Fn+F7','Fn+F8','Fn+F9','Fn+F10','Fn+F11','Fn+F12','plain F5','plain F6','Fn+K','plain A again']
+def stage_labels(flags):
+    return SPECIAL_STAGES if flags&8 else STAGES
+KINDS=['PS2','NVRAM(CMOS 0x6e)','EC event flags','EC audio 0x30','STAGE','EC read error','SCI_EN','EC mode 0x03','EC query reply','EC query error (1=lock, 2=timeout)','EC query AML status']
 
 def decode(data):
     if len(data)<32:raise ValueError('Truncated capture')
@@ -29,9 +32,10 @@ def decode(data):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('capture',type=Path);parser.add_argument('--extract-dir',type=Path);args=parser.parse_args()
     trace,dropped,flags,tables=decode(args.capture.read_bytes())
-    print(f'E470 identity={bool(flags&1)} EC resources={bool(flags&2)} events={len(trace)} dropped={dropped}')
+    stages=stage_labels(flags)
+    print(f'E470 identity={bool(flags&1)} EC resources={bool(flags&2)} EC query tracing={bool(flags&4)} events={len(trace)} dropped={dropped}')
     for milliseconds,value,kind,stage in trace:
-        label=STAGES[stage] if stage<len(STAGES) else str(stage)
+        label=stages[stage] if stage<len(stages) else str(stage)
         print(f'{milliseconds:5}ms {label:24} {KINDS[kind] if kind<len(KINDS) else kind}: 0x{value:04x}')
     if args.extract_dir:args.extract_dir.mkdir(parents=True,exist_ok=True)
     for index,table in tables.items():

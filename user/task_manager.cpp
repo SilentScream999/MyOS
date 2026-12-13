@@ -127,9 +127,11 @@ static void side_card(bool is_gpu,int y){
     bool valid=is_gpu?gpu_sampled:(!logical.failed&&logical.aggregate_valid);
     const CpuHistory& history=is_gpu?gpu_peak_history:logical.aggregate;
     if(valid&&history.count)percent(history.at(history.count-1).cpu,value);
-    else native_copy(value,sizeof(value),is_gpu&&gpu_available&&!gpu.accelerated?"Software":"Unavailable");
+    else if(is_gpu&&gpu_available)
+        native_copy(value,sizeof(value),gpu.accelerated?"Accelerated":"Software");
+    else native_copy(value,sizeof(value),"Unavailable");
     surface.text(18,y+27,value,MUTED,0,12);
-    plot(history,sidebar()-58,y+17,43,28,stroke);
+    if(valid)plot(history,sidebar()-58,y+17,43,28,stroke);
 }
 // Scale the plot at 5:2 and CPU cards at 8:3, limited by both dimensions.
 static constexpr int CPU_GRAPH_Y=118,CPU_TILE_GAP=7,CPU_TILE_GUTTER=20,CPU_FOOTER=16;
@@ -216,8 +218,8 @@ static void render_cpu(){
         if(!logical.aggregate_valid)
             surface.text(x+44,graph_y+8,logical.failed?"CPU timing unavailable":"Sampling...",MUTED,0,12);
         int y=graph_y+graph_h+23;
-        surface.text(x,y,"Physical cores",MUTED,0,12);
-        surface.text(x+w/2,y,"Logical processors",MUTED,0,12);
+        surface.text(x,y,"Online physical cores",MUTED,0,12);
+        surface.text(x+w/2,y,"Online logical processors",MUTED,0,12);
         if(topology_available&&topology.complete)native_number(topology.core_count,value);else native_copy(value,sizeof(value),"Unknown");
         surface.text(x,y+16,value,INK,0,18);
         if(logical.failed)native_copy(value,sizeof(value),"Unknown");else native_number((unsigned)count,value);
@@ -293,7 +295,9 @@ static void render_gpu_view(){
     if(gpu_available&&gpu.device){char name[72];gpu_name(name,sizeof(name));surface.text(x+84,77,name,INK,x+w,14);}
     surface.text(x,103,"Compositor GPU activity",MUTED);
     if(!gpu_available||!gpu.accelerated||!gpu.timing_valid){
-        surface.text(x,142,!gpu_available?"GPU information unavailable":!gpu.accelerated?"Software rendering":"Engine timing unavailable",INK);
+        surface.text(x,142,!gpu_available?"GPU information unavailable":!gpu.accelerated?"Software rendering":"Hardware acceleration active",INK);
+        if(gpu_available&&gpu.accelerated)
+            surface.text(x,164,"Engine utilization unavailable",MUTED,0,12);
     }else{
         int gap=9,cw=(w-gap)/2,top=128,h=bottom-top-135;
         for(int i=0;i<2;++i){

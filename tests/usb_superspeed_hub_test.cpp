@@ -63,10 +63,10 @@ static void ring_push_cmd(Ring*, uint32_t control, uint64_t parameter, uint32_t)
     completion.status = 1u << 24; completion_control = slot << 24;
 }
 static USB_Response get_usb_command_response(XHCIController*, unsigned) {
-    return {true, &completion, 33, completion_control};
+    return {true, completion.parameter, completion.status, 33, completion_control};
 }
 static USB_Response usb_wait_command(XHCIController* hc, const char*) { return get_usb_command_response(hc, 1); }
-static bool usb_control_ok(const USB_Response& r) { return r.gotresponse && (r.event->status >> 24) == 1; }
+static bool usb_control_ok(const USB_Response& r) { return r.gotresponse && (r.status >> 24) == 1; }
 static USB_Response do_control_transfer(USBDevice& hub, USBSetupPacket* request, volatile uint8_t* data, unsigned) {
     static TRB response;
     response.status = 1u << 24;
@@ -92,7 +92,7 @@ static USB_Response do_control_transfer(USBDevice& hub, USBSetupPacket* request,
     } else if (request->bRequest == 3 && request->wValue == 8) assert(!no_power_switch);
     else if (request->bRequest == 3 && request->wValue == 4) reset_pending = true;
     else if (request->bRequest == 1 && request->wValue == 20) reset_pending = false;
-    return {true, &response, 32, 0};
+    return {true, response.parameter, response.status, 32, 0};
 }
 static bool hub_set_port_feature(USBDevice& hub, uint16_t port, uint16_t feature) {
     USBSetupPacket p{0x23, 3, feature, port, 0}; return usb_control_ok(do_control_transfer(hub, &p, nullptr, 0));

@@ -142,18 +142,19 @@ static USB_Response get_usb_response_raw(XHCIController* hc, int timeout_ms = 25
     for (;;) {
         {
         USBControlGuard guard;
-        TRB* evt  = (TRB*)&hc->er_virt[hc->erdp_index];
+        volatile TRB* evt = &hc->er_virt[hc->erdp_index];
         uint32_t ctrl = evt->control;
 
         if ((ctrl & 1u) == hc->ccs) {
-            // Event is ready
+            // Copy DMA-owned data before returning this slot to the controller.
+            USB_Response resp{};
+            resp.parameter=evt->parameter;resp.status=evt->status;
+            asm volatile("" ::: "memory");
             hc->erdp_index = (hc->erdp_index + 1) % ER_RING_SIZE;
             if (hc->erdp_index == 0) hc->ccs ^= 1;
             *hc->erdp = (hc->er_phys + (uint64_t)hc->erdp_index * 16u) | (1ull << 3);
 
-            USB_Response resp;
             resp.gotresponse = true;
-            resp.event       = evt;
             resp.type        = (ctrl >> 10) & 0x3F;
             resp.ctrl        = ctrl;
             return resp;
@@ -176,7 +177,6 @@ static USB_Response get_usb_response_raw(XHCIController* hc, int timeout_ms = 25
 struct usb_deferred_events {
     TRB events[256];
     uint16_t head, count;
-    TRB delivered;
 };
 static usb_deferred_events usb_pending[MAX_CONTROLLERS] = {};
 static bool usb_storage_dispatch_completion(XHCIController* hc, const USB_Response& response);
@@ -187,17 +187,17 @@ static bool usb_defer(XHCIController* hc, const USB_Response& r) {
     usb_deferred_events* q = usb_pending_for(hc);
     if (q->count == 256) { hc->needsResetting = true; return false; }
     TRB* e = &q->events[(q->head + q->count++) % 256];
-    e->parameter = r.event->parameter; e->status = r.event->status; e->control = r.ctrl;
+    e->parameter = r.parameter; e->status = r.status; e->control = r.ctrl;
     return true;
 }
 static USB_Response get_usb_response(XHCIController* hc, int timeout_ms = 250) {
     usb_deferred_events* q = usb_pending_for(hc);
     if (!q->count) return get_usb_response_raw(hc, timeout_ms);
     TRB* e = &q->events[q->head];
-    q->delivered.parameter = e->parameter; q->delivered.status = e->status; q->delivered.control = e->control;
+    USB_Response r{};
+    r.gotresponse=true;r.parameter=e->parameter;r.status=e->status;
+    r.ctrl=e->control;r.type=(r.ctrl>>10)&63;
     q->head = (q->head + 1) % 256; --q->count;
-    USB_Response r;
-    r.gotresponse = true; r.event = &q->delivered; r.ctrl = q->delivered.control; r.type = (r.ctrl >> 10) & 63;
     return r;
 }
 
@@ -211,7 +211,7 @@ static USB_Response get_usb_command_response(XHCIController* hc, int timeout_ms 
     do {
         USB_Response r = get_usb_response_raw(hc, 0);
         if (r.gotresponse) {
-            if (r.type == 33 && r.event->parameter == pointer) return r;
+            if (r.type == 33 && r.parameter == pointer) return r;
             if (!usb_defer(hc, r)) break;
         }
         __asm__ volatile("pause");
@@ -285,17 +285,17 @@ static USB_Response do_control_transfer(USBDevice &dev,
 		if (!resp.gotresponse) continue;
 		bool ours = resp.type == 32 && ((resp.ctrl >> 24) & 255) == dev.slot_id &&
 		            ((resp.ctrl >> 16) & 31) == 1 &&
-		            (resp.event->parameter == setup_pointer ||
-		             (has_data && resp.event->parameter == data_pointer) ||
-		             resp.event->parameter == status_pointer);
+		            (resp.parameter == setup_pointer ||
+		             (has_data && resp.parameter == data_pointer) ||
+		             resp.parameter == status_pointer);
 		if (!ours) {
 			if (!usb_defer(dev.hc, resp)) break;
 			continue;
 		}
-		uint32_t code = resp.event->status >> 24;
+		uint32_t code = resp.status >> 24;
 		if (code != 1 && code != 13) return resp;
 		// A short data-stage packet does not finish the control transaction.
-		if (resp.event->parameter == status_pointer) return resp;
+		if (resp.parameter == status_pointer) return resp;
 	}
 
 	resp.gotresponse = false;
@@ -304,7 +304,7 @@ static USB_Response do_control_transfer(USBDevice &dev,
 }
 
 static bool usb_control_ok(const USB_Response& r) {
-    return r.gotresponse && (r.event->status >> 24) == 1;
+    return r.gotresponse && (r.status >> 24) == 1;
 }
 
 #include "usb_storage.h"
@@ -597,7 +597,7 @@ static void enumerate_device_after_address(
 				return;
 			}
 		}
-		uint8_t code = (resp.event->status >> 24) & 0xFF;
+		uint8_t code = (resp.status >> 24) & 0xFF;
 		if (code != 1) {
 			print((char*)"Evaluate Context failed, code:");
 			to_str(code, str); print(str);
@@ -872,7 +872,7 @@ static void enumerate_device_after_address(
 				if (resp.gotresponse && resp.type == 33) break;
 				if (_usb_rdtsc() >= end_hub) break;
 			}
-		uint32_t code = resp.gotresponse ? (resp.event->status >> 24) & 0xFF : 0;
+		uint32_t code = resp.gotresponse ? (resp.status >> 24) & 0xFF : 0;
 			if (code != 1) {
 				print((char*)"Hub interrupt EP configure failed, code:");
 				to_str(code, str); print(str);
@@ -1003,7 +1003,7 @@ static void enumerate_device_after_address(
 			}
 		}
 		uint32_t code = 0;
-		if (resp.gotresponse) code = (resp.event->status >> 24) & 0xFF;
+		if (resp.gotresponse) code = (resp.status >> 24) & 0xFF;
 		if (code != 1) {
 			print((char*)"Configure Endpoint failed, code:");
 			char str[64];
@@ -1077,7 +1077,7 @@ static void configure_hub_slot(USBDevice* hub, uint8_t num_ports, uint8_t tt_thi
 			return;
 		}
 	}
-	uint32_t code = (resp.event->status >> 24) & 0xFF;
+	uint32_t code = (resp.status >> 24) & 0xFF;
 	if (code != 1) {
 		print((char*)"configure_hub_slot failed, code:");
 		to_str(code, str); print(str);
@@ -1133,7 +1133,7 @@ static void enumerate_hub_children(
 		// Brief recovery before processing response
 		tsc_delay_ms(2);
 
-		uint32_t code = (r.event->status >> 24) & 0xFF;
+		uint32_t code = (r.status >> 24) & 0xFF;
 		print((char*)"hub desc: code="); to_str(code, str); print(str);
 		print((char*)"hub desc buf[0..7]:");
 		for (int i = 0; i < 8; i++) { to_hex(buf[i], str); print(str); }
@@ -1315,7 +1315,7 @@ static void enumerate_hub_children(
 
 		USB_Response resp = usb_wait_command(hub->hc, "Enable Slot for hub child");
 		if (!resp.gotresponse) return;
-		uint32_t code    = (resp.event->status >> 24) & 0xFF;
+		uint32_t code    = (resp.status >> 24) & 0xFF;
 		uint32_t slot_id = (resp.ctrl >> 24) & 0xFF;
 		if (code != 1) {
 			print((char*)"FAIL: Enable Slot for hub child, code:"); to_str(code, str); print(str);
@@ -1373,7 +1373,7 @@ static void enumerate_hub_children(
 				hub->hc->doorbell32[0] = 0;
 				resp = usb_wait_command(hub->hc, "Disable failed hub child slot");
 				if (!resp.gotresponse) return;
-				if ((resp.event->status >> 24) != 1) return;
+				if ((resp.status >> 24) != 1) return;
 				hub->hc->dcbaa[slot_id] = 0;
 				// Exponential backoff: 100ms, 200ms, 300ms...
 				// The old spin_delay(500000 * n) was uncalibrated and potentially
@@ -1385,7 +1385,7 @@ static void enumerate_hub_children(
 				hub->hc->doorbell32[0] = 0;
 				resp = usb_wait_command(hub->hc, "Re-enable hub child slot");
 				if (!resp.gotresponse) return;
-				uint32_t new_code = (resp.event->status >> 24) & 0xFF;
+				uint32_t new_code = (resp.status >> 24) & 0xFF;
 				if (new_code != 1) {
 					print((char*)"Re-enable slot failed");
 					hub->hc->portfailed[hub->hc->global_port_index] = true; goto next_port;
@@ -1399,7 +1399,7 @@ static void enumerate_hub_children(
 			hub->hc->doorbell32[0] = 0;
 			resp = usb_wait_command(hub->hc, "Address Device for hub child");
 			if (!resp.gotresponse) return;
-			code = (resp.event->status >> 24) & 0xFF;
+			code = (resp.status >> 24) & 0xFF;
 			if (code == 1) {
 				print((char*)"Hub child addressed successfully");
 				goto addr_done;
@@ -1495,15 +1495,16 @@ static void enumerate_hub_children(
 
 #include "usb_root_ports.h"
 
-static bool usb_boot_has_storage() {
-    for (int d = 0; d < usb_disk_count; ++d) if (usb_disks[d].disk.online) return true;
+static bool usb_boot_has_storage(int first,int required) {
+    for (int d = first; d < usb_disk_count; ++d) if (usb_disks[d].disk.online && --required==0) return true;
     return false;
 }
-static void usb_wait_for_boot_storage() {
-    if (usb_boot_has_storage()) return;
+template<class Ready>
+static void usb_wait_for_storage(Ready ready,unsigned timeout_ms) {
+    if (ready()) return;
     print((char*)"[storage] Waiting for USB system storage discovery.");
     uint64_t started = _usb_rdtsc(), ticks_per_ms = _usb_tsc_hz() / 1000;
-    uint64_t deadline = started + ticks_per_ms * 1500u, next_hub_scan = started;
+    uint64_t deadline = started + ticks_per_ms * timeout_ms, next_hub_scan = started;
     // Startup only: roots remain fixed once userspace begins. Check the grace
     // deadline between probes; each actual enumeration has its existing bound.
     while (_usb_rdtsc() < deadline) {
@@ -1512,7 +1513,7 @@ static void usb_wait_for_boot_storage() {
             if (hc->unavailable || hc->needsResetting) continue;
             for (uint32_t p = 0; p < hc->max_ports; ++p) {
                 usb_root_poll(hc, p, _usb_rdtsc());
-                if (usb_boot_has_storage() || _usb_rdtsc() >= deadline) return;
+                if (_usb_rdtsc() >= deadline) return;
             }
         }
         uint64_t now = _usb_rdtsc();
@@ -1543,9 +1544,12 @@ static void usb_wait_for_boot_storage() {
                 }
             }
         }
-        if (usb_boot_has_storage()) return;
+        if (ready()) return;
         boot_splash_tick(); tsc_delay_ms(8);
     }
+}
+static void usb_wait_for_boot_storage() {
+    usb_wait_for_storage([]{return usb_boot_has_storage(0,1);},1500);
 }
 
 // Failure-only snapshot: distinguish discovery, transport and root-selection
@@ -1811,7 +1815,7 @@ static void setupUSB(XHCIController* hc) {
 			resp = get_usb_response(hc, 1);
 			if (!resp.gotresponse) break;
 			if (resp.type == 34) {
-				uint32_t port_id = (resp.event->parameter >> 24) & 0xFF;
+				uint32_t port_id = (resp.parameter >> 24) & 0xFF;
 				print((char*)"Early PSC on port:"); to_str(port_id, str); print(str);
 			}
 		}

@@ -63,6 +63,7 @@ static uint8_t prev_w = 255;
 static ScrollAccumulator touch_scroll,trackpoint_scroll;
 static uint8_t pt_buttons_state = 0;
 static uint8_t tp_buttons_state = 0;
+static uint8_t active_clickpad_click = 0;
 
 // ── IRQ12 Handler ────────────────────────────────────────────────────────────
 void synaptics_irq_handler() {
@@ -123,7 +124,6 @@ void synaptics_irq_handler() {
         }
 
         uint8_t left = ((packet[0] ^ packet[3]) & 0x01);
-        static uint8_t active_clickpad_click = 0;
         
         if (left) {
             if (active_clickpad_click == 0) {
@@ -185,6 +185,9 @@ void synaptics_irq_handler() {
 }
 
 static inline void syn_knock_mode(uint8_t mode) {
+    // Start a fresh sliced command, as required by the Synaptics protocol.
+    mouse_write(0xE6); // Set scaling 1:1, then four resolution pairs.
+    mouse_read();
     uint8_t modes[4];
     modes[0] = (mode >> 6) & 3;
     modes[1] = (mode >> 4) & 3;
@@ -200,7 +203,16 @@ static inline void syn_knock_mode(uint8_t mode) {
 }
 
 // ── synaptics_init ───────────────────────────────────────────────────────────
+static uint8_t ps2_bios_config=0;
+static bool ps2_bios_config_valid=false;
 void synaptics_init() {
+    // Save firmware ownership state before either PS/2 driver changes it.
+    ps2_command(0x20);
+    ps2_wait_read();
+    if(inb(PS2_STATUS)&1){
+        ps2_bios_config=inb(PS2_DATA);
+        ps2_bios_config_valid=true;
+    }
     // 1. Enable PS/2 Auxiliary Device
     ps2_command(0xA8);
     ps2_wait_write();

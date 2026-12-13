@@ -41,8 +41,8 @@ static void hub_submit_status_request(int h, bool clear, uint16_t feature = 0) {
 static bool hub_dispatch_control(XHCIController* hc, const USB_Response& response) {
     if (response.type != 32) return false;
     // Copy fields while the event is owned by this dispatch pass.
-    const uint64_t pointer = response.event->parameter;
-    const uint32_t status = response.event->status;
+    const uint64_t pointer = response.parameter;
+    const uint32_t status = response.status;
     for (int h = 0; h < hub_count; ++h)
         if (hubs[h]->hc == hc && usb_hub_control_event(hub_watch[h].control,
                 hubs[h]->slot_id, response.ctrl, pointer, status)) return true;

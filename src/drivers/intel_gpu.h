@@ -220,6 +220,11 @@ static bool gpu_forcewake_get() {
 
 // Release: same masked-write form Linux uses (fw_clear = REG_MASKED_FIELD_DISABLE).
 static bool g_gpu_fw_released = false;
+#if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
+static bool g_sleep_blitter=false,g_sleep_renderer=false;
+#else
+static constexpr bool g_sleep_blitter=false,g_sleep_renderer=false;
+#endif
 static void gpu_forcewake_put() {
     volatile uint32_t* fw_req = (volatile uint32_t*)(g_igpu.mmio_virt + FORCEWAKE_GT_GEN9);
     volatile uint32_t* fw_ack = (volatile uint32_t*)(g_igpu.mmio_virt + FORCEWAKE_ACK_GT_GEN9);
@@ -1079,7 +1084,7 @@ static bool gpu_scene_initialize(const uint32_t* colors) {
     // enabling steady-state composition without those bulk cache operations.
     print((char*)(GPU_PRESENT ? "GPU: page flip requested by build" :
                                 "GPU: page flip disabled by build (GPU_PRESENT=0)"));
-    bool display_prepared=GPU_PRESENT && gpu_prepare_display();
+    bool display_prepared=GPU_PRESENT && !g_sleep_blitter && gpu_prepare_display();
     auto* source=(uint32_t*)gpu_alloc_aligned(256*128*4);
     if(!source){g_gpu_compose_ready=false;return false;}
     test.client_count=1;test.count=1;test.accelerated=1;
@@ -1214,6 +1219,7 @@ static bool gpu_display_wait(uint32_t expected,bool require_frame,uint32_t befor
 }
 
 struct GpuCursorState {
+    uint8_t* pixels;
     GpuDisplayPlane plane;
     uint32_t firmware_control,firmware_base,firmware_position;
     uint32_t firmware_buffer,firmware_watermark;
@@ -1232,22 +1238,30 @@ static void gpu_cursor_write(uint32_t reg,uint32_t value){
     *(volatile uint32_t*)(g_igpu.mmio_virt+reg)=value;
 }
 
-static void gpu_cursor_restore(){
+static bool gpu_cursor_restore(){
     TtyIrqGuard guard;
     g_hw_cursor_update=nullptr;
     auto& c=g_hw_cursor;
-    if(!c.owns_registers)return;
-    unsigned offset=c.plane.pipe*0x1000;
-    // Restore the cursor watermark and buffer with the disabling update.
-    // CURBASE arms the cursor registers for the next vblank.
-    if(c.buffer.watermark!=c.firmware_watermark)
-        gpu_cursor_write(gpu_cursor::watermark0+offset,c.firmware_watermark);
-    if(c.buffer.config!=c.firmware_buffer)
-        gpu_cursor_write(gpu_cursor::buffer_config+offset,c.firmware_buffer);
-    gpu_cursor_write(gpu_cursor::control+offset,c.firmware_control);
-    gpu_cursor::arm(gpu_cursor_write,offset,c.firmware_position,c.firmware_base);
-    (void)gpu_cursor_read(gpu_cursor::base+offset);
+    if(!c.owns_registers)return true;
+    bool restored=gpu_cursor::restore_firmware(gpu_cursor_read,gpu_cursor_write,c.plane.pipe,
+        {c.firmware_control,c.firmware_base,c.firmware_position,c.firmware_buffer,c.firmware_watermark});
     c.owns_registers=false;
+    return restored;
+}
+
+static bool gpu_cursor_suspend(){
+    auto& c=g_hw_cursor;
+    uint32_t before=gpu_cursor_read(c.plane.frame_count);
+    if(!gpu_cursor_restore())return false;
+    uint64_t started=gpu_tsc(),timeout=tsc_hz?tsc_hz/10:GPU_TIMEOUT_TSC;
+    do{
+        uint32_t frame=gpu_cursor_read(c.plane.frame_count);
+        if(frame!=UINT32_MAX&&frame!=before&&
+           (gpu_cursor_read(gpu_cursor::control+c.plane.pipe*0x1000)&gpu_cursor::mode_mask)==0)
+            return true;
+        asm volatile("pause");
+    }while(gpu_tsc()-started<timeout);
+    return false;
 }
 
 static bool gpu_cursor_update(const OverlayCursor& cursor){
@@ -1293,6 +1307,7 @@ static bool gpu_cursor_update(const OverlayCursor& cursor){
 static void gpu_cursor_prepare(){
     if(!GPU_HW_CURSOR||g_igpu.devid!=0x5916||!g_gpu_cursor_base||!g_gpu_ready)return;
     auto& c=g_hw_cursor;
+    if(c.owns_registers)return;
     if(!gpu_cursor::find_pipe(gpu_cursor_read,g_fb_gfx_addr,fb->width,fb->height,fb->pitch,c.plane)){
         print((char*)"GPU: hardware cursor unavailable for this display configuration");
         return;
@@ -1312,7 +1327,10 @@ static void gpu_cursor_prepare(){
         print((char*)"GPU: hardware cursor unavailable (cursor buffer or watermark unavailable)");
         return;
     }
-    auto* pixels=gpu_alloc_aligned(gpu_cursor::bytes);
+    // Retain the same pinned sprites across S3. Rebuild their GGTT mapping
+    // after wake rather than leaking a new allocation on every cycle.
+    if(!c.pixels)c.pixels=gpu_alloc_aligned(gpu_cursor::bytes);
+    auto* pixels=c.pixels;
     if(!pixels||!gtt_map_range(g_gpu_cursor_base,pixels,gpu_cursor::bytes)){
         print((char*)"GPU: hardware cursor surface unavailable");
         return;
@@ -1347,6 +1365,7 @@ static void gpu_cursor_prepare(){
         return;
     }
     c.armed_base=g_gpu_cursor_base+gpu_cursor::hidden*gpu_cursor::stride;
+    c.armed_position=0;
     gpu_cursor_write(gpu_cursor::control+offset,c.firmware_control|gpu_cursor::argb64);
     gpu_cursor::arm(gpu_cursor_write,offset,0,c.armed_base);
     uint32_t before=gpu_cursor_read(c.plane.frame_count);
@@ -2129,7 +2148,7 @@ static bool gpu_bringup_impl(const uint32_t* colors) {
     }
     if (g_gpu_ready && GPU_COMPOSE && !gpu_scene_initialize(colors) && g_gpu_ready)
         gpu_status_set("GPU:composition unavailable->CPU");
-    if(g_gpu_ready && !g_gpu_fw_released)gpu_probe_kbl_video();
+    if(g_gpu_ready && !g_gpu_fw_released && !g_sleep_blitter)gpu_probe_kbl_video();
     // If the compositor will not use the GPU, do not keep it forced awake for nothing.
     if (g_gpu_ready && !g_gpu_compose_ready && (GPU_COMPOSE || !g_gpu_flip_preferred)) gpu_forcewake_put();
     if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");

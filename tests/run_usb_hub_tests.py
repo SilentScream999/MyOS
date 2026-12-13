@@ -24,9 +24,14 @@ def main():
     start = storage_source.index('static bool usb_storage_write_command(')
     end = storage_source.index('static bool usb_storage_is_device(', start)
     (OUT / 'usb_storage_write_under_test.h').write_text(storage_source[start:end])
+    wake_source = (ROOT / 'src/drivers/acpi_s3_probe.h').read_text()
+    start = wake_source.index('static void settle_wake_storage(')
+    end = wake_source.index('static void adopt_disk(', start)
+    (OUT / 'usb_wake_storage_under_test.h').write_text(wake_source[start:end])
     for name in ('usb_hub_protocol_test', 'usb_superspeed_hub_test', 'usb_hub_async_test',
                  'usb_hub_poll_policy_test', 'usb_device_tree_test', 'xhci_port_state_test', 'usb_root_reset_test',
-                 'usb_storage_write_test', 'usb_storage_wait_test', 'scsi_retry_test'):
+                 'usb_storage_write_test', 'usb_storage_wait_test', 'scsi_retry_test',
+                 'usb_wake_retry_test', 'usb_wake_storage_test'):
         binary = OUT / name
         subprocess.run(['clang++', '-std=c++20', '-O1', '-g', '-no-pie', '-fsanitize=address,undefined',
                         '-I.', '-Isrc/drivers', str(ROOT / 'tests' / (name + '.cpp')), '-o', str(binary)], cwd=ROOT, check=True)

@@ -1,8 +1,406 @@
 # Verification guide
 
-Updated 2026-12-05. Run commands from the repository root in WSL/Linux.
+Updated 2026-12-13. Run commands from the repository root in WSL/Linux.
 Use current build artifacts, clang sanitizers, QEMU, OVMF and e2fsprogs as needed.
 Build/setup instructions are in [README](../README.md).
+
+## E470 sleep integration
+
+The owner confirmed the remaining hardware endurance checks passed and
+authorized normal-boot integration. `wyzar-usb.img` is now the standard
+integrated image: boot the ordinary **WyzarOS** entry without an E470
+command line or diagnostic menu selection. Automatic S3 selection requires
+the validated Lenovo TP-R0D firmware/EC fingerprint, owned native EC event
+backend, matching legacy ACPI registers and all detected CPUs online without
+x2APIC. Existing Intel display, renderer, controller and mounted USB-root
+checks still gate availability. Full graphics, cursor, video, HDA and SMP
+restoration follow the validated multicore path. Other physical platforms
+retain their existing S1/unavailable behavior.
+
+The tested QEMU q35 TCG counterpart also auto-selects S3 when firmware exposes
+it, only with BOCHS/BXPC identity, its 0x600/0x604 fixed-event register layout,
+SCI 9 and matching multicore topology. It exercises the default-entry path
+without pretending to emulate Intel cursor/video or the E470 EC.
+
+Host selection tests reject modified OEM/table identities, missing EC
+ownership/fingerprint, wrong registers/state, missing CPUs, x2APIC and
+unmatched hypervisor/chipset profiles. Normal-entry verification commands:
+
+```sh
+make test-battery
+IASL=/path/to/iasl python3 tests/qemu_e470_compositor_resume_test.py wyzar-usb.img --normal-boot --cycles 5 --exfat --firmware-status --power-button
+python3 tests/qemu_e470_video_resume_test.py wyzar-usb.img --normal-boot
+python3 tests/qemu_e470_compositor_resume_test.py wyzar-usb.img --normal-boot --final-action restart
+```
+
+All four checks passed for the integrated image. The normal-entry endurance
+run completed five wakes with four CPUs online, compositor on CPU 2, recorded
+audio, exFAT/root writes, firmware sleep-status transitions and power-button
+sleep, followed by clean shutdown and filesystem checks. Separate runs passed
+active/paused video restoration and two wakes followed by guest restart.
+QEMU uses software graphics; native Intel graphics coverage comes from the
+previous hardware tests. Initial integration image SHA-256:
+`8164c1fcd00085ef64cdd06a53cf9b1f7578b699e8489f56208320ccc6f17f45`.
+
+The video test seeds the original clip only into its private clone; the
+standard image does not require a bundled test video. Diagnostic E470 entries
+remain available with `tools/make_usb_image.py --e470-sleep`, but are not
+needed for normal operation. The owner accepted the normal-entry integration
+after hardware testing, including the reported four-hour sleep below. On
+2026-12-13 the six superseded E470 test images were removed at the owner's
+request; `wyzar-usb.img` is the current image. Historical candidate names and
+hashes below are retained as the bring-up record.
+
+### Production power logging
+
+Normal builds now use `POWER_DIAGNOSTICS=0`. Verbose EC/HKEY setup, event
+codes, audio-control messages and native S3 verification logs require
+`POWER_DIAGNOSTICS=1`. The flag also removes diagnostic-only Fn/EC snapshots,
+the timed wake monitor, observational OSIF/H8DR/LNUX evaluations and GPE-info
+reads from the normal path. Firmware initialization, EC burst rearm, hotkey
+readback, keyboard repeat and input-service timings remain functional in both
+configurations. Warnings/errors and basic sleep/resume status stay enabled.
+QEMU's port 0xe9 test traces remain independent of the desktop log so the
+normal image can still be checked without enabling native diagnostics.
+
+Both flag configurations build, and sanitizer tests cover disabled diagnostic
+side effects plus battery scheduling and audio/EC protocols. Quiet-image
+regressions inspect the actual kernel boot log as well as exercising devices:
+
+```sh
+python3 tests/qemu_e470_compositor_resume_test.py wyzar-usb.img --normal-boot --quiet-power --exfat --cycles 3
+python3 tests/qemu_e470_compositor_resume_test.py wyzar-usb.img --normal-boot --quiet-power --remove-root
+```
+
+Both runs passed: three audio/exFAT wakes retained four CPUs and compositor
+placement, and the missing-drive case retained input/rendering and shutdown.
+Boot-log assertions confirmed verbose messages were absent while the missing-
+drive warning remained visible. Filesystem integrity checks passed.
+
+Current quiet image SHA-256:
+`f948d33ee9040a4cb01003151d0a257f501bbacc123c9fed125514350f09778c`.
+The owner subsequently returned
+`.storage-test/e470-main-quiet-four-hour-bootlog.txt` and reported a four-hour
+sleep. The normal entry auto-selected E470 S3; the capture contains one power-
+button suspend and completed desktop resume. Both USB disks were rediscovered,
+the hardware cursor latch passed after wake, the compositor presented on its
+secondary CPU and the audio-key mode readback succeeded. No missing-system-
+disk warning, GPU fallback or EC timeout appears. The elapsed sleep duration
+comes from the owner's report; this log does not timestamp the suspended interval.
+The unsupported SCSI cache-flush response and unrelated root-port enumeration
+failures also occur before sleep. Actual key delivery and native battery-worker
+CPU changes cannot be established from this quiet log alone.
+
+### Missing boot drive on wake
+
+The owner found that removing the boot drive during S3 resumed the desktop
+briefly, then froze it. The root-identity failure called the diagnostic
+`finish()` halt while holding storage, USB, EC, audio and video ownership.
+The normal disk-backed path now leaves the missing/changed disk offline,
+disables further sleep, unwinds those owners and completes input/EC rearming.
+It reports the failure in Boot Log and raises that window when available.
+Reconnect the original boot drive and restart: existing root handles are
+deliberately not rebound to newly attached media. Diagnostic test-stick
+failures still use the test exit rather than publishing unverified media.
+
+Regression commands remove the actual emulated boot device while suspended,
+then check disabled Sleep, responsive PS/2 menu navigation, continued frame
+composition and power actions through the resident Start menu:
+
+```sh
+python3 tests/qemu_e470_compositor_resume_test.py wyzar-usb.img --normal-boot --remove-root
+python3 tests/qemu_e470_compositor_resume_test.py wyzar-usb.img --normal-boot --remove-root --final-action restart
+python3 tests/qemu_e470_compositor_resume_test.py wyzar-usb.img --normal-boot
+```
+
+Updated image SHA-256:
+`f585b178310275470633d1a6a0aa95abd0d522c2dfeb3497eeba58e6d0088cff`.
+The kernel/image build and all three regression commands passed. Both removed-
+drive cases retained responsive menus and rendering and completed their power
+action; the connected-drive run completed two normal wakes with verified USB
+writes. Filesystem integrity checks passed for all three private image clones.
+Physical acceptance of this removed-drive recovery remains pending.
+
+### Hardware bring-up and validation history (December 11--13)
+
+The owner confirmed built-in volume keys across two S3 cycles with EC burst
+rearming, then confirmed the fast-repeat image restores responsive held-key
+input. Hardware cursor restore subsequently passed three cycles and visual
+checks. At that stage the hardware baseline was `wyzar-e470-cursor-resume.img`.
+QEMU passed three wakes with
+boot/wake repeat acknowledgements, four online CPUs, compositor on CPU 2,
+recorded audio, external exFAT storage, persistent USB-root writes and AML
+`_SST` arguments. These are scoped results, not complete hardware coverage.
+
+The video-resume candidate now enables cursor, video-engine bring-up and the
+video presentation probe in the experimental full-graphics entries. The
+blitter-only entry continues to omit these features. Software playback alone
+does not validate hardware decoding; inspect the boot log and player report.
+
+| Order | Remaining work | Hardware acceptance |
+| --- | --- | --- |
+| 1 | Hardware cursor suspend/resume: release cursor ownership before firmware handoff; restore GGTT mapping, buffer/watermark state and verify latch before enabling the WM hook | Move pointer, drag windows, resize in all directions and check text cursor shapes before/after several wakes; no invisible, duplicate or frozen pointer; software fallback on failure |
+| 2 | Video engine and presentation: stop accepting jobs, settle/cancel in-flight work and preserve surface ownership; rebuild GPU mappings/context and verify decode/presentation after wake | Start video after wake; sleep paused and playing; resume, seek, resize, fullscreen and close/reopen; verify audio synchronization, GPU path and no stale surface or hang |
+| 3 | Combined hardware endurance and device checks | At least 20 mixed idle/loaded cycles plus a longer sleep; verify PS/2 repeat/modifiers/trackpad, USB keyboard/media keys, hotplugged storage and file integrity, speakers/headphones, battery/AC reporting and clock; shutdown/restart after wake |
+| 4 | Normal-boot integration | Select the validated E470 S3 backend through platform/capability detection; run the same checks from the ordinary OS entry, retaining explicit diagnostics for unsupported machines and failed restore |
+
+Power-button wake is tested on this machine. Lid wake, other wake sources,
+other ThinkPads and other PC models require separate validation. Preserve
+the successful hardware baseline while enabling each remaining subsystem.
+QEMU cannot prove Intel cursor latch, native EC event generation or Intel
+hardware video behavior.
+
+### Hardware cursor candidate
+
+`wyzar-e470-cursor-resume.img` retains the EC burst rearm and fast PS/2 repeat.
+Use **E470 sleep (multicore + full graphics)**. The blitter-only entry keeps
+the software cursor. The full-graphics entry enables the same cursor latch
+probe used by normal boot. The cursor sprites remain pinned and are reused
+across wake; `gpu_cursor_prepare` rebuilds their GGTT mapping without another
+allocation each cycle.
+
+Before firmware sleep, with the compositor parked, the WM hardware hook is
+removed and the original cursor control, position, base, display-buffer and
+watermark registers are restored. A bounded frame-boundary check confirms
+the disabled cursor state. Failure cancels sleep. After graphics restore and
+before releasing the compositor, cursor preparation revalidates the pipe,
+buffer reservation and transparent-sprite latch. Failure retains the software
+cursor. Pre-sleep cancellation also attempts to restore cursor operation.
+
+Host regressions cover firmware register restoration and CURBASE commit
+ordering on all three pipes, dropped register writes and repeated restoration.
+On the E470, check `GPU: Gen9 hardware cursor latch PASSED` at boot and
+`s3: hardware cursor released for firmware` / `s3: hardware cursor resumed`
+for each successful wake. A visible pointer alone can be software fallback;
+retain the boot log when reporting the result. Test pointer movement, all
+resize shapes, dragging, screen edges and screenshot selection before/after
+at least three sleeps, plus volume keys, held-key repeat and trackpad input.
+
+Candidate validation passed: kernel build, `make test-gpu` (including
+sanitized cursor/composition regressions), and the packaged three-wake QEMU
+audio/exFAT/multicore/firmware-status suite. Native Intel cursor restoration
+remains pending hardware validation. Image SHA-256:
+`6cca59c906fe68074375505c96e816982181db2f906a33540f8c2be1c9ac039e`.
+
+The returned hardware log (`.storage-test/e470-cursor-resume-hardware-bootlog.txt`)
+records one complete S3 cycle: hardware cursor latch passed at boot, cursor
+was released for firmware, latch passed again after wake and the hardware
+cursor resumed. The secondary-CPU compositor, both USB disks, keyboard
+repeat initialization, HDA and EC burst rearm also restored. No cursor
+fallback appears in this capture. This establishes one successful native
+cursor restore; visual checks and repeated-cycle coverage remain pending.
+
+The subsequent capture
+(`.storage-test/e470-cursor-resume-hardware-repeat-bootlog.txt`) records three
+complete S3 cycles: four cursor latch passes (boot plus each wake), three
+firmware handoffs and three hardware-cursor resumes, with no cursor fallback.
+Keyboard repeat initialization, secondary-core compositor, USB-root storage,
+HDA and EC burst rearm each restored three times. USB enumeration warnings
+for ports 6/7/9 also occur before the first sleep; both storage disks restore
+after all three wakes. These warnings remain separate USB compatibility
+findings, not evidence of a cursor regression. Visual behavior is not encoded
+in the log. The three-cycle cursor restore log check now passes.
+
+The owner then confirmed that the cursor looked perfect; the scoped native
+cursor acceptance check is complete.
+
+### Hardware video candidate
+
+Build with `make -j4 all`, then `python3 tools/make_e470_video_test.py`.
+The latter creates `wyzar-e470-video-resume.img` and an original 120-second
+720p H.264 Main-profile I/P clip with AAC in `/home/e470-video-sleep-test.mp4`.
+It verifies the packaged clip hash and ext4 consistency. Select the multicore
+full-graphics boot entry.
+
+Sleep blocks new decode/presentation calls, waits for active producers and
+holds the decoder lock. It retires pending hardware work without consuming
+the caller's ticket or copying into user memory. Ready/published jobs,
+decode surfaces, reader pins and prediction references remain intact. Wake
+rebinds existing PPGTT/GGTT video storage and runs a bounded VCS command/fence
+check, then stops the ring again. It never reruns the boot decode/color probes
+over a live video's pixels. The original pending result is collected once
+without waiting on the fence overwritten by the wake check. Restore failure
+disables hardware video and leaves storage pinned for CPU fallback.
+If the player exits while sleep owns the decoder lock, its abandoned ticket
+is recorded and discarded before unlocking; it cannot block a later stream.
+
+On hardware, verify the boot VCS AVC and I420/NV12 probe PASS messages. Test:
+
+1. Sleep/wake with the player closed, then open the bundled Home clip.
+2. Sleep while it plays; verify motion, sound, seeking and fullscreen after wake.
+3. Pause, sleep/wake and confirm it stays paused; resume, resize and close/reopen.
+4. Confirm cursor, volume keys and held-key repeat still behave normally.
+
+Each wake should log `s3: hardware video engine and frame mappings resumed`.
+Close the player normally to save `/home/video-status.txt`, and export that
+plus `bootlog.txt`. Increasing `vcs_frames`, nonzero verification masks and
+direct-presentation counters distinguish hardware work from software fallback.
+Fallback codes and visual/audio behavior still require interpretation.
+
+Host checks cover deferred decode retirement/collection, producer gating,
+preserved job states/readers, mapping failures and mapping reuse without new
+allocations. `qemu_e470_video_resume_test.py IMAGE` checks active and paused
+Video Player continuity from the bundled USB clip; it cannot emulate Intel
+video hardware. The existing three-wake audio/exFAT/multicore suite remains
+required alongside this new scenario.
+
+Video candidate image SHA-256:
+`d7d39827c6ea8ddfbb1709590c988856ce0f0eee50fc97a1fdc6e455ccc59d3e`.
+The cursor baseline remains unchanged. The generated clip's SHA-256 is
+`87b0912af35b640e3262643eafca190b741e657acb191dd6533ec441a863de30`.
+
+Final candidate validation passed: kernel build, sanitized GPU render/video
+and AVC collection regressions (including abandoned tickets), active/paused
+Video Player S3 with OS-menu shutdown, and three audio/exFAT/multicore/AML
+status wakes. Native Intel decoder and video presentation resume still need
+the E470 log, player report and visual/audio confirmation.
+
+The returned native video capture
+(`.storage-test/e470-video-resume-hardware-bootlog.txt`) records three complete
+wakes, three VCS command tests with result zero, three video mapping/engine
+restores and three hardware-cursor restores, with no video restore failure.
+Boot AVC 720p/1080p and I420/NV12 probes passed. The supplied final player
+report (`.storage-test/e470-video-resume-hardware-status.txt`) covers about
+5.1 seconds: 159 VCS frames, verification mask 3, fallback 0, 153 zero-copy
+publications, zero readbacks, 156/156 completed RCS jobs, no RCS error, no
+late drops/audio starvations and maximum reported A/V lag 3 ms. This supports
+native video restore and hardware playback; it is not a full-duration
+endurance trace or an independent record of playing/paused state at S3 entry.
+Visual/audio confirmation and combined endurance remain outstanding.
+
+The owner confirmed active and paused playback looked and sounded perfect.
+The scoped hardware-video acceptance check is complete.
+
+### Endurance log retention
+
+The subsequent endurance capture
+(`.storage-test/e470-endurance-hardware-bootlog.txt`) is exactly 65,535 bytes:
+the old kernel log filled after three complete wakes and cut off during the
+fourth preparation. It cannot establish how many later cycles occurred.
+The three retained cycles restored video, cursor, keyboard, compositor,
+audio, EC event delivery and USB-root storage; all twelve logged EC failure
+flags are zero. The owner reports additional tests ran normally.
+
+`wyzar-e470-endurance.img` uses a 2 MiB log for S3 builds, an explicit
+BUFFER FULL marker if it eventually fills, and a per-boot completed-wake
+counter after device/event restoration. Driver logic is unchanged. The EC
+boolean diagnostic now says healthy/FAILED rather than printing a misleading
+"driver failed" label followed by zero. EC event 0x7B is labelled as a CPU
+performance-capability notification, following the captured `_Q7B` AML.
+
+Host ASan/UBSan tests exercise log reads past 64 KiB, full-size VFS stat/read,
+bounded overflow and stable overflow markers for 64 KiB, 768 KiB and 2 MiB
+builds. Use this image for the remaining endurance checklist, recording
+actual cycle count and observations alongside the exported log; the longer
+log does not replace visual, battery, clock or file-integrity checks.
+
+The endurance image passed its build and three-wake QEMU audio/exFAT/
+multicore/firmware-status regression. The linked kernel contains a 2 MiB
+`g_klog_buffer`. SHA-256:
+`376ba279ab0a6994d03cfbe4d25aaf1da1f6babe8d09a4540bcfd36a826b25a5`.
+
+### Awake power button and battery-worker idle cost
+
+The next native capture (`.storage-test/e470-endurance-issues-bootlog.txt`)
+records ten completed wakes with ten cursor/video restores and no sleep
+cancellation. The owner reports the awake power button does not initiate
+Sleep and the battery service continuously consumes more than 2% CPU.
+These are separate from power-button wake, which was already armed.
+
+`wyzar-e470-power-idle.img` installs the legacy ACPI fixed power-button
+handler on supported FADTs. The handler only records a pending request; the
+worker routes it to the normal desktop Sleep action after releasing EC
+ownership. Unsupported/unavailable Sleep is logged and ignored. Wake clears
+the fixed power-button status before restoring its enable bit, preventing
+the wake press from being replayed as a new Sleep request. The QEMU wake
+suite's `--power-button` option requests its first sleep via `system_powerdown`
+instead of the start menu and verifies continued activity after waking.
+
+The same image reduces full SCI scans and idle HKEY AML reads (see BATTERY)
+and adds whole-worker CPU counters. Recheck Task Manager at idle and export
+`/run/battery.txt` after at least 15 seconds, and again after ten more seconds
+if idle CPU remains high. Further battery-sample/EC/event profiling may be
+needed; the observed native 2% has not yet been measured with this candidate.
+
+USB keyboard S3 wake is not configured. The current backend masks runtime
+GPEs and halts xHCI; it does not arm keyboard remote wake, the upstream wake
+path or the ACPI wake resource/GPE. A USB key not waking this build is an
+unsupported feature, not evidence that the resume restore failed. Keep using
+the power button for wake during this phase.
+
+The supplied player report (`.storage-test/e470-endurance-issues-video-status.txt`)
+is for a different 720p file: zero VCS frames but 2475 completed RCS jobs and
+zero RCS errors. It used software decoding with GPU presentation. The report
+does not establish why hardware decode was not selected or distinguish its
+roughly 2.8-second maximum publication gap from intentional S3 downtime.
+
+The power/idle candidate passed its build, sanitized battery/poll policy
+tests and three QEMU audio/exFAT/multicore/AML-status wakes with the first
+sleep requested by the ACPI power-button event. Native button behavior and
+idle CPU remain pending. Image SHA-256:
+`ff0e67a8a533c9826a59364797757de1b12d1b83de6350c12069d1fac69ebb17`.
+
+### Missing Kingston after power-button wake
+
+The next capture (`.storage-test/e470-power-idle-hardware-bootlog.txt`) shows
+the awake power button successfully requested Sleep. Kingston had mounted
+before sleep, failed its initial 8-byte descriptor read after wake, and failed
+the one existing automatic retry. The USB system disk, hardware video/cursor
+and compositor restored. Kingston returned after unplug/replug and mounted
+as `/mnt/Kingston`. The owner clarified the missing drive was after wake,
+not a fresh boot. This is a real USB resume failure rather than an EC-driver
+failure or a false log label.
+
+`wyzar-e470-usb-retry.img` permits up to three retries of that known connected
+root device, after 500, 1500 and 3000 ms within the existing five-second
+settle window. It does not reset the entire controller or unrelated ports.
+Different live devices, hubs and disconnected ports remain excluded, and
+the existing sector/partition identity checks still gate adoption into open
+filesystem handles. Retry port/attempt numbers are logged. Hardware recovery
+on Kingston still requires validation; extra retries do not prove the
+underlying descriptor-read failure has been eliminated.
+
+Host tests exercise the real extracted wake-settle routine with a drive
+that becomes ready only on its second retry, exhausted retries, a different
+device and physical disconnection, while asserting the working system-drive
+port is never reset. Independent policy tests cover deadlines and per-device
+budgets. These run with the existing USB hub/root/storage regressions.
+
+The idle firmware events are not evidence of keyboard presses: `_Q7B` is a
+CPU performance notification, `_Q88` notifies the discrete GPU, and `_Q26` /
+`_Q27` handle AC-connected/disconnected transitions in the captured DSDT.
+The generic diagnostic prefix is now EC rather than Hotkeys. AC methods
+include a firmware-requested 500 ms sleep, which is not itself proof of a
+500 ms CPU stall. The owner observed a brief 60-to-53 FPS dip when unplugging
+a cable; cable identity and its cause remain unconfirmed. The candidate
+records event CPU/elapsed maxima in `/run/battery.txt` and logs events using
+at least 5 ms of scheduled CPU time, to help investigate without bypassing
+the firmware methods.
+
+The USB retry candidate passed the kernel build, sanitized USB regression
+suite (including extracted wake recovery) and three QEMU power-button/menu
+wakes with audio, exFAT writes, keyboard setup and four online CPUs.
+SHA-256: `3e87520e6cb3df411a47e7f9dd3c76520415eb693a924f3ed61690aa7caccd85`.
+
+The returned native captures (`.storage-test/e470-usb-retry-hardware-boot.log`
+and `e470-usb-retry-hardware-battery.txt`) show four completed wakes, four
+Kingston and system-disk restores, four video/cursor restores, no missing
+disk or connection-change records, no retries and no EC failures. The owner
+suggests the earlier drive issue may have involved jostling the connector.
+This clean capture supports continuing testing, but neither proves that
+physical explanation nor exercises the newly added retry path on hardware.
+
+At sample tick 200092 ms the worker reports 1695103 us of scheduled CPU
+across 8908 iterations: an uptime-normalized average of about 0.85% of one
+CPU, not a steady-idle window measurement. A battery sample itself used
+13583 us over 41 ms elapsed. AC was connected at 99%, rate zero and EC healthy.
+Firmware event timings include roughly 51--55 ms CPU-accounted AC-disconnect
+handlers and a maximum 75.474 ms CPU-accounted 0x7B event. Such bursts are
+consistent with a brief FPS dip, but the log lacks synchronized frame timing
+to establish causality. The event elapsed metric currently uses PIT ticks,
+so zero elapsed there must not be interpreted as instantaneous execution
+when those ticks cannot advance (for example while interrupts are blocked).
+Remaining endurance/long-sleep checks should use the current candidate.
 
 Native apps default to `USER_OPT=-O2`, independently of kernel `OPT=-O0`.
 Their drawing runs in userspace; unoptimized app builds can leave the initial

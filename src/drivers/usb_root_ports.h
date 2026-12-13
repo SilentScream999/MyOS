@@ -16,10 +16,10 @@ static bool usb_root_command(XHCIController* hc, uint32_t control, uint64_t para
         USB_Response r = get_usb_command_response(hc, 1);
         if (!r.gotresponse) continue;
         if (returned_slot) *returned_slot = (r.ctrl >> 24) & 255;
-        if ((r.event->status >> 24) == 1) return true;
+        if ((r.status >> 24) == 1) return true;
         char detail[32];
         print((char*)"[usb] Root command failed, completion:");
-        to_str(r.event->status >> 24, detail); print(detail);
+        to_str(r.status >> 24, detail); print(detail);
         return false;
     } while (_usb_rdtsc() < end);
     print((char*)"[usb] Root command timed out; other ports retained.");

@@ -437,6 +437,7 @@ void _start() {
             print("  play <path.mp3> - Play MP3 music (Ctrl+C stops)\n");
             print("  audio volume <0..100> | audio mute | audio status\n");
             print("  audio hotkeys   - Capture Fn keys/firmware to /home/fnkeys.bin\n");
+            print("  audio specialkeys - Capture other Fn keys to /home/specialkeys.bin\n");
             print("  power <path>    - Save CPU/GPU power diagnostic report\n");
             print("  audio test [speaker|headphone|line] - Play a short test tone\n");
             print("    Add 'alt' to test another advertised DAC for that output\n");
@@ -457,8 +458,11 @@ void _start() {
                 else if(code==130)print("^C\n");
                 sys_ttyflush_input();sys_ttyecho(1);
             }
-        } else if (streq(buf,"audio hotkeys",13)&&!buf[13]) {
-            int64_t pid;const char* app="/share/system/fn_diag.elf";const char* output="/home/fnkeys.bin";
+        } else if ((streq(buf,"audio hotkeys",13)&&!buf[13]) ||
+                   (streq(buf,"audio specialkeys",17)&&!buf[17])) {
+            int special=streq(buf,"audio specialkeys",17);
+            int64_t pid;const char* app=special?"/share/system/fn_special_diag.elf":"/share/system/fn_diag.elf";
+            const char* output=special?"/home/specialkeys.bin":"/home/fnkeys.bin";
             sys_ttyecho(0);
             __asm__ volatile("syscall":"=a"(pid):"a"(216UL),"D"(app),"S"(output),"d"(1UL):"rcx","r11","memory");
             uint64_t code=0;

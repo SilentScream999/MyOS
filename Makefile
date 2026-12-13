@@ -5,9 +5,18 @@ LD=ld.lld
 
 .PHONY: test-battery
 test-battery:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DPOWER_DIAGNOSTICS=0 -I. tests/power_diagnostics_test.cpp -o .storage-test/power-diagnostics-off-test
+	.storage-test/power-diagnostics-off-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DPOWER_DIAGNOSTICS=1 -I. tests/power_diagnostics_test.cpp -o .storage-test/power-diagnostics-on-test
+	.storage-test/power-diagnostics-on-test
 	mkdir -p .storage-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/battery_test.cpp -o .storage-test/battery-test
 	.storage-test/battery-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/acpi_runtime_poll_test.cpp -o .storage-test/acpi-runtime-poll-test
+	.storage-test/acpi-runtime-poll-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/acpi_s3_platform_test.cpp -o .storage-test/acpi-s3-platform-test
+	.storage-test/acpi-s3-platform-test
 
 LIMINE_BIN = limine/limine
 
@@ -84,6 +93,8 @@ RTC_UTC_OFFSET_MIN ?= 0
 CLOCK_SHOW_SECONDS ?= 0
 # Extra boot performance counters are opt-in; normal logs retain errors/status.
 BOOT_DIAGNOSTICS ?= 0
+# Verbose sleep, EC, ThinkPad hotkey and wake snapshots; errors remain enabled.
+POWER_DIAGNOSTICS ?= 0
 # AP startup and a pinned compositor; application scheduling stays on the BSP.
 # SMP=0 omits Limine's MP request for firmware troubleshooting.
 SMP ?= 1
@@ -112,7 +123,7 @@ CXXFLAGS = $(CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -mno-red-zone -DGPU_BR
            -DSMP_GPU_WAIT_US=$(SMP_GPU_WAIT_US) \
            -DGPU_SCANOUT_COPY_AUTO=$(GPU_SCANOUT_COPY_AUTO) \
            -DCLOCK_UTC_OFFSET_MIN=$(CLOCK_UTC_OFFSET_MIN) -DCLOCK_SHOW_SECONDS=$(CLOCK_SHOW_SECONDS) -DRTC_UTC_OFFSET_MIN=$(RTC_UTC_OFFSET_MIN) \
-           -DBOOT_DIAGNOSTICS=$(BOOT_DIAGNOSTICS)
+           -DBOOT_DIAGNOSTICS=$(BOOT_DIAGNOSTICS) -DPOWER_DIAGNOSTICS=$(POWER_DIAGNOSTICS)
 
 LDFLAGS=-nostdlib -z max-page-size=0x1000
 
@@ -159,6 +170,8 @@ test-gpu-perf: test-gpu-alpha-wait
 	.storage-test/live-log-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DSTORAGE_HOST_TEST=1 -DGPU_FRAME_DIAGNOSTICS=1 -I. -iquote src/core -iquote src/drivers tests/live_log_test.cpp -o .storage-test/live-log-test-large
 	.storage-test/live-log-test-large
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DSTORAGE_HOST_TEST=1 -DWYZAR_S3_RUNTIME=1 -I. -iquote src/core -iquote src/drivers tests/live_log_test.cpp -o .storage-test/live-log-test-s3
+	.storage-test/live-log-test-s3
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DGPU_WORKLOAD=1 -I. -Isrc/gui tests/gpu_workload_test.cpp -o .storage-test/gpu-workload-test
 	.storage-test/gpu-workload-test
 
@@ -176,8 +189,21 @@ all: wyzar init.elf counter.elf win_test.elf gpu_test.elf initrd.tar
 # Backward compatibility alias
 myos: wyzar
 
-wyzar: $(OBJ) $(EXT4_OBJ) linker.ld
-	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(OBJ) $(EXT4_OBJ)
+wyzar: $(OBJ) $(EXT4_OBJ) .storage-test/s3-wake.o linker.ld
+	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(filter %.o,$^)
+
+# Destructive wake checkpoints are selected only by the separate probe kernel.
+.storage-test/kernel-s3-probe.o: src/kernel.cpp .storage-test/kernel-config
+	$(CXX) $(CXXFLAGS) -DACPI_S3_PROBE=1 -MMD -MP -I. -c $< -o $@
+
+.storage-test/s3-wake.o: src/arch/s3_wake.S
+	@mkdir -p .storage-test
+	$(CC) -target x86_64-elf -c $< -o $@
+
+.storage-test/wyzar-s3-probe: .storage-test/kernel-s3-probe.o .storage-test/s3-wake.o $(filter-out src/kernel.o,$(OBJ)) $(EXT4_OBJ) linker.ld
+	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(filter %.o,$^)
+
+-include .storage-test/kernel-s3-probe.d
 
 $(EXT4_OBJ): %.o: %.c
 	$(CC) -Isrc/fs/ext4_libc $(CFLAGS) -std=gnu11 $(EXT4_CONFIG) $(EXT4_INC) -MMD -MP -c $< -o $@
@@ -371,6 +397,12 @@ user/fn_diag.o: user/fn_diag.cpp src/drivers/fn_trace.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
 fn_diag.elf: user/fn_diag.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
+
+user/fn_special_diag.o: user/fn_diag.cpp src/drivers/fn_trace.h
+	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -DFN_SPECIAL_CAPTURE=1 -I. -c $< -o $@
+
+fn_special_diag.elf: user/fn_special_diag.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/power_diag.o: user/power_diag.cpp src/drivers/power_diag.h .storage-test/user-config
@@ -605,7 +637,7 @@ build/console.elf: user/console.o
 win_test.elf: user/win_test.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
+initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf fn_special_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
 	rm -rf initrd_root
 	mkdir -p initrd_root/bin
 	cp init.elf initrd_root/bin/
@@ -618,7 +650,7 @@ initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) i
 	mkdir -p initrd_root/share/system
 	cp $(HELPER_PACKAGES) initrd_root/share/system/
 	cp mp3_player.elf initrd_root/share/system/
-	cp fn_diag.elf initrd_root/share/system/
+	cp fn_diag.elf fn_special_diag.elf initrd_root/share/system/
 	cp power_diag.elf initrd_root/share/system/
 	cp build/console.elf initrd_root/share/system/
 	mkdir -p initrd_root/share/fonts
@@ -744,7 +776,7 @@ clean:
 	rm -rf build/doom
 	rm -f user/extract.o extract.elf
 	rm -f user/file_search.o user/archive_manager.o user/archive_inflate.o file_search.elf archive_manager.elf
-	rm -f user/fn_diag.o fn_diag.elf
+	rm -f user/fn_diag.o fn_diag.elf user/fn_special_diag.o fn_special_diag.elf
 	rm -f user/power_diag.o power_diag.elf
 	rm -f user/mp3_player.o mp3_player.elf
 	rm -f user/music_player.o music_player.elf music_player.wiz

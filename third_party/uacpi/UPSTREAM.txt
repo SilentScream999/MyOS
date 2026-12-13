@@ -1,4 +1,7 @@
 uACPI https://github.com/uACPI/uACPI
 Commit c0edecef62bcac6ce3f783540099190bafadadda (7.0.0)
-Vendored include/ and source/ unchanged. MIT license in LICENSE.
+MIT license in LICENSE.
+Local change in source/interpreter.c: native control-method arguments use
+ARG references, matching AML method calls and allowing firmware methods to
+modify Arg0..Arg6 (including E470 HKEY.MHKM's Decrement(Arg0)).
 Wyzar host integration: src/drivers/battery_acpi.h.

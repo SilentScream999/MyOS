@@ -206,7 +206,8 @@ struct USBDevice {
 
 struct USB_Response {
 	bool gotresponse;
-	TRB* event;
+	uint64_t parameter;
+	uint32_t status;
 	uint32_t type;
 	uint32_t ctrl;
 };

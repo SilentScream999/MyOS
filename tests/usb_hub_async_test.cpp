@@ -52,7 +52,7 @@ static bool event(uint64_t pointer, uint32_t code = 1, uint32_t residual = 0,
                   uint8_t slot = 7, uint8_t dci = 1, XHCIController* hc = &controller) {
     TRB trb = {}; trb.parameter = pointer; trb.status = (code << 24) | residual;
     USB_Response response = {}; response.type = 32; response.ctrl = ((uint32_t)slot << 24) | ((uint32_t)dci << 16);
-    response.event = &trb;
+    response.parameter = trb.parameter; response.status = trb.status;
     return hub_dispatch_control(hc, response);
 }
 static void status(uint8_t presence = 0, uint8_t change = 0) {

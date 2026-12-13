@@ -1354,16 +1354,7 @@ static bool gpu_video_unbind_decode(unsigned index){
 static int64_t sys_video_present(int id,uint64_t addr,uint64_t size){
     return gpu_video::publish(id,addr,size);
 }
-static bool gpu_render_initialize() {
-    if(!GPU_RENDER || !g_gpu_render_gfx ||
-       (uint64_t)fb->pitch*fb->height>RENDER_SOURCE_VA-RENDER_MASTER_VA)return false;
-    print((char*)"GPU: initializing experimental Gen9 logical render context");
-    print((char*)"GPU: direct rendering with Gen9 workarounds (SCORE v11)");
-    g_render_storage=gpu_alloc_aligned(GPU_RENDER_OWNED_BYTES);
-    g_render_pml4=render_new_table();
-    if(!g_render_storage||!g_render_pml4){
-        print((char*)"GPU: render context allocation failed");return false;
-    }
+static bool render_power_up(){
     if(!render_forcewake())return false;
     if((g_igpu.devid>>8)==0x59&&!render_disable_firmware_power_gating()){
         print((char*)"GPU: firmware power-gating disable failed");
@@ -1385,6 +1376,19 @@ static bool gpu_render_initialize() {
         if((gam_after&((1u<<25)|(1u<<8)))!=((1u<<25)|(1u<<8))||
            !(clock_after&(1u<<14)))return false;
     }
+    return true;
+}
+static bool gpu_render_initialize() {
+    if(!GPU_RENDER || !g_gpu_render_gfx ||
+       (uint64_t)fb->pitch*fb->height>RENDER_SOURCE_VA-RENDER_MASTER_VA)return false;
+    print((char*)"GPU: initializing experimental Gen9 logical render context");
+    print((char*)"GPU: direct rendering with Gen9 workarounds (SCORE v11)");
+    g_render_storage=gpu_alloc_aligned(GPU_RENDER_OWNED_BYTES);
+    g_render_pml4=render_new_table();
+    if(!g_render_storage||!g_render_pml4){
+        print((char*)"GPU: render context allocation failed");return false;
+    }
+    if(!render_power_up())return false;
     uint32_t fuse2=render_read(0x9120),eu_disable[3]{};
     for(unsigned s=0;s<3;++s)
         if(fuse2&(1u<<(25+s)))eu_disable[s]=render_read(0x9134+4*s);

@@ -116,6 +116,7 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
             put('share/system/console.elf', (root / 'build/console.elf').read_bytes())
         put('share/system/mp3_player.elf', (root / 'mp3_player.elf').read_bytes())
         put('share/system/fn_diag.elf', (root / 'fn_diag.elf').read_bytes())
+        put('share/system/fn_special_diag.elf', (root / 'fn_special_diag.elf').read_bytes())
         put('share/system/power_diag.elf', (root / 'power_diag.elf').read_bytes())
         # Required apps must exist. Silently skipping an unbuilt app creates
         # a successful-looking image whose /bin differs from recovery/initrd.

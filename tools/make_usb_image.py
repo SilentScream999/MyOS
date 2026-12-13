@@ -286,6 +286,7 @@ def main():
     parser.add_argument('--output', type=Path, default=Path('wyzar-usb.img'))
     parser.add_argument('--root-mib', type=int, help='Root capacity for new/fresh images (default 256 MiB)')
     parser.add_argument('--debug', action='store_true', help='Fixed 256 MiB root; skip automatic first-boot setup')
+    parser.add_argument('--e470-sleep', action='store_true', help='Add diagnostic E470 entries; supported S3 platforms are selected automatically in normal boot')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--update-boot', action='store_true', help='Refresh an existing image atomically, refreshing bundled system apps and preserving user files/settings; create it if missing')
     mode.add_argument('--fresh', action='store_true', help='Replace the complete image with a fresh one, ERASING saved files (refuses images in use)')
@@ -302,7 +303,17 @@ def main():
     }
     boot = Fat16Image(BOOT_SECTORS, 'WYZARBOOT', START)
     for target, source in files.items():
-        boot.add(target, (root / source).read_bytes())
+        data = (root / source).read_bytes()
+        if target == 'limine.conf' and args.e470_sleep:
+            config = data.decode().replace('\r\n', '\n').replace('timeout: 0', 'timeout: 8').replace('quiet: yes', 'quiet: no')
+            entry = config[config.index('/WyzarOS\n'):]
+            for label, mode in [('E470 sleep (blitter)', 'e470-s3-blitter'),
+                                ('E470 sleep (full graphics)', 'e470-s3'),
+                                ('E470 sleep (multicore + full graphics)', 'e470-s3-smp')]:
+                config += '\n' + entry.replace('/WyzarOS\n', f'/WyzarOS - {label}\n', 1)
+                config += f'\n    cmdline: {mode}\n'
+            data = config.encode()
+        boot.add(target, data)
     data_start = START + BOOT_SECTORS
     updating = args.output.exists() and args.update_boot and not args.fresh
     data_count = (args.root_mib * 2048) if args.root_mib is not None else EXT4_SECTORS

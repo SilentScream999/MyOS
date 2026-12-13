@@ -27,6 +27,7 @@ struct Job {
 };
 static Job jobs[slots];
 static bool cleanup_pending;
+static bool sleeping;
 static_assert(staging_bytes<=step&&output_bytes<=target_step);
 static uint32_t mapped_source(const void* pixels,uint64_t revision){
     if(revision)for(unsigned i=0;i<slots;++i){
@@ -146,8 +147,29 @@ static bool probe(){
     return true;
 }
 static bool available(){return ready&&g_render_ready&&g_gpu_ready&&!g_gpu_quarantine_sources&&g_gpu_render_hook;}
+static bool producers_idle(){
+    for(auto& j:jobs)if(j.state==Job::Filling||j.state==Job::Drawing)return false;
+    return true;
+}
+// Keep Ready/Published jobs and reader pins intact. Rebind the same backing;
+// never replay the destructive boot color/decode probes over live frames.
+static bool restore_mappings(){
+    for(unsigned i=0;i<slots;++i){
+        auto& j=jobs[i];
+        if(!j.mapped)continue;
+        if(!j.input||!j.output||!render_map(base+i*step,j.input,staging_bytes)||
+           !render_map(target+i*target_step,j.output,output_bytes))return false;
+    }
+    for(unsigned i=0;i<video_pool::count;++i){
+        if(!video_pool::mapped[i])continue;
+        if(!video_pool::pixels[i]||!render_map(video_pool::va+i*video_pool::stride,
+                                             video_pool::pixels[i],video_pool::stride))return false;
+    }
+    return true;
+}
 static void release(Job& j){TtyIrqGuard guard;j.state=Job::Free;}
 static int64_t publish(int id,uint64_t addr,uint64_t size){
+    while(__atomic_load_n(&sleeping,__ATOMIC_ACQUIRE))sleep_ms(1);
     if(!available()||!g_current_task)return -1;
     Window* win=wm_find_window(id);
     if(!win||win->is_system||win->owner_pid!=g_current_task->pid)return -1;

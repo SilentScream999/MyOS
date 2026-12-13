@@ -27,7 +27,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='wyzar-ext4-test-') as directory:
         work = Path(directory)
         root = work / 'build'; root.mkdir()
-        for name in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf', 'mp3_player.elf', 'fn_diag.elf', 'power_diag.elf'):
+        for name in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf', 'mp3_player.elf', 'fn_diag.elf', 'fn_special_diag.elf', 'power_diag.elf'):
             (root / name).write_bytes(b'first-' + name.encode())
         (root / 'wallpaper.raw').write_bytes(b'original wallpaper')
         packages = root / 'build/packages'
@@ -75,6 +75,7 @@ def main():
                 result.append((low if low<0x80000000 else low-0x100000000)+(extra&3)*0x100000000)
             return result
         personal_times=timestamps('/home/saved.txt')
+        assert read('/share/system/fn_special_diag.elf') == b'first-fn_special_diag.elf'
         assert read('/share/doom/freedoom1.wad') == b'first optional IWAD'
         assert read('/share/doom/IWAD-LICENSE.txt') == b'IWAD license'
         assert read('/share/doomgeneric-license.txt') == (ROOT / 'third_party/doomgeneric/LICENSE').read_bytes()
@@ -89,7 +90,7 @@ def main():
         (root / 'init.elf').write_bytes(b'new shell')
         # Simulate newly introduced apps missing from an existing installation.
         remove_new = work / 'remove-new-apps'
-        remove_new.write_text('rm /bin/archive_manager.wiz\nrm /bin/file_search.wiz\n')
+        remove_new.write_text('rm /bin/archive_manager.wiz\nrm /bin/file_search.wiz\nrm /share/system/fn_special_diag.elf\n')
         subprocess.run(['debugfs', '-w', '-f', str(remove_new), str(partition)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         data = partition.read_bytes()
         for name in bundled_packages() + helper_packages():
@@ -109,6 +110,7 @@ def main():
 
         assert read('/share/system/mp3_player.elf') == b'first-mp3_player.elf'
         assert read('/share/system/fn_diag.elf') == b'first-fn_diag.elf'
+        assert read('/share/system/fn_special_diag.elf') == b'first-fn_special_diag.elf'
         assert read('/share/system/power_diag.elf') == b'first-power_diag.elf'
         assert read('/share/minimp3-license.txt') == (ROOT / 'third_party/minimp3/LICENSE').read_bytes()
         assert read('/home/saved.txt') == b'personal document'

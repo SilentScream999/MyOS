@@ -82,10 +82,14 @@ def main():
                     time.sleep(.5)
                     q.command('screendump', {'filename': str(OUT / (label+'-menu.ppm'))})
                     width, pad = max(290,800*380//1080), max(10,800*14//1080)
-                    button_width = (width-pad*3)//2
-                    x = 6+pad+button_width//2+(button_width+pad if action=='shutdown' else 0)
-                    y = 800-bar-800*4//1080-max(52,800*64//1080)//2
-                    click(x, y, release=False)  # Guest can exit before a release event arrives.
+                    right=6+width-pad
+                    footer_bottom=800-bar-800*4//1080
+                    footer=max(52,800*64//1080)
+                    click(right-42,footer_bottom-footer//2)
+                    row=max(32,800*40//1080)
+                    top=footer_bottom-footer+pad-5-3*row-12
+                    y=top+6+(1 if action=='shutdown' else 2)*row+row//2
+                    click(right-70,y,release=False)  # Guest can exit before a release event arrives.
                 else:
                     q.type(action + '\n', pause=.1)
                 # -no-reboot makes a guest reset exit QEMU, just like poweroff.

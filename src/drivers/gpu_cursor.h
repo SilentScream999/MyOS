@@ -121,4 +121,22 @@ static void arm(Write write,unsigned offset,uint32_t pos,uint32_t surface){
     write(position+offset,pos);
     write(base+offset,surface);
 }
+
+struct FirmwareState {
+    uint32_t ctl,surface,pos,buffer,watermark;
+};
+
+// Return the borrowed cursor registers to firmware before its sleep handoff.
+// CURBASE must be written last to arm control/position and the buffer update.
+template<class Read,class Write>
+static bool restore_firmware(Read read,Write write,unsigned pipe,const FirmwareState& saved){
+    unsigned offset=pipe*0x1000;
+    if(read(watermark0+offset)!=saved.watermark)write(watermark0+offset,saved.watermark);
+    if(read(buffer_config+offset)!=saved.buffer)write(buffer_config+offset,saved.buffer);
+    write(control+offset,saved.ctl);
+    arm(write,offset,saved.pos,saved.surface);
+    return read(base+offset)==saved.surface&&read(position+offset)==saved.pos&&
+           read(control+offset)==saved.ctl&&read(buffer_config+offset)==saved.buffer&&
+           read(watermark0+offset)==saved.watermark;
+}
 }

@@ -10,7 +10,7 @@ struct XHCIController {};
 static XHCIController xhci_hc[MAX_CONTROLLERS];
 struct USBDevice { XHCIController* hc; uint8_t slot_id; };
 struct TRB { uint64_t parameter; uint32_t status, control; };
-struct USB_Response { bool gotresponse; TRB* event; uint32_t ctrl, type; };
+struct USB_Response { bool gotresponse; uint64_t parameter; uint32_t status, ctrl, type; };
 struct USBControlGuard {};
 static Task task{TaskState::RUNNING, 0};
 static Task* g_current_task = &task;
@@ -30,7 +30,7 @@ static void task_sleep_ms(uint64_t);
 static USB_Response get_usb_response_raw(XHCIController*, int) {
     if (events.empty()) return {};
     delivered = events.front(); events.pop_front();
-    return {true, &delivered, delivered.control, (delivered.control >> 10) & 63};
+    return {true, delivered.parameter, delivered.status, delivered.control, (delivered.control >> 10) & 63};
 }
 static bool usb_defer(XHCIController*, const USB_Response&);
 #include "../.storage-test/usb_storage_wait_under_test.h"
@@ -47,7 +47,7 @@ static void task_sleep_ms(uint64_t ms) {
         background_completion = false;
         task.state = TaskState::BLOCKED; task.wake_at_tick = 99999;
         TRB event{77, 1u << 24, control(32, 3, 5)};
-        USB_Response r{true, &event, event.control, 32};
+        USB_Response r{true, event.parameter, event.status, event.control, 32};
         assert(usb_storage_dispatch_completion(&xhci_hc[0], r));
         assert(task.state == TaskState::READY && task.wake_at_tick == 0);
         task.state = TaskState::RUNNING;
@@ -68,7 +68,7 @@ int main() {
     assert(!usb_storage_wait(&dev, 32, 88, 5, 512) && deferred == 3);
     assert(usb_storage_begin_wait(&dev, 33, 99, 0));
     TRB e{99, 1u << 24, control(33, 3, 0)};
-    USB_Response r{true, &e, e.control, 33};
+    USB_Response r{true, e.parameter, e.status, e.control, 33};
     assert(!usb_storage_dispatch_completion(&xhci_hc[1], r));
     assert(usb_storage_dispatch_completion(&xhci_hc[0], r));
     assert(usb_storage_wait(&dev, 33, 99, 0, 0));

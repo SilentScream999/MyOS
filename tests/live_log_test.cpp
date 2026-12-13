@@ -44,13 +44,28 @@ int main() {
     assert(memcmp(text, "first log grew", 14) == 0);
     vfs_close(&f);
     assert(vfs_unlink("/alias.txt") == -1);
+    if(KLOG_BUFFER_SIZE>65536){
+        while(g_klog_pos<65536)klog_putc('x');
+        constexpr char after[]="message beyond the old 64 KiB limit\n";
+        klog_print(after);
+        assert(vfs_open("/bootlog.txt",0,&f)==0);
+        f.offset=65536;
+        char retained[sizeof(after)]{};
+        assert(vfs_read(&f,retained,sizeof(after))==sizeof(after)-1);
+        assert(!strcmp(retained,after));
+        vfs_close(&f);
+    }
     for(unsigned i=0;i<KLOG_BUFFER_SIZE+16;++i)klog_putc('x');
     assert(g_klog_pos==KLOG_BUFFER_SIZE-1&&g_klog_buffer[g_klog_pos]==0);
     assert(vfs_stat("/bootlog.txt",&info)==0&&info.size==KLOG_BUFFER_SIZE-1);
     assert(vfs_open("/bootlog.txt",0,&f)==0);
     f.offset=KLOG_BUFFER_SIZE-17;
     assert(vfs_read(&f,text,16)==16);
-    for(unsigned i=0;i<16;++i)assert(text[i]=='x');
+    constexpr char ending[]="not retained.\n";
+    assert(!memcmp(text+16-(sizeof(ending)-1),ending,sizeof(ending)-1));
     assert(vfs_read(&f,text,1)==0);
     vfs_close(&f);
+    assert(strstr(g_klog_buffer,"[klog] BUFFER FULL:")!=nullptr);
+    auto full_size=g_klog_pos;klog_print("must not overwrite the full marker");
+    assert(g_klog_pos==full_size);
 }

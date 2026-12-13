@@ -109,7 +109,7 @@ void ps2kb_irq_handler() {
     if (scancode == 0x48 || scancode == 0x50 || scancode == 0x4B || scancode == 0x4D) {
         uint32_t key=scancode==0x48?0x52:scancode==0x50?0x51:scancode==0x4B?0x50:0x4F;
         if(wm_clipboard_key(0,key,mods,repeat))return;
-        if(g_menu_open)return;
+        if(g_menu_open){wm_dispatch_key(0,key,true,mods,repeat);return;}
         Window* focused = wm_find_window(g_focused_win_id);
         if (focused && focused->is_system && focused->type == WIN_TYPE_TERM) {
             if (ps2_shift_held && scancode == 0x48)      term_scroll_view(-1);
@@ -164,10 +164,71 @@ void ps2kb_irq_handler() {
     }
 }
 
+// Shared boot/wake typematic policy: 250 ms delay, 30 makes/second.
+// F3 bits 6:5 select delay; bits 4:0 select rate. All zero selects fastest.
+static constexpr uint8_t ps2_typematic_parameter=0x00;
+static unsigned ps2_typematic_verified=0;
+
+static bool ps2_keyboard_command(uint8_t command,bool boot=false){
+    const uint64_t timeout=_usb_tsc_hz()/4;
+    for(unsigned attempt=0;attempt<3;++attempt){
+        uint64_t start=_usb_rdtsc();
+        while(inb(0x64)&2){
+            if(_usb_rdtsc()-start>=timeout)return false;
+            asm volatile("pause");
+        }
+        outb(0x60,command);
+        start=_usb_rdtsc();
+        while(_usb_rdtsc()-start<timeout){
+            uint8_t status=inb(0x64);
+            if(!(status&1)){asm volatile("pause");continue;}
+            // At boot the touchpad is already active. Preserve its packet
+            // parser rather than consuming its data as a keyboard reply.
+            if(boot&&(status&0x20)){synaptics_irq_handler();continue;}
+            uint8_t reply=inb(0x60);
+            if(status&0xe0)continue;
+            if(reply==0xfa)return true;
+            if(reply==0xfe)break; // Replay only on explicit RESEND.
+        }
+        if(_usb_rdtsc()-start>=timeout)return false;
+    }
+    return false;
+}
+
+static bool ps2_keyboard_repeat(bool boot=false){
+    if(!ps2_keyboard_command(0xf3,boot)||
+       !ps2_keyboard_command(ps2_typematic_parameter,boot))return false;
+    ++ps2_typematic_verified;
+    return true;
+}
+
 // ── Initialization ───────────────────────────────────────────────────────────
 void ps2kb_init() {
-    // Basic PS/2 Keyboard initialization: just register the IRQ.
-    // The BIOS usually leaves the keyboard in a working state.
+    // Poll acknowledgements before IRQ1 can consume them. Use the same
+    // explicit repeat policy on a fresh boot and after a keyboard reset.
+    {
+        TtyIrqGuard guard;
+        if(ps2_keyboard_repeat(true))
+            print((char*)"[ps2] Repeat configured: 250 ms delay, 30 characters/sec.");
+        else {
+            print((char*)"[ps2] Repeat configuration failed; restoring keyboard defaults.");
+            // Clear any outstanding F3 parameter state before enabling input.
+            bool reset=ps2_keyboard_command(0xff,true),bat=false;
+            uint64_t start=_usb_rdtsc();
+            while(reset&&_usb_rdtsc()-start<_usb_tsc_hz()){
+                uint8_t status=inb(0x64);
+                if(!(status&1)){asm volatile("pause");continue;}
+                if(status&0x20){synaptics_irq_handler();continue;}
+                uint8_t reply=inb(0x60);
+                if(status&0xc0)continue;
+                if(reply==0xaa){bat=true;break;}
+                if(reply==0xfc||reply==0xfd)break;
+            }
+            bool enabled=bat&&ps2_keyboard_command(0xf4,true);
+            print((char*)(enabled?"[ps2] Keyboard defaults recovered.":
+                                 "[ps2] Keyboard recovery failed."));
+        }
+    }
     irq_register(1, ps2kb_irq_handler);
     print((char*)"[ps2] PS/2 Keyboard handler registered on IRQ1.");
 }

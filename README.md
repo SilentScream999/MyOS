@@ -6,8 +6,20 @@ desktop, preemptive tasks, native ELF applications and persistent USB storage.
 The long-term target is a Windows-like, GPU-composited desktop.
 
 The [Start menu](docs/START_MENU.md) supports a growing app catalog, scrolling
-and page navigation. That guide also explains task sleep and the current
-absence of whole-machine suspend/resume.
+and page navigation. Its Power flyout groups Sleep, Shut down and Restart.
+
+Normal boot automatically selects the validated S3 sleep backend on the
+ThinkPad E470 firmware profile. Sleep preserves multicore operation, Intel
+graphics/cursor/video, audio, PS/2 input and verified USB storage. A short
+power-button press requests Sleep; the power button wakes the machine.
+USB-keyboard wake is not yet configured. Unmatched machines retain their
+existing S1 support or an unavailable Sleep action. See the
+[sleep verification and integration record](docs/TESTING.md#e470-sleep-integration).
+
+Keep the boot drive connected during sleep. If it is missing or changed on
+wake, its existing filesystem handles stay offline and further sleep is
+disabled. The desktop and power controls remain available; reconnect the
+original drive and restart to restore system-disk access.
 
 ## CPU power management: support and verification TODO
 
@@ -93,6 +105,7 @@ options; header dependencies are tracked automatically.
 | `GPU_WORKLOAD=1 GPU_FRAME_DIAGNOSTICS=1` | `0` | Enable GPU performance reports, workload counts and detailed frame timings |
 | `DEBUG=1` | `0` | Fixed-size USB root policy; not a compiler debug switch |
 | `BOOT_DIAGNOSTICS=1` | `0` | Visible boot stage and timer interrupt count on the splash, plus extra boot timings |
+| `POWER_DIAGNOSTICS=1` | `0` | Verbose S3, EC/HKEY and audio-control logs plus diagnostic wake snapshots; normal builds retain errors and basic sleep/resume status |
 | `SMP=0` | `1` | Disable AP startup and compositor pixel workers; omit the Limine MP request |
 | `SMP_COMPOSITOR=0` | `1` | Keep the compositor task on the BSP while retaining AP startup and pixel workers |
 | `SMP_GPU_WAIT_US=0` | `250` | Compositor AP timer-halt interval for GPU/display checks (1–1000 µs); 0 restores one-millisecond sleeps |
