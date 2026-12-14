@@ -62,6 +62,36 @@ static bool native_image_file(const char* name) {
     }
     return false;
 }
+enum class NativeFileKind { File, Text, Code, Image, Audio, Video, Archive, Application };
+static NativeFileKind native_file_kind(const char* name) {
+    const char* leaf=name,*dot=nullptr;
+    for(const char* p=name;*p;++p){if(*p=='/'){leaf=p+1;dot=nullptr;}else if(*p=='.')dot=p;}
+    if(!dot||dot==leaf)return NativeFileKind::File;
+    struct Group {NativeFileKind kind;const char* extensions;};
+    const Group groups[]={
+        {NativeFileKind::Image,"png jpg jpeg gif bmp webp tiff tif svg ico"},
+        {NativeFileKind::Audio,"mp3 wav flac ogg opus aac m4a wma midi mid"},
+        {NativeFileKind::Video,"mp4 m4v mov mkv avi webm mpg mpeg wmv ogv"},
+        {NativeFileKind::Archive,"zip tar gz bz2 xz 7z rar tgz zst"},
+        {NativeFileKind::Application,"wiz elf"},
+        {NativeFileKind::Code,"c cpp cc h hpp py js ts html css sh ps1 rs asm s"},
+        {NativeFileKind::Text,"txt md log cfg ini json csv xml yaml yml toml pdf rtf"}};
+    for(const auto& group:groups)for(const char* p=group.extensions;*p;) {
+        const char* ext=dot+1;bool matches=true;
+        while(*p&&*p!=' '){unsigned c=(unsigned char)*ext;if(c>='A'&&c<='Z')c+=32;
+            if(!*ext||c!=(unsigned char)*p)matches=false;if(*ext)++ext;++p;}
+        if(matches&&!*ext)return group.kind;if(*p)++p;
+    }
+    return NativeFileKind::File;
+}
+static const char* native_file_type(const char* name) {
+    switch(native_file_kind(name)){
+        case NativeFileKind::Text:return "Document";case NativeFileKind::Code:return "Source code";
+        case NativeFileKind::Image:return "Image";case NativeFileKind::Audio:return "Audio";
+        case NativeFileKind::Video:return "Video";case NativeFileKind::Archive:return "Archive";
+        case NativeFileKind::Application:return "Wyzar app";default:return "File";
+    }
+}
 static bool native_clipboard_set(const char* text,unsigned length){return (int64_t)native_call(217,0,(uint64_t)text,length)==0;}
 static int64_t native_clipboard_get(char* text,unsigned capacity){return (int64_t)native_call(217,1,(uint64_t)text,capacity);}
 static bool native_copy(char* d,unsigned cap,const char* s) {
@@ -198,9 +228,39 @@ struct NativeSurface {
     void wizard(int x,int y,int size=28) {
         wiz_icon_layers<Point>([&](const auto& points,uint32_t color){polygon(x,y,size,points,color);});
     }
-    void document(int x,int y,uint32_t accent=0xff8598b5) {
-        rect(x+4,y+2,19,25,0xffd9e1ed);rect(x+17,y+2,6,6,0xff9eacc1);
-        rect(x+7,y+12,12,2,accent);rect(x+7,y+17,12,2,accent);rect(x+7,y+22,8,2,accent);
+    void document(int x,int y,uint32_t accent=0xff8598b5,int size=28) {
+        auto scaled_rect=[&](int left,int top,int width,int height,uint32_t color){
+            rect(x+left*size/28,y+top*size/28,
+                 (left+width)*size/28-left*size/28,(top+height)*size/28-top*size/28,color);
+        };
+        scaled_rect(4,2,19,25,0xffd9e1ed);scaled_rect(17,2,6,6,0xff9eacc1);
+        scaled_rect(7,12,12,2,accent);scaled_rect(7,17,12,2,accent);scaled_rect(7,22,8,2,accent);
+    }
+    void file_icon(const char* name,int x,int y,int size=28) {
+        auto kind=native_file_kind(name);
+        if(kind==NativeFileKind::Image){image_file(x,y,size);return;}
+        if(kind==NativeFileKind::Application){wizard(x,y,size);return;}
+        if(kind==NativeFileKind::Text){document(x,y,0xff8598b5,size);return;}
+        uint32_t accent=kind==NativeFileKind::Audio?0xffb99aea:kind==NativeFileKind::Video?0xffed9caa:
+            kind==NativeFileKind::Archive?0xffe7b96e:kind==NativeFileKind::Code?0xff80c9b5:0xffa3afc3;
+        const Point page[]={{6,2},{21,2},{27,8},{27,30},{6,30}};
+        const Point fold[]={{21,2},{21,8},{27,8}};
+        const Point badge[]={{3,13},{25,13},{25,29},{3,29}};
+        polygon(x,y,size,page,0xffdde3ee);polygon(x,y,size,fold,0xff9eacc1);
+        polygon(x,y,size,badge,accent);
+        const uint32_t ink=0xff242536;
+        if(kind==NativeFileKind::Video){const Point play[]={{11,16},{11,26},{20,21}};polygon(x,y,size,play,ink);}
+        else if(kind==NativeFileKind::Audio){
+            const Point note[]={{12,17},{21,15},{21,24},{18,26},{16,24},{18,22},{19,22},{19,18},{14,19},{14,26},{11,28},{8,26},{10,24},{12,24}};
+            polygon(x,y,size,note,ink);
+        }else if(kind==NativeFileKind::Code){
+            const Point left[]={{11,16},{13,18},{9,21},{13,24},{11,26},{5,21}};
+            const Point right[]={{18,16},{24,21},{18,26},{16,24},{20,21},{16,18}};
+            polygon(x,y,size,left,ink);polygon(x,y,size,right,ink);
+        }else if(kind==NativeFileKind::Archive){
+            const Point zip[]={{12,13},{15,13},{15,16},{18,16},{18,19},{15,19},{15,22},{18,22},{18,25},{15,25},{15,28},{12,28},{12,25},{15,25},{15,22},{12,22},{12,19},{15,19},{15,16},{12,16}};
+            polygon(x,y,size,zip,ink);
+        }else {const Point mark[]={{12,17},{16,17},{16,25},{12,25}};polygon(x,y,size,mark,ink);}
     }
     void image_file(int x,int y,int size=28) {
         static const Point frame[]={{2,4},{30,4},{30,28},{2,28}};

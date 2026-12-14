@@ -35,7 +35,7 @@ static void render(){
     surface.rect(16,176,surface.w-32,24,0xff222131);surface.text(24,181,"Matching files and folders",0xffb9aecb,0,12);
     for(int row=0;row<visible()&&scroll+row<(int)search.count;++row){int index=scroll+row,y=200+row*32;auto& result=search.results[index];
         if(index==selected)surface.rect(16,y,surface.w-32,32,0xff443454);
-        if(result.type==2)surface.folder(23,y+3,26);else surface.document(23,y+3,0xffa9bce5);
+        if(result.type==2)surface.folder(23,y+3,26);else surface.file_icon(result.path,23,y+3);
         surface.text(62,y+8,result.path,0xffeeebf8,surface.w-24,12);
     }
     surface.rect(0,surface.h-28,surface.w,28,0xff222131);surface.text(16,surface.h-21,message,0xffb9aecb,surface.w-16,12);

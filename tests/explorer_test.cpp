@@ -1137,4 +1137,55 @@ static void polish_checks(const char* output){
     // Restore a neutral view for independent fixtures/reopened windows.
     clean.save();load_preferences(true);dialog=NONE;
     puts("PASS: saved views/default apps, settings merge/malformed/atomic failure, Open with keyboard/mouse/custom choice and compact layouts, sidebar targets and destination edge scrolling");
+    assert(native_file_kind("/a.mp4/SONG.FLAC")==NativeFileKind::Audio);
+    assert(native_file_kind("MOVIE.MKV")==NativeFileKind::Video);
+    assert(native_file_kind("backup.tar.gz")==NativeFileKind::Archive);
+    assert(native_file_kind("main.cpp")==NativeFileKind::Code);
+    assert(native_file_kind(".mp3")==NativeFileKind::File);
+    assert(native_file_kind("unknown")==NativeFileKind::File);
+    const char* legacy="WYZAR-EXPLORER-1\nview=0,0,0\n";
+    assert(loaded.parse(legacy,strlen(legacy))&&!loaded.icons);
+    fs::create_directory(sandbox/"view-icons");fs::create_directory(sandbox/"view-icons/Albums");
+    for(const char* name:{"Song.FLAC","Movie.mp4","Photo.png","Backup.zip","Readme.txt","main.cpp","Tool.wiz","Unknown.bin","A very long file name that must stay inside its own tile.txt"})put((std::string("/view-icons/")+name).c_str(),"sample");
+    sort_column=SORT_NAME;sort_descending=false;show_hidden=false;navigate("/view-icons");
+    ::layout(860,560);snapshot(".details-icons.ppm");
+    handle_event({1,WIDTH-80,76,1,0,0});assert(view_menu&&!icon_view);
+    snapshot(".view-menu.ppm");
+    handle_event({1,view_menu_x()+80,106+2*32+16,1,0,0});assert(!view_menu&&icon_view&&columns()==5);
+    ExplorerPreferences saved;assert(saved.load()&&saved.icons);
+    for(int i=0;i<entry_count;++i){auto r=entry_rect(i);assert(entry_at(r.x+r.w/2,r.y+30)==i);}
+    auto r=entry_rect(1);handle_event({1,r.x+20,r.y+20,1,0,0});end_drag();assert(selected==1);
+    handle_event({5,0,0,0x1042,0,0});assert(selected==6);
+    handle_event({5,0,0,0x1044,0,0});assert(selected==5);
+    handle_event({5,0,0,0x1043,WIN_MOD_SHIFT,0});assert(selected==6&&selection_count()==2);
+    clear_selection();snapshot(".icon-view.ppm");
+    for(unsigned size=0;size<4;++size){
+        open_view_menu();handle_event({1,view_menu_x()+80,106+(3-(int)size)*32+16,1,0,0});
+        assert(!view_menu&&icon_view&&icon_size==size);
+        assert(saved.load()&&saved.icon_size==size);
+        for(int i=0;i<entry_count&&i<VISIBLE;++i){auto cell=entry_rect(i);assert(entry_at(cell.x+cell.w/2,cell.y+20)==i);}
+        const char* previews[]={".small-icons.ppm",".medium-icons.ppm",".large-icons.ppm",".extra-large-icons.ppm"};snapshot(previews[size]);
+    }
+    open_view_menu();handle_event({5,0,0,27,0,0});assert(!view_menu&&icon_size==3);
+    handle_event({5,0,0,'v',WIN_MOD_ALT,0});assert(view_menu);
+    handle_event({1,15,15,1,0,0});assert(!view_menu&&icon_size==3);
+    open_view_menu();handle_event({5,0,0,0x1041,0,0});handle_event({5,0,0,'\r',0,0});assert(!icon_view);
+    set_view(true,0);handle_event({4,WIDTH-30,LIST_TOP+20,0,WIN_MOD_CTRL,1});assert(icon_size==1);
+    set_view(true,3);handle_event({4,WIDTH-30,LIST_TOP+20,0,WIN_MOD_CTRL,1});assert(icon_size==3);
+    set_view(true,1);
+    const char* previous_mode="WYZAR-EXPLORER-1\nview=0,0,0\nmode=1\n";
+    assert(loaded.parse(previous_mode,strlen(previous_mode))&&loaded.icons&&loaded.icon_size==1);
+    const char* invalid_size="WYZAR-EXPLORER-1\nview=0,0,0\nmode=1\nsize=4\n";
+    assert(!loaded.parse(invalid_size,strlen(invalid_size))&&loaded.icon_size==1);
+    handle_event({1,WIDTH-14,LIST_TOP+20,1,0,0});end_drag();assert(selected==-1);
+    for(int i=0;i<45;++i)put((std::string("/view-icons/item-")+std::to_string(i)+".txt").c_str(),"text");
+    load_directory();while(listing.active)advance_listing();assert(entry_count==55);
+    set_icon_view(true);select_row(entry_count-1);assert(scroll_row==max_scroll()&&scroll_row>0&&scroll_row%columns()==0);
+    int previous_scroll=scroll_row;handle_event({4,WIDTH-30,LIST_TOP+20,0,0,1});assert(scroll_row==previous_scroll-3*columns());
+    select_row(0);drag.armed=true;drag.active=true;drag.candidate=false;drag.x=SIDE+8;drag.y=0;drag.px=WIDTH-22;drag.py=LIST_TOP+90;drag.mods=0;
+    for(bool& b:drag.base)b=false;update_drag();assert(selection_count()==columns());end_drag();
+    ::layout(600,360);assert(columns()==3&&scroll_row%3==0);snapshot(".icon-view-small.ppm");
+    set_icon_view(false);assert(saved.load()&&!saved.icons);assert(columns()==1);
+    clean.save();load_preferences(true);::layout(860,560);
+    puts("PASS: typed file icons, legacy view preferences, saved grid/details modes, grid hit testing, keyboard ranges, marquee, scrolling and compact layout");
 }

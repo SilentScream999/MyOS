@@ -1,5 +1,19 @@
 # File Explorer
 
+Open **View** in the toolbar for **Extra large icons**, **Large icons**,
+**Medium icons**, **Small icons**, or **Details**. Alt+V opens the menu; arrow
+keys and Enter select a view, and Escape dismisses it. Ctrl+mouse wheel changes
+icon size. Ctrl+Shift+1 selects Details; Ctrl+Shift+2 restores the remembered
+icon size. The view and size are saved alongside sorting and Hidden preferences,
+and older settings files still load. Arrow keys move through grid columns/rows; selection,
+marquee, drag-and-drop and paging share the displayed item geometry.
+
+Files have distinct default artwork for audio, video, images, archives, documents,
+source code, applications and unknown types. The same artwork appears in file
+pickers and File Search. Classification ignores extension case and does not
+imply that a viewer or decoder supports every recognized format. These are
+file-type icons; content thumbnails remain future work.
+
 Back, Forward, Up and Refresh share the file picker's bordered icon-button
 renderer. Refresh uses the Start menu's restart symbol; disabled navigation is
 dimmed, hover shows its label, and the compact row leaves more room for the path.

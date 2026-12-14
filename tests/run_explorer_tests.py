@@ -33,6 +33,8 @@ def main():
         assert len(archive.namelist())==598 and archive.testzip() is None
         assert all(archive.read(name)==b'P' for name in archive.namelist())
     save_png(OUT/'explorer-host.ppm',OUT/'explorer-host.png')
+    for suffix in ('details-icons','icon-view','icon-view-small','view-menu','small-icons','medium-icons','large-icons','extra-large-icons'):
+        save_png(str(OUT/'explorer-host.ppm')+'.'+suffix+'.ppm',OUT/('explorer-'+suffix+'.png'))
     save_png(str(OUT/'explorer-host.ppm')+'.enhancements.ppm',OUT/'explorer-enhancements-host.png')
     for ppm in OUT.glob('explorer-host.ppm.open-with*.ppm'):save_png(ppm,ppm.with_suffix('.png'))
     for ppm in OUT.glob('explorer-host.ppm.properties-*.ppm'):save_png(ppm,ppm.with_suffix('.png'))

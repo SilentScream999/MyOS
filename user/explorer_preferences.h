@@ -5,7 +5,8 @@
 // temporary model; malformed or partial input must never partially apply.
 struct ExplorerPreferences {
     struct Association {char extension[32]{},application[256]{};};
-    unsigned sort=0;bool descending=false,hidden=false;
+    unsigned sort=0;bool descending=false,hidden=false,icons=false;
+    unsigned icon_size=1;
     unsigned count=0;Association associations[32]{};
     static constexpr const char* path="/home/.explorer-settings";
     static constexpr unsigned capacity=10000;
@@ -36,6 +37,16 @@ struct ExplorerPreferences {
         if(length<h+6)return false;for(unsigned i=0;i<h;++i)if(text[i]!=header[i])return false;
         if(text[h]<'0'||text[h]>'3'||text[h+1]!=','||text[h+2]<'0'||text[h+2]>'1'||text[h+3]!=','||text[h+4]<'0'||text[h+4]>'1'||text[h+5]!='\n')return false;
         next.sort=text[h]-'0';next.descending=text[h+2]=='1';next.hidden=text[h+4]=='1';unsigned at=h+6;
+        if(at+7<=length&&text[at]=='m'){
+            const char* mode="mode=";for(unsigned i=0;i<5;++i)if(text[at+i]!=mode[i])return false;
+            if((text[at+5]!='0'&&text[at+5]!='1')||text[at+6]!='\n')return false;
+            next.icons=text[at+5]=='1';at+=7;
+        }
+        if(at+7<=length&&text[at]=='s'){
+            const char* prefix="size=";for(unsigned i=0;i<5;++i)if(text[at+i]!=prefix[i])return false;
+            if(text[at+5]<'0'||text[at+5]>'3'||text[at+6]!='\n')return false;
+            next.icon_size=text[at+5]-'0';at+=7;
+        }
         while(at<length){char ext[32],app[256];unsigned n=0;
             while(at<length&&text[at]!='\t'){if(text[at]=='\n'||!text[at]||n==31)return false;ext[n++]=text[at++];}ext[n]=0;
             if(at==length)return false;++at;n=0;
@@ -48,6 +59,9 @@ struct ExplorerPreferences {
         unsigned used=0;auto add=[&](const char* s){unsigned n=native_length(s);if(n>=size-used)return false;memcpy(out+used,s,n);used+=n;out[used]=0;return true;};
         if(!size)return false;out[0]=0;char view[]={(char)('0'+sort),',',descending?'1':'0',',',hidden?'1':'0','\n',0};
         if(sort>3||!add("WYZAR-EXPLORER-1\nview=")||!add(view))return false;
+        if(!add(icons?"mode=1\n":"mode=0\n"))return false;
+        char size_line[]={'s','i','z','e','=',(char)('0'+icon_size),'\n',0};
+        if(icon_size>3||!add(size_line))return false;
         for(unsigned i=0;i<count;++i)if(!add(associations[i].extension)||!add("\t")||!add(associations[i].application)||!add("\n"))return false;
         return true;
     }

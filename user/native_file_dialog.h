@@ -150,11 +150,10 @@ struct NativeFileDialog {
         canvas.rect(148,66,w-164,26,0xff222131);canvas.text(184,71,"Name",0xffa49bb6,w-150,12);canvas.text(w-130,71,"Type",0xffa49bb6,w-20,12);
         for(int row=0;row<visible();++row){int index=scroll+row;if(index>=count)break;int y=96+row*30;
             if(index==selected)canvas.rounded(148,y,w-164,30,4,0xff443454);
-            bool image=entries[index].type!=2&&native_image_file(entries[index].name);
             if(entries[index].type==2)canvas.folder(154,y+2,26);
-            else if(image)canvas.image_file(154,y+1);else canvas.document(154,y+1);
+            else canvas.file_icon(entries[index].name,154,y+1);
             canvas.text(188,y+7,entries[index].name,0xffeeebf8,w-142,12);
-            canvas.text(w-130,y+7,entries[index].type==2?"Folder":image?"Image":"File",0xffa49bb6,w-20,12);}
+            canvas.text(w-130,y+7,entries[index].type==2?"Folder":native_file_type(entries[index].name),0xffa49bb6,w-20,12);}
         if(!count)canvas.text(178,112,folder_only?"No subfolders in this folder.":"No files in this folder.",0xffa49bb6,w-20,12);
         if(count>visible()){int track=visible()*30,thumb=track*visible()/count;if(thumb<16)thumb=16;
             canvas.rect(w-8,96,3,track,0xff39334b);canvas.rect(w-8,96+(track-thumb)*scroll/(count-visible()),3,thumb,0xffa58bc5);}

@@ -34,6 +34,24 @@ constexpr uint32_t BG=0xff1a1925, PANEL=0xff222131, LINE=0xff39334b,
 struct ExplorerEntry { char name[256]; uint64_t size,type; bool external_drive; char trash_box[256],original[256]; file_datetime modified; };
 static ExplorerEntry entries[512];
 static int entry_count=0, selected=-1, scroll_row=0;
+static bool icon_view=false,view_menu=false;
+static unsigned icon_size=1;
+static int view_choice=4;
+static int artwork_size(){const int sizes[]={24,44,64,96};return sizes[icon_size];}
+static int cell_width(){const int widths[]={96,120,156,192};return widths[icon_size];}
+static int columns(){int n=(WIDTH-SIDE-24)/cell_width();return icon_view?(n>0?n:1):1;}
+static int item_height(){return icon_view?artwork_size()+60:ROW;}
+static int list_height(){return VISIBLE/columns()*item_height();}
+static int max_scroll(){int n=(entry_count+columns()-1)/columns()-VISIBLE/columns();return n>0?n*columns():0;}
+struct EntryRect {int x,y,w,h;};
+static EntryRect entry_rect(int index){int c=columns();return {SIDE+7+(index%c)*((WIDTH-SIDE-24)/c),LIST_TOP+(index/c-scroll_row/c)*item_height(),icon_view?(WIDTH-SIDE-24)/c:WIDTH-SIDE-20,item_height()};}
+static int entry_at(int x,int y){
+    if(x<SIDE+7||x>=WIDTH-17||y<LIST_TOP||y>=LIST_TOP+list_height())return -1;
+    int c=columns(),col=icon_view?(x-SIDE-7)/((WIDTH-SIDE-24)/c):0;
+    if(col>=c)return -1;int at=scroll_row+(y-LIST_TOP)/item_height()*c+col;return at<entry_count?at:-1;
+}
+static void clamp_scroll(){int c=columns();scroll_row=scroll_row/c*c;if(scroll_row>max_scroll())scroll_row=max_scroll();if(scroll_row<0)scroll_row=0;}
+
 enum SortColumn { SORT_NAME, SORT_TYPE, SORT_SIZE, SORT_MODIFIED };
 static SortColumn sort_column=SORT_NAME;
 static bool sort_descending=false;
@@ -201,12 +219,12 @@ static int CONTEXT_ROW=31,CONTEXT_HEIGHT=CONTEXT_ITEMS*31+14;
 static void status(const char* text) { native_copy(status_line,sizeof(status_line),text); dirty=true; }
 static void load_preferences(bool apply_view){
     if(!preferences.load())return;
-    if(apply_view){sort_column=(SortColumn)preferences.sort;sort_descending=preferences.descending;show_hidden=preferences.hidden;}
+    if(apply_view){sort_column=(SortColumn)preferences.sort;sort_descending=preferences.descending;show_hidden=preferences.hidden;icon_view=preferences.icons;icon_size=preferences.icon_size;}
 }
 static bool save_view_preferences(){
     ExplorerPreferences next;
     if(!next.load()){status("View changed for this window; saved settings could not be read.");return false;}
-    next.sort=(unsigned)sort_column;next.descending=sort_descending;next.hidden=show_hidden;
+    next.sort=(unsigned)sort_column;next.descending=sort_descending;next.hidden=show_hidden;next.icons=icon_view;next.icon_size=icon_size;
     if(!next.save()){status("View changed for this window; settings could not be saved.");return false;}
     preferences=next;return true;
 }
@@ -413,7 +431,7 @@ static void finish_listing(){
     listing.has_next=listing_page.reverse?listing_page.before>0:listing_page.after>0;
     listing.active=false;listing_error=listing.error;listing_truncated=false;
     listing.published_column=sort_column;listing.published_descending=sort_descending;
-    project_selection(listing.focus);scroll_row=listing.keep_scroll?listing.previous_scroll:selected>=VISIBLE?selected-VISIBLE+1:0;
+    project_selection(listing.focus);scroll_row=listing.keep_scroll?listing.previous_scroll:selected>=VISIBLE?(selected/columns()-VISIBLE/columns()+1)*columns():0;
     if(listing.reveal){listing.reveal=false;if(selected<0&&chosen_count==1){ExplorerEntry anchor=chosen_entries[0];start_listing(&anchor,false,true);return;}}
     if(listing.trash)trash_has_items=listing.total!=0;
     listing_status();layout(WIDTH,HEIGHT);
@@ -606,8 +624,8 @@ static void select_row(int index,uint32_t mods=0) {
         for(int i=first;i<=last;++i)selection[i]=true;
     }else if(mods&WIN_MOD_CTRL){selection[index]=!selection[index];selection_anchor=index;}
     else {clear_chosen();selection[index]=true;selection_anchor=index;}
-    selected=index;if(selected<scroll_row)scroll_row=selected;
-    if(selected>=scroll_row+VISIBLE)scroll_row=selected-VISIBLE+1;
+    selected=index;if(selected<scroll_row)scroll_row=selected/columns()*columns();
+    if(selected>=scroll_row+VISIBLE)scroll_row=(selected/columns()-VISIBLE/columns()+1)*columns();
     last_click=-1;dirty=true;
     if(trash_view()&&selection_count()==1)status(primary_entry().original[0]?primary_entry().original:"Original location unavailable. This item remains in Trash.");
     else if(selection_count()>1){char n[24],line[80];native_number(selection_count(),n);wz_join(line,sizeof(line),n," items selected","");status(line);}
@@ -1509,21 +1527,35 @@ static void eject_drive() {
 }
 static void layout(int width,int height) {
     WIDTH=width;HEIGHT=height;CONTEXT_ROW=HEIGHT>=400?31:27;CONTEXT_HEIGHT=CONTEXT_ITEMS*CONTEXT_ROW+14;int x=SIDE+12,y=62;
-    toolbar_more=false;more_item=more_start=0;favourite_context=-1;
+    toolbar_more=view_menu=false;more_item=more_start=0;favourite_context=-1;
     buttons[10].label=trash_view()?"Delete forever":"Delete";
     for(bool& value:toolbar_inline)value=false;
-    int limit=more_x()-6;
-    if(button_available(14)){toolbar_inline[14]=true;buttons[14].x=more_x()-86;buttons[14].y=y;limit=buttons[14].x-6;}
+    int limit=WIDTH-148;
+    if(button_available(14)){toolbar_inline[14]=true;buttons[14].x=WIDTH-234;buttons[14].y=y;limit=buttons[14].x-6;}
     const int normal[]={4,8,7,9,6,10,17,18};const int trashed[]={15,10};
     const int* primary=trash_view()?trashed:normal;unsigned count=trash_view()?2:8;
     for(unsigned i=0;i<count;++i){int id=primary[i];
         if((id!=18&&!button_available(id))||x+buttons[id].w>limit)continue;
         toolbar_inline[id]=true;buttons[id].x=x;buttons[id].y=y;x+=buttons[id].w+6;}
-    LIST_TOP=138;VISIBLE=(HEIGHT-36-(paged_listing()?32:0)-LIST_TOP)/ROW;if(VISIBLE<1)VISIBLE=1;
+    LIST_TOP=138;VISIBLE=(HEIGHT-36-(paged_listing()?32:0)-LIST_TOP)/item_height();if(VISIBLE<1)VISIBLE=1;VISIBLE*=columns();
     layout_sidebar();if(sidebar_scroll>sidebar_max_scroll())sidebar_scroll=sidebar_max_scroll();
-    int maximum=entry_count-VISIBLE;if(maximum<0)maximum=0;
-    if(scroll_row>maximum)scroll_row=maximum;hovered_button=-1;dirty=true;
+    int maximum=max_scroll();
+    clamp_scroll();hovered_button=-1;dirty=true;
 }
+static void set_view(bool value,unsigned size){
+    if(size>3)size=3;view_menu=false;
+    if(icon_view==value&&icon_size==size){dirty=true;return;}end_drag();icon_view=value;icon_size=size;layout(WIDTH,HEIGHT);
+    if(selected>=0){if(selected<scroll_row)scroll_row=selected/columns()*columns();
+        if(selected>=scroll_row+VISIBLE)scroll_row=(selected/columns()-VISIBLE/columns()+1)*columns();}
+    clamp_scroll();last_click=-1;save_view_preferences();dirty=true;
+}
+static void set_icon_view(bool value){set_view(value,icon_size);}
+static void open_view_menu(){
+    end_drag();view_menu=true;view_choice=icon_view?3-(int)icon_size:4;
+    context_open=toolbar_more=address_edit=search_edit=false;favourite_context=-1;hovered_button=-1;dirty=true;
+}
+static void choose_view(int choice){set_view(choice!=4,choice==4?icon_size:3-choice);}
+static int view_menu_x(){return WIDTH-282;}
 static bool hit(int x,int y,int rx,int ry,int w,int h){return x>=rx&&x<rx+w&&y>=ry&&y<ry+h;}
 static bool button_enabled(int id) {
     if(id==22)return !listing.active||entry_count>0;
@@ -1551,6 +1583,22 @@ static void button_symbol(int id,int x,int y,uint32_t color) {
         NativeIcon::Pin,NativeIcon::ShowHidden,NativeIcon::Eject,NativeIcon::Back,NativeIcon::Delete,NativeIcon::Archive,NativeIcon::Install,NativeIcon::Properties,NativeIcon::SortDate,NativeIcon::Favourite,NativeIcon::ActualSize
     };
     native_draw_icon(surface,icons[id],x,y,20,color);
+}
+static void draw_view_icon(int choice,int x,int y,uint32_t color){
+    if(choice==4){
+        for(int row=0;row<3;++row){
+            surface.rounded(x+1,y+2+row*6,4,4,1,color);
+            surface.rect(x+8,y+3+row*6,6,2,color);
+            surface.rect(x+16,y+3+row*6,3,2,color);
+        }
+        return;
+    }
+    // Denser grids distinguish smaller file icons at a glance.
+    const int counts[]={2,2,3,4},sizes[]={8,6,4,3};
+    int count=counts[choice],size=sizes[choice],gap=2;
+    int offset=(20-(count*size+(count-1)*gap))/2;
+    for(int row=0;row<count;++row)for(int col=0;col<count;++col)
+        surface.rounded(x+offset+col*(size+gap),y+offset+row*(size+gap),size,size,1,color);
 }
 static void draw_button(const Button& b,bool active=false,int id=-1) {
     bool enabled=id<0||button_enabled(id),hover=enabled&&id>=0&&hovered_button==id;
@@ -1643,9 +1691,9 @@ static bool file_drop_destination(int x,int y,char* out,int& row){
             if(sidebar_visible(fy,30)&&hit(x,y,8,fy,148,30)){row=-300-(int)i;native_copy(out,256,favourites[i]);file_info info{};return sys_stat(out,&info)==0&&info.type==2;}}
         return false;
     }
-    if(y<LIST_TOP||y>=LIST_TOP+VISIBLE*ROW)return false;
-    int at=scroll_row+(y-LIST_TOP)/ROW;
-    if(at<entry_count&&entries[at].type==2){row=at;return join_path(current_dir,entries[at].name,out);}
+    if(y<LIST_TOP||y>=LIST_TOP+list_height())return false;
+    int at=entry_at(x,y);
+    if(at>=0&&entries[at].type==2){row=at;return join_path(current_dir,entries[at].name,out);}
     return native_copy(out,256,current_dir);
 }
 static bool advance_drop_hover(const FileExchangeInfo& info){
@@ -1654,8 +1702,8 @@ static bool advance_drop_hover(const FileExchangeInfo& info){
         if(info.x<SIDE&&info.y>=101&&info.y<HEIGHT-76){int old=sidebar_scroll;
             if(info.y<117)sidebar_scroll-=24;else if(info.y>HEIGHT-94)sidebar_scroll+=24;
             if(sidebar_scroll<0)sidebar_scroll=0;if(sidebar_scroll>sidebar_max_scroll())sidebar_scroll=sidebar_max_scroll();scrolled=old!=sidebar_scroll;
-        }else if(info.x>=SIDE&&info.y>=LIST_TOP&&info.y<LIST_TOP+VISIBLE*ROW){int old=scroll_row,maximum=entry_count-VISIBLE;if(maximum<0)maximum=0;
-            if(info.y<LIST_TOP+18&&scroll_row>0)--scroll_row;else if(info.y>LIST_TOP+VISIBLE*ROW-18&&scroll_row<maximum)++scroll_row;
+        }else if(info.x>=SIDE&&info.y>=LIST_TOP&&info.y<LIST_TOP+list_height()){int old=scroll_row,maximum=max_scroll();
+            if(info.y<LIST_TOP+18&&scroll_row>0)scroll_row-=columns();else if(info.y>LIST_TOP+list_height()-18&&scroll_row<maximum)scroll_row+=columns();
             scrolled=old!=scroll_row;
         }
         if(scrolled)dirty=true;
@@ -1725,7 +1773,7 @@ static void poll_file_exchange(){
         }
     }else {hover_offer=0;hover_folder[0]=0;hover_opened=false;}
     if(info.drop){if(idle)begin_file_import(true);else exchange_call(FX_REJECT_DROP);return;}
-    if(info.changes!=file_seen_changes&&idle&&!drag.armed&&!address_edit&&!search_edit&&!context_open&&!toolbar_more&&!listing.active){
+    if(info.changes!=file_seen_changes&&idle&&!drag.armed&&!address_edit&&!search_edit&&!context_open&&!toolbar_more&&!view_menu&&!listing.active){
         file_seen_changes=info.changes;char previous[192];native_copy(previous,sizeof(previous),status_line);
         if(search_view)begin_search();else load_directory();status(previous);
     }
@@ -1830,26 +1878,26 @@ static void sort_header(const char* text,int x,int right,int y,SortColumn column
 }
 static void update_drag(){
     if(!drag.armed||drag.file)return;
-    int dx=drag.px-drag.x,dy=drag.py-LIST_TOP+scroll_row*ROW-drag.y;
+    int dx=drag.px-drag.x,dy=drag.py-LIST_TOP+scroll_row/columns()*item_height()-drag.y;
     if(!drag.active&&dx*dx+dy*dy<16)return;
     if(drag.candidate){drag.file=true;drag.active=true;drag.deferred=-1;last_click=-1;begin_selection_job(SELECT_DRAG);return;}
     if(!drag.active){drag.active=true;last_click=-1;if(!(drag.mods&3))clear_chosen();}
-    int current=drag.py-LIST_TOP+scroll_row*ROW,top=current<drag.y?current:drag.y,bottom=current>drag.y?current:drag.y;
+    int current=drag.py-LIST_TOP+scroll_row/columns()*item_height(),top=current<drag.y?current:drag.y,bottom=current>drag.y?current:drag.y;
     int left=drag.px<drag.x?drag.px:drag.x,right=drag.px>drag.x?drag.px:drag.x;
-    for(int i=0;i<entry_count;++i){bool inside=right>SIDE+7&&left<WIDTH-20&&bottom>=i*ROW&&top<(i+1)*ROW;
+    for(int i=0;i<entry_count;++i){auto r=entry_rect(i);int content_y=i/columns()*item_height();bool inside=right>r.x&&left<r.x+r.w&&bottom>=content_y&&top<content_y+r.h;
         selection[i]=(drag.mods&WIN_MOD_CTRL)?drag.base[i]!=inside:(drag.mods&WIN_MOD_SHIFT)?drag.base[i]||inside:inside;}
     sync_selection();selected=-1;for(int i=0;i<entry_count;++i)if(selection[i]){selected=i;break;}dirty=true;
 }
 static void advance_drag(){
     if(!drag.active||drag.file||frame%3)return;int old=scroll_row;
-    if(drag.py<LIST_TOP+18&&scroll_row>0)--scroll_row;
-    if(drag.py>LIST_TOP+VISIBLE*ROW-18&&scroll_row<entry_count-VISIBLE)++scroll_row;
+    if(drag.py<LIST_TOP+18&&scroll_row>0)scroll_row-=columns();
+    if(drag.py>LIST_TOP+list_height()-18&&scroll_row<max_scroll())scroll_row+=columns();
     if(old!=scroll_row)update_drag();
 }
 static void draw_drag(){
     if(!drag.active||drag.file)return;int x=drag.x<drag.px?drag.x:drag.px,r=drag.x>drag.px?drag.x:drag.px;
-    int origin=LIST_TOP+drag.y-scroll_row*ROW,y=origin<drag.py?origin:drag.py,b=origin>drag.py?origin:drag.py;
-    if(x<SIDE+1)x=SIDE+1;if(r>WIDTH-12)r=WIDTH-12;if(y<LIST_TOP)y=LIST_TOP;if(b>LIST_TOP+VISIBLE*ROW)b=LIST_TOP+VISIBLE*ROW;
+    int origin=LIST_TOP+drag.y-scroll_row/columns()*item_height(),y=origin<drag.py?origin:drag.py,b=origin>drag.py?origin:drag.py;
+    if(x<SIDE+1)x=SIDE+1;if(r>WIDTH-12)r=WIDTH-12;if(y<LIST_TOP)y=LIST_TOP;if(b>LIST_TOP+list_height())b=LIST_TOP+list_height();
     if(r<=x||b<=y)return;
     // Blend the marquee over rows without hiding names or selection state.
     for(int py=y;py<b;++py)for(int px=x;px<r;++px){uint32_t& pixel=surface.pixels[py*WIDTH+px];
@@ -1861,6 +1909,9 @@ static void render() {
     surface.rect(0,52,SIDE,HEIGHT-52,PANEL);surface.rect(SIDE,52,1,HEIGHT-52,LINE);
     for(int i=0;i<BUTTON_COUNT;++i)if(button_visible(i))draw_button(buttons[i],i==13&&show_hidden,i);
     draw_button({more_x(),62,32,30,"..."},toolbar_more);
+    draw_button({WIDTH-140,62,86,30,"View"},view_menu);
+    draw_view_icon(icon_view?3-(int)icon_size:4,WIDTH-135,67,view_menu?BLUE:INK);
+    native_draw_icon(surface,NativeIcon::DisclosureDown,WIDTH-72,72,10,INK);
     draw_address(true);draw_search();
     surface.text(16,72,"PLACES",MUTED,150,12);
     const char* labels[]={"Home","Applications","App samples","Installed apps","System","Devices"};
@@ -1907,35 +1958,50 @@ static void render() {
     surface.rect(SIDE+1,header,WIDTH-SIDE-1,32,0xff2b273b);
     surface.rect(SIDE,header,1,33,LINE);
     surface.rect(SIDE+1,header+32,WIDTH-SIDE-1,1,LINE);
-    sort_header(search_view?"Name / location":"Name",216,name_right,header,SORT_NAME);
+    if(icon_view)surface.text(SIDE+14,header+7,"Name",MUTED,WIDTH-20,12);
+    else {sort_header(search_view?"Name / location":"Name",216,name_right,header,SORT_NAME);
     if(WIDTH>=1000)sort_header("Modified",WIDTH-390,type_x-17,header,SORT_MODIFIED);
-    sort_header("Type",type_x,size_x-20,header,SORT_TYPE);sort_header("Size",size_x,WIDTH-20,header,SORT_SIZE);
+    sort_header("Type",type_x,size_x-20,header,SORT_TYPE);sort_header("Size",size_x,WIDTH-20,header,SORT_SIZE);}
     for(int row=0;row<VISIBLE;++row) {
-        int index=scroll_row+row;if(index>=entry_count)break;int y=LIST_TOP+row*ROW;
+        int index=scroll_row+row;if(index<0||index>=entry_count)break;
+        if(icon_view){auto r=entry_rect(index);auto& e=entries[index];
+            if(selection[index]){surface.rounded(r.x+2,r.y+2,r.w-4,r.h-4,7,0xff3c2f51);surface.rect(r.x+8,r.y+r.h-5,r.w-16,2,BLUE);}
+            int size=artwork_size(),ix=r.x+(r.w-size)/2,iy=r.y+8;
+            if(e.external_drive)surface.external_disk(ix,iy,size);else if(e.type==2)surface.folder(ix,iy,size);else surface.file_icon(e.name,ix,iy,size);
+            const char* leaf=e.name;for(const char* p=e.name;*p;++p)if(*p=='/')leaf=p+1;
+            char label[256];native_copy(label,sizeof(label),leaf);
+            if(ui_text_width(ui_font_for_pixels(12),label)>r.w-12){
+                unsigned length=native_length(label);if(length>252)length=252;
+                do {if(length)--length;label[length]=0;wz_append(label,sizeof(label),"...");}
+                while(length&&ui_text_width(ui_font_for_pixels(12),label)>r.w-12);
+            }
+            surface.centered_text(r.x+6,r.y+size+14,r.w-12,20,label,INK,12);
+            surface.centered_text(r.x+6,r.y+size+36,r.w-12,16,e.external_drive?"External disk":e.type==2?"Folder":native_file_type(e.name),MUTED,10);
+            continue;
+        }
+        int y=LIST_TOP+row*ROW;
         auto& e=entries[index];if(selection[index]){surface.rounded(SIDE+7,y,WIDTH-SIDE-20,ROW,5,0xff3c2f51);surface.rect(SIDE+8,y+6,2,ROW-12,0xffc8a4ed);}
         else if(row%2)surface.rect(SIDE+7,y,WIDTH-SIDE-20,ROW,0xff201d2d);
         if(e.external_drive)surface.external_disk(180,y+(ROW-28)/2,28);
         else if(e.type==2)surface.folder(180,y+8+(ui_font_for_pixels(14)->height-28)/2,28);
-        else if(wiz_name_is_package(e.name))surface.wizard(179,y+1,30);
-        else if(image_document(e.name))surface.image_file(180,y+2);
-        else surface.document(180,y+2,app_name_supported(e.name)?0xff9a82db:0xff8598b5);
+        else surface.file_icon(e.name,180,y+2);
         if(search_view){const char* leaf=e.name;for(const char* p=leaf;*p;++p)if(*p=='/')leaf=p+1;
             char parent[256];tool_parent(e.name,parent);surface.text(216,y+1,leaf,INK,name_right,14);
             surface.text(216,y+18,parent,MUTED,name_right,10);}
         else surface.text(216,y+8,e.name,INK,name_right);
-        const char* type=e.external_drive?"External disk":e.type==2?"Folder":wiz_name_is_package(e.name)?"Wyzar app":app_name_supported(e.name)?"Program":image_document(e.name)?"Image":"File";
+        const char* type=e.external_drive?"External disk":e.type==2?"Folder":native_file_type(e.name);
         surface.text(type_x,y+8,type,MUTED,size_x-20,12);
         if(WIDTH>=1000){char date[32];date_text(e.modified,date);surface.text(WIDTH-390,y+8,date,MUTED,type_x-17,12);}
         if(e.type!=2){char size[32];file_size(e.size,size);surface.text(size_x,y+8,size,MUTED,WIDTH-18,12);}
     }
     if(entry_count==0)surface.centered_text(SIDE,LIST_TOP,WIDTH-SIDE,HEIGHT-36-LIST_TOP,
             listing.active?"Loading page...":listing.cancelled?"Loading cancelled. Refresh to reload.":search_view?"No matching files or folders.":listing_error?"This folder could not be read.":trash_view()?"Trash is empty.":"This folder is empty.",MUTED,16);
-    if(entry_count>VISIBLE){int track=VISIBLE*ROW,thumb=track*VISIBLE/entry_count;if(thumb<20)thumb=20;
-        surface.rect(WIDTH-10,LIST_TOP,4,track,LINE);surface.rect(WIDTH-10,LIST_TOP+(track-thumb)*scroll_row/(entry_count-VISIBLE),4,thumb,0xff6486b2);}
+    if(entry_count>VISIBLE){int track=list_height(),thumb=track*VISIBLE/entry_count;if(thumb<20)thumb=20;
+        surface.rect(WIDTH-10,LIST_TOP,4,track,LINE);surface.rect(WIDTH-10,LIST_TOP+(track-thumb)*scroll_row/max_scroll(),4,thumb,0xff6486b2);}
     draw_drag();
     if(drop_hover&&drop_row>=-1){
-        if(drop_row>=scroll_row&&drop_row<scroll_row+VISIBLE){int y=LIST_TOP+(drop_row-scroll_row)*ROW;surface.rect(SIDE+7,y,WIDTH-SIDE-20,2,BLUE);surface.rect(SIDE+7,y+ROW-2,WIDTH-SIDE-20,2,BLUE);}
-        else {surface.rect(SIDE+3,LIST_TOP,WIDTH-SIDE-15,2,BLUE);surface.rect(SIDE+3,LIST_TOP,2,VISIBLE*ROW,BLUE);}
+        if(drop_row>=scroll_row&&drop_row<scroll_row+VISIBLE){auto r=entry_rect(drop_row);surface.rect(r.x,r.y,r.w,2,BLUE);surface.rect(r.x,r.y+r.h-2,r.w,2,BLUE);}
+        else {surface.rect(SIDE+3,LIST_TOP,WIDTH-SIDE-15,2,BLUE);surface.rect(SIDE+3,LIST_TOP,2,list_height(),BLUE);}
     }
     draw_status();
 
@@ -1963,11 +2029,24 @@ static void render() {
         }
         if(overflow_count()>count){int h=count*rh;surface.rect(left+216,top+6,2,h,LINE);surface.rect(left+216,top+6+h*more_start/overflow_count(),2,h*count/overflow_count(),MUTED);}
     }
-    if(dialog==NONE&&!context_open&&!toolbar_more&&icon_only(hovered_button)){
+    if(dialog==NONE&&!context_open&&!toolbar_more&&!view_menu&&icon_only(hovered_button)){
         const Button& b=buttons[hovered_button];int width=ui_text_width(ui_font_for_pixels(12),b.label)+20;
         int x=b.x;if(x+width>WIDTH-8)x=WIDTH-8-width;
         surface.rounded(x,b.y+b.h+5,width,26,4,0xff100e19);
         surface.text(x+10,b.y+b.h+11,b.label,INK,x+width-6,12);
+    }
+    if(view_menu&&dialog==NONE){
+        int x=view_menu_x(),y=100;
+        surface.rounded(x+3,y+3,228,172,6,0xff0c1019);
+        surface.rounded(x,y,228,172,6,0xff332a42);
+        const char* labels[]={"Extra large icons","Large icons","Medium icons","Small icons","Details"};
+        int current=icon_view?3-(int)icon_size:4;
+        for(int i=0;i<5;++i){int row_y=y+6+i*32;
+            if(i==view_choice)surface.rounded(x+4,row_y,220,32,4,0xff514063);
+            draw_view_icon(i,x+12,row_y+6,i==current?BLUE:INK);
+            if(i==current)native_draw_icon(surface,NativeIcon::Check,x+200,row_y+8,16,BLUE);
+            surface.text(x+42,row_y+9,labels[i],i==current?BLUE:INK,x+192,12);
+        }
     }
     if(dialog==SELECTION_PROGRESS){
         auto panel=selection_progress_layout();panel.draw(surface,bulk_selection.active?"Selecting all items":"Preparing selected items");
@@ -2096,7 +2175,22 @@ static void paste_text(char* buffer,unsigned capacity){
 }
 static void handle_event(const NativeEvent& event) {
     if(event.type==5&&event.key==27&&shared_files.drag_id&&shared_files.source==(int)window_id){cancel_file_drag();return;}
-    if(event.type==8){if(drag.file)cancel_file_drag();end_drag();context_open=toolbar_more=false;if(native_accept_resize(window_id,surface))layout(surface.w,surface.h);return;}
+    if(event.type==8){if(drag.file)cancel_file_drag();end_drag();context_open=toolbar_more=view_menu=false;if(native_accept_resize(window_id,surface))layout(surface.w,surface.h);return;}
+    if(view_menu&&dialog!=NONE){view_menu=false;dirty=true;}
+    if(view_menu){
+        if(event.type==5){
+            if(event.key==27){view_menu=false;dirty=true;}
+            else if(event.key==0x1041||event.key==0x1042){view_choice=(view_choice+5+(event.key==0x1042?1:-1))%5;dirty=true;}
+            else if((event.key=='\r'||event.key=='\n')&&view_choice>=0)choose_view(view_choice);
+        }else if(event.type==3){
+            int next=hit(event.x,event.y,view_menu_x()+4,106,220,160)?(event.y-106)/32:-1;
+            if(next!=view_choice){view_choice=next;dirty=true;}
+        }else if(event.type==1){
+            int at=event.key==1&&hit(event.x,event.y,view_menu_x()+4,106,220,160)?(event.y-106)/32:-1;
+            view_menu=false;dirty=true;if(at>=0)choose_view(at);
+        }
+        return;
+    }
     if(favourite_context>=0){
         if(event.type==5){favourite_context=-1;dirty=true;return;}
         if(event.type==1){int at=favourite_context;favourite_context=-1;dirty=true;
@@ -2191,11 +2285,13 @@ static void handle_event(const NativeEvent& event) {
     if(event.type==5) {
         uint32_t key=event.key;
         if(context_open){context_open=false;dirty=true;if(key==27)return;}
+        if(dialog==NONE&&(event.mods&4)&&(key=='v'||key=='V')){open_view_menu();return;}
         if((event.mods&4)&&(key=='m'||key=='M')){toolbar_more=true;more_item=more_start=0;address_edit=search_edit=false;dirty=true;return;}
 
         if(dialog!=NONE){if(key==27){dialog=NONE;dirty=true;}else if(key=='\n'||key=='\r')commit_dialog();
             else if(editing_dialog()){
                 if((event.mods&1)&&(key=='v'||key=='V'))paste_text(edit_text,sizeof(edit_text));else edit_key(edit_text,sizeof(edit_text),key,event.mods);}return;}
+        if((event.mods&3)==3&&(key=='1'||key=='2')&&!address_edit&&!search_edit){set_icon_view(key=='2');return;}
         if((event.mods&1)&&(key=='f'||key=='F')){address_edit=false;search_edit=true;search_replace=true;dirty=true;return;}
         if(search_edit){
             if(key==27){search_edit=false;if(listing.active)cancel_listing();else clear_search();dirty=true;}
@@ -2224,21 +2320,27 @@ static void handle_event(const NativeEvent& event) {
         else if((event.mods&4)&&(key=='\n'||key=='\r'))show_properties();
         else if((event.mods&4)&&key==0x1044)history_step(-1);
         else if((event.mods&4)&&key==0x1043)history_step(1);
-        else if(key==0x1041)select_row(selected<0?0:selected-1,event.mods);
-        else if(key==0x1042)select_row(selected<0?0:selected+1,event.mods);
+        else if(key==0x1041)select_row(selected<0?0:selected-columns(),event.mods);
+        else if(key==0x1042)select_row(selected<0?0:(selected+columns()<entry_count?selected+columns():entry_count-1),event.mods);
+        else if(icon_view&&key==0x1044)select_row(selected<0?0:selected-1,event.mods);
+        else if(icon_view&&key==0x1043)select_row(selected<0?0:selected+1,event.mods);
         else if(key=='\n'||key=='\r')open_selected();
         else if(key==8||key==127){if(trash_view())history_step(-1);else navigate("..");}
     } else if(event.type==1&&event.key==2&&dialog==NONE){
         context_open=toolbar_more=false;address_edit=false;last_click=-1;
-        if(hit(event.x,event.y,SIDE,LIST_TOP,WIDTH-SIDE,VISIBLE*ROW)){
-            int index=scroll_row+(event.y-LIST_TOP)/ROW;
-            if(index<entry_count){if(!selection[index])select_row(index);else selected=index;context_open=true;context_x=event.x;context_y=event.y;
+        if(hit(event.x,event.y,SIDE,LIST_TOP,WIDTH-SIDE,list_height())){
+            int index=entry_at(event.x,event.y);
+            if(index>=0){if(!selection[index])select_row(index);else selected=index;context_open=true;context_x=event.x;context_y=event.y;
                 if(context_x+180>WIDTH)context_x=WIDTH-180;if(context_y+CONTEXT_HEIGHT>HEIGHT-36)context_y=HEIGHT-36-CONTEXT_HEIGHT;}}
         dirty=true;return;
     } else if(event.type==4&&dialog==NONE){context_open=false;favourite_context=-1;
         if(event.x<SIDE){sidebar_scroll-=event.delta*30;if(sidebar_scroll<0)sidebar_scroll=0;int maximum=sidebar_max_scroll();if(sidebar_scroll>maximum)sidebar_scroll=maximum;dirty=true;return;}
-        scroll_row-=event.delta*3;if(scroll_row<0)scroll_row=0;
-        int max=entry_count-VISIBLE;if(max<0)max=0;if(scroll_row>max)scroll_row=max;dirty=true;}
+        if((event.mods&WIN_MOD_CTRL)&&event.delta){
+            int size=(int)icon_size+(event.delta>0?1:-1);if(size<0)size=0;if(size>3)size=3;
+            set_view(true,(unsigned)size);return;
+        }
+        scroll_row-=event.delta*3*columns();if(scroll_row<0)scroll_row=0;
+        clamp_scroll();dirty=true;}
     else if(event.type==1&&event.key==1){int x=event.x,y=event.y;
         if(dialog==NONE&&toolbar_more){
             toolbar_more=false;dirty=true;
@@ -2277,8 +2379,9 @@ static void handle_event(const NativeEvent& event) {
             if(x>=WIDTH-108){if(listing.active)cancel_listing();else change_page(false);}
             else if(x>=WIDTH-208)change_page(true);return;
         }
+        if(dialog==NONE&&hit(x,y,WIDTH-140,62,86,30)){open_view_menu();return;}
         if(hit(x,y,SIDE,LIST_TOP-33,WIDTH-SIDE,33)){
-            choose_sort(x>=WIDTH-90?SORT_SIZE:x>=WIDTH-233?SORT_TYPE:WIDTH>=1000&&x>=WIDTH-390?SORT_MODIFIED:SORT_NAME);return;}
+            choose_sort(icon_view?SORT_NAME:x>=WIDTH-90?SORT_SIZE:x>=WIDTH-233?SORT_TYPE:WIDTH>=1000&&x>=WIDTH-390?SORT_MODIFIED:SORT_NAME);return;}
         if(hit(x,y,ADDRESS_X,ADDRESS_Y,address_right()-ADDRESS_X,ADDRESS_H)){
             int offset=(x<address_right()-12?x:address_right()-13)-ADDRESS_TEXT_X;
             address_input.click(address,edit_replace,offset,14,(unsigned)frame,address_edit,event.mods);
@@ -2296,10 +2399,10 @@ static void handle_event(const NativeEvent& event) {
         for(unsigned i=0;i<favourite_count;++i){int fy=favourites_top()+28+(int)i*30;
             if(sidebar_visible(fy,30)&&hit(x,y,8,fy,148,30)){char pin_path[256];native_copy(pin_path,256,favourites[i]);if(!navigate(pin_path))status("Pinned folder is unavailable. Reconnect its drive or right-click to unpin.");return;}}
         if(address_edit){address_edit=false;field_dirty=true;}
-        if(hit(x,y,SIDE,LIST_TOP,WIDTH-SIDE,VISIBLE*ROW)){int index=scroll_row+(y-LIST_TOP)/ROW;
-            drag.armed=true;drag.active=drag.file=false;drag.deferred=-1;drag.candidate=!trash_view()&&index<entry_count&&x<(WIDTH>=1000?WIDTH-407:WIDTH-250);drag.x=drag.px=x;drag.py=y;drag.y=y-LIST_TOP+scroll_row*ROW;drag.mods=event.mods;
+        if(hit(x,y,SIDE,LIST_TOP,WIDTH-SIDE,list_height())){int index=entry_at(x,y);
+            drag.armed=true;drag.active=drag.file=false;drag.deferred=-1;drag.candidate=!trash_view()&&index>=0&&(icon_view||x<(WIDTH>=1000?WIDTH-407:WIDTH-250));drag.x=drag.px=x;drag.py=y;drag.y=y-LIST_TOP+scroll_row/columns()*item_height();drag.mods=event.mods;
             for(int i=0;i<entry_count;++i)drag.base[i]=selection[i];
-            if(index<entry_count){bool twice=!(event.mods&3)&&last_click==index&&frame-last_click_frame<=30;
+            if(index>=0&&index<entry_count){bool twice=!(event.mods&3)&&last_click==index&&frame-last_click_frame<=30;
                 if(drag.candidate&&selection[index]){drag.deferred=index;selected=index;}else select_row(index,event.mods);
                 last_click=(event.mods&3)?-1:index;last_click_frame=frame;dirty=true;
                 if(twice){end_drag();last_click=-1;open_selected();}}

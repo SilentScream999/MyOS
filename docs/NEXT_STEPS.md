@@ -33,7 +33,9 @@ schedule. Implemented behavior belongs in the feature guides linked from
   operation plans and persistent folder favourites are implemented. Cross-window
   file clipboard and drag-and-drop now share the existing transfer engine.
   Sidebar targets, hover opening, destination scrolling, drag previews, saved
-  sorting/Hidden settings and default apps are implemented; Open with uses
+  sorting/Hidden settings and default apps are implemented. Details and responsive
+  icon-grid views now share selection, navigation and drag geometry, with a saved
+  view choice and default artwork for common file types. Open with uses
   the shared content-sized dialog style.
   See [EXPLORER](EXPLORER.md) for limits and partial-operation semantics.
 - The tray audio icon uses bounded sizing for different taskbar sizes. Its
@@ -189,7 +191,7 @@ Remaining work, in suggested order rather than a delivery promise:
 | Archive interoperability | Additional formats, password encryption and split archives | Separate projects; choose maintained libraries and document exact supported methods. Encryption needs proper cryptography and password handling. |
 | Explorer Properties metadata | Additional dates/attributes and allocated space | Recursive logical sizes, file/subfolder counts, progress, cancellation and partial-result reporting are implemented. Creation-date display, allocated-size accounting and richer metadata remain follow-ups. |
 | Explorer large listings | Faster page acquisition and a userspace heap API | Globally sorted 512-row pages, whole-result selection and operation preparation now work beyond 512 selections. A shared 24 MiB BSS slab arena bounds memory; true on-demand allocation and a directory-iterator API remain follow-ups. Each page currently rescans its source. |
-| Explorer browsing | Thumbnails, icon/list views, tabs and taskbar activation while dragging | Cross-window transfers, sidebar/favourite/device targets, hover-to-open, destination edge scrolling and a drag preview are implemented. Automatic page changes and covered/minimized window activation remain follow-ups. Bound thumbnail decoding/cache and retain keyboard access. |
+| Explorer browsing | Thumbnails, tabs and taskbar activation while dragging | Details/icon views and default file-type icons are implemented, along with cross-window transfers, sidebar/favourite/device targets, hover-to-open, destination edge scrolling and a drag preview. Automatic page changes and covered/minimized window activation remain follow-ups. Bound thumbnail decoding/cache and retain keyboard access. |
 | Explorer preferences | Per-folder views and shared association management | Favourites, global starting sort/direction/Hidden settings and up to 32 extension defaults now persist. Open with supports built-in/custom apps, open once, remembered choice and reset. A central editor and shared default-app routing for File Search/other openers remain follow-ups. |
 | Terminal usability | Output selection and copy, then richer text interaction | Input editing/clipboard support already exists; selecting terminal output is separate work. |
 | Search filters | File type, wildcards, size/date and optional content matching | Both Explorer and standalone File Search should share matching semantics; content scanning needs encoding/binary limits and cancellation. Standalone results beyond 1,024 require their own bounded paging/streaming work. |

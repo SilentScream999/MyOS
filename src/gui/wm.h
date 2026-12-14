@@ -29,6 +29,7 @@
 #include "truetype.h"
 #include "resources.h"
 #include "start_menu_list.h"
+#include "start_menu_icons.h"
 #include "start_button_visuals.h"
 #include "wyzar_logo.h"
 #include "wiz_icon.h"
@@ -2841,11 +2842,21 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
             int bx=px+pw-pad-68+i*36,by=py+8,bh=header-16;
             int action=i?MENU_NEXT:MENU_PREVIOUS;
             bool enabled=i?list.clamped()<list.limit():list.clamped()>0;
-            bool hov=hover==action;
-            wm_draw_button(min_y,max_y,bx,by,32,bh,hov?0xFF3D4D80:0xFF23283D,
-                           0xFF181C30,0xFF5568B0,hov);
-            text(bx+(32-wm_text_width(i?">":"<",g_font_scale_100))/2,
-                 by+(bh-char_h)/2,i?">":"<",enabled?0xFFE6E8FF:0xFF8888AA,32);
+            bool hov=enabled&&hover==action;
+            rect(bx,by,32,bh,hov?0xFF4C609A:enabled?0xFF34416C:0xFF30395E,5);
+            int size=wm_menu_scale(20,18);
+            if(size>bh-8)size=bh-8;
+            int ix=bx+(32-size)/2,iy=by+(bh-size)/2;
+            uint32_t ink=enabled?0xFFEDF0FF:0xFF7582AA;
+            for(int y=0;y<size;++y)for(int x=0;x<size;++x) {
+                int yy=iy+y,xx=ix+x;
+                if(yy<(int32_t)min_y||yy>(int32_t)max_y||yy<0||yy>=(int32_t)fb->height||
+                   xx<0||xx>=(int32_t)fb->width)continue;
+                unsigned alpha=start_menu_chevron_coverage(i!=0,x,y,size);
+                if(!alpha)continue;
+                uint32_t* pixel=(uint32_t*)(g_master_backbuffer+(uint64_t)yy*fb->pitch)+xx;
+                *pixel=ui_font_blend(*pixel,ink,(uint8_t)(alpha*255/16));
+            }
         }
 
         int search_y=py+header+5, search_h=wm_menu_search_band()-7;
