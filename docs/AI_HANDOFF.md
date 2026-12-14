@@ -2,6 +2,16 @@
 
 Updated 2026-12-09. Start with the current status below.
 
+Networking now has a QEMU RTL8139 first milestone: static IPv4/ARP, ICMP echo,
+and a bounded single-request TCP client behind syscall 239 and the `net` shell
+commands. `make run-network` selects the emulated adapter. The driver uses pinned
+low-32-bit DMA and a bounded polling worker, with no worker on unsupported NICs.
+ASan/UBSan protocol tests and diskless QEMU checks cover 80 pings/ring wrap, TCP
+bytes/FIN, shell HTTP, bad pointers/config, busy requests, link recovery and no-NIC
+boot. Dispatch remains within the 1024-byte stack budget (1000 bytes). See
+[Networking](NETWORKING.md) for ABI, limits and next stages; this does not provide
+DHCP/DNS, general sockets, TLS, or verified physical networking.
+
 Selection tearing fix: Screenshot no longer paints strip repairs into its
 visible fullscreen bitmap. ABI 26 adds `SNIP_SET_SELECTION`: an owned Screenshot
 overlay publishes validated 32-byte immutable rectangle/hint metadata. The

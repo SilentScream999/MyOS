@@ -198,6 +198,7 @@ void print_dec(uint64_t val) {
     print(buf);
 }
 
+#include "user/network_shell.h"
 static void print_two(uint64_t value) {
     if (value < 10) print("0");
     print_dec(value);
@@ -228,7 +229,7 @@ void add_history(const char* cmd) {
 // Known commands for green highlighting
 static const char* known_commands[] = {
     "clear", "shutdown", "restart", "bsod", "open bootlog", "ls", "run", "help",
-    "write", "append", "mv", "cat", "rm", "stat", "cd", "pwd", "mkdir", "rmdir", "df", "wiz", "audio", 0
+    "write", "append", "mv", "cat", "rm", "stat", "cd", "pwd", "mkdir", "rmdir", "df", "wiz", "audio", "net", 0
 };
 
 static char current_dir[256] = "/";
@@ -414,7 +415,9 @@ void _start() {
         if (pos == 0) continue;
         add_history(buf);
 
+        if(streq(buf,"net",3)&&(buf[3]==' '||buf[3]=='\0')){net_command(buf+3);continue;}
         if (streq(buf, "help", 4) && (buf[4] == ' ' || buf[4] == '\0')) {
+            print("  net             - IPv4 configuration, ping, and basic TCP (try 'net help')\n");
             print("Available commands:\n");
             print("  cd [path]       - Change directory (default '/')\n");
             print("  pwd             - Print current working directory\n");

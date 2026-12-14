@@ -1,0 +1,41 @@
+#include <stdint.h>
+#include "src/core/network_abi.h"
+volatile uint32_t network_probe_result=1;
+static NetworkInfo info;
+static NetworkRequest request;
+static char response[NET_RESPONSE_MAX];
+static long call(uint64_t n,uint64_t a,uint64_t b,uint64_t c){long r;__asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a),"S"(b),"d"(c):"rcx","r11","memory");return r;}
+static long net(unsigned action,void* p,unsigned bytes){return call(SYS_NETWORK,action,(uint64_t)p,bytes);}
+static void pause_ms(unsigned ms){call(35,ms,0,0);}
+static void finish(unsigned result){network_probe_result=result;for(;;)pause_ms(100);}
+static void check(int condition,unsigned code){if(!condition)finish(code);}
+static unsigned wait_result(void){
+    for(unsigned i=0;i<500;++i){check(net(NET_INFO,&info,sizeof(info))==0,20);
+        if(info.state==6||info.state==7)return info.state;pause_ms(20);}
+    finish(21);return 0;
+}
+void _start(void){
+    check(net(NET_INFO,&info,sizeof(info))==0,10);
+    check(net(NET_INFO,(void*)0xffff800000000000ull,sizeof(info))==-1,11);
+    check(net(NET_INFO,&info,sizeof(info)-1)==-1,12);
+    if(!info.available){check(net(NET_PING,&request,sizeof(request))==-3,13);finish(0x600e);}
+    check(info.link,14);
+    request.destination=0x0a000202;
+    check(net(NET_PING,&request,sizeof(request))==-1,15); // Unconfigured.
+    request.address=0x0a00020f;request.mask=0xff00ff00;request.gateway=0x0a000202;
+    check(net(NET_CONFIG,&request,sizeof(request))==-1,16);
+    request.mask=0xffffff00;check(net(NET_CONFIG,&request,sizeof(request))==0,17);
+    for(unsigned i=0;i<80;++i){
+        check(net(NET_PING,&request,sizeof(request))==0,30);
+        check(net(NET_CONFIG,&request,sizeof(request))==-2,31);
+        check(wait_result()==6,32);check(net(NET_CANCEL,0,0)==0,33);
+    }
+    // Multiple RX/TX descriptor cycles and at least one receive-ring wrap.
+    check(info.rx_packets>=160&&info.tx_packets>=160,34);
+    request.port=TEST_TCP_PORT;request.length=13;
+    const char* hello="hello network";for(unsigned i=0;i<request.length;++i)request.data[i]=hello[i];
+    check(net(NET_TCP,&request,sizeof(request))==0,40);check(wait_result()==6,41);
+    long length=net(NET_READ,response,sizeof(response));check(length==17,42);
+    const char* expected="WYZAR-NETWORK-OK\n";for(unsigned i=0;i<17;++i)check(response[i]==expected[i],43);
+    check(net(NET_CANCEL,0,0)==0,44);finish(0x600d);
+}

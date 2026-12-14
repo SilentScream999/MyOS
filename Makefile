@@ -3,6 +3,12 @@ CXX=clang++
 LD=ld.lld
 .DEFAULT_GOAL := all
 
+.PHONY: test-network
+test-network:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/network_test.cpp -o .storage-test/network-test
+	.storage-test/network-test
+
 .PHONY: test-battery
 test-battery:
 	@mkdir -p .storage-test
@@ -393,7 +399,7 @@ FORCE_USER_CONFIG:
 
 $(addprefix user/,init.o counter.o win_test.o gpu_test.o glass_test.o mp3_player.o music_player.o fn_diag.o bundle_demo.o explorer.o settings.o notepad.o task_manager.o image_viewer.o image_codec.o console.o file_search.o archive_manager.o archive_inflate.o): .storage-test/user-config
 
-user/init.o: user/init.c user/shell_line.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/fs/fileinfo.h
+user/init.o: user/init.c user/shell_line.h user/wiz_cmd.h user/network_shell.h src/core/network_abi.h src/core/wiz.h src/core/app.h src/fs/fileinfo.h
 	$(CC) $(USER_CFLAGS) -I. -c $< -o $@
 
 user/mp3_player.o: user/mp3_player.cpp user/audio_resampler.h user/audio_sinc_table.h third_party/minimp3/minimp3.h user/codec_libc/string.h user/codec_libc/stdlib.h
@@ -716,6 +722,12 @@ iso: all usb-image
 PERSIST_DISK ?= wyzar-usb.img
 # Prefer a supplied firmware file; WSL installations commonly provide this path.
 OVMF ?= $(firstword $(wildcard OVMF.fd /usr/share/OVMF/OVMF_CODE.fd))
+QEMU_NET ?= -nic none
+.PHONY: run-network test-network-qemu
+run-network: QEMU_NET = -netdev user,id=network -device rtl8139,netdev=network
+run-network: run
+test-network-qemu: all
+	python3 tests/qemu_network_test.py
 ROOT_MIB ?=
 DEBUG ?= 0
 ifneq ($(filter $(DEBUG),0 1),$(DEBUG))
@@ -745,6 +757,7 @@ run: iso
 		-device qemu-xhci,id=xhci \
 		-device usb-mouse \
 		-device usb-kbd \
+		$(QEMU_NET) \
 		-drive if=none,id=stick,format=raw,file=$(PERSIST_DISK) \
 		-device usb-storage,drive=stick,bootindex=2
 

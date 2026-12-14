@@ -68,6 +68,7 @@
 #include "app_console.h"
 #include "drivers/hda.h"
 #include "firmware_diag.h"
+#include "drivers/rtl8139.h"
 #include "file_operations.h"
 #include "gui/game_input.h"
 static GameInput game_input_snapshot(Window*);
@@ -792,6 +793,7 @@ static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
 
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     switch (nr) {
+        case SYS_NETWORK:return (uint64_t)ethernet::control(a1,a2,a3);
         case SYS_USER_ALLOC:return sys_user_alloc(a1);
         case SYS_DESKTOP: {
             if(a2>START_STYLE_SET)return (uint64_t)-1;
