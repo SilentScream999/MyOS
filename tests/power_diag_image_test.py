@@ -30,8 +30,8 @@ def main():
                 destination.write(data);remaining-=len(data)
         # Confirm the exact built bytes, including the Console version that
         # launches this helper. debugfs can return zero for missing files.
-        for guest,host in (('/share/system/power_diag.elf',ROOT/'power_diag.elf'),
-                           ('/bin/init.elf',ROOT/'init.elf')):
+        for guest,host in (('/share/system/power_diag.elf',ROOT/'build/power_diag.elf'),
+                           ('/bin/init.elf',ROOT/'build/init.elf')):
             content=subprocess.check_output(['debugfs','-R','cat '+guest,str(partition)],stderr=subprocess.DEVNULL)
             assert content==host.read_bytes(),f'{guest} missing or stale in {args.image}'
             assert content.startswith(b'\x7fELF'),guest

@@ -27,3 +27,15 @@ src/drivers/acpi_lock.d
 third_party/uacpi/source/*.o
 third_party/uacpi/source/*.d
 tests.*
+
+# Generated executables, object files, and boot-image staging trees.
+/build/
+/*.elf
+*.o
+*.d
+/initrd_root/
+/iso_root/
+/initrd.tar
+/wyzar
+/myos
+/*.iso

@@ -10,7 +10,7 @@ OUT=smoke.OUT
 
 def package():
     stage=OUT/'explorer-polish-iso-root';(stage/'boot').mkdir(parents=True,exist_ok=True)
-    for name in ('wyzar','init.elf','initrd.tar'):shutil.copy2(ROOT/name,stage/'boot'/name)
+    for name in ('wyzar','init.elf','initrd.tar'):shutil.copy2(ROOT/('build/'+name if name.endswith('.elf') else name),stage/'boot'/name)
     source=OUT/'explorer-polish-launch.cpp'
     source.write_text(r'''
 #include "user/native_ui.h"

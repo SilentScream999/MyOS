@@ -146,7 +146,7 @@ make packages             # all sample packages in build/packages/
 python3 tools/wiz_pack.py info build/packages/counter.wiz
 ```
 
-To package a new app `foo`: put `foo.elf` in the build, create
+To package a new app `foo`: build `build/foo.elf`, create
 `assets/apps/foo/app.manifest` (and optionally `assets/apps/foo/data/`), and put
 icons in `assets/icons/hicolor/<N>x<N>/apps/<icon>.png`. Then
 `make build/packages/foo.wiz`. Generated packages live under `build/packages/`,

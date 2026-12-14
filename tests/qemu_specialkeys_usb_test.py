@@ -46,7 +46,7 @@ def main():
         subprocess.run(['e2fsck', '-fn', str(partition)], check=True, capture_output=True)
         def read(path):
             return subprocess.check_output(['debugfs', '-R', 'cat ' + path, str(partition)], stderr=subprocess.DEVNULL)
-        assert read('/share/system/fn_special_diag.elf') == (smoke.ROOT / 'fn_special_diag.elf').read_bytes()
+        assert read('/share/system/fn_special_diag.elf') == (smoke.ROOT / 'build/fn_special_diag.elf').read_bytes()
         trace, dropped, flags, tables = decode(read('/home/specialkeys.bin'))
         assert not dropped and flags == 8
         assert {e[3] for e in trace if e[2] == 4} == set(range(14))

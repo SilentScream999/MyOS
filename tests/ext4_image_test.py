@@ -26,9 +26,9 @@ def digest(path):
 def main():
     with tempfile.TemporaryDirectory(prefix='wyzar-ext4-test-') as directory:
         work = Path(directory)
-        root = work / 'build'; root.mkdir()
+        root = work / 'source'; (root / 'build').mkdir(parents=True)
         for name in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf', 'mp3_player.elf', 'fn_diag.elf', 'fn_special_diag.elf', 'power_diag.elf'):
-            (root / name).write_bytes(b'first-' + name.encode())
+            (root / 'build' / name).write_bytes(b'first-' + name.encode())
         (root / 'wallpaper.raw').write_bytes(b'original wallpaper')
         packages = root / 'build/packages'
         packages.mkdir(parents=True)
@@ -87,7 +87,7 @@ def main():
         for path, content in (('/home/saved.txt', b'personal document'), ('/bin/user.elf', b'personal application'),
                               ('/etc/desktop.cfg', b'/home/custom.raw\n'), ('/home/custom.raw', b'personal wallpaper')):
             assert read(path) == content, path
-        (root / 'init.elf').write_bytes(b'new shell')
+        (root / 'build/init.elf').write_bytes(b'new shell')
         # Simulate newly introduced apps missing from an existing installation.
         remove_new = work / 'remove-new-apps'
         remove_new.write_text('rm /bin/archive_manager.wiz\nrm /bin/file_search.wiz\nrm /share/system/fn_special_diag.elf\n')
@@ -144,7 +144,7 @@ def main():
         finally:
             missing_package.write_bytes(content)
         assert digest(ext4_disk) == before_missing_package
-        (root / 'init.elf').write_bytes(b'latest shell')
+        (root / 'build/init.elf').write_bytes(b'latest shell')
         write_image(ext4_disk, boot, None, mbr, update_boot=True, system_root=root)
         with ext4_disk.open('rb') as source:
             source.seek((START + BOOT_SECTORS) * 512)
@@ -155,7 +155,7 @@ def main():
         assert read('/etc/desktop.cfg') == b'/home/custom.raw\n'
         assert read('/bin/user.elf') == b'personal application'
         old_hash = digest(ext4_disk)
-        (root / 'counter.elf').unlink()
+        (root / 'build/counter.elf').unlink()
         try:
             write_image(ext4_disk, boot, None, mbr, update_boot=True, system_root=root)
             raise AssertionError('Missing update input accepted')

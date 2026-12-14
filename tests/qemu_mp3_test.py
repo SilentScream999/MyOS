@@ -94,7 +94,7 @@ extern "C" void _start(){
     tree = smoke.OUT / 'mp3-iso-root'
     shutil.copytree(smoke.ROOT / 'iso_root', tree, dirs_exist_ok=True)
     shutil.copyfile(smoke.ROOT/'wyzar',tree/'boot/wyzar')
-    shutil.copyfile(smoke.ROOT/'init.elf',tree/'boot/init.elf')
+    shutil.copyfile(smoke.ROOT/'build/init.elf',tree/'boot/init.elf')
     shutil.copyfile(archive, tree / 'boot/initrd.tar')
     subprocess.run(['xorriso', '-as', 'mkisofs', '-R', '-J', '-b', 'limine-bios-cd.bin',
                     '-no-emul-boot', '-boot-load-size', '4', '-boot-info-table',

@@ -35,7 +35,7 @@ def main():
         (media / 'boot').mkdir(parents=True)
         shutil.copyfile(kernel, media / 'boot/wyzar')
         for module in ('initrd.tar', 'init.elf'):
-            source = smoke.ROOT / module
+            source = smoke.ROOT / ('build/' + module if module.endswith('.elf') else module)
             assert source.is_file(), 'Run make initrd.tar init.elf first'
             shutil.copyfile(source, media / 'boot' / module)
         shutil.copyfile(smoke.ROOT / 'limine/limine-uefi-cd.bin', media / 'limine-uefi-cd.bin')

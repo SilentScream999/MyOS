@@ -189,7 +189,21 @@ test-gpu-render:
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gpu_pci_power_trace_test.cpp -o .storage-test/gpu-pci-power-test
 	.storage-test/gpu-pci-power-test
 
-all: wyzar init.elf counter.elf win_test.elf gpu_test.elf initrd.tar
+# Generated app executables live under build/. Legacy make targets remain aliases.
+APP_ELFS := $(addprefix build/,archive_manager.elf bundle_demo.elf console.elf counter.elf \
+             doom.elf explorer.elf extract.elf file_search.elf fn_diag.elf fn_special_diag.elf \
+             glass_test.elf gpu_test.elf image_viewer.elf init.elf mp3_player.elf music_player.elf \
+             notepad.elf power_diag.elf screenshot.elf settings.elf task_manager.elf \
+             video_player.elf win_test.elf)
+$(APP_ELFS): | build
+build:
+	@mkdir -p $@
+
+$(notdir $(APP_ELFS)): %.elf: build/%.elf
+	@:
+.PHONY: $(notdir $(APP_ELFS))
+
+all: wyzar build/init.elf build/counter.elf build/win_test.elf build/gpu_test.elf initrd.tar
 
 # Backward compatibility alias
 myos: wyzar
@@ -385,13 +399,13 @@ user/init.o: user/init.c user/shell_line.h user/wiz_cmd.h src/core/wiz.h src/cor
 user/mp3_player.o: user/mp3_player.cpp user/audio_resampler.h user/audio_sinc_table.h third_party/minimp3/minimp3.h user/codec_libc/string.h user/codec_libc/stdlib.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -Iuser/codec_libc -c $< -o $@
 
-mp3_player.elf: user/mp3_player.o
+build/mp3_player.elf: user/mp3_player.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/music_player.o: user/music_player.cpp user/native_ui.h user/native_audio.h user/native_file_dialog.h user/native_text.h user/native_controls.h user/audio_resampler.h user/audio_sinc_table.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h third_party/minimp3/minimp3.h user/codec_libc/string.h user/codec_libc/stdlib.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -Iuser/codec_libc -c $< -o $@
 
-music_player.elf: user/music_player.o
+build/music_player.elf: user/music_player.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 test-music-player:
@@ -401,29 +415,29 @@ test-music-player:
 user/fn_diag.o: user/fn_diag.cpp src/drivers/fn_trace.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-fn_diag.elf: user/fn_diag.o
+build/fn_diag.elf: user/fn_diag.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/fn_special_diag.o: user/fn_diag.cpp src/drivers/fn_trace.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -DFN_SPECIAL_CAPTURE=1 -I. -c $< -o $@
 
-fn_special_diag.elf: user/fn_special_diag.o
+build/fn_special_diag.elf: user/fn_special_diag.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/power_diag.o: user/power_diag.cpp src/drivers/power_diag.h .storage-test/user-config
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-power_diag.elf: user/power_diag.o
+build/power_diag.elf: user/power_diag.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-init.elf: user/init.o
+build/init.elf: user/init.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 # A .wiz is a static ELF plus an appended package (manifest, icons, data); see
-# docs/APP_PACKAGES.md. `make build/packages/NAME.wiz` packs NAME.elf using assets/apps/NAME/
+# docs/APP_PACKAGES.md. `make build/packages/NAME.wiz` packs build/NAME.elf using assets/apps/NAME/
 # (app.manifest, optional data/) and the icon named by the manifest from the
 # icon theme. Without assets/apps/NAME/app.manifest it is a plain copy, which is
-# still a valid (unpackaged) .wiz. Keep NAME.elf available too.
+# still a valid (unpackaged) .wiz. Keep build/NAME.elf available too.
 WIZ_ASSETS = tools/wiz_pack.py $(wildcard assets/apps/*/app.manifest) $(wildcard assets/apps/*/data/*) \
              $(wildcard assets/icons/hicolor/*/apps/*.png)
 PACKAGE_DIR := build/packages
@@ -434,7 +448,7 @@ HELPER_APPS := $(shell cat assets/apps/helpers.txt)
 HELPER_PACKAGES := $(addprefix $(PACKAGE_DIR)/,$(addsuffix .wiz,$(HELPER_APPS)))
 BUNDLED_PACKAGES := $(addprefix $(PACKAGE_DIR)/,$(addsuffix .wiz,$(BUNDLED_APPS)))
 PACKAGES := $(addprefix $(PACKAGE_DIR)/,counter.wiz win_test.wiz bundle_demo.wiz) $(BUNDLED_PACKAGES)
-$(PACKAGE_DIR)/%.wiz: %.elf $(WIZ_ASSETS)
+$(PACKAGE_DIR)/%.wiz: build/%.elf $(WIZ_ASSETS)
 	mkdir -p $(@D)
 	$(if $(wildcard assets/apps/$*/app.manifest),python3 tools/wiz_pack.py pack --elf $< --manifest assets/apps/$*/app.manifest --icons assets/icons/hicolor $(if $(wildcard assets/apps/$*/data),--data assets/apps/$*/data,) -o $@,cp $< $@)
 
@@ -498,7 +512,7 @@ test-console:
 .PHONY: test-console
 
 .PHONY: test-app-memory
-test-app-memory: $(addsuffix .elf,settings image_viewer screenshot explorer notepad archive_manager extract doom video_player music_player file_search task_manager glass_test) build/console.elf
+test-app-memory: $(addprefix build/,$(addsuffix .elf,settings image_viewer screenshot explorer notepad archive_manager extract doom video_player music_player file_search task_manager glass_test)) build/console.elf
 	python3 tests/app_memory_budget_test.py
 
 test-resize:
@@ -512,7 +526,7 @@ test-resize:
 user/counter.o: user/counter.c
 	$(CC) $(USER_CFLAGS) -I. -c $< -o $@
 
-counter.elf: user/counter.o
+build/counter.elf: user/counter.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/win_test.o: user/win_test.c
@@ -521,13 +535,13 @@ user/win_test.o: user/win_test.c
 user/gpu_test.o user/glass_test.o: user/%.o: user/%.cpp user/native_ui.h src/gui/ui_font.h src/gui/ui_font_data.h src/gui/window_alpha.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-gpu_test.elf glass_test.elf: %.elf: user/%.o
+build/gpu_test.elf build/glass_test.elf: build/%.elf: user/%.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/bundle_demo.o: user/bundle_demo.c user/wizlib.h src/core/wiz.h
 	$(CC) $(USER_CFLAGS) -I. -c $< -o $@
 
-bundle_demo.elf: user/bundle_demo.o
+build/bundle_demo.elf: user/bundle_demo.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/explorer.o user/archive_manager.o user/extract.o: user/native_dialog.h
@@ -540,7 +554,7 @@ user/explorer.o user/notepad.o user/archive_manager.o user/extract.o: src/gui/wi
 user/explorer.o: user/explorer.cpp user/file_search_engine.h user/zip_create.h user/zip_deflate.h user/zip_archive.h user/native_file_dialog.h user/native_tools.h user/explorer_trash.h user/native_ui.h user/native_audio.h user/native_text.h user/native_controls.h src/fs/fileinfo.h src/gui/window_input.h src/gui/power_icons.h user/wiz_cmd.h src/core/wiz.h src/core/app.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-explorer.elf: user/explorer.o
+build/explorer.elf: user/explorer.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.h user/native_file_dialog.h user/native_text.h src/gui/image.h src/gui/desktop_protocol.h user/native_audio.h user/native_controls.h user/native_ui.h src/gui/window_alpha.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
@@ -549,7 +563,7 @@ user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.
 user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h src/gui/wiz_icon.h src/gui/start_button_visuals.h
 user/explorer.o: src/gui/wiz_icon.h
 
-settings.elf: user/settings.o user/image_codec.o
+build/settings.elf: user/settings.o user/image_codec.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
 user/screenshot.o: user/screenshot.cpp user/native_desktop.h src/gui/desktop_protocol.h user/png_stream.h user/zip_deflate.h user/native_ui.h user/native_file_dialog.h user/native_text.h user/native_controls.h user/native_dialog.h src/gui/ui_font.h src/gui/ui_font_data.h .storage-test/user-config
@@ -557,7 +571,7 @@ user/screenshot.o: user/screenshot.cpp user/native_desktop.h src/gui/desktop_pro
 
 user/screenshot.o: user/screenshot_overlay.h user/snip_selection.h src/gui/selection_outline.h
 
-screenshot.elf: user/screenshot.o
+build/screenshot.elf: user/screenshot.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
 user/file_search.o user/archive_manager.o: user/%.o: user/%.cpp user/file_search_engine.h user/native_tools.h user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_audio.h user/zip_archive.h user/archive_stream.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
@@ -569,13 +583,13 @@ user/archive_inflate.o: user/archive_inflate.cpp user/archive_stream.h $(wildcar
 user/extract.o: user/archive_manager.cpp user/archive_stream.h user/zip_archive.h user/native_tools.h user/native_file_dialog.h user/native_ui.h user/native_text.h .storage-test/user-config
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -DARCHIVE_EXTRACT_DIALOG -I. -c $< -o $@
 
-extract.elf: user/extract.o user/archive_inflate.o
+build/extract.elf: user/extract.o user/archive_inflate.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
-file_search.elf: user/file_search.o
+build/file_search.elf: user/file_search.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-archive_manager.elf: user/archive_manager.o user/archive_inflate.o
+build/archive_manager.elf: user/archive_manager.o user/archive_inflate.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
 test-zip64:
@@ -600,10 +614,10 @@ user/notepad.o: user/notepad.cpp user/native_ui.h user/native_text.h user/native
 user/task_manager.o: user/task_manager.cpp user/task_usage.h user/native_ui.h src/core/process_info.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-task_manager.elf: user/task_manager.o
+build/task_manager.elf: user/task_manager.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-notepad.elf: user/notepad.o
+build/notepad.elf: user/notepad.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
 user/image_viewer.o: user/image_viewer.cpp user/native_ui.h user/native_file_dialog.h user/native_text.h user/native_controls.h src/gui/power_icons.h src/gui/image.h src/gui/ui_font.h src/gui/ui_font_data.h
@@ -612,7 +626,7 @@ user/image_viewer.o: user/image_viewer.cpp user/native_ui.h user/native_file_dia
 user/image_codec.o: src/gui/image.cpp src/gui/image.h third_party/stb/stb_image.h user/codec_libc/string.h user/codec_libc/stdlib.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -Iuser/codec_libc -c $< -o $@
 
-image_viewer.elf: user/image_viewer.o user/image_codec.o
+build/image_viewer.elf: user/image_viewer.o user/image_codec.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
 test-image-viewer:
@@ -639,24 +653,24 @@ build/console.elf: user/console.o
 	mkdir -p build
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-win_test.elf: user/win_test.o
+build/win_test.elf: user/win_test.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) init.elf fn_diag.elf fn_special_diag.elf power_diag.elf mp3_player.elf counter.elf win_test.elf gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
+initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) build/init.elf build/fn_diag.elf build/fn_special_diag.elf build/power_diag.elf build/mp3_player.elf build/counter.elf build/win_test.elf build/gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
 	rm -rf initrd_root
 	mkdir -p initrd_root/bin
-	cp init.elf initrd_root/bin/
-	cp counter.elf initrd_root/bin/
-	cp win_test.elf initrd_root/bin/
-	cp gpu_test.elf initrd_root/bin/
+	cp build/init.elf initrd_root/bin/
+	cp build/counter.elf initrd_root/bin/
+	cp build/win_test.elf initrd_root/bin/
+	cp build/gpu_test.elf initrd_root/bin/
 	mkdir -p initrd_root/share/samples
 	cp $(PACKAGES) initrd_root/share/samples/
 	cp $(BUNDLED_PACKAGES) initrd_root/bin/
 	mkdir -p initrd_root/share/system
 	cp $(HELPER_PACKAGES) initrd_root/share/system/
-	cp mp3_player.elf initrd_root/share/system/
-	cp fn_diag.elf fn_special_diag.elf initrd_root/share/system/
-	cp power_diag.elf initrd_root/share/system/
+	cp build/mp3_player.elf initrd_root/share/system/
+	cp build/fn_diag.elf build/fn_special_diag.elf initrd_root/share/system/
+	cp build/power_diag.elf initrd_root/share/system/
 	cp build/console.elf initrd_root/share/system/
 	mkdir -p initrd_root/share/fonts
 	cp assets/fonts/selawik/LICENSE.txt initrd_root/share/fonts/selawik.txt
@@ -683,7 +697,7 @@ iso: all usb-image
 	mkdir -p iso_root/boot
 
 	cp wyzar iso_root/boot/
-	cp init.elf iso_root/boot/
+	cp build/init.elf iso_root/boot/
 	cp initrd.tar iso_root/boot/
 	cp limine.conf iso_root/               # <-- config must be named limine.conf
 	cp limine/limine-bios.sys iso_root/boot/
@@ -774,20 +788,20 @@ test-audio:
 
 
 clean:
-	rm -f user/screenshot.o screenshot.elf
-	rm -f video_player.elf video_player.wiz
+	rm -f user/screenshot.o build/screenshot.elf
+	rm -f build/video_player.elf video_player.wiz
 	rm -rf build/video
-	rm -f doom.elf doom.wiz
+	rm -f build/doom.elf doom.wiz
 	rm -rf build/doom
-	rm -f user/extract.o extract.elf
-	rm -f user/file_search.o user/archive_manager.o user/archive_inflate.o file_search.elf archive_manager.elf
-	rm -f user/fn_diag.o fn_diag.elf user/fn_special_diag.o fn_special_diag.elf
-	rm -f user/power_diag.o power_diag.elf
-	rm -f user/mp3_player.o mp3_player.elf
-	rm -f user/music_player.o music_player.elf music_player.wiz
-	rm -f user/gpu_test.o gpu_test.elf user/glass_test.o glass_test.elf
-	rm -f user/image_viewer.o user/image_codec.o image_viewer.elf image_viewer.wiz
-	rm -rf iso_root initrd_root $(PACKAGE_DIR) build/console.elf $(OBJ) $(OBJ:.o=.d) $(EXT4_OBJ) $(EXT4_OBJ:.o=.d) user/init.o user/counter.o user/win_test.o user/bundle_demo.o user/explorer.o user/settings.o user/notepad.o user/task_manager.o user/console.o wyzar wyzar.iso myos myos.iso init.elf counter.elf win_test.elf bundle_demo.elf explorer.elf settings.elf notepad.elf task_manager.elf counter.wiz win_test.wiz bundle_demo.wiz initrd.tar
+	rm -f user/extract.o build/extract.elf
+	rm -f user/file_search.o user/archive_manager.o user/archive_inflate.o build/file_search.elf build/archive_manager.elf
+	rm -f user/fn_diag.o build/fn_diag.elf user/fn_special_diag.o build/fn_special_diag.elf
+	rm -f user/power_diag.o build/power_diag.elf
+	rm -f user/mp3_player.o build/mp3_player.elf
+	rm -f user/music_player.o build/music_player.elf music_player.wiz
+	rm -f user/gpu_test.o build/gpu_test.elf user/glass_test.o build/glass_test.elf
+	rm -f user/image_viewer.o user/image_codec.o build/image_viewer.elf image_viewer.wiz
+	rm -rf iso_root initrd_root $(PACKAGE_DIR) build/console.elf $(OBJ) $(OBJ:.o=.d) $(EXT4_OBJ) $(EXT4_OBJ:.o=.d) user/init.o user/counter.o user/win_test.o user/bundle_demo.o user/explorer.o user/settings.o user/notepad.o user/task_manager.o user/console.o wyzar wyzar.iso myos myos.iso build/init.elf build/counter.elf build/win_test.elf build/bundle_demo.elf build/explorer.elf build/settings.elf build/notepad.elf build/task_manager.elf counter.wiz win_test.wiz bundle_demo.wiz initrd.tar
 
 # Refresh boot files and bundled system apps, preserving user files/settings.
 usb-image: all

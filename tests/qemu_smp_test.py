@@ -19,7 +19,7 @@ def package_iso():
     stage=smoke.OUT/'smp-iso-root'
     (stage/'boot').mkdir(parents=True,exist_ok=True)
     for name in ('wyzar','init.elf','initrd.tar'):
-        shutil.copy2(ROOT/name,stage/'boot'/name)
+        shutil.copy2(ROOT/('build/'+name if name.endswith('.elf') else name),stage/'boot'/name)
     obj=smoke.OUT/'cpu-local-user.o';elf=smoke.OUT/'cpu-local-user.elf'
     subprocess.run(['clang','-target','x86_64-elf','-c',str(ROOT/'tests/cpu_local_user.S'),'-o',str(obj)],check=True)
     subprocess.run(['ld.lld','-nostdlib','-Ttext=0x400000','-o',str(elf),str(obj)],check=True)

@@ -37,7 +37,7 @@ def main():
     for path, source in (
         ('EFI/BOOT/BOOTX64.EFI', 'limine/BOOTX64.EFI'),
         ('boot/wyzar', 'wyzar'), ('boot/probe', '.storage-test/wyzar-s3-probe'),
-        ('boot/initrd.tar', 'initrd.tar'), ('boot/init.elf', 'init.elf'),
+        ('boot/initrd.tar', 'initrd.tar'), ('boot/init.elf', 'build/init.elf'),
     ):
         boot.add(path, (root / source).read_bytes())
     mbr = bytearray(SECTOR)

@@ -9,12 +9,12 @@ BUDGETS={
     'settings':2,'image_viewer':1,'screenshot':1,'explorer':3,
     'notepad':1,'archive_manager':1,'extract':1,'doom':2,
     'video_player':24,'music_player':1,'file_search':1,'task_manager':1,
-    'glass_test':1,'build/console':1,
+    'glass_test':1,'console':1,
 }
 def main():
     report={}
     for name,limit in BUDGETS.items():
-        elf=ROOT/(name+'.elf')
+        elf=ROOT/'build'/(name+'.elf')
         fields=subprocess.check_output(['size',str(elf)],text=True).splitlines()[1].split()
         data,bss=int(fields[1]),int(fields[2]);used=data+bss
         assert used<=limit*1024*1024,(name,'eager writable bytes',used,'budget MiB',limit)

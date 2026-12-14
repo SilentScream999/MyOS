@@ -23,11 +23,11 @@ def main():
         media = Path(directory)
         (media/'boot').mkdir()
         for name in ('wyzar', 'init.elf'):
-            shutil.copyfile(ROOT/name, media/'boot'/name)
+            shutil.copyfile(ROOT/('build/'+name if name.endswith('.elf') else name), media/'boot'/name)
         shutil.copyfile(ROOT/'limine.conf', media/'limine.conf')
         shutil.copyfile(ROOT/'limine/limine-uefi-cd.bin', media/'limine-uefi-cd.bin')
         package=OUT/'start-settings-test.wiz'
-        subprocess.run(['python3',str(ROOT/'tools/wiz_pack.py'),'pack','--elf',str(ROOT/'settings.elf'),
+        subprocess.run(['python3',str(ROOT/'tools/wiz_pack.py'),'pack','--elf',str(ROOT/'build/settings.elf'),
                         '--manifest',str(ROOT/'assets/apps/settings/app.manifest'),'-o',str(package)],
                        check=True,stdout=subprocess.DEVNULL)
         with tarfile.open(ROOT/'initrd.tar') as source, \
@@ -40,7 +40,7 @@ def main():
                 base = f'apps/menu-test{index:02}'
                 for name, data in (
                     ('app.manifest', f'name=Menu Test {index:02}\nexec=/{base}/main.elf\n'.encode()),
-                    ('main.elf', (ROOT/'win_test.elf').read_bytes())):
+                    ('main.elf', (ROOT/'build/win_test.elf').read_bytes())):
                     info = tarfile.TarInfo(base+'/'+name)
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))

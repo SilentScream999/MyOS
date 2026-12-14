@@ -40,7 +40,7 @@ class DoomProbe:
             if t==head:raise AssertionError('Doom process exited before gameplay')
         self.task=t;self.cr3=probe.read(t+offsets['cr3'],8)
         self.symbols={line.split()[-1]:int(line.split()[0],16) for line in subprocess.check_output(
-            ['nm','-n','-C',elf],cwd=smoke.ROOT,text=True).splitlines() if len(line.split())>=3}
+            ['nm','-n','-C',str(smoke.ROOT/'build'/elf)],cwd=smoke.ROOT,text=True).splitlines() if len(line.split())>=3}
     def read(self,address,size):
         if (address&4095)+size>4096:
             first=4096-(address&4095)
@@ -72,7 +72,7 @@ def fixtures(wad,local_iwad=False):
     tree = smoke.OUT / 'doom-iso-root'
     shutil.copytree(smoke.ROOT / 'iso_root', tree, dirs_exist_ok=True)
     shutil.copyfile(smoke.ROOT / 'wyzar', tree / 'boot/wyzar')
-    shutil.copyfile(smoke.ROOT / 'init.elf', tree / 'boot/init.elf')
+    shutil.copyfile(smoke.ROOT / 'build/init.elf', tree / 'boot/init.elf')
     shutil.copyfile(archive, tree / 'boot/initrd.tar')
     target = smoke.OUT / 'doom-test.iso'
     subprocess.run(['xorriso', '-as', 'mkisofs', '-R', '-J', '-b', 'limine-bios-cd.bin',

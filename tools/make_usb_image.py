@@ -299,7 +299,7 @@ def main():
         'limine.conf': 'limine.conf',
         'boot/wyzar': 'wyzar',
         'boot/initrd.tar': 'initrd.tar',
-        'boot/init.elf': 'init.elf',
+        'boot/init.elf': 'build/init.elf',
     }
     boot = Fat16Image(BOOT_SECTORS, 'WYZARBOOT', START)
     for target, source in files.items():

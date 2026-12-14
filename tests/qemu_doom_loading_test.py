@@ -29,7 +29,7 @@ def fixture():
     smoke.IMAGE=smoke.OUT/'doom-loading-concurrency.img';shutil.copyfile(smoke.ROOT/'wyzar-usb.img',smoke.IMAGE)
     padded=smoke.OUT/'doom-loading-padded.elf'
     with padded.open('wb') as f:
-        f.write((smoke.ROOT/'doom.elf').read_bytes());f.truncate(31*1024*1024)
+        f.write((smoke.ROOT/'build/doom.elf').read_bytes());f.truncate(31*1024*1024)
     package=smoke.OUT/'doom-loading-padded.wiz'
     subprocess.run(['python3','tools/wiz_pack.py','pack','--elf',str(padded),'--manifest','assets/apps/doom/app.manifest','-o',str(package)],check=True,stdout=subprocess.DEVNULL)
     with smoke.IMAGE.open('r+b') as image:

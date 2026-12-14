@@ -29,7 +29,7 @@ build/video/runtime.o: user/video/runtime.c user/doom/runtime.c
 build/video/media.o build/video/ffplatform.o: build/video/%.o: user/video/%.c user/video/media.h
 	@mkdir -p $(dir $@)
 	$(CC) $(FFMPEG_FLAGS) -MMD -MP -c $< -o $@
-video_player.elf: build/video/player.o build/video/runtime.o build/video/media.o build/video/ffplatform.o $(VIDEO_CODEC_OBJS) $(VIDEO_MATH_OBJS)
+build/video_player.elf: build/video/player.o build/video/runtime.o build/video/media.o build/video/ffplatform.o $(VIDEO_CODEC_OBJS) $(VIDEO_MATH_OBJS)
 	$(LD) -nostdlib --gc-sections -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 -include $(VIDEO_CODEC_OBJS:.o=.d) $(VIDEO_MATH_OBJS:.o=.d) $(wildcard build/video/*.d)
 .PHONY: test-video

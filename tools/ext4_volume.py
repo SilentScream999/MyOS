@@ -111,13 +111,13 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
             lines.append(f'{"seed" if default else "put"} /{target} {source}')
 
         for program in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf'):
-            put('bin/' + program, (root / program).read_bytes())
+            put('bin/' + program, (root / 'build' / program).read_bytes())
         if (root / 'build/console.elf').exists():
             put('share/system/console.elf', (root / 'build/console.elf').read_bytes())
-        put('share/system/mp3_player.elf', (root / 'mp3_player.elf').read_bytes())
-        put('share/system/fn_diag.elf', (root / 'fn_diag.elf').read_bytes())
-        put('share/system/fn_special_diag.elf', (root / 'fn_special_diag.elf').read_bytes())
-        put('share/system/power_diag.elf', (root / 'power_diag.elf').read_bytes())
+        put('share/system/mp3_player.elf', (root / 'build/mp3_player.elf').read_bytes())
+        put('share/system/fn_diag.elf', (root / 'build/fn_diag.elf').read_bytes())
+        put('share/system/fn_special_diag.elf', (root / 'build/fn_special_diag.elf').read_bytes())
+        put('share/system/power_diag.elf', (root / 'build/power_diag.elf').read_bytes())
         # Required apps must exist. Silently skipping an unbuilt app creates
         # a successful-looking image whose /bin differs from recovery/initrd.
         required = bundled_packages()

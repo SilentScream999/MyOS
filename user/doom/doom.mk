@@ -23,7 +23,7 @@ build/doom/opal.o: third_party/opal/opal.c third_party/opal/opal.h
 build/doom/platform.o: user/doom/platform.cpp
 	@mkdir -p build/doom
 	$(CXX) $(DOOM_FLAGS) -std=c++20 -fno-exceptions -fno-rtti -MMD -MP -c $< -o $@
-doom.elf: $(DOOM_OBJS)
+build/doom.elf: $(DOOM_OBJS)
 	$(LD) -nostdlib --gc-sections -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 -include $(DOOM_OBJS:.o=.d)
 .PHONY: test-doom

@@ -3,7 +3,7 @@
 Updated 2026-12-06. Mapped user surfaces, resizing, alpha, owner tracking, input events and exit
 cleanup are implemented. The remaining authorization/mapping limitations apply.
 
-The built `win_test.elf` exercises this API from ring 3. GUI packages declare
+The built `build/win_test.elf` exercises this API from ring 3. GUI packages declare
 `type=gui` and launch independently of the shell; console apps launched from the
 desktop get private terminal windows. Ctrl+C is routed by focus: terminal windows
 interrupt their own program, while GUI apps receive the chord as an input event.

@@ -38,7 +38,7 @@ def main():
         *['-D'+n+'=doom_rt_'+n for n in names],'tests/doom_runtime_test.c','-o',str(fixed)],cwd=ROOT,check=True)
     subprocess.run([str(fixed)],cwd=ROOT,check=True)
     # An empty player must not regain maximum playback buffers in launch BSS.
-    bss=int(subprocess.check_output(['size','video_player.elf'],cwd=ROOT,text=True).splitlines()[1].split()[2])
+    bss=int(subprocess.check_output(['size','build/video_player.elf'],cwd=ROOT,text=True).splitlines()[1].split()[2])
     assert bss<24*1024*1024,('eager Video Player BSS',bss)
     collect=OUT/'avc-collect'
     subprocess.run(['clang++','-std=c++20','-O1','-no-pie','-fsanitize=address,undefined','-I.','tests/gpu_avc_collect.cpp','-o',str(collect)],cwd=ROOT,check=True)

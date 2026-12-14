@@ -265,3 +265,13 @@ contains the shell and example programs; `tools/` contains image/asset tooling.
 
 Some generated outputs and large raw assets are already tracked. `.gitignore`
 does not untrack them; keep generated artifacts separate from source reviews.
+
+### Generated build files
+
+Application executables are written to `build/*.elf`; packaged apps are in
+`build/packages/`. For example, `make build/settings.elf` builds Settings.
+Legacy commands such as `make settings.elf` still work as aliases and write
+into `build/`. Guest paths such as `/bin/init.elf` stay the same.
+
+Executables, object/dependency files, `initrd_root/`, `iso_root/`, and generated
+boot images are ignored by Git. A fresh checkout needs a build before booting.
