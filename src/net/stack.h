@@ -14,10 +14,18 @@ inline uint32_t sum(const uint8_t* p,unsigned n,uint32_t value=0){while(n>=2){va
 inline uint16_t finish(uint32_t value){while(value>>16)value=(value&65535)+(value>>16);return (uint16_t)~value;}
 inline uint16_t checksum(const uint8_t* p,unsigned n){return finish(sum(p,n));}
 inline bool unicast(uint32_t ip){return ip&&(ip>>24)!=0&&(ip>>24)!=127&&(ip>>24)<224;}
-enum State : uint32_t { Idle,Resolving,PingWait,SynSent,DataWait,Closing,Done,Failed };
-enum Error : uint32_t { None,Timeout,Unreachable,Reset,TooLarge,LinkLost,Transmit };
+enum State : uint32_t { Idle,Resolving,PingWait,SynSent,DataWait,Closing,Done,Failed,DnsWait };
+enum Error : uint32_t { None,Timeout,Unreachable,Reset,TooLarge,LinkLost,Transmit,ConfigurationChanged,DnsMissing,DnsNoAnswer,DnsBadReply,DnsNeedsTcp };
+inline bool valid_config(uint32_t ip,uint32_t mask,uint32_t gateway){
+    uint32_t inverse=~mask;
+    return unicast(ip)&&mask&&!(inverse&(inverse+1))&&inverse>=3&&(ip&inverse)&&(ip&inverse)!=inverse&&
+        (!gateway||(unicast(gateway)&&(gateway&mask)==(ip&mask)&&(gateway&inverse)&&(gateway&inverse)!=inverse&&gateway!=ip));
+}
 struct Stack {
     bool (*send)(void*,const uint8_t*,unsigned)=nullptr;void* context=nullptr;
+    void* datagram_context=nullptr;
+    void (*on_datagram)(void*,uint32_t,uint16_t,uint32_t,uint16_t,const uint8_t*,unsigned,const uint8_t*)=nullptr;
+    void (*on_arp)(void*,uint32_t,const uint8_t*,uint16_t,uint32_t)=nullptr;
     uint8_t mac[6]{},peer_mac[6]{};uint32_t address=0,mask=0,gateway=0,peer=0,next_hop=0;
     State state=Idle;Error error=None;uint32_t operation=0;
     uint64_t now=0,started=0,last_send=0,tx_packets=0,rx_packets=0,dropped=0;
@@ -25,14 +33,11 @@ struct Stack {
     uint16_t port=0,source_port=49151,ident=0;unsigned retries=0,pending_size=0;
     bool request_acked=false;NetworkRequest request{};
     uint8_t output[1514]{},pending[1514]{},response[NET_RESPONSE_MAX]{};
-    bool active()const{return state>=Resolving&&state<=Closing;}
+    bool active()const{return (state>=Resolving&&state<=Closing)||state==DnsWait;}
     void fail(Error reason){error=reason;state=Failed;pending_size=0;elapsed=(uint32_t)(now-started);}
     void done(){state=Done;pending_size=0;elapsed=(uint32_t)(now-started);}
     bool configure(uint32_t ip,uint32_t netmask,uint32_t router){
-        uint32_t inverse=~netmask;
-        if(active()||!unicast(ip)||!netmask||(inverse&(inverse+1))||inverse<3||
-           !(ip&inverse)||(ip&inverse)==inverse||
-           (router&&(!unicast(router)||(router&netmask)!=(ip&netmask)||!(router&inverse)||(router&inverse)==inverse||router==ip)))return false;
+        if(active()||!valid_config(ip,netmask,router))return false;
         address=ip;mask=netmask;gateway=router;state=Idle;operation=0;received=0;return true;
     }
     bool emit(unsigned length,bool remember=false){
@@ -47,10 +52,17 @@ struct Stack {
         put32(p+24,target_ip);emit(42);
     }
     void resolve(){const uint8_t broadcast[6]={255,255,255,255,255,255};arp(1,broadcast,next_hop);last_send=now;}
-    uint8_t* ipv4(unsigned length,uint8_t protocol){
-        ethernet(peer_mac,0x0800);auto* p=output+14;for(unsigned i=0;i<20;++i)p[i]=0;
+    uint8_t* ip_packet(unsigned length,uint8_t protocol,uint32_t source,uint32_t destination,const uint8_t* hardware){
+        ethernet(hardware,0x0800);auto* p=output+14;for(unsigned i=0;i<20;++i)p[i]=0;
         p[0]=0x45;put16(p+2,(uint16_t)(20+length));put16(p+4,ident);put16(p+6,0x4000);p[8]=64;p[9]=protocol;
-        put32(p+12,address);put32(p+16,peer);put16(p+10,checksum(p,20));return p+20;
+        put32(p+12,source);put32(p+16,destination);put16(p+10,checksum(p,20));return p+20;
+    }
+    uint8_t* ipv4(unsigned length,uint8_t protocol){return ip_packet(length,protocol,address,peer,peer_mac);}
+    bool udp(uint32_t source,uint32_t destination,uint16_t from,uint16_t to,const uint8_t* data,unsigned length,const uint8_t* hardware){
+        if(length>1472||!from||!to)return false;auto* p=ip_packet(8+length,17,source,destination,hardware);
+        put16(p,from);put16(p+2,to);put16(p+4,(uint16_t)(8+length));put16(p+6,0);if(length)copy(p+8,data,length);
+        uint16_t value=finish(sum(output+26,8)+17+8+length+sum(p,8+length));put16(p+6,value?value:0xffff);
+        return emit(42+length);
     }
     uint16_t tcp_sum(const uint8_t* ip,const uint8_t* tcp,unsigned length){return finish(sum(ip+12,8)+6+length+sum(tcp,length));}
     bool tcp(uint8_t flags,uint32_t seq,const void* data=nullptr,unsigned length=0,bool remember=false){
@@ -84,6 +96,7 @@ struct Stack {
         if(get16(frame+12)==0x0806){
             if(n<28||get16(p)!=1||get16(p+2)!=0x0800||p[4]!=6||p[5]!=4||!same(frame+6,p+8,6)){++dropped;return;}
             uint16_t command=get16(p+6);uint32_t sender=get32(p+14),target=get32(p+24);
+            if(on_arp&&(command==1||command==2))on_arp(datagram_context,sender,p+8,command,target);
             if(!address||target!=address)return;
             if(state==Resolving&&sender==next_hop&&(command==1||(command==2&&same(p+18,mac,6)))){
                 copy(peer_mac,p+8,6);begin_transport();
@@ -93,8 +106,15 @@ struct Stack {
         if(get16(frame+12)!=0x0800)return;
         unsigned header=n?(p[0]&15)*4:0;
         if(n<20||(p[0]>>4)!=4||header<20||header>n||get16(p+2)<header||get16(p+2)>n||
-           (get16(p+6)&0xbfff)||!p[8]||checksum(p,header)||get32(p+16)!=address){++dropped;return;}
+           (get16(p+6)&0xbfff)||!p[8]||checksum(p,header)){++dropped;return;}
         n=get16(p+2)-header;auto* data=p+header;uint32_t sender=get32(p+12);
+        if(p[9]==17){
+            if(n<8||get16(data+4)!=n||!get16(data)||!get16(data+2)||
+               (get16(data+6)&&finish(sum(p+12,8)+17+n+sum(data,n)))){++dropped;return;}
+            if(on_datagram)on_datagram(datagram_context,sender,get16(data),get32(p+16),get16(data+2),data+8,n-8,frame+6);
+            return;
+        }
+        if(!address||get32(p+16)!=address)return;
         if(p[9]==1){
             if(n<8||checksum(data,n)){++dropped;return;}
             if(data[0]==8&&data[1]==0&&n<=1480){
@@ -134,6 +154,7 @@ struct Stack {
     }
     void tick(uint64_t clock){
         now=clock;if(!active())return;
+        if(state==DnsWait)return; // Resolver owns its own retry/deadline state.
         if(now-started>=8000){fail(Timeout);return;}
         if(now-last_send<600)return;
         if(state==Resolving){if(retries++>=3){fail(Unreachable);return;}resolve();return;}

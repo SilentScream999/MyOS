@@ -2,15 +2,23 @@
 
 Updated 2026-12-09. Start with the current status below.
 
-Networking now has a QEMU RTL8139 first milestone: static IPv4/ARP, ICMP echo,
+Networking now supports QEMU RTL8139, automatic DHCP with renewal/rebinding,
+expiry/reacquisition and conflict probes, DNS A/CNAME resolution with a bounded
+positive TTL cache, PID-owned bounded UDP endpoints, static IPv4/ARP, ICMP echo,
 and a bounded single-request TCP client behind syscall 239 and the `net` shell
-commands. `make run-network` selects the emulated adapter. The driver uses pinned
+commands. `make run-network` selects the emulated adapter; DHCP runs on link-up.
+Ping/TCP/HTTP/UDP commands accept hostnames, and `net resolve`/`net dhcp` provide
+explicit controls. Original status/request ABI layouts stay compatible, with
+new actions for details and UDP endpoints. The driver uses pinned
 low-32-bit DMA and a bounded polling worker, with no worker on unsupported NICs.
 ASan/UBSan protocol tests and diskless QEMU checks cover 80 pings/ring wrap, TCP
 bytes/FIN, shell HTTP, bad pointers/config, busy requests, link recovery and no-NIC
-boot. Dispatch remains within the 1024-byte stack budget (1000 bytes). See
-[Networking](NETWORKING.md) for ABI, limits and next stages; this does not provide
-DHCP/DNS, general sockets, TLS, or verified physical networking.
+boot. Independent Ethernet-peer QEMU tests additionally cover UDP queue/handle
+bounds, DHCP/DNS configuration and lease lifecycles, cache expiry/CNAMEs/error
+replies, hostname commands and link recovery on a private 10.42.0.0/24 network.
+Dispatch remains within the 1024-byte stack budget (1000 bytes). See
+[Networking](NETWORKING.md) for ABI, limits and next stages; general stream
+sockets, DNS TCP fallback, TLS, and verified physical networking remain pending.
 
 Selection tearing fix: Screenshot no longer paints strip repairs into its
 visible fullscreen bitmap. ABI 26 adds `SNIP_SET_SELECTION`: an owned Screenshot

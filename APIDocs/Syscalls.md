@@ -37,7 +37,7 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 220 | `EJECT` | Path to an external FAT32/exFAT volume or an item inside it. Flushes and detaches all mounted volumes on the same physical drive. Returns 0 on success, 1 on logical eject without explicit device cache-flush support, -1 for an unsupported/unavailable path, -2 when files are open, or -3 when flushing fails. Old handles retain the retired volume |
 | 221 | `STORAGE_STATE` | Action 0 returns the storage namespace generation. Action 1 takes a path as the second argument and returns 1 if it supports external-drive eject, otherwise 0. Invalid requests return -1. Explorer polls the generation to refresh drives without directory polling |
 | 229 | `FILE_OPERATION` | ABI 17. Guarded file snapshot/validation/consumption and recoverable publication of staged files; details below |
-| 239 | `NETWORK` | `(action, buffer, bytes)`. 0=status (`NetworkInfo`, 72 bytes); 1=static IPv4 configuration; 2=start ping; 3=start bounded TCP request (actions 1–3 use `NetworkRequest`, 280 bytes); 4=read completed response (up to 4096 bytes); 5=cancel/release caller's request. Start returns immediately; poll status for state 6=done or 7=failed. Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md) for the experimental client limits. |
+| 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. New actions 6–13 add DHCP/DNS and bounded UDP endpoints, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
 | 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and per-PID mixed PCM streams, described below. Errors: -1 failed/unavailable hardware or DMA failure; -2 busy/stream slots full/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
@@ -49,6 +49,45 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 225 | `FIRMWARE_DIAG` | `(action,arg,buffer,capacity,offset)`. Action 0 arms an owner-scoped Fn trace for arg=1000..45000 ms. Action 1 copies trace bytes starting at arg; zero buffer/capacity returns total trace bytes. Action 2 exports table selector arg: 0=FADT, 1=ECDT, 2=DSDT, 3..34=SSDT occurrences; zero buffer/capacity queries size, otherwise copies from offset. Action 3 marks stage arg=0..15; action 4 disarms. Trace read/mark/stop require the owning PID. Tables are read-only, checksummed, limited to 1 MiB and backed by ACPI memory. Output buffers require user-writable pages and 1..65536-byte capacity. Errors: -1 missing/invalid table or task, -2 capture busy/wrong owner, -4 invalid arguments/buffer |
 | 200–208 | Window operations, including native resizing (206–208, ABI 4) | See [Window API](WindowAPI.md) |
 | 209 | `WIN_ROLE` | Owned window ID, role (0=app, 1=common file dialog); returns 0 or -1. ABI 6; gives common dialogs the Explorer icon without changing ownership |
+
+`NETWORK` extensions preserve existing structure sizes:
+
+- **6 / NET_DETAILS:** writable `NetworkDetails*`, exactly 48 bytes. Returns
+  DHCP mode/state, DNS server, lease/renew/rebind seconds remaining, DNS query/cache
+  counters, UDP drop/queue counters, and configuration generation. DHCP states:
+  0=off, 1=selecting, 2=requesting, 3=probing, 4=bound, 5=renewing, 6=rebinding,
+  7=retry backoff, 8=waiting for link. Infinite lease times are `UINT32_MAX`.
+- **7 / NET_DHCP:** zero buffer/size; enable automatic DHCP and restart acquisition.
+  It continues in the worker after the call returns. Static configuration disables
+  DHCP. Canceling a diagnostic does not disable DHCP.
+- **8 / NET_DNS_SERVER:** `NetworkRequest`, with `destination` set to the DNS server's
+  numeric IPv4 address. Clears the resolver cache. Busy diagnostics reject changes.
+- **9 / NET_RESOLVE:** `NetworkRequest`, with an ASCII hostname in `data` and its
+  length (1–253, no terminating NUL required) in `length`. Start is asynchronous;
+  a cache hit may finish immediately. On done, `NET_READ` returns exactly four
+  IPv4 bytes in network order. `NET_CANCEL` releases the PID-owned result slot.
+  Error codes in status: 7=configuration changed, 8=no DNS server, 9=no A answer,
+  10=DNS server error, 11=truncation requires unsupported DNS-over-TCP fallback.
+- **10 / NET_UDP_OPEN:** writable `NetworkDatagram`, exactly 1216 bytes. Set
+  `address`, `length` and `reserved` to zero; `port=0` allocates an ephemeral
+  source port. Returns 0 and writes a generation-tagged `handle` and bound `port`.
+  Explicit source ports are 1024–60999; ephemeral ports are 49152–60999. Internal
+  DHCP and resolver ports are reserved. Port collisions/full endpoint table return -2.
+- **11 / NET_UDP_SEND:** readable `NetworkDatagram` with an owned handle,
+  destination `address`/`port`, `length` (0–1200) and payload in `data`. Return 0
+  means queued, not delivered. ARP/send queues and retry deadlines are bounded;
+  drops are reported in details. Invalid/unconfigured/full send requests return -1.
+- **12 / NET_UDP_RECV:** writable `NetworkDatagram` containing the owned handle.
+  Returns 0 for no packet or 1 for a packet, writing source address/port, length
+  and payload. An empty datagram is a packet with return 1 and length 0. Each
+  endpoint queues four datagrams, dropping new packets on overflow.
+- **13 / NET_UDP_CLOSE:** readable `NetworkDatagram` containing the owned handle;
+  closes it and discards queued receive/send data. Foreign/stale handles return -2.
+
+UDP has eight global endpoints. For all UDP actions `reserved` must be zero;
+handles are PID-owned and reclaimed on process exit. Interface changes clear
+packet queues while retaining live endpoint bindings. UDP operations are
+nonblocking. These handles do not implement the later general socket descriptor API.
 
 ABI 17 extends `STORAGE_STATE`: action 2 takes `(path, output, capacity)` and
 copies the owning directory mount's absolute path including NUL (0=success,

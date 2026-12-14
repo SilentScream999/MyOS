@@ -232,7 +232,7 @@ console app; `run /bin/win_test.elf` demonstrates mapped GUI surfaces.
 | [Project handoff](docs/AI_HANDOFF.md) | Current architecture, constraints, known gaps and verification boundary |
 | [Possible next moves](docs/NEXT_STEPS.md) | Doom, MP4, Mesa and remaining platform/app/display options |
 | [Storage](docs/PERSISTENT_STORAGE.md) | Boot layout, persistence, updates, recovery and diagnostics |
-| [Networking](docs/NETWORKING.md) | QEMU RTL8139, static IPv4, ping, and bounded TCP/HTTP terminal commands |
+| [Networking](docs/NETWORKING.md) | QEMU RTL8139, automatic DHCP, DNS, owned UDP endpoints, ping, and bounded TCP/HTTP |
 | [ext4 internals](docs/EXT4.md) | Supported profile, capacity setup and write/recovery semantics |
 | [Applications](docs/APP_LOADING.md) | `.wiz`/`.elf`, manifests, launch and process lifecycle |
 | [App packages](docs/APP_PACKAGES.md) | Self-contained `.wiz` apps: icons, metadata, portable vs installed, `wiz` command |

@@ -20,8 +20,11 @@ void _start(void){
     check(net(NET_INFO,&info,sizeof(info)-1)==-1,12);
     if(!info.available){check(net(NET_PING,&request,sizeof(request))==-3,13);finish(0x600e);}
     check(info.link,14);
+    NetworkDetails details;
+    for(unsigned i=0;i<1000;++i){check(net(NET_DETAILS,&details,sizeof(details))==0,15);check(net(NET_INFO,&info,sizeof(info))==0,15);
+        if(info.address&&details.dhcp_state==4)break;pause_ms(20);}
+    check(details.automatic&&info.address==0x0a00020f&&details.dns_server==0x0a000203,15);
     request.destination=0x0a000202;
-    check(net(NET_PING,&request,sizeof(request))==-1,15); // Unconfigured.
     request.address=0x0a00020f;request.mask=0xff00ff00;request.gateway=0x0a000202;
     check(net(NET_CONFIG,&request,sizeof(request))==-1,16);
     request.mask=0xffffff00;check(net(NET_CONFIG,&request,sizeof(request))==0,17);

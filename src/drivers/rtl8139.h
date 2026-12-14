@@ -1,11 +1,13 @@
 #ifndef WYZAR_RTL8139_H
 #define WYZAR_RTL8139_H
 #include "../net/stack.h"
+#include "../net/services.h"
 #include "../core/irq_spinlock.h"
 // Legacy C-mode DMA layout; the fifth page holds the last two TX buffers.
 // Register reference: QEMU v9.2.0 hw/net/rtl8139.c and Realtek 8139PG.
 namespace ethernet {
 static net::Stack stack;
+static net::Services services;
 static RecursiveSpinLock lock;
 static uint16_t io;
 static uint64_t dma;
@@ -51,11 +53,15 @@ static void discover(uint64_t base,uint8_t start,uint8_t bus,uint8_t dev,uint8_t
     // 8 KiB ring with a 1.5 KiB tail for non-wrapping packet DMA, broadcast + own MAC.
     w32(0x44,(7u<<13)|(7u<<8)|(1u<<7)|0x0a);
     w16(0x38,0xfff0);w16(0x3e,0xffff);ready=true;link=(r16(0x64)&4)!=0;
-    print((char*)"Network: RTL8139 ready (polling, unconfigured IPv4)");
+    uint32_t seed,high;__asm__ volatile("rdtsc":"=a"(seed),"=d"(high));
+    services.initialize(stack,seed^high^((uint32_t)stack.mac[4]<<8)^stack.mac[5]);
+    services.enable_dhcp(g_tick_count);services.link_event(link,g_tick_count);
+    print((char*)"Network: RTL8139 ready (polling, automatic DHCP)");
 }
 static void poll(){
     link=(r16(0x64)&4)!=0;
-    if(!link){if(stack.active())stack.fail(net::LinkLost);return;}
+    services.link_event(link,g_tick_count);
+    if(!link)return;
     if(r16(0x3e)&0x50){
         // Discard the overrun ring; never parse potentially overwritten frames.
         ++stack.dropped;w8(0x37,4);rx_offset=0;w32(0x30,(uint32_t)dma);
@@ -75,15 +81,17 @@ static void poll(){
         w16(0x38,(uint16_t)(rx_offset-16));
         stack.receive(packet,length-4,g_tick_count);
     }
-    w16(0x3e,0xffff);stack.tick(g_tick_count);
+    w16(0x3e,0xffff);services.tick(g_tick_count);stack.tick(g_tick_count);
 }
 static void service(){
     for(;;){bool active=false;{
-        IrqSpinGuard guard(lock);poll();active=stack.active();
+        IrqSpinGuard guard(lock);poll();active=services.fast();
+        auto alive=[](uint32_t pid){Task* t=g_task_list;
+            if(t)do{if(t->pid==pid&&t->state!=TaskState::DEAD)return true;t=t->next;}while(t&&t!=g_task_list);return false;};
         // A dead client cannot pin the single experimental request slot.
-        if(owner){bool alive=false;Task* t=g_task_list;
-            if(t)do{if(t->pid==owner&&t->state!=TaskState::DEAD){alive=true;break;}t=t->next;}while(t&&t!=g_task_list);
-            if(!alive){stack.cancel();owner=0;}
+        if(owner&&!alive(owner)){stack.cancel();services.cancel_kind(2);owner=0;}
+        for(auto& endpoint:services.udp.endpoints){
+            if(endpoint.owner&&!alive(endpoint.owner))services.close_udp(endpoint.owner,endpoint.handle);
         }
     }task_sleep_ms(active?10:100);}
 }
@@ -98,6 +106,24 @@ static bool user_range(uint64_t address,uint64_t bytes,bool write){
         }
     }return true;
 }
+__attribute__((noinline)) static int64_t udp_control(uint64_t action,uint64_t buffer,uint64_t bytes){
+    if(bytes!=sizeof(NetworkDatagram)||!user_range(buffer,bytes,action!=NET_UDP_SEND&&action!=NET_UDP_CLOSE))return -1;
+    struct Header {uint32_t handle,address;uint16_t port,length;uint32_t reserved;} request;
+    net::copy(&request,(void*)buffer,sizeof(request));
+    if(request.reserved||request.length>NET_UDP_MAX)return -1;
+    IrqSpinGuard guard(lock);uint32_t pid=(uint32_t)g_current_task->pid;
+    auto& output=*(NetworkDatagram*)buffer;
+    if(action==NET_UDP_OPEN){
+        if(request.address||request.length||(request.port&&(request.port<1024||request.port>=61000)))return -1;
+        uint32_t handle=services.udp.open(pid,request.port);if(!handle)return -2;
+        output.handle=handle;output.port=services.udp.find(pid,handle)->port;return 0;
+    }
+    if(!services.udp.find(pid,request.handle))return -2;
+    if(action==NET_UDP_CLOSE)return services.close_udp(pid,request.handle)?0:-2;
+    if(action==NET_UDP_RECV)return services.udp.receive(pid,request.handle,output);
+    if(!link)return -4;
+    return services.send_udp(pid,request.handle,request.address,request.port,(const uint8_t*)buffer+16,request.length)?0:-1;
+}
 __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer,uint64_t bytes){
     if(!g_current_task)return -1;
     if(action==NET_INFO){
@@ -110,21 +136,32 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
             net::copy(info.mac,stack.mac,6);
         }net::copy((void*)buffer,&info,sizeof(info));return 0;
     }
-    if(action==NET_CANCEL){IrqSpinGuard guard(lock);if(owner&&owner!=(uint32_t)g_current_task->pid)return -2;stack.cancel();owner=0;return 0;}
+    if(action==NET_DETAILS){
+        if(bytes!=sizeof(NetworkDetails)||!user_range(buffer,bytes,true))return -1;
+        NetworkDetails details;{IrqSpinGuard guard(lock);details=services.details();}net::copy((void*)buffer,&details,sizeof(details));return 0;
+    }
+    if(action==NET_CANCEL){IrqSpinGuard guard(lock);if(owner&&owner!=(uint32_t)g_current_task->pid)return -2;stack.cancel();services.cancel_kind(2);owner=0;return 0;}
     if(!ready)return -3;
+    if(action>=NET_UDP_OPEN&&action<=NET_UDP_CLOSE)return udp_control(action,buffer,bytes);
+    if(action==NET_DHCP){
+        if(buffer||bytes)return -1;IrqSpinGuard guard(lock);if(stack.active()||(owner&&owner!=(uint32_t)g_current_task->pid))return -2;
+        services.enable_dhcp(g_tick_count);owner=0;return 0;
+    }
     if(action==NET_READ){
         if(!bytes||bytes>NET_RESPONSE_MAX||!user_range(buffer,bytes,true))return -1;
         IrqSpinGuard guard(lock);if(owner!=(uint32_t)g_current_task->pid||stack.active())return -2;
         if(bytes<stack.received)return -1;net::copy((void*)buffer,stack.response,stack.received);return stack.received;
     }
-    if(action!=NET_CONFIG&&action!=NET_PING&&action!=NET_TCP)return -1;
+    if(action!=NET_CONFIG&&action!=NET_PING&&action!=NET_TCP&&action!=NET_RESOLVE&&action!=NET_DNS_SERVER)return -1;
     if(bytes!=sizeof(NetworkRequest)||!user_range(buffer,bytes,false))return -1;
     NetworkRequest request;net::copy(&request,(void*)buffer,sizeof(request));if(request.reserved)return -1;
     IrqSpinGuard guard(lock);
     if(stack.active()||(owner&&owner!=(uint32_t)g_current_task->pid))return -2;
-    if(action==NET_CONFIG){bool ok=stack.configure(request.address,request.mask,request.gateway);if(ok)owner=0;return ok?0:-1;}
+    if(action==NET_CONFIG){bool ok=services.configure(request.address,request.mask,request.gateway);if(ok)owner=0;return ok?0:-1;}
+    if(action==NET_DNS_SERVER)return services.set_dns(request.destination)?0:-1;
     if(!link)return -4;
-    if(!stack.start((uint32_t)action,request,g_tick_count))return -1;owner=(uint32_t)g_current_task->pid;return 0;
+    bool ok=action==NET_RESOLVE?services.resolve(request,g_tick_count):stack.start((uint32_t)action,request,g_tick_count);
+    if(!ok)return -1;owner=(uint32_t)g_current_task->pid;return 0;
 }
 }
 #endif

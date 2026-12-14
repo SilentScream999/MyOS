@@ -8,6 +8,8 @@ test-network:
 	@mkdir -p .storage-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/network_test.cpp -o .storage-test/network-test
 	.storage-test/network-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/network_services_test.cpp -o .storage-test/network-services-test
+	.storage-test/network-services-test
 
 .PHONY: test-battery
 test-battery:
@@ -728,6 +730,7 @@ run-network: QEMU_NET = -netdev user,id=network -device rtl8139,netdev=network
 run-network: run
 test-network-qemu: all
 	python3 tests/qemu_network_test.py
+	python3 tests/qemu_network_services_test.py
 ROOT_MIB ?=
 DEBUG ?= 0
 ifneq ($(filter $(DEBUG),0 1),$(DEBUG))

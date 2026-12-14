@@ -17,36 +17,112 @@ static int net_ip(const char* p,uint32_t* ip){
     }*ip=value;return 1;
 }
 static void net_print_ip(uint32_t ip){for(int shift=24;shift>=0;shift-=8){print_dec((ip>>shift)&255);if(shift)print(".");}}
+static void net_zero(void* output,unsigned bytes){for(unsigned i=0;i<bytes;++i)((volatile unsigned char*)output)[i]=0;}
+static void net_error(unsigned error){
+    const char* messages[]={"none","timeout","ARP resolution failed","connection reset","response exceeds 4096 bytes","link lost","transmit failed",
+        "network configuration changed","no DNS server configured","name has no IPv4 answer","DNS server error","DNS reply requires TCP fallback"};
+    print("Network error: ");print(error<12?messages[error]:"unknown");print("\n");
+}
+static int net_lookup(const char* name,uint32_t* address){
+    unsigned length=(unsigned)strlen(name);if(!length||length>253){print("Invalid hostname.\n");return 0;}
+    NetworkRequest query;net_zero(&query,sizeof(query));query.length=(uint16_t)length;
+    for(unsigned i=0;i<length;++i)query.data[i]=name[i];
+    int64_t result=network_call(NET_RESOLVE,&query,sizeof(query));
+    if(result<0){print(result==-2?"Network request busy.\n":"DNS request rejected; check link and addressing.\n");return 0;}
+    for(unsigned wait=0;wait<500;++wait){NetworkInfo info;
+        if(network_call(NET_INFO,&info,sizeof(info))<0)break;
+        if(info.state==6||info.state==7){
+            unsigned char bytes[4];int ok=info.state==6&&network_call(NET_READ,bytes,sizeof(bytes))==4;
+            if(ok)*address=((uint32_t)bytes[0]<<24)|((uint32_t)bytes[1]<<16)|((uint32_t)bytes[2]<<8)|bytes[3];
+            else net_error(info.error);network_call(NET_CANCEL,0,0);return ok;
+        }sys_sleep(20);
+    }network_call(NET_CANCEL,0,0);print("DNS lookup timed out.\n");return 0;
+}
+static void net_udp_command(char* cursor){
+    char* target=net_word(&cursor);uint32_t address;unsigned port;
+    if(!target||!net_decimal(net_word(&cursor),65535,&port)||!port){print("net udp <host> <port> <text>\n");return;}
+    while(*cursor==' ')++cursor;unsigned length=(unsigned)strlen(cursor);
+    if(!length||length>NET_UDP_MAX){print("UDP payload is empty or too long.\n");return;}
+    if(!net_ip(target,&address)&&!net_lookup(target,&address))return;
+    static NetworkDatagram message;net_zero(&message,sizeof(message));
+    if(network_call(NET_UDP_OPEN,&message,sizeof(message))<0){print("No UDP endpoint available.\n");return;}
+    uint32_t handle=message.handle;message.address=address;message.port=(uint16_t)port;message.length=(uint16_t)length;
+    for(unsigned i=0;i<length;++i)message.data[i]=(unsigned char)cursor[i];
+    if(network_call(NET_UDP_SEND,&message,sizeof(message))<0)print("UDP send rejected.\n");
+    else for(unsigned wait=0;wait<250;++wait){message.handle=handle;message.reserved=0;int64_t result=network_call(NET_UDP_RECV,&message,sizeof(message));
+        if(result<0)break;
+        if(result==1&&message.address==address&&message.port==port){
+            print("UDP received ");print_dec(message.length);print(" bytes:\n");
+            for(unsigned i=0;i<message.length;++i)if(message.data[i]!='\n'&&message.data[i]!='\r'&&message.data[i]!='\t'&&(message.data[i]<32||message.data[i]==127))message.data[i]='?';
+            sys_write(1,(const char*)message.data,message.length);print("\n");goto close_udp;
+        }sys_sleep(20);if(wait==249)print("No UDP reply received.\n");
+    }
+close_udp:
+    message.handle=handle;message.reserved=0;network_call(NET_UDP_CLOSE,&message,sizeof(message));
+}
 static int net_append(NetworkRequest* request,const char* text){
     while(*text){if(request->length==sizeof(request->data))return 0;request->data[request->length++]=*text++;}return 1;
 }
 static void net_help(void){
-    print("net status\nnet config <IPv4> <mask> <gateway|0.0.0.0>\nnet ping <IPv4>\nnet tcp <IPv4> <port> <text>\nnet get <IPv4> <port> </path>\nnet cancel\n");
+    print("net status\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
 }
 static void net_command(const char* input){
     char command[512];unsigned count=0;while(input[count]&&count+1<sizeof(command)){command[count]=input[count];++count;}command[count]=0;
     if(input[count]){print("Network command is too long.\n");return;}
     char* cursor=command;char* verb=net_word(&cursor);NetworkInfo info;NetworkRequest request;
-    for(unsigned i=0;i<sizeof(request);++i)((volatile unsigned char*)&request)[i]=0;
+    net_zero(&request,sizeof(request));
     if(!verb||net_equal(verb,"status")){
         if(network_call(NET_INFO,&info,sizeof(info))<0){print("Network status unavailable.\n");return;}
         if(!info.available){print("No supported network adapter (first driver: RTL8139).\n");return;}
         print("RTL8139: ");print(info.link?"link up\n":"link down\n");print("MAC ");
         const char* hex="0123456789abcdef";for(unsigned i=0;i<6;++i){char pair[3]={hex[info.mac[i]>>4],hex[info.mac[i]&15],0};print(pair);if(i<5)print(":");}
         print("\nIPv4 ");net_print_ip(info.address);print(" mask ");net_print_ip(info.mask);print(" gateway ");net_print_ip(info.gateway);
+        NetworkDetails details;if(network_call(NET_DETAILS,&details,sizeof(details))==0){
+            const char* states[]={"disabled","discovering","requesting","checking address","bound","renewing","rebinding","retry backoff","waiting for link"};
+            print("\nMode: ");print(details.automatic?"DHCP":"static");print("; DHCP ");print(details.dhcp_state<9?states[details.dhcp_state]:"unknown");
+            print("\nDNS ");net_print_ip(details.dns_server);
+            if(details.automatic&&details.lease_seconds){print("; lease remaining ");print_dec(details.lease_seconds);print(" seconds");}
+            print("\nDNS queries ");print_dec(details.dns_queries);print(" cache hits ");print_dec(details.dns_cache_hits);
+        }
         print("\nRX ");print_dec(info.rx_packets);print(" TX ");print_dec(info.tx_packets);print(" dropped ");print_dec(info.dropped);print("\n");return;
     }
     if(net_equal(verb,"cancel")){print(network_call(NET_CANCEL,0,0)<0?"Another process owns the network request.\n":"Network request cancelled.\n");return;}
     unsigned action;
+    if(net_equal(verb,"dhcp")){
+        if(net_word(&cursor)){net_help();return;}
+        if(network_call(NET_DHCP,0,0)<0){print("DHCP request rejected; check adapter and pending requests.\n");return;}
+        print("Requesting DHCP configuration...\n");
+        for(unsigned wait=0;wait<1000;++wait){NetworkDetails details;
+            if(network_call(NET_DETAILS,&details,sizeof(details))<0||network_call(NET_INFO,&info,sizeof(info))<0)break;
+            if(info.address&&(details.dhcp_state==4||details.dhcp_state==5||details.dhcp_state==6)){
+                print("DHCP address ");net_print_ip(info.address);print(" DNS ");net_print_ip(details.dns_server);print("\n");return;
+            }
+            if(details.dhcp_state==7||details.dhcp_state==8){print("DHCP is waiting for a server or link; background retries remain enabled.\n");return;}
+            sys_sleep(20);
+        }print("No lease yet; DHCP will continue retrying in the background.\n");return;
+    }
+    if(net_equal(verb,"dns")||net_equal(verb,"resolve")){
+        char* value=net_word(&cursor);if(!value||net_word(&cursor)){net_help();return;}
+        if(net_equal(verb,"dns")){
+            if(!net_ip(value,&request.destination)){net_help();return;}
+            print(network_call(NET_DNS_SERVER,&request,sizeof(request))<0?"DNS server rejected.\n":"DNS server applied (this boot).\n");
+        }else {uint32_t address;if(net_lookup(value,&address)){print(value);print(" = ");net_print_ip(address);print("\n");}}
+        return;
+    }
+    if(net_equal(verb,"udp")){net_udp_command(cursor);return;}
     if(net_equal(verb,"config")){
-        if(!net_ip(net_word(&cursor),&request.address)||!net_ip(net_word(&cursor),&request.mask)||!net_ip(net_word(&cursor),&request.gateway)||net_word(&cursor)){net_help();return;}
-        print(network_call(NET_CONFIG,&request,sizeof(request))<0?"Configuration rejected: check adapter, address, mask, gateway, and pending requests.\n":"Network configuration applied (this boot).\n");return;
+        if(!net_ip(net_word(&cursor),&request.address)||!net_ip(net_word(&cursor),&request.mask)||!net_ip(net_word(&cursor),&request.gateway)){net_help();return;}
+        char* dns=net_word(&cursor);uint32_t dns_address=0;if((dns&&!net_ip(dns,&dns_address))||net_word(&cursor)){net_help();return;}
+        if(network_call(NET_CONFIG,&request,sizeof(request))<0){print("Configuration rejected: check adapter, address, mask, gateway, and pending requests.\n");return;}
+        if(dns){request.destination=dns_address;if(network_call(NET_DNS_SERVER,&request,sizeof(request))<0){print("IPv4 applied, but DNS server rejected.\n");return;}}
+        print("Static network configuration applied (this boot).\n");return;
     }
     if(net_equal(verb,"ping"))action=NET_PING;
     else if(net_equal(verb,"tcp")||net_equal(verb,"get"))action=NET_TCP;
     else {net_help();return;}
     char* destination=net_word(&cursor);
-    if(!net_ip(destination,&request.destination)){net_help();return;}
+    if(!destination){net_help();return;}
+    if(!net_ip(destination,&request.destination)&&!net_lookup(destination,&request.destination))return;
     if(action==NET_TCP){
         unsigned port;if(!net_decimal(net_word(&cursor),65535,&port)||!port){net_help();return;}request.port=(uint16_t)port;
         while(*cursor==' ')++cursor;if(!*cursor){net_help();return;}
@@ -63,8 +139,7 @@ static void net_command(const char* input){
     for(unsigned wait=0;wait<500;++wait){
         if(network_call(NET_INFO,&info,sizeof(info))<0)break;
         if(info.state==6||info.state==7){
-            if(info.state==7){const char* errors[]={"none","timeout","ARP resolution failed","connection reset","response exceeds 4096 bytes","link lost","transmit failed"};
-                print("Network error: ");print(info.error<7?errors[info.error]:"unknown");print("\n");}
+            if(info.state==7)net_error(info.error);
             else if(action==NET_PING){print("Reply from ");net_print_ip(request.destination);print(" in ");print_dec(info.elapsed_ms);print(" ms\n");}
             else {static char response[NET_RESPONSE_MAX];int64_t n=network_call(NET_READ,response,sizeof(response));
                 if(n>=0){print("TCP received ");print_dec((uint64_t)n);print(" bytes:\n");
