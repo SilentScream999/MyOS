@@ -33,7 +33,7 @@ void _start(void){
         check(net(NET_CONFIG,&request,sizeof(request))==-2,31);
         check(wait_result()==6,32);check(net(NET_CANCEL,0,0)==0,33);
     }
-    // Multiple RX/TX descriptor cycles and at least one receive-ring wrap.
+    // Multiple RX/TX descriptor cycles; the large-stream test covers RX wrap.
     check(info.rx_packets>=160&&info.tx_packets>=160,34);
     request.port=TEST_TCP_PORT;request.length=13;
     const char* hello="hello network";for(unsigned i=0;i<request.length;++i)request.data[i]=hello[i];

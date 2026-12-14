@@ -1,7 +1,7 @@
 id=settings
 name=Settings
 version=1.0.0
-abi=25
+abi=28
 type=gui
 icon=settings
-description=Adjust wallpaper, system output volume and mute.
+description=Personalize the desktop, adjust sound, and manage Ethernet profiles.

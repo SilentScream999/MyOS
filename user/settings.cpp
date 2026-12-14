@@ -6,13 +6,15 @@
 #include "native_image_heap.h"
 #include "src/gui/wallpaper.h"
 #include "src/gui/start_button_visuals.h"
+#include "settings_network.h"
 
 namespace {
 constexpr uint32_t background=0xff1a1925,panel=0xff2b273b,ink=0xffeeebf8,muted=0xffb9aecb;
 NativeSurface surface{};uint64_t window;NativeFileDialog picker;
 DesktopInfo desktop{};WallpaperConfig candidate{};Image picture{};
-enum SettingsPage { WALLPAPER_PAGE, SOUND_PAGE, START_PAGE };
+enum SettingsPage { WALLPAPER_PAGE, SOUND_PAGE, START_PAGE, NETWORK_PAGE };
 SettingsPage page=WALLPAPER_PAGE;
+constinit NetworkSettings network_settings{};
 bool dirty=true,exiting=false;int64_t mixer=-1;
 int start_style=-1;
 bool start_save_failed=false;
@@ -31,6 +33,7 @@ void refresh(){
         int current=style>=0&&style<START_STYLE_COUNT?(int)style:-1;
         if(current!=start_style){start_style=current;dirty=true;}
     }
+    if(page==NETWORK_PAGE&&network_settings.refresh())dirty=true;
 }
 void select_start_style(unsigned style){
     start_save_failed=native_desktop(window,START_STYLE_SET,nullptr,style)!=0;
@@ -122,10 +125,11 @@ extern "C" void _start(){
         for(int n=0;n<64&&picker.window&&native_call(205,picker.window,(uint64_t)&e);++n){
             auto r=picker.event(e,frame);if(r==NativeFileDialog::ACCEPT){begin_load(picker.result);picker.hide();}else if(r==NativeFileDialog::CANCEL)picker.hide();}
         if(exiting)break;
-        work();preview_work();if(frame%30==0)refresh();if(dirty)draw();
+        work();preview_work();if(network_settings.tick(frame))dirty=true;if(frame%30==0)refresh();
+        settings_network_animate(frame);if(dirty)draw();
         if(picker.window){picker.tick(frame);if(picker.dirty)picker.render();}
         ++frame;native_call(35,job==IDLE&&(!preview_pending||page!=WALLPAPER_PAGE)?16:2);
     }
-    picker.hide();cancel();image_free(&picture);native_call(60,0);for(;;){}
+    picker.hide();network_settings.cancel_check();cancel();image_free(&picture);native_call(60,0);for(;;){}
 }
 #endif

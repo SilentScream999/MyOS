@@ -1,24 +1,57 @@
 # Project handoff
 
-Updated 2026-12-09. Start with the current status below.
+Updated 2026-12-14. Start with the current status below.
 
 Networking now supports QEMU RTL8139, automatic DHCP with renewal/rebinding,
 expiry/reacquisition and conflict probes, DNS A/CNAME resolution with a bounded
 positive TTL cache, PID-owned bounded UDP endpoints, static IPv4/ARP, ICMP echo,
-and a bounded single-request TCP client behind syscall 239 and the `net` shell
+and a native socket API (ABI 27, syscall 240) with sixteen PID-owned descriptors, concurrent
+TCP streams, listen/accept, partial nonblocking I/O, poll, half-close and transport
+info. `src/net/tcp.h` has 16 KiB per-direction rings, bounded out-of-order data,
+receive windows, Reno congestion control, RTT/RTO/retries, zero-window probes and
+240-second TIME_WAIT. `user/native_socket.h` supplies C/C++ wrappers. The original
+bounded single-request TCP client remains behind syscall 239 and the `net` shell
 commands. `make run-network` selects the emulated adapter; DHCP runs on link-up.
 Ping/TCP/HTTP/UDP commands accept hostnames, and `net resolve`/`net dhcp` provide
 explicit controls. Original status/request ABI layouts stay compatible, with
 new actions for details and UDP endpoints. The driver uses pinned
 low-32-bit DMA and a bounded polling worker, with no worker on unsupported NICs.
-ASan/UBSan protocol tests and diskless QEMU checks cover 80 pings/ring wrap, TCP
+ASan/UBSan protocol tests and diskless QEMU checks cover 80 pings/TX reuse, TCP
 bytes/FIN, shell HTTP, bad pointers/config, busy requests, link recovery and no-NIC
 boot. Independent Ethernet-peer QEMU tests additionally cover UDP queue/handle
 bounds, DHCP/DNS configuration and lease lifecycles, cache expiry/CNAMEs/error
 replies, hostname commands and link recovery on a private 10.42.0.0/24 network.
+Socket host tests cover wraparound, loss/reordering, fast retransmit, zero-window
+reopening, FIN/TIME_WAIT, concurrent accepts, descriptor ownership and reaping.
+Independent host TCP/UDP QEMU tests exercise three concurrent bidirectional
+131117-byte streams with backpressure, a host-to-guest listener/30007-byte echo,
+empty/truncated datagrams, invalid pointers/lengths and no-NIC errors.
+Concurrent receive bursts use a wrapping 64 KiB RTL8139 RX ring (eighteen DMA
+pages including TX), with bounded 64-packet draining and zero-overrun checks.
 Dispatch remains within the 1024-byte stack budget (1000 bytes). See
-[Networking](NETWORKING.md) for ABI, limits and next stages; general stream
-sockets, DNS TCP fallback, TLS, and verified physical networking remain pending.
+[Networking](NETWORKING.md) for ABI, limits and next stages. Settings now has an
+ABI 28 Network page: live Ethernet status, saved DHCP/static profiles through
+NET_PROFILE_GET/SAVE, nonblocking ping/DNS diagnostics and keyboard/text controls.
+`/etc/network.cfg` is read after root selection before DHCP starts. Save validates
+the entire profile, reserves configuration, uses atomic VFS replacement without
+holding the NIC IRQ lock, and applies only after success. RAM recovery reports
+session-only persistence. Malformed files fall back to DHCP with a visible flag.
+Three-boot QEMU tests cover actual Settings static/DHCP saves, restored static
+addressing without premature DHCP, busy/save failure preservation, malformed-file
+fallback and no-NIC editing. Host tests cover compact layout, external changes
+preserving drafts, keyboard editing and async diagnostics. Settings declares
+ABI 28; apps using only sockets remain ABI 27. Next is target physical NIC
+identification/driver validation, interrupts and power recovery. DNS TCP fallback,
+TLS and verified physical networking remain pending. Native socket handles are separate
+from VFS descriptors and are not inherited/shared; TCP bind ports 49152+ remain
+reserved for the original diagnostic client.
+
+Owner confirmed Network Settings behavior and appearance on 2026-12-14 and
+requested OS-wide Tab/Shift+Tab navigation. This is a planned shared-control/focus
+task across native apps, dialogs and desktop controls; Network Settings is the
+starting example. Include visible focus, activation, disabled/hidden controls and
+modal focus restoration while preserving editor/terminal Tab behavior. Track it
+in [Next steps](NEXT_STEPS.md), rather than limiting future work to one window.
 
 Selection tearing fix: Screenshot no longer paints strip repairs into its
 visible fullscreen bitmap. ABI 26 adds `SNIP_SET_SELECTION`: an owned Screenshot

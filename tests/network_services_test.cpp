@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include "src/net/services.h"
+#include "src/net/profile.h"
 using Frame=std::vector<uint8_t>;
 struct Wire {std::vector<Frame> frames;
     static bool send(void* p,const uint8_t* data,unsigned length){((Wire*)p)->frames.emplace_back(data,data+length);return true;}
@@ -124,4 +125,20 @@ static void dns_checks(){
     char canonical[254];assert(!net::dns_canonical("bad..test",9,canonical)&&!net::dns_canonical("bad/test",8,canonical));
     puts("PASS: DNS matching/checksums, case folding, TTL cache/expiry, compressed CNAMEs/follow-ups, NXDOMAIN, truncation, malformed names and timeout");
 }
-int main(){udp_checks();dhcp_checks();dns_checks();}
+static void profile_checks(){
+    static_assert(sizeof(NetworkProfile)==28);char bytes[192];auto p=net::default_profile();NetworkProfile result{};
+    assert(net::valid_profile(p));unsigned n=net::format_profile(p,bytes,sizeof(bytes));assert(n&&net::parse_profile(bytes,n,result)&&net::same_profile(p,result));
+    p={NET_PROFILE_VERSION,0,0x0a00022c,0xffffff00,0x0a000202,0x0a000203,0};
+    n=net::format_profile(p,bytes,sizeof(bytes));assert(n&&net::parse_profile(bytes,n,result)&&net::same_profile(p,result));
+    for(unsigned i=0;i<n;++i){auto previous=result;assert(!net::parse_profile(bytes,i,result)&&net::same_profile(previous,result));}
+    char ip[16];uint32_t address;for(uint32_t value:{0u,0xffffffffu,0x0a00020fu,0x01020304u}){net::format_ip(value,ip);assert(net::parse_ip(ip,address)&&address==value);}
+    for(const char* bad:{"","1.2.3","1.2.3.4.","256.1.2.3","1..2.3","1.2.3.4junk","-1.2.3.4"," 1.2.3.4"})assert(!net::parse_ip(bad,address));
+    for(const char* bad:{"WYZARNET2\nmode=dhcp\naddress=0.0.0.0\nmask=0.0.0.0\ngateway=0.0.0.0\ndns=0.0.0.0\n",
+        "WYZARNET1\nmode=static\naddress=10.0.2.15\nmask=255.0.255.0\ngateway=10.0.2.2\ndns=10.0.2.3\n"})assert(!net::parse_profile(bad,strlen(bad),result));
+    bytes[n]='x';assert(!net::parse_profile(bytes,n+1,result));bytes[0]=0;assert(!net::parse_profile(bytes,n,result));
+    p.flags=NET_PROFILE_SAVED;assert(!net::valid_profile(p));p.flags=0;p.gateway=0x0a000302;assert(!net::valid_profile(p));
+    p.gateway=0;p.dns_server=0;assert(net::valid_profile(p));p.automatic=1;assert(net::valid_profile(p));
+    p.version=99;assert(!net::valid_profile(p));
+    puts("PASS: saved profile round trips, strict/truncated input, atomic parsing, IPv4 validation and optional gateway/DNS");
+}
+int main(){udp_checks();dhcp_checks();dns_checks();profile_checks();}

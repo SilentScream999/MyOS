@@ -10,6 +10,10 @@ test-network:
 	.storage-test/network-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/network_services_test.cpp -o .storage-test/network-services-test
 	.storage-test/network-services-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/tcp_stream_test.cpp -o .storage-test/tcp-stream-test
+	.storage-test/tcp-stream-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/socket_test.cpp -o .storage-test/socket-test
+	.storage-test/socket-test
 
 .PHONY: test-battery
 test-battery:
@@ -569,6 +573,7 @@ user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
 user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h src/gui/wiz_icon.h src/gui/start_button_visuals.h
+user/settings.o: user/settings_network.h user/settings_network_view.h src/net/profile.h src/core/network_abi.h
 user/explorer.o: src/gui/wiz_icon.h
 
 build/settings.elf: user/settings.o user/image_codec.o
@@ -731,6 +736,8 @@ run-network: run
 test-network-qemu: all
 	python3 tests/qemu_network_test.py
 	python3 tests/qemu_network_services_test.py
+	python3 tests/qemu_socket_test.py
+	python3 tests/qemu_network_settings_test.py
 ROOT_MIB ?=
 DEBUG ?= 0
 ifneq ($(filter $(DEBUG),0 1),$(DEBUG))

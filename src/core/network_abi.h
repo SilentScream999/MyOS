@@ -16,6 +16,12 @@
 #define NET_UDP_SEND 11u
 #define NET_UDP_RECV 12u
 #define NET_UDP_CLOSE 13u
+#define NET_PROFILE_GET 14u
+#define NET_PROFILE_SAVE 15u
+#define NET_PROFILE_VERSION 1u
+#define NET_PROFILE_SAVED 1u
+#define NET_PROFILE_INVALID 2u
+#define NET_PROFILE_VOLATILE 4u
 #define NET_UDP_MAX 1200u
 #define NET_UDP_SLOTS 8u
 #define NET_RESPONSE_MAX 4096u
@@ -46,4 +52,10 @@ typedef struct NetworkDatagram {
     uint32_t reserved;
     uint8_t data[NET_UDP_MAX];
 } NetworkDatagram;
+
+// One adapter's desired boot profile. DHCP ignores the retained static fields.
+// SAVE takes flags=0; GET reports saved/invalid-file/session-only status in flags.
+typedef struct NetworkProfile {
+    uint32_t version,automatic,address,mask,gateway,dns_server,flags;
+} NetworkProfile;
 #endif

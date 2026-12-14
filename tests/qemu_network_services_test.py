@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import time
 import qemu_storage_smoke as smoke
+from qemu_network_common import wait_shell,wait_task
 from network_peer import Peer
 
 ROOT,OUT=smoke.ROOT,smoke.OUT
@@ -52,13 +53,10 @@ def main():
             except AssertionError as error:
                 if 'Invalid addr' in str(error):continue
                 raise
-            if '[init] Decoupled terminal boot.' in log:break
+            if '[wm] Shell task started inside WM frame.' in log:break
         else:raise AssertionError('Network services test did not boot')
-        q.type('run /bin/network_services_probe.elf\n',pause=.5)
-        head=number(symbols['g_task_list']);pointer=head
-        for _ in range(100):
-            if memory(pointer+exec_at,256).split(b'\0')[0]==b'/bin/network_services_probe.elf':break
-            pointer=number(pointer+next_at);assert pointer!=head,'Services probe did not launch'
+        wait_shell(number,symbols);q.type('run /bin/network_services_probe.elf\n',pause=.5)
+        pointer=wait_task(number,memory,symbols,next_at,exec_at,'/bin/network_services_probe.elf')
         cr3=number(pointer+cr3_at)&~4095
         def physical(name):
             address=user_symbols[name];table=cr3

@@ -1,11 +1,11 @@
-# Wallpaper settings and screenshots
+# Settings and screenshots
 
 Open **Settings > Wallpaper** to choose a PNG/JPEG, preview Fill, Fit, Stretch
 or Center, and apply it immediately. The choice is saved for the next boot.
 Explorer's image context menu also has **Set as wallpaper...**, which opens
 Settings with that image selected; Apply commits the choice. Sound controls
 remain on the Sound page.
-Settings uses a category sidebar, separate Wallpaper/Sound pages, grouped cards,
+Settings uses a category sidebar, separate Wallpaper/Sound/Start/Network pages, grouped cards,
 an image-placement selector and a primary Apply action. Sound supports a
 draggable volume slider, step buttons and mute. Ctrl+1 opens Wallpaper and Ctrl+2
 opens Sound. The layout supports resizing down to 720x560; previews remain cached.
@@ -161,7 +161,7 @@ The 64 MiB GGTT source window is address-space reservation, not an unconditional
 buffers remain pinned, including on uncertain GPU retirement. Physical Intel
 playback/startup and frame pacing still require hardware validation.
 
-Settings requires ABI 25 and Screenshot ABI 26; both defer their image/capture
+Settings requires ABI 28 (saved Ethernet profiles) and Screenshot ABI 26; both use ABI 25 and defer their image/capture
 workspaces. Settings retains a 48 MiB image heap limit and commits only what it
 uses. Screenshot backs display-sized capture pixels and its preview after a
 capture request, preparing at most 256 KiB per work step. It retains the frozen

@@ -11,7 +11,7 @@ struct SettingsLayout {
             {left,112,width,180},{left,308,width,88}};
     }
     NativeDialogRect navigation(SettingsPage page)const{
-        int y=page==WALLPAPER_PAGE?122:page==START_PAGE?168:264;
+        int y=page==WALLPAPER_PAGE?122:page==START_PAGE?168:page==NETWORK_PAGE?310:264;
         return {12,y,side-24,42};
     }
     NativeDialogRect start_choice(unsigned style)const{
@@ -46,6 +46,7 @@ static void settings_button(NativeDialogRect r,const char* label,bool enabled=tr
     surface.rounded(r.x,r.y,r.w,r.h,5,edge);surface.rounded(r.x+1,r.y+1,r.w-2,r.h-2,4,fill);
     surface.centered_text(r.x,r.y,r.w,r.h,label,!enabled?0xff837a92:primary?0xff21182f:ink,12);
 }
+#include "settings_network_view.h"
 
 static void settings_start_preview(NativeDialogRect r,StartButtonStyle style){
     constexpr int button_h=32;
@@ -99,13 +100,15 @@ static void settings_draw_start(const SettingsLayout& layout){
 static void settings_page(SettingsPage next){
     page=next;volume_drag=false;hovered=-1;dirty=true;
     if(page==WALLPAPER_PAGE&&!picture.pixels&&job==IDLE&&native_image_file(candidate.path))begin_load(candidate.path);
-    if(page==START_PAGE)refresh();
+    if(page==START_PAGE||page==NETWORK_PAGE)refresh();
 }
 static int settings_hit(int x,int y){
     auto l=SettingsLayout::current();
     if(l.navigation(WALLPAPER_PAGE).contains(x,y))return 0;
     if(l.navigation(SOUND_PAGE).contains(x,y))return 1;
     if(l.navigation(START_PAGE).contains(x,y))return 14;
+    if(l.navigation(NETWORK_PAGE).contains(x,y))return 18;
+    if(page==NETWORK_PAGE){int id=settings_network_hit(x,y);return id<0?-1:id==13?19:id==14?20:id<5?30+id:id+16;}
     if(page==WALLPAPER_PAGE){
         if(job==IDLE){
             if(l.reset().contains(x,y))return 13;
@@ -142,18 +145,18 @@ void draw(){
     surface.text(22,28,"Settings",ink,l.side-12,24);
     surface.text(22,100,"PERSONALIZATION",0xff93879f,l.side-10,10);
     surface.text(22,242,"SYSTEM",0xff93879f,l.side-10,10);
-    const char* page_names[]={"Wallpaper","Sound","Start"};
-    const int page_hits[]={0,1,14};
-    for(unsigned i=0;i<3;++i){bool selected=page==(SettingsPage)i;auto r=l.navigation((SettingsPage)i);
+    const char* page_names[]={"Wallpaper","Sound","Start","Network"};
+    const int page_hits[]={0,1,14,18};
+    for(unsigned i=0;i<4;++i){bool selected=page==(SettingsPage)i;auto r=l.navigation((SettingsPage)i);
         if(selected||hovered==page_hits[i])surface.rounded(r.x,r.y,r.w,r.h,5,selected?0xff40334f:0xff302a3d);
         if(selected)surface.rounded(r.x,r.y+11,3,r.h-22,1,0xffc8a5ee);
         if(i==START_PAGE)surface.wizard(r.x+13,r.y+12,18);
-        else native_draw_icon(surface,i==WALLPAPER_PAGE?NativeIcon::Fit:NativeIcon::Music,r.x+13,r.y+12,18,selected?0xffddc6f6:muted);
+        else native_draw_icon(surface,i==WALLPAPER_PAGE?NativeIcon::Fit:i==NETWORK_PAGE?NativeIcon::Network:NativeIcon::Music,r.x+13,r.y+12,18,selected?0xffddc6f6:muted);
         surface.text(r.x+42,r.y+13,page_names[i],selected?ink:muted,r.x+r.w-8,14);
     }
     surface.text(22,surface.h-44,"WyzarOS",muted,l.side-12,12);
     surface.text(l.left,24,page_names[page],ink,surface.w-28,28);
-    const char* descriptions[]={"Choose the backdrop for your desktop.","Manage your system's audio output.","Choose how Start appears on the taskbar."};
+    const char* descriptions[]={"Choose the backdrop for your desktop.","Manage your system's audio output.","Choose how Start appears on the taskbar.","Manage Ethernet and check your connection."};
     surface.text(l.left,65,descriptions[page],muted,surface.w-28,14);
     if(page==WALLPAPER_PAGE){
         settings_card(l.preview);
@@ -183,6 +186,8 @@ void draw(){
         native_dialog_wrap(message,l.status.w,&surface,l.status.x,l.status.y,0,2,muted);
     }else if(page==START_PAGE){
         settings_draw_start(l);
+    }else if(page==NETWORK_PAGE){
+        settings_draw_network();
     }else{
         settings_card(l.volume);
         native_draw_icon(surface,NativeIcon::Music,l.volume.x+22,l.volume.y+22,24,0xffc9b0e5);
@@ -217,6 +222,8 @@ bool event(const NativeEvent& e){
         if((e.mods&1)&&e.key=='1')settings_page(WALLPAPER_PAGE);
         if((e.mods&1)&&e.key=='2')settings_page(SOUND_PAGE);
         if((e.mods&1)&&e.key=='3')settings_page(START_PAGE);
+        if((e.mods&1)&&e.key=='4')settings_page(NETWORK_PAGE);
+        if(page==NETWORK_PAGE&&settings_network_key(e))return true;
         if(page==START_PAGE&&!e.mods&&start_style>=0&&(e.key==0x1044||e.key==0x1043)){
             int step=e.key==0x1044?-1:1;
             select_start_style((start_style+step+START_STYLE_COUNT)%START_STYLE_COUNT);
@@ -230,8 +237,10 @@ bool event(const NativeEvent& e){
     }
     if(e.type==1&&e.key==1){
         int hit=settings_hit(e.x,e.y);
+        if(page==NETWORK_PAGE&&hit!=0&&hit!=1&&hit!=14&&hit!=18){settings_network_click(e.x,e.y,e.mods);return true;}
         if(hit==0)settings_page(WALLPAPER_PAGE);else if(hit==1)settings_page(SOUND_PAGE);
         else if(hit==14)settings_page(START_PAGE);
+        else if(hit==18)settings_page(NETWORK_PAGE);
         else if(hit>=15&&hit<15+START_STYLE_COUNT)select_start_style(hit-15);
         else if(hit==2){if(!picker.show(false,candidate.path[0]?candidate.path:"/home/"))note("Could not open the image browser.");}
         else if(hit==3)apply();

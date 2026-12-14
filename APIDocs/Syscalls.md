@@ -1,6 +1,6 @@
 # Native syscall reference
 
-Updated 2026-12-06. Source of truth: `src/core/syscall.h`, `src/fs/fileinfo.h`
+Updated 2026-12-14. Source of truth: `src/core/syscall.h`, `src/fs/fileinfo.h`
 and `user/init.c`. These numbers define WyzarOS's ABI, not Linux compatibility.
 
 Use `syscall`: number in `rax`, up to five dispatched arguments in `rdi`, `rsi`,
@@ -37,7 +37,8 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 220 | `EJECT` | Path to an external FAT32/exFAT volume or an item inside it. Flushes and detaches all mounted volumes on the same physical drive. Returns 0 on success, 1 on logical eject without explicit device cache-flush support, -1 for an unsupported/unavailable path, -2 when files are open, or -3 when flushing fails. Old handles retain the retired volume |
 | 221 | `STORAGE_STATE` | Action 0 returns the storage namespace generation. Action 1 takes a path as the second argument and returns 1 if it supports external-drive eject, otherwise 0. Invalid requests return -1. Explorer polls the generation to refresh drives without directory polling |
 | 229 | `FILE_OPERATION` | ABI 17. Guarded file snapshot/validation/consumption and recoverable publication of staged files; details below |
-| 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. New actions 6–13 add DHCP/DNS and bounded UDP endpoints, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
+| 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. Actions 6–15 add DHCP/DNS, bounded UDP endpoints and saved profiles, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down; profile save additionally returns -5 for storage failure. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
+| 240 | `SOCKET` | `(action, SocketRequest*, 48)`. PID-owned native UDP/TCP descriptors, partial nonblocking I/O, connect/listen/accept, shutdown, close, readiness polling and transport info. Definitions: `src/core/socket_abi.h`; C/C++ wrappers: `user/native_socket.h`. Details below. |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
 | 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and per-PID mixed PCM streams, described below. Errors: -1 failed/unavailable hardware or DMA failure; -2 busy/stream slots full/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
@@ -87,7 +88,72 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 UDP has eight global endpoints. For all UDP actions `reserved` must be zero;
 handles are PID-owned and reclaimed on process exit. Interface changes clear
 packet queues while retaining live endpoint bindings. UDP operations are
-nonblocking. These handles do not implement the later general socket descriptor API.
+nonblocking. These legacy endpoint handles are separate from syscall 240 descriptors.
+
+ABI 28 adds saved Ethernet profiles without changing the earlier structures:
+
+- **14 / NET_PROFILE_GET:** writable 28-byte `NetworkProfile`, seven uint32 values:
+  `version` (1), `automatic` (0=static, 1=DHCP), `address`, `mask`, `gateway`,
+  `dns_server`, `flags`. It reports the current desired configuration, including
+  boot-only terminal changes, rather than acquired DHCP addresses. Static fields
+  may retain a previous static choice while automatic mode is active. Output flags:
+  1=current profile matches the saved choice, 2=invalid saved file/default fallback,
+  4=session-only storage (RAM recovery). Available without a NIC.
+- **15 / NET_PROFILE_SAVE:** readable `NetworkProfile`, exactly 28 bytes,
+  `version=1` and `flags=0`. Static mode validates address/mask/gateway as a complete
+  set; DNS must be zero or unicast. An automatic profile may retain a complete
+  valid static set or use all zeros. Zero gateway/DNS are supported. Return 0
+  means saved and applied, or saved for a future adapter if no NIC is present.
+  -1=invalid profile/pages/size, -2=configuration or diagnostic busy, -5=save failed.
+  Failed save preserves active configuration. Applying reconnects the interface,
+  clears queued routes/datagrams and fails active TCP connections. The syscall
+  releases the NIC IRQ lock while the storage mutex owns VFS replacement.
+
+Profiles are stored in `/etc/network.cfg` and restored after root selection,
+before DHCP starts. Invalid/missing profiles fall back to DHCP; malformed files
+set output flag 2. Existing `NET_CONFIG`, `NET_DHCP` and `NET_DNS_SERVER` remain
+runtime changes and do not write this file. `NET_PROFILE_GET` can distinguish an
+unsaved runtime override. See [Network Settings](../docs/NETWORKING.md#network-settings).
+
+ABI 27 `SOCKET` uses the 48-byte `SocketRequest` in `src/core/socket_abi.h`. It has
+`descriptor`, `type`, `flags`, `length` (uint32); `buffer` (uint64 user pointer);
+`address` (uint32), `port`/`reserved0` (uint16); `how`/`count` (uint32); and
+`reserved1` (uint64). Set unused fields, input flags and reserved fields to zero.
+IPv4 addresses/ports use numeric host-order values, not byte-array layouts.
+Every request/buffer page is validated, including output write permissions.
+All calls return immediately. No supported adapter returns `WSOCK_NET_DOWN`.
+
+| Action | Input and result |
+| --- | --- |
+| 0 / CREATE | `type=WSOCK_STREAM` (1) or `WSOCK_DGRAM` (2); returns a positive generation descriptor |
+| 1 / BIND | `descriptor`, `address` (0=wildcard or assigned IP), `port` (0=ephemeral); return 0. Bind once, before connect/listen. TCP explicit ports 1–49151, ephemeral 32768–49151. UDP explicit ports 1024–60999, ephemeral 49152–60999 |
+| 2 / CONNECT | `descriptor`, peer `address`/`port`. TCP starts asynchronously and returns -115; poll OUT/ERR and inspect INFO. Repeated pending connect returns -115; connected returns -106. UDP selects and filters a peer immediately (return 0); address/port both zero disconnects UDP |
+| 3 / LISTEN | Stream descriptor, `count=backlog` (1–4); return 0 |
+| 4 / ACCEPT | Listening descriptor, writable request; returns new positive owned descriptor and writes peer `address`/`port`; -11 when no child is ready |
+| 5 / SEND | `descriptor`, readable `buffer`, `length` 0–4096; return accepted bytes, possibly partial, or -11 for backpressure. UDP allows at most 1200 bytes; peer `address`/`port` may be supplied, or both zero for a connected peer. Accepted means buffered/queued, not delivered |
+| 6 / RECV | `descriptor`, writable request and writable `buffer`, `length` 0–4096; return bytes copied, -11 if no data, stream 0 for EOF. Writes peer `address`/`port`. UDP consumes one packet; output flags include TRUNC (0x20) if shortened. An empty UDP packet returns 0; its pending readiness distinguishes it from no packet |
+| 7 / SHUTDOWN | `descriptor`, `how` 0=read, 1=write, 2=both; return 0. Stream write shutdown drains queued data then sends FIN; reading may continue |
+| 8 / CLOSE | `descriptor`; return 0 and invalidate immediately. TCP teardown continues in the worker, with bounded linger/TIME_WAIT; unread input triggers reset |
+| 9 / POLL | `buffer` points to a writable array of 8-byte `SocketPoll {uint32 descriptor; uint16 events,revents;}`, `count` 0–32. Return number with nonzero revents. IN=0x1, OUT=0x4, ERR=0x8, HUP=0x10, NVAL=0x20, RDHUP=0x2000. ERR/HUP/NVAL are always reported; IN includes stream EOF/listener accept readiness. Stale/foreign handles get NVAL |
+| 10 / INFO | `descriptor`, writable `buffer`, `length=64`; writes `SocketInfo`, return 0. Fields include type/state, local/remote tuple, sticky error, readable/writable bytes, peer send window, congestion window, RTO, retransmissions and cumulative data bytes (excluding retransmission duplicates) |
+
+Socket descriptors belong to the calling PID, are not VFS descriptors and are
+not inherited/shared with child tasks. There are sixteen descriptors and sixteen
+TCP connection slots globally (including half-open and closing connections).
+UDP shares eight endpoint slots with syscall 239. Dead owners are reaped.
+Info state values are the `NativeTcpState` enum (0=idle, 1=listen, 2=SYN sent,
+3=SYN received, 4=established, 5=close wait, 6=FIN wait 1, 7=FIN wait 2,
+8=closing, 9=last ACK, 10=TIME_WAIT, 11=closed, 12=error); UDP state stays idle.
+Link/configuration changes fail TCP sockets. Reopen after recovery; UDP wildcard
+bindings survive with cleared queues. INFO reads errors without clearing them.
+
+Errors use the named `WSOCK_*` constants: -9 bad descriptor/owner, -11 try again,
+-14 invalid user pages/structure size, -22 invalid request, -24 capacity exhausted,
+-32 write direction closed, -98 address/port in use, -100 network down/unconfigured,
+-102 configuration changed, -104 reset, -106 already connected,
+-107 not connected, -110 timeout, -111 refused, -115 connect in progress.
+`native_socket_wait` optionally polls and sleeps in userspace, avoiding a blocked
+syscall stack. No POSIX socket/file integration or TLS is provided by this ABI.
 
 ABI 17 extends `STORAGE_STATE`: action 2 takes `(path, output, capacity)` and
 copies the owning directory mount's absolute path including NUL (0=success,

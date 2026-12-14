@@ -26,6 +26,8 @@ struct Stack {
     void* datagram_context=nullptr;
     void (*on_datagram)(void*,uint32_t,uint16_t,uint32_t,uint16_t,const uint8_t*,unsigned,const uint8_t*)=nullptr;
     void (*on_arp)(void*,uint32_t,const uint8_t*,uint16_t,uint32_t)=nullptr;
+    void* socket_context=nullptr;
+    bool (*on_tcp)(void*,uint32_t,uint32_t,const uint8_t*,unsigned,uint64_t,const uint8_t*)=nullptr;
     uint8_t mac[6]{},peer_mac[6]{};uint32_t address=0,mask=0,gateway=0,peer=0,next_hop=0;
     State state=Idle;Error error=None;uint32_t operation=0;
     uint64_t now=0,started=0,last_send=0,tx_packets=0,rx_packets=0,dropped=0;
@@ -65,6 +67,14 @@ struct Stack {
         return emit(42+length);
     }
     uint16_t tcp_sum(const uint8_t* ip,const uint8_t* tcp,unsigned length){return finish(sum(ip+12,8)+6+length+sum(tcp,length));}
+    bool tcp_packet(uint32_t source,uint32_t destination,uint16_t from,uint16_t to,uint32_t seq,uint32_t acknowledgment,
+                    uint8_t flags,uint16_t window,uint16_t mss,const uint8_t* data,unsigned length,const uint8_t* hardware){
+        unsigned header=mss?24:20;if(length>1200||!from||!to)return false;
+        auto* p=ip_packet(header+length,6,source,destination,hardware);for(unsigned i=0;i<header;++i)p[i]=0;
+        put16(p,from);put16(p+2,to);put32(p+4,seq);put32(p+8,acknowledgment);p[12]=(uint8_t)((header/4)<<4);p[13]=flags;put16(p+14,window);
+        if(mss){p[20]=2;p[21]=4;put16(p+22,mss);}if(length)copy(p+header,data,length);
+        put16(p+16,tcp_sum(output+14,p,header+length));return emit(34+header+length);
+    }
     bool tcp(uint8_t flags,uint32_t seq,const void* data=nullptr,unsigned length=0,bool remember=false){
         auto* p=ipv4(20+length,6);for(unsigned i=0;i<20;++i)p[i]=0;
         put16(p,source_port);put16(p+2,port);put32(p+4,seq);put32(p+8,ack);p[12]=0x50;p[13]=flags;
@@ -126,7 +136,11 @@ struct Stack {
                 bool valid=true;for(unsigned i=8;i<24;++i)valid&=data[i]==(uint8_t)(ident+i);if(valid)done();
             }return;
         }
-        if(p[9]!=6||operation!=NET_TCP||!active()||sender!=peer)return;
+        if(p[9]!=6)return;
+        if(n<20||(data[12]>>4)<5||(unsigned)(data[12]>>4)*4>n||tcp_sum(p,data,n)||!unicast(sender)){++dropped;return;}
+        bool diagnostic=operation==NET_TCP&&active()&&sender==peer&&get16(data)==port&&get16(data+2)==source_port;
+        if(!diagnostic&&on_tcp&&on_tcp(socket_context,sender,address,data,n,clock,frame+6))return;
+        if(!diagnostic)return;
         if(n<20||(data[12]>>4)<5||(unsigned)(data[12]>>4)*4>n||tcp_sum(p,data,n)||get16(data)!=port||get16(data+2)!=source_port){++dropped;return;}
         uint32_t seq=get32(data+4),their_ack=get32(data+8);uint8_t flags=data[13];unsigned offset=(data[12]>>4)*4,bytes=n-offset;
         if(flags&4){if((state==SynSent&&(flags&16)&&their_ack==expected_ack)||(state!=SynSent&&seq==ack))fail(Reset);return;}

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import qemu_storage_smoke as smoke
+from qemu_network_common import wait_shell,wait_task
 
 ROOT,OUT=smoke.ROOT,smoke.OUT
 
@@ -69,14 +70,10 @@ def main():
                 except AssertionError as error:
                     if 'Invalid addr' in str(error):continue
                     raise
-                if '[init] Decoupled terminal boot.' in log:break
+                if '[wm] Shell task started inside WM frame.' in log:break
             else:raise AssertionError('Networking test boot failed')
-            q.type('run /bin/network_probe.elf\n',pause=.5)
-            head=number(symbols['g_task_list']);pointer=head
-            for _ in range(100):
-                if memory(pointer+exec_at,256).split(b'\0')[0]==b'/bin/network_probe.elf':break
-                pointer=number(pointer+next_at)
-                assert pointer!=head,'Probe did not launch'
+            wait_shell(number,symbols);q.type('run /bin/network_probe.elf\n',pause=.5)
+            pointer=wait_task(number,memory,symbols,next_at,exec_at,'/bin/network_probe.elf')
             cr3=number(pointer+cr3_at)&~4095
             address=probe_symbols['network_probe_result'];table=cr3
             for shift in (39,30,21,12):
@@ -101,7 +98,7 @@ def main():
                 q.type('net ping 10.0.2.2\n',pause=1)
                 assert number(symbols['ethernet::link'],1) and number(symbols['ethernet::stack']+error_at,4)==0
                 q.capture('network-complete')
-            print('PASS: QEMU '+('RTL8139, 80 pings/ring wrap, TCP bytes/FIN, shell HTTP, invalid pointers/config, busy state, link recovery' if present else 'boot without NIC and clean unavailable responses'),flush=True)
+            print('PASS: QEMU '+('RTL8139, 80 pings/TX reuse, TCP bytes/FIN, shell HTTP, invalid pointers/config, busy state, link recovery' if present else 'boot without NIC and clean unavailable responses'),flush=True)
         finally:q.close()
     server.close();assert not errors,errors
     assert requests[0]==b'hello network' and requests[1].startswith(b'GET / HTTP/1.0\r\n'),requests

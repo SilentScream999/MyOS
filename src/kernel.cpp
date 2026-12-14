@@ -2140,6 +2140,7 @@ extern "C" void kmain(void) {
     static bool wallpaper_loaded = false;
     if (!wallpaper_loaded) {
         wallpaper_loaded = true;
+        ethernet::load_profile(disk_root_active);
 #if BOOT_DIAGNOSTICS
         uint64_t font_started = rdtsc();
 #endif

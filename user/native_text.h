@@ -10,7 +10,7 @@ struct NativeTextCursor {
 private:
     // Native controls are serviced by the app's nominal 60 Hz frame loop.
     CaretBlink<unsigned, caret_half_period_ms * 60 / 1000> blink;
-    uint32_t background[64][text_caret_width];
+    uint32_t background[64][text_caret_width]{};
     uint32_t* pixels=nullptr;
     int width=0,height=0,left=0,top=0,rows=0,columns=0;
     bool cached=false;

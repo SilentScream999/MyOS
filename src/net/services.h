@@ -7,6 +7,7 @@
 namespace net {
 struct Services {
     Stack* network=nullptr;UdpEndpoints udp;
+    void* neighbor_context=nullptr;bool (*neighbor_wanted)(void*,uint32_t)=nullptr;
     struct Neighbor {uint32_t address=0;uint8_t mac[6]{};uint64_t until=0;} neighbors[8];
     struct Tx {bool active=false;uint8_t kind=0;uint32_t owner=0,handle=0,source=0,destination=0,hop=0;
         uint16_t from=0,to=0,length=0;unsigned attempts=0;uint64_t until=0,arp_at=0;uint8_t data[NET_UDP_MAX]{};} outgoing[10];
@@ -89,6 +90,7 @@ struct Services {
         if(!network->address||target!=network->address||!unicast(source)||(hardware[0]&1))return;
         bool nonzero=false,wanted=false;for(unsigned i=0;i<6;++i)nonzero|=hardware[i]!=0;
         for(const auto& tx:outgoing)wanted|=tx.active&&tx.hop==source;
+        if(neighbor_wanted)wanted|=neighbor_wanted(neighbor_context,source);
         if(!nonzero||!wanted)return;
         auto* slot=&neighbors[next_neighbor++%8];for(auto& n:neighbors)if(n.address==source){slot=&n;break;}
         slot->address=source;copy(slot->mac,hardware,6);slot->until=now+60000;

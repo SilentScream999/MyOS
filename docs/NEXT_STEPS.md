@@ -1,10 +1,16 @@
 # Possible next moves
 
-Updated 2026-12-08. These are options, not a committed execution order or delivery
+Updated 2026-12-14. These are options, not a committed execution order or delivery
 schedule. Implemented behavior belongs in the feature guides linked from
 [README](../README.md); current architecture is in [AI_HANDOFF](AI_HANDOFF.md).
 
 ## Current checkpoint
+
+- The owner confirmed the suggested Network Settings checks work and accepted
+  its appearance on 2026-12-14. Saved DHCP/static profiles, live status and
+  asynchronous diagnostics are implemented; see [Networking](NETWORKING.md).
+  The owner requested OS-wide Tab navigation as a follow-up, extending the
+  Network page's keyboard navigation through shared controls and focus handling.
 
 - Runtime wallpaper settings and the Screenshot tool are implemented. Settings
   includes preview, Fill/Fit/Stretch/Center, persistent runtime application and
@@ -82,7 +88,7 @@ owner-confirmed; relative capture and larger-video measurements remain follow-up
 | Doom follow-up | Retest relative mouse capture on ThinkPad | Click during a level captures; Esc, focus loss and desktop menus release. Owner accepts fullscreen play, sampled GM music, concurrent loading and shared audio. See [Doom](DOOM.md). |
 | MP4 playback follow-up | Measure larger sources and plan higher-resolution decoding | Owner confirms smooth external-drive playback and flawless resized/fullscreen UI on ThinkPad. H.264/AAC playback is capped at 1920x1080; measure 1080p bitrate/frame-rate limits before increasing resolution. Stop/close writes `/home/video-status.txt`. Other codecs, subtitles and hardware decoding remain separate. See [Video Player](VIDEO_PLAYER.md). |
 | Hardware video decoding | Verify real Baseline MP4 playback on the E470 | Synthetic 720p and 1080p I/P sequences passed on hardware. The first runtime backend checks initial pictures against software and falls back automatically. Measure actual GPU use and timing in video-status.txt before expanding to CABAC, multiple references and B frames. |
-| Expand networking | General sockets and stronger TCP, then Network Settings | QEMU RTL8139 now has automatic DHCP with lease lifecycle handling, DNS A/CNAME resolution and TTL caching, owned bounded UDP endpoints, static IPv4, ARP, ping, and diagnostic TCP/HTTP commands with hostname support. Host and independent Ethernet-peer QEMU checks pass. Physical Ethernet, interrupts, broader TCP, TLS and Wi-Fi remain separate stages. See [Networking](NETWORKING.md). |
+| Expand networking | Identify the target physical PCI NIC, validate its driver, then interrupts and power recovery | Network Settings now saves/restores DHCP/static Ethernet profiles and provides live status and asynchronous ping/DNS checks. QEMU RTL8139 also has DHCP/DNS, owned UDP/TCP sockets, concurrent streams/listening, polling, flow/congestion control, retransmission and TIME_WAIT. Physical Ethernet, interrupts, TLS and Wi-Fi remain separate stages. See [Networking](NETWORKING.md). |
 | Add Bluetooth | Discover and pair a device through one supported USB Bluetooth adapter, then support a keyboard or mouse | Large hardware/protocol project: USB HCI transport, controller initialization, discovery, pairing/bond storage, L2CAP and the selected HID profile. Bluetooth audio and broader Classic/BLE profile coverage are separate milestones. |
 | Add SAM/SSAM support | Identify supported Surface Aggregator Module hardware and establish controller communication, then expose one useful device function | Owner-requested backlog item, 2026-12-07. Stage transport, protocol/event handling and device enumeration before battery, keyboard/touchpad or other model-specific integrations. Battery/AC should feed the shared battery model and tray, avoiding duplicate packs. Confirm hardware/model coverage before implementation. |
 | Explore accelerated Mesa | An Intel Iris-rendered textured scene presented in a native window | Large, uncertain port. Start with a bounded feasibility sprint, not a fixed delivery promise. Pin a Mesa version and inventory the runtime/kernel interfaces it actually needs. |
@@ -92,6 +98,7 @@ owner-confirmed; relative capture and larger-video measurements remain follow-up
 | General GPU buffer management | Owned GPU buffers with allocation, mapping, fences and safe release | Large foundation for application GPU access and Mesa; preserve the working compositor. |
 | Harden apps and syscalls | Malformed ELF rejection without leaks, then pointer/window ownership enforcement | Several focused stages; see application hardening below. |
 | Runtime clock settings | Persistent fixed UTC offset and tray updates without rebuilding | Small-medium first step; named zones/DST and UTC filesystem timestamps follow. |
+| OS-wide Tab navigation | Shared Tab/Shift+Tab focus navigation across native apps, dialogs and desktop controls | Owner-requested follow-up, 2026-12-14. Extend the Network Settings behavior into shared controls: logical focus order, visible focus, skipping hidden/disabled controls, Enter/Space activation, and modal focus containment/restoration. Preserve intentional Tab use in editors and terminals. Roll out across the OS with keyboard-only workflow checks. |
 | Desktop tools hardware verification | Test wallpaper changes and desktop/region PNG capture while Rainbow/video/audio run on E470 | Implemented with cached previews, bounded uploads/encoding and an Intel BCS capture copy. Measure frame pacing, capture latency and CPU use on hardware before calling it lag-free. See [Desktop tools](DESKTOP_TOOLS.md). |
 | Laptop battery hardware verification | Test the implemented ACPI battery tray and polling backend on E470, then Acer Nitro 5 AN517-54 and Dell | Charge/AC status, removal, low/critical warnings and conservative time estimates are implemented. Verify physical EC/firmware behavior and E470 audio/Fn coexistence; save `/run/battery.txt`. General EC/GPE events and SAM/SSAM remain separate. See [Battery](BATTERY.md). |
 | Broader CPU power management | Capability-based support and verified AC/battery profiles | Large hardware-dependent work; current startup correction is not a general governor. |

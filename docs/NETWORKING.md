@@ -1,9 +1,11 @@
 # Networking
 
 Networking supports one RTL8139 Ethernet adapter in QEMU. It implements automatic
-DHCP, DNS hostname resolution, PID-owned UDP endpoints, static IPv4, ARP, ICMP
-echo requests/replies, and one bounded outgoing TCP request at a time. The native
-Terminal provides `net`.
+DHCP, DNS hostname resolution, PID-owned UDP and TCP sockets, static IPv4, ARP,
+and ICMP echo requests/replies. Applications can use concurrent TCP streams,
+listening sockets, nonblocking I/O and readiness polling through syscall 240.
+The native Terminal provides `net`, retaining the original bounded diagnostic
+TCP/HTTP commands through syscall 239.
 Physical adapters and suspend/resume with an attached NIC are not validated.
 
 Build and boot with `make run-network` under WSL/Linux. This uses QEMU user-mode
@@ -23,8 +25,9 @@ net get 10.0.2.2 18080 /
 net udp 10.0.2.2 18081 hello
 ```
 
-DHCP starts when the link comes up; manual configuration is no longer needed for
-the default QEMU backend. `net status` reports the address, mask, gateway, DNS
+DHCP starts on link-up unless a saved static profile selects manual addressing.
+Boot reads the profile after mounting the system root and before DHCP starts.
+Manual configuration is unnecessary for the default QEMU backend. `net status` reports the address, mask, gateway, DNS
 server, DHCP state, lease time, packet counters and DNS cache hits. The example
 addresses match QEMU's default user-mode subnet. The `example.org` commands use
 the DNS service supplied by that backend and require its upstream connectivity.
@@ -45,7 +48,8 @@ net config 10.0.2.15 255.255.255.0 10.0.2.2 10.0.2.3
 
 The fourth (DNS) argument is optional. `net dns <IPv4>` changes the DNS server
 for this boot. Static configuration disables DHCP; `net dhcp` enables it again.
-Configuration is not yet persisted. A zero gateway (`0.0.0.0`) restricts requests
+Terminal configuration changes apply to this boot. Settings can save a profile
+for subsequent boots. A zero gateway (`0.0.0.0`) restricts requests
 to the configured subnet. Ping, UDP, TCP and HTTP commands accept either numeric
 IPv4 addresses or hostnames. `net resolve <hostname>` performs an explicit lookup.
 `net tcp`
@@ -55,15 +59,49 @@ total deadline. Successful ping timing includes ARP resolution. `net cancel`
 releases the caller's request slot. Process departure also releases its slot;
 another process cannot read or cancel its result.
 
+## Network Settings
+
+Open **Settings > Network** (or Ctrl+4 inside Settings). **Connection** shows the
+Ethernet link, current IPv4/DNS addresses, and, at the normal window size, mask,
+gateway, MAC and DHCP lease status. This reports local connectivity, not verified
+internet access. **Automatic** uses DHCP for addresses and DNS; **Static** exposes
+IPv4, mask, gateway and DNS fields. Selecting Static initially copies a current
+DHCP lease when no static draft exists. A blank/zero gateway restricts traffic to
+the local subnet; blank/zero DNS disables name resolution in static mode.
+
+**Apply and save** validates the complete profile, saves it through atomic VFS
+replacement, then reconnects Ethernet. Save failure keeps the live configuration
+and draft edits. **Reload** discards edits and reads the current desired profile;
+status refreshes preserve unapplied edits. A profile change fails existing TCP
+connections, which applications must reopen. **Renew lease** restarts DHCP in
+the background without changing the saved boot profile.
+
+**Diagnostics** offers nonblocking Ping and DNS lookup, including resolve-then-ping
+for hostnames, explicit cancellation and packet counters. These use the same
+PID-owned diagnostic slot as `net`; a busy slot reports that another program is
+using it. Closing Settings cancels its own pending check. Tab/Shift+Tab navigate
+controls, Enter/Space activate buttons, and text fields support selection,
+clipboard operations and navigation with the shared native text control.
+
+One Ethernet profile is stored in `/etc/network.cfg`. DHCP mode retains the last
+valid static fields for switching back; those fields do not override DHCP DNS.
+Missing files select default DHCP. Malformed, incomplete or unknown-version files
+select DHCP and report the invalid saved profile. Boot updates preserve the file.
+Settings can save a profile without a supported adapter. In RAM recovery mode,
+the page explicitly reports that the saved choice lasts for this session only.
+Persistent saves require a mounted system root, as with other Settings choices.
+
 ## Implementation
 
 - `src/drivers/rtl8139.h` discovers PCI ID `10ec:8139`, uses legacy C-mode I/O
-  registers, and checks that its five contiguous DMA pages fit below 4 GiB.
-  The 8 KiB RX ring has tail space for crossing packets; four 2 KiB TX buffers
+  registers, and checks that its eighteen contiguous DMA pages fit below 4 GiB.
+  The 64 KiB RX ring stages packets that cross its boundary; four 2 KiB TX buffers
   are reused only after hardware returns ownership. DMA stays pinned until reboot.
 - A network worker polls at 10 ms during diagnostics, DHCP acquisition/probing
-  or queued sends, and 100 ms otherwise. It
-  processes at most 16 RX packets per iteration. Interrupts remain masked on
+  or outstanding socket work, and 100 ms otherwise. Idle listening/established
+  sockets do not force the faster interval. It
+  processes at most 64 RX packets per iteration and keeps the fast interval while
+  receive work remains. Interrupts remain masked on
   this first driver. Ring errors/overruns discard the ring rather than parsing
   overwritten data. Unavailable/unsupported adapters do not create this worker.
 - `src/net/stack.h` has no allocator or hardware dependency. It validates frame
@@ -100,24 +138,84 @@ another process cannot read or cancel its result.
   when appropriate. The request/result slot is PID-owned and serialized with
   the driver. Status snapshots are public; response bytes belong to the caller.
   Dead processes release both diagnostic requests and UDP endpoints.
+- ABI 28 adds `NET_PROFILE_GET`/`NET_PROFILE_SAVE` with a 28-byte `NetworkProfile`.
+  `src/net/profile.h` shares strict IPv4/profile validation and bounded text
+  encoding between kernel, Settings and tests. Saving reserves configuration,
+  releases the NIC IRQ lock during filesystem I/O, then applies under the lock.
+  Other configuration/diagnostic starts reject the reserved interval; native
+  socket bind/connect/listen/send return AGAIN until the profile commits.
+- `src/net/sockets.h` provides sixteen PID-owned generation descriptors through
+  syscall 240 (`src/core/socket_abi.h`). TCP and UDP share one native socket API;
+  the descriptor namespace is separate from VFS file descriptors. Closing or
+  process departure releases ownership. Configuration/link changes fail active
+  TCP sockets; applications inspect `SocketInfo.error` and reopen. Wildcard UDP
+  bindings survive configuration changes with cleared queues; explicit old-IP
+  bindings report a configuration error.
+- `src/net/tcp.h` provides sixteen connection slots, including listeners,
+  half-open children and connections still closing. Each stream has separate
+  16 KiB send/receive rings and bounded out-of-order reassembly. Listen backlogs
+  are 1–4; accept creates another owned descriptor. Streams have partial I/O,
+  receive-window flow control, zero-window probes, MSS negotiation (up to 1200),
+  Reno slow start/congestion avoidance and duplicate-ACK fast retransmit/recovery.
+  RTT sampling follows Karn's rule; retransmission deadlines back off from at
+  least one second to sixty seconds. Sequence comparisons handle wraparound.
+  A rotating send budget shares the adapter among connections.
+- Half-close drains queued writes before FIN, preserves reverse-direction data,
+  and exposes EOF/read-half-close readiness. Detached-close/FIN_WAIT2 linger is
+  bounded at sixty seconds; a live descriptor may continue receiving after write
+  shutdown until its application closes it. Handshakes time out after thirty seconds. TIME_WAIT
+  reserves ports for 240 seconds, using 64 compact tombstones after descriptor
+  close, or retaining the connection if that table is full. Closing unread data
+  aborts the connection. RST acceptance requires the exact next receive sequence;
+  in-window nonmatching resets receive a challenge ACK. Unmatched reset replies
+  are rate-limited.
 - Shell output filters remote terminal control bytes. It does not interpret
   HTML or launch downloaded content.
 
 ## Scope and follow-ups
 
-This is an experimental diagnostic TCP client, not a general socket API or
-complete TCP implementation. It supports one small request, an in-order response,
-and peer-initiated close. It has no TCP listening sockets, concurrent connections,
-congestion control, general stream writes, TIME_WAIT table, or out-of-order queue.
-There is no IPv6, TLS/HTTPS, Wi-Fi, proxy support or persistent network Settings
-page yet. UDP is nonblocking and bounded; multicast, loopback delivery and IP
+The native socket API is bounded and nonblocking. It does not yet implement
+POSIX file-descriptor integration/inheritance, blocking kernel waits, socket
+options, TCP window scaling, SACK, timestamps, ECN or keepalive. Socket operations
+copy at most 4096 bytes at a time; UDP retains its 1200-byte datagram limit and
+eight endpoint slots shared with the original diagnostic API. TCP bind ports
+49152–65535 are reserved for the original diagnostic client; socket ephemeral
+ports are 32768–49151. TCP connections can use any remote port.
+There is no IPv6, TLS/HTTPS, Wi-Fi or proxy support yet. Multicast, loopback delivery and IP
 fragmentation/reassembly are not implemented. DNS currently supports ASCII names
 (including externally encoded punycode), A records and CNAMEs; it has no search
 suffix expansion, negative cache, EDNS query extension, DNSSEC, AAAA lookup, or TCP
 fallback. A reply requiring TCP produces an explicit error. DHCP option-overloaded
 BOOTP fields and RFC 3396 option concatenation are not supported. Wider physical
-NIC support, interrupt-driven service, power-state restoration and a general
-socket interface remain separate stages.
+NIC support, interrupt-driven service and power-state restoration remain separate
+stages. The original `net tcp`/`net get` diagnostic path still has its small
+request and 4096-byte response limits; native sockets stream beyond those limits.
+
+## Application sockets
+
+Include `user/native_socket.h` in a freestanding C or C++ application; packages
+using this API should declare `abi=27`. Numeric
+IPv4 addresses and ports use host-order values, for example `0x0a000202` for
+10.0.2.2. `native_socket_open(WSOCK_STREAM)` returns a positive descriptor.
+`native_socket_connect` returns `WSOCK_IN_PROGRESS`; poll `WSOCK_OUT`, also
+checking `WSOCK_ERR`/`WSOCK_HUP`, then inspect `native_socket_info` for state and
+error. Connection errors stay available until close.
+
+`native_socket_send` and `native_socket_recv` return bytes copied, possibly fewer
+than requested. Retry `WSOCK_AGAIN` after polling the relevant readiness bit;
+advance the buffer by the actual count. A stream receive returns zero at EOF.
+`native_socket_shutdown(fd, 1)` closes only the write direction; continue reading
+until EOF before closing. Servers bind, listen, poll `WSOCK_IN`, then accept until
+`WSOCK_AGAIN`. `native_socket_wait` is an optional userspace poll/sleep helper;
+the syscall itself always returns immediately.
+
+For UDP use `WSOCK_DGRAM`, `native_socket_sendto` and `native_socket_recvfrom`.
+Connecting a UDP descriptor selects/filters one peer; connecting to address/port
+zero clears the peer. Receive consumes one datagram, setting `WSOCK_TRUNC` if the
+buffer is too small. A zero-length datagram is readable and returns zero, whereas
+an empty queue returns `WSOCK_AGAIN`. Bind before receiving to select a known
+port. See [syscalls](../APIDocs/Syscalls.md) for action layouts and errors and
+`tests/socket_probe.c` for a complete stream/datagram application example.
 
 ## Planned implementation order
 
@@ -126,10 +224,10 @@ socket interface remain separate stages.
 2. **DHCP — implemented:** automatic address, mask, gateway and DNS-server configuration;
    lease renewal/rebinding, expiry and link-change handling.
 3. **DNS — implemented:** hostname lookups with bounded parsing, retries and caching.
-4. **General sockets and stronger TCP:** owned descriptors, concurrent
+4. **General sockets and stronger TCP — implemented:** owned descriptors, concurrent
    connections, stream reads/writes, nonblocking readiness, flow/congestion
    control, retransmission and connection teardown/TIME_WAIT.
-5. **Network Settings:** saved DHCP/static profiles, connection status and
+5. **Network Settings — implemented:** saved DHCP/static profiles, connection status and
    diagnostics, using the same controls as the terminal.
 6. **Physical wired Ethernet:** identify the target machine's PCI NIC, add and
    validate its driver, then interrupt-driven service and link/suspend recovery.
@@ -148,10 +246,15 @@ TCP handshake/close, duplicate/reordered data, malformed/truncated packets,
 reset, retry, timeout, cancellation and response capacity. It also runs UDP
 checksum/queue/handle tests, DHCP DORA/probe/lease/NAK/conflict/link cases, and DNS
 matching, CNAME compression, cache TTL, malformed/truncated reply and retry tests.
+It also covers 128 KiB TCP streams across sequence wrap, loss and reordering,
+fast retransmit, RTO/backoff, receive-window exhaustion/reopening, half-close,
+TIME_WAIT, reset validation, ownership/reaping, readiness, randomized loss/reordering,
+long-lived half-close and concurrent
+listen/accept over the complete Ethernet/ARP/TCP path.
 
 `make test-network-qemu` builds a private diskless test ISO and serves a local TCP
 fixture. It checks invalid user pointers/configuration, pending-request exclusion,
-80 pings (including RX ring wrap and TX descriptor reuse), actual TCP bytes and
+80 pings and TX descriptor reuse, actual TCP bytes and
 FIN exchange, the shell HTTP command, link down/up recovery, and a second boot
 with no NIC. It leaves persistent USB images alone. This test is specific to QEMU's
 RTL8139; it does not establish physical hardware compatibility.
@@ -165,6 +268,30 @@ one accepted renewal and rebind, forced lease expiry with a different reacquired
 address, hostname commands, and automatic link recovery. IPv4 and UDP checksums
 are independently checked by the peer. This supplements the original user-mode
 networking tests rather than replacing the TCP/HTTP regression.
+
+`qemu_socket_test.py`, also included in that target, uses independent host TCP
+and UDP sockets. Three simultaneous native client connections each send and
+receive 131117 bytes with partial I/O and backpressure. A host client connects
+through a test-only QEMU port forward to a guest listening socket and verifies
+a 30007-byte echo and FIN/EOF. UDP checks include connected peers, truncation and
+empty datagrams. Invalid pointers/lengths and the no-NIC socket path are covered.
+The test also verifies repeated 64 KiB receive-ring wrap with zero RX overruns.
+It uses a private ISO and no external network service. Packet captures are saved
+to `.storage-test/socket-test.pcap` for failure diagnosis.
+
+`qemu_network_settings_test.py` uses a disposable 64 MiB system image and the real
+Settings app. It checks invalid profile pointers/flags, busy diagnostics, save
+failure without live changes, GUI static apply/save and an actual gateway echo
+reply from Diagnostics, cold-boot restoration without DHCP packets before the
+explicit GUI change, DHCP acquisition after switching
+back, malformed-file fallback and no-NIC profile editing/saving. Host tests in
+`make test-desktop-capture` cover text editing, keyboard navigation, compact
+720x560 layout, failure messages, external changes preserving drafts, async DNS/
+ping/cancellation and existing wallpaper controls.
+
+On 2026-12-14, the owner confirmed the suggested manual Network Settings checks
+worked and accepted the appearance. OS-wide Tab navigation is a requested
+follow-up in [Next steps](NEXT_STEPS.md).
 
 The owner also confirmed a successful `net ping` from the Start-menu Terminal,
 reporting a 31 ms reply. This confirms that terminal workflow on that run.
