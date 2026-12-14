@@ -58,7 +58,7 @@ static void settings_draw_network(){auto l=NetworkLayout::current();auto& n=netw
     settings_network_button(l,13,"Connection",false,!n.diagnostics);settings_network_button(l,14,"Diagnostics",false,n.diagnostics);
     settings_card(l.summary);uint32_t color=!n.info.available?0xff998ca9:!n.info.link?0xffe5b47c:n.info.address?0xff99d5b7:0xffd3b77b;
     native_draw_icon(surface,NativeIcon::Network,l.x+17,l.summary.y+17,24,color);
-    const char* state=!n.info.available?"No Ethernet adapter":!n.info.link?"Ethernet disconnected":n.info.address?"Ethernet connected":"Waiting for an address";
+    const char* state=!n.info.available?"Ethernet unavailable":!n.info.link?"Ethernet disconnected":n.info.address?"Ethernet connected":"Waiting for an address";
     surface.text(l.x+54,l.summary.y+17,state,ink,l.x+l.w-92,18);
     NativeDialogRect badge={l.x+l.w-82,l.summary.y+16,66,24};surface.rounded(badge.x,badge.y,badge.w,badge.h,12,0xff40354f);
     surface.centered_text(badge.x,badge.y,badge.w,badge.h,(n.info.available?n.details.automatic:n.profile.automatic)?"DHCP":"Static",muted,12);

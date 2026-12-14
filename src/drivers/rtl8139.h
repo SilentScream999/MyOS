@@ -4,13 +4,16 @@
 #include "../net/services.h"
 #include "../net/sockets.h"
 #include "../net/profile.h"
+#include "../net/device_inventory.h"
 #include "../core/irq_spinlock.h"
+#include "rtl8168.h"
 // Legacy C-mode DMA layout: a wrapping 64 KiB RX ring followed by four TX buffers.
 // Register reference: QEMU v9.2.0 hw/net/rtl8139.c and Realtek 8139PG.
 namespace ethernet {
 static net::Stack stack;
 static net::Services services;
 static net::SocketTable sockets;
+static net::DeviceInventory inventory;
 static RecursiveSpinLock lock;
 static constexpr unsigned rx_bytes=65536,tx_base=rx_bytes,dma_pages=18;
 static_assert(dma_pages*4096>=tx_base+4*2048);
@@ -20,6 +23,7 @@ static uint16_t io;
 static uint64_t dma;
 static unsigned rx_offset,tx_slot;
 static bool ready,link;
+static unsigned backend=NET_BACKEND_NONE;
 static uint32_t owner;
 static NetworkProfile profile=net::default_profile(),saved_profile=net::default_profile();
 static bool profile_loaded,profile_saved,profile_invalid,profile_persistent,profile_saving,profile_override;
@@ -58,6 +62,7 @@ static void w16(unsigned reg,uint16_t v){uint16_t port=io+reg;__asm__ volatile("
 static void w32(unsigned reg,uint32_t v){uint16_t port=io+reg;__asm__ volatile("outl %0,%1"::"a"(v),"Nd"(port):"memory");}
 static bool transmit(void*,const uint8_t* data,unsigned length){
     if(!ready||!link||length>1514||length<14)return false;
+    if(backend==NET_BACKEND_RTL8168)return rtl8168_driver::controller.send(data,length);
     unsigned slot=tx_slot;
     if(!(r32(0x10+slot*4)&0x2000))return false;
     auto* target=(uint8_t*)(HHDM+dma+tx_base+slot*2048);
@@ -66,8 +71,25 @@ static bool transmit(void*,const uint8_t* data,unsigned length){
     __asm__ volatile("mfence":::"memory");
     w32(0x10+slot*4,(32u<<16)|padded);tx_slot=(slot+1)%4;return true;
 }
-static void discover(uint64_t base,uint8_t start,uint8_t bus,uint8_t dev,uint8_t fn,uint32_t id){
-    if(ready||id!=0x813910ec)return;
+static void start_services(){
+    stack.send=transmit;
+    uint32_t seed,high;__asm__ volatile("rdtsc":"=a"(seed),"=d"(high));
+    services.initialize(stack,seed^high^((uint32_t)stack.mac[4]<<8)^stack.mac[5]);
+    sockets.initialize(services,seed^high^0x8139c0de);
+    services.link_event(link,g_tick_count);if(profile_loaded)apply_profile();
+}
+static void discover(uint64_t base,uint16_t segment,uint8_t start,uint8_t bus,uint8_t dev,uint8_t fn,uint32_t id){
+    int entry=inventory.capture(segment,bus,dev,fn,[&](unsigned reg){return pci_cfg_read32(base,start,bus,dev,fn,(uint16_t)reg);});
+    if(entry>=0&&id==0x816810ec&&inventory.devices[entry].subclass==0&&!ready){
+        if(rtl8168_driver::discover(base,start,bus,dev,fn,inventory.devices[entry])){
+            backend=NET_BACKEND_RTL8168;net::copy(stack.mac,rtl8168_driver::controller.mac,6);
+            ready=true;link=rtl8168_driver::controller.link_up();inventory.devices[entry].flags|=NET_DEVICE_ACTIVE;start_services();
+        }return;
+    }
+    if(id!=0x813910ec||((pci_cfg_read32(base,start,bus,dev,fn,8)>>16)&255)!=0)return;
+    if((pci_cfg_read32(base,start,bus,dev,fn,12)>>16)&127)return;
+    if(entry>=0)inventory.devices[entry].driver=NET_BACKEND_RTL8139;
+    if(ready)return;
     uint32_t bar=pci_cfg_read32(base,start,bus,dev,fn,0x10);
     if(!(bar&1)||(bar&~3u)<0x100||(bar&~3u)>0xff00){print((char*)"Network: RTL8139 has no usable I/O BAR");return;}
     io=(uint16_t)(bar&~3u);
@@ -82,19 +104,25 @@ static void discover(uint64_t base,uint8_t start,uint8_t bus,uint8_t dev,uint8_t
         print((char*)"Network: RTL8139 needs DMA below 4 GiB");return;
     }
     for(unsigned i=0;i<6;++i)stack.mac[i]=r8(i);
-    stack.send=transmit;
     w32(0x30,(uint32_t)dma);for(unsigned i=0;i<4;++i)w32(0x20+4*i,(uint32_t)(dma+tx_base+2048*i));
     w8(0x37,0x0c);w32(0x40,(3u<<24)|(6u<<8));
     // 64 KiB mode always wraps packets. Stage split payloads before releasing CAPR.
     w32(0x44,rx_config);
     w16(0x38,0xfff0);w16(0x3e,0xffff);ready=true;link=(r16(0x64)&4)!=0;
-    uint32_t seed,high;__asm__ volatile("rdtsc":"=a"(seed),"=d"(high));
-    services.initialize(stack,seed^high^((uint32_t)stack.mac[4]<<8)^stack.mac[5]);
-    sockets.initialize(services,seed^high^0x8139c0de);
-    services.link_event(link,g_tick_count);if(profile_loaded)apply_profile();
+    if(entry>=0)inventory.devices[entry].flags|=NET_DEVICE_ACTIVE;
+    backend=NET_BACKEND_RTL8139;start_services();
     print((char*)"Network: RTL8139 ready (polling)");
 }
 static void poll(){
+    if(backend==NET_BACKEND_RTL8168){
+        auto& device=rtl8168_driver::controller;
+        link=device.link_up();services.link_event(link,g_tick_count);
+        uint64_t errors=device.rx_errors;
+        rtl8168_driver::poll(packet,[](const uint8_t* bytes,unsigned length){stack.receive(bytes,length,g_tick_count);});
+        stack.dropped+=device.rx_errors-errors;
+        link=device.link_up();services.link_event(link,g_tick_count);
+        if(link){services.tick(g_tick_count);stack.tick(g_tick_count);}return;
+    }
     link=(r16(0x64)&4)!=0;
     services.link_event(link,g_tick_count);
     if(!link)return;
@@ -122,7 +150,9 @@ static void poll(){
 }
 static void service(){
     for(;;){bool active=false;{
-        IrqSpinGuard guard(lock);poll();sockets.tick(g_tick_count);active=services.fast()||sockets.tcp.fast()||(link&&!(r8(0x37)&1));
+        IrqSpinGuard guard(lock);poll();sockets.tick(g_tick_count);
+        bool pending=backend==NET_BACKEND_RTL8168?rtl8168_driver::controller.pending():!(r8(0x37)&1);
+        active=services.fast()||sockets.tcp.fast()||(link&&pending);
         auto alive=[](uint32_t pid){Task* t=g_task_list;
             if(t)do{if(t->pid==pid&&t->state!=TaskState::DEAD)return true;t=t->next;}while(t&&t!=g_task_list);return false;};
         // A dead client cannot pin the single experimental request slot.
@@ -214,6 +244,19 @@ __attribute__((noinline)) static int64_t profile_control(uint64_t action,uint64_
 }
 __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer,uint64_t bytes){
     if(!g_current_task)return -1;
+    if(action==NET_ADAPTER_GET){
+        if(bytes!=sizeof(NetworkAdapterInfo)||!user_range(buffer,bytes,true))return -1;
+        uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=NET_ADAPTER_VERSION)return -1;
+        NetworkAdapterInfo info;{IrqSpinGuard guard(lock);
+            if(backend==NET_BACKEND_RTL8139){info={};info.version=NET_ADAPTER_VERSION;info.backend=backend;info.state=NET_ADAPTER_READY;}
+            else info=rtl8168_driver::snapshot();
+        }net::copy((void*)buffer,&info,sizeof(info));return 0;
+    }
+    if(action==NET_DEVICE_GET){
+        if(bytes!=sizeof(NetworkDeviceQuery)||!user_range(buffer,bytes,true))return -1;
+        NetworkDeviceQuery query{};net::copy(&query,(void*)buffer,8);if(query.version!=NET_DEVICE_VERSION)return -1;
+        {IrqSpinGuard guard(lock);inventory.query(query);}net::copy((void*)buffer,&query,sizeof(query));return query.index<query.count?1:0;
+    }
     if(action==NET_PROFILE_GET||action==NET_PROFILE_SAVE)return profile_control(action,buffer,bytes);
     if(action==NET_INFO){
         if(bytes!=sizeof(NetworkInfo)||!user_range(buffer,bytes,true))return -1;

@@ -37,7 +37,7 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 220 | `EJECT` | Path to an external FAT32/exFAT volume or an item inside it. Flushes and detaches all mounted volumes on the same physical drive. Returns 0 on success, 1 on logical eject without explicit device cache-flush support, -1 for an unsupported/unavailable path, -2 when files are open, or -3 when flushing fails. Old handles retain the retired volume |
 | 221 | `STORAGE_STATE` | Action 0 returns the storage namespace generation. Action 1 takes a path as the second argument and returns 1 if it supports external-drive eject, otherwise 0. Invalid requests return -1. Explorer polls the generation to refresh drives without directory polling |
 | 229 | `FILE_OPERATION` | ABI 17. Guarded file snapshot/validation/consumption and recoverable publication of staged files; details below |
-| 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. Actions 6–15 add DHCP/DNS, bounded UDP endpoints and saved profiles, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down; profile save additionally returns -5 for storage failure. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
+| 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. Actions 6–17 add DHCP/DNS, bounded UDP endpoints, saved profiles, PCI device inventory and live adapter diagnostics, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down; profile save additionally returns -5 for storage failure. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
 | 240 | `SOCKET` | `(action, SocketRequest*, 48)`. PID-owned native UDP/TCP descriptors, partial nonblocking I/O, connect/listen/accept, shutdown, close, readiness polling and transport info. Definitions: `src/core/socket_abi.h`; C/C++ wrappers: `user/native_socket.h`. Details below. |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
@@ -114,6 +114,40 @@ before DHCP starts. Invalid/missing profiles fall back to DHCP; malformed files
 set output flag 2. Existing `NET_CONFIG`, `NET_DHCP` and `NET_DNS_SERVER` remain
 runtime changes and do not write this file. `NET_PROFILE_GET` can distinguish an
 unsaved runtime override. See [Network Settings](../docs/NETWORKING.md#network-settings).
+
+ABI 29 adds **16 / NET_DEVICE_GET**, a read-only PCI network inventory. Pass an
+exactly 80-byte, writable `NetworkDeviceQuery` with `version=1` and a zero-based
+`index`. Output `count` is at most 16; output `flags` bit 0 means additional
+controllers were omitted. Return 1 supplies the indexed 64-byte `NetworkDevice`;
+return 0 means the index is out of range and zeroes the device while still
+returning count/flags. Invalid version, size or user pages return -1. This action
+works without a supported NIC and does not require a running network worker.
+
+`NetworkDevice` records PCI segment/BDF, vendor/device/subsystem IDs, revision,
+class, command/status, raw BARs, interrupt routing and PM/MSI/MSI-X/PCIe capability
+locations/control values. Configuration is captured at boot discovery, before
+driver initialization. `driver` is 0 for unbound, 1 for RTL8139 or 2 for RTL8168GU; device flag bit
+0 marks the selected adapter and bit 1 marks an invalid capability list. PM state
+255 means no PM capability was recorded. The inventory does not size BARs, read
+MMIO registers, enable devices or enumerate USB networking. See
+`src/core/network_abi.h` for the exact field order.
+
+ABI 29 also adds **17 / NET_ADAPTER_GET**. Pass exactly 64 writable bytes as
+`NetworkAdapterInfo` with input `version=1`. Return 0 supplies the selected
+adapter or latest initialization attempt, including when no driver is ready;
+-1 means an invalid version/size/user range. Fields are eight uint32 values
+(`version`, `backend`, `state`, `error`, `xid`, `mac_version`, `phy_id`,
+`speed_mbps`), two uint64 counters (`tx_errors`, `rx_errors`), two uint32 values
+(`timeouts`, `resets`), then `full_duplex` and seven zero reserved bytes. States:
+0=absent, 1=initializing, 2=ready, 3=failed, 4=unsupported MAC revision. Backend IDs
+match `NetworkDevice.driver`. A zero speed means no reported active link speed;
+RTL8139 does not currently report speed/duplex through this action. RTL8168 error
+codes: 0=none, 1=MMIO unavailable, 2=unsupported XID, 3=reset timeout, 4=FIFO timeout,
+5=ERI timeout, 6=EPHY timeout, 7=PHY failure/timeout, 8=DMA allocation/address,
+9=invalid PCI configuration, 10=invalid MAC, 11=device/PCI failure. Counters are
+diagnostic events rather than exact hardware packet statistics; RX includes
+rejected descriptors. This action copies live/captured driver state and does not
+start hardware discovery or initialization.
 
 ABI 27 `SOCKET` uses the 48-byte `SocketRequest` in `src/core/socket_abi.h`. It has
 `descriptor`, `type`, `flags`, `length` (uint32); `buffer` (uint64 user pointer);

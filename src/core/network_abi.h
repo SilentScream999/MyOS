@@ -18,6 +18,22 @@
 #define NET_UDP_CLOSE 13u
 #define NET_PROFILE_GET 14u
 #define NET_PROFILE_SAVE 15u
+#define NET_DEVICE_GET 16u
+#define NET_ADAPTER_GET 17u
+#define NET_ADAPTER_VERSION 1u
+#define NET_ADAPTER_ABSENT 0u
+#define NET_ADAPTER_PROBING 1u
+#define NET_ADAPTER_READY 2u
+#define NET_ADAPTER_FAILED 3u
+#define NET_ADAPTER_UNSUPPORTED 4u
+#define NET_DEVICE_VERSION 1u
+#define NET_DEVICE_MAX 16u
+#define NET_DEVICES_TRUNCATED 1u
+#define NET_DEVICE_ACTIVE 1u
+#define NET_DEVICE_CAP_INVALID 2u
+#define NET_BACKEND_NONE 0u
+#define NET_BACKEND_RTL8139 1u
+#define NET_BACKEND_RTL8168 2u
 #define NET_PROFILE_VERSION 1u
 #define NET_PROFILE_SAVED 1u
 #define NET_PROFILE_INVALID 2u
@@ -58,4 +74,28 @@ typedef struct NetworkDatagram {
 typedef struct NetworkProfile {
     uint32_t version,automatic,address,mask,gateway,dns_server,flags;
 } NetworkProfile;
+
+// Read-only PCI configuration snapshot taken before a NIC driver initializes.
+// BARs are raw values, never probed for size. No MMIO/device registers are read.
+typedef struct NetworkDevice {
+    uint16_t segment,vendor_id,device_id,subsystem_vendor,subsystem_device;
+    uint8_t bus,slot,function,revision,base_class,subclass,prog_if,header_type;
+    uint16_t command,status;
+    uint8_t interrupt_line,interrupt_pin,pm_cap,msi_cap,msix_cap,pcie_cap,pm_state,flags;
+    uint16_t driver;
+    uint32_t bars[6];
+    uint16_t pm_control,msi_control,msix_control,pcie_link_status;
+} NetworkDevice;
+typedef struct NetworkDeviceQuery {
+    uint32_t version,index,count,flags;
+    NetworkDevice device;
+} NetworkDeviceQuery;
+// Live selected adapter or most recent initialization attempt. Available even
+// after initialization fails; error codes are defined in src/net/rtl8168.h.
+typedef struct NetworkAdapterInfo {
+    uint32_t version,backend,state,error,xid,mac_version,phy_id,speed_mbps;
+    uint64_t tx_errors,rx_errors;
+    uint32_t timeouts,resets;
+    uint8_t full_duplex,reserved[7];
+} NetworkAdapterInfo;
 #endif

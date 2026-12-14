@@ -14,6 +14,10 @@ test-network:
 	.storage-test/tcp-stream-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/socket_test.cpp -o .storage-test/socket-test
 	.storage-test/socket-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/network_inventory_test.cpp -o .storage-test/network-inventory-test
+	.storage-test/network-inventory-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/rtl8168_test.cpp -o .storage-test/rtl8168-test
+	.storage-test/rtl8168-test
 
 .PHONY: test-battery
 test-battery:
@@ -574,6 +578,7 @@ user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.
 
 user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h src/gui/wiz_icon.h src/gui/start_button_visuals.h
 user/settings.o: user/settings_network.h user/settings_network_view.h src/net/profile.h src/core/network_abi.h
+user/init.o: user/network_devices.h
 user/explorer.o: src/gui/wiz_icon.h
 
 build/settings.elf: user/settings.o user/image_codec.o

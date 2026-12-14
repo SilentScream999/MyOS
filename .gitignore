@@ -39,3 +39,12 @@ tests.*
 /wyzar
 /myos
 /*.iso
+
+# Private diagnostic output stays local. These rules do not replace a diff review.
+local-diagnostics/
+e470-network*.txt
+network-devices*.txt
+*-network-inventory*.txt
+*.pcap
+*.pcapng
+*.log

@@ -1919,7 +1919,7 @@ extern "C" void kmain(void) {
 					uint32_t id = pci_cfg_read32(virt_base, start, bus, dev, fn, 0x00);
 					if (id == 0xFFFFFFFF) continue;
 					uint32_t class_reg = pci_cfg_read32(virt_base, start, bus, dev, fn, 0x08);
-                    if((class_reg>>24)==2)ethernet::discover(virt_base,start,bus,dev,fn,id);
+                    if((class_reg>>24)==2)ethernet::discover(virt_base,seg,start,bus,dev,fn,id);
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
                     if(!acpi_s3_probe::desktop_requested()||acpi_s3_probe::multicore_requested())
 #endif

@@ -1,6 +1,9 @@
 # Networking
 
-Networking supports one RTL8139 Ethernet adapter in QEMU. It implements automatic
+Networking selects one Ethernet adapter: RTL8139 in QEMU or the experimental
+RTL8168GU backend (PCI `10ec:8168`, runtime XID `509` / MAC version 42) for the E470.
+Physical initialization and a 1000 Mbps full-duplex link are confirmed; DHCP/DNS/TCP
+and reconnect/reboot acceptance still need validation. It implements automatic
 DHCP, DNS hostname resolution, PID-owned UDP and TCP sockets, static IPv4, ARP,
 and ICMP echo requests/replies. Applications can use concurrent TCP streams,
 listening sockets, nonblocking I/O and readiness polling through syscall 240.
@@ -17,6 +20,7 @@ In the guest terminal:
 
 ```text
 net status
+net devices
 net ping 10.0.2.2
 net resolve example.org
 net ping example.org
@@ -39,6 +43,37 @@ bytes. Choose a small fixture; directory listings may exceed that limit.
 
 `net udp` sends a datagram and waits up to five seconds for an optional reply;
 the example needs a separate UDP echo service on the WSL host's port 18081.
+
+`net devices` lists PCI network controllers, including unsupported Ethernet and
+wireless devices. It reports hardware IDs, revision, BARs and interrupt/power
+capabilities from a bounded boot configuration snapshot. `net devices
+/home/network-devices.txt` also saves the report atomically to an existing parent
+directory. This command works without a supported adapter. The PCI snapshot does
+not probe BAR sizes or read device MMIO. A separate live adapter section includes
+the RTL8168 backend's captured XID, PHY ID, initialization result and error
+counters, even if initialization fails. USB network adapters are not enumerated.
+The E470's confirmed PCI identity is recorded in [Hardware targets](HARDWARE_TARGETS.md).
+
+## E470 wired Ethernet validation
+
+The experimental backend activates only a recognized RTL8168GU MAC signature;
+another RTL8168 signature is reported as unsupported without resetting its MAC or
+starting DMA. PCI revision `0x10` alone does not select the initialization path.
+It uses the chip's ROM PHY firmware; external Realtek PHY firmware loading is not
+implemented. There is no physical compatibility claim until the E470 test passes.
+
+Boot the refreshed USB/ISO on the E470 with Ethernet connected. DHCP uses the
+existing saved profile; `net dhcp` selects DHCP for the current boot if needed.
+Run `net status` and save `net devices /home/e470-network.txt`. Check for XID
+`509`, a ready adapter, the expected MAC, carrier/speed and a lease. Ping the
+gateway shown by `net status`, then use `net resolve example.org`. For TCP, fetch
+a small known file from a reachable LAN HTTP test server with
+`net get <server IPv4> <port> /<file>`; the diagnostic response limit is 4096 bytes.
+Unplug/reconnect the cable and repeat. Then check a cold boot and a warm restart.
+If initialization fails, keep the inventory report and boot log: they identify
+the signature and failed stage instead of assuming a different chip revision.
+Concurrent stream stress, interrupt service and suspend/resume remain additional
+physical acceptance steps.
 
 To restart automatic configuration, use `net dhcp`. To select static addressing:
 
@@ -97,6 +132,17 @@ Persistent saves require a mounted system root, as with other Settings choices.
   registers, and checks that its eighteen contiguous DMA pages fit below 4 GiB.
   The 64 KiB RX ring stages packets that cross its boundary; four 2 KiB TX buffers
   are reused only after hardware returns ownership. DMA stays pinned until reboot.
+- `src/net/rtl8168.h` implements the RTL8168GU MAC/PHY and descriptor controller;
+  `src/drivers/rtl8168.h` handles PCI D0/MMIO mapping, firmware interrupt masking
+  and DMA allocation. Unsupported XIDs do not activate the controller. The initial
+  backend disables endpoint ASPM/CLKREQ and EEE, uses no offloads, and advertises
+  10/100 half/full and 1000 full duplex. One 82-page allocation below 4 GiB holds
+  separate page-aligned rings, 128 RX and 32 TX buffers of 2048 bytes. A poll drains
+  at most 64 frames; fragmented/error/oversized RX descriptors are discarded.
+  TX ownership gates reuse and short frames are padded to 60 bytes. Published DMA
+  stays pinned; failures suppress bus mastering and interrupt delivery. Fatal
+  PCI/device errors stop the backend and report link loss; automatic reset,
+  interrupt service, PHY firmware loading and suspend/resume are pending.
 - A network worker polls at 10 ms during diagnostics, DHCP acquisition/probing
   or outstanding socket work, and 100 ms otherwise. Idle listening/established
   sockets do not force the faster interval. It
@@ -229,8 +275,13 @@ port. See [syscalls](../APIDocs/Syscalls.md) for action layouts and errors and
    control, retransmission and connection teardown/TIME_WAIT.
 5. **Network Settings — implemented:** saved DHCP/static profiles, connection status and
    diagnostics, using the same controls as the terminal.
-6. **Physical wired Ethernet:** identify the target machine's PCI NIC, add and
-   validate its driver, then interrupt-driven service and link/suspend recovery.
+6. **Physical wired Ethernet — driver implemented, hardware test pending:** validate
+   the ThinkPad E470's RTL8168GU backend, then interrupt-driven service and
+   link/suspend recovery.
+   Extend shared services through PCIe/USB Ethernet backends across the
+   [hardware fleet](HARDWARE_TARGETS.md): Surface Laptop 1, Surface Laptop 4,
+   MSI B850 Plus Gaming WiFi motherboard and Acer Nitro 5 AN517-54. Inventory
+   actual device IDs/revisions and dock adapters before selecting each driver.
 7. **TLS/HTTPS:** reliable time, certificate trust/validation and a bounded
    downloader built on the socket API.
 8. **Wi-Fi:** identify supported hardware, implement driver/firmware and secure
@@ -251,13 +302,22 @@ fast retransmit, RTO/backoff, receive-window exhaustion/reopening, half-close,
 TIME_WAIT, reset validation, ownership/reaping, readiness, randomized loss/reordering,
 long-lived half-close and concurrent
 listen/accept over the complete Ethernet/ARP/TCP path.
+Inventory tests cover unsupported/wireless identities, paired 64-bit BARs,
+bounded capability walking, malformed pointers/cycles, truncation and report bounds.
+RTL8168 mock-MMIO tests exercise supported/unsupported XIDs, MMIO BAR decoding,
+initialization and reset/FIFO/ERI/EPHY/PHY timeouts, PHY advertisement, DMA
+ownership, TX padding/full rings/wrap, bounded RX draining/wrap/error rejection,
+ARP replies through the shared stack, link loss and fatal hardware events. These
+tests validate software behavior; QEMU does not emulate the RTL8168GU hardware.
 
 `make test-network-qemu` builds a private diskless test ISO and serves a local TCP
 fixture. It checks invalid user pointers/configuration, pending-request exclusion,
 80 pings and TX descriptor reuse, actual TCP bytes and
-FIN exchange, the shell HTTP command, link down/up recovery, and a second boot
-with no NIC. It leaves persistent USB images alone. This test is specific to QEMU's
-RTL8139; it does not establish physical hardware compatibility.
+FIN exchange, the shell HTTP command, link down/up recovery, and inventory syscall
+validation. Additional boots check an empty inventory without a NIC and an
+unsupported E1000 that is inventoried while networking remains unavailable. It
+leaves persistent USB images alone. Networking tests use QEMU's RTL8139; they do
+not establish physical hardware compatibility.
 
 The same target also runs `qemu_network_services_test.py` against an independent
 Python Ethernet peer via QEMU's socket netdev. Its private `10.42.0.0/24` network
@@ -298,6 +358,10 @@ reporting a 31 ms reply. This confirms that terminal workflow on that run.
 
 Register references: [QEMU RTL8139 emulation, v9.2.0](https://github.com/qemu/qemu/blob/v9.2.0/hw/net/rtl8139.c)
 and the [Realtek RTL8139 programming guide](https://www.bitsavers.org/components/realtek/RTL8139/RTL8139_ProgrammersGuide_199901.pdf).
+RTL8168 register/PHY facts were checked against
+[Linux v6.12 r8169](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/realtek/r8169_main.c),
+[its PHY configuration](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/realtek/r8169_phy_config.c)
+and [FreeBSD 14.2 re(4)](https://github.com/freebsd/freebsd-src/blob/releng/14.2/sys/dev/re/if_re.c).
 
 Protocol references: [UDP (RFC 768)](https://www.rfc-editor.org/rfc/rfc768),
 [DHCP (RFC 2131)](https://www.rfc-editor.org/rfc/rfc2131),

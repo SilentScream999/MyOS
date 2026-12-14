@@ -1,6 +1,7 @@
 #ifndef WYZAR_NETWORK_SHELL_H
 #define WYZAR_NETWORK_SHELL_H
 #include "src/core/network_abi.h"
+#include "network_devices.h"
 static int64_t network_call(uint64_t action,void* buffer,uint64_t bytes){
     int64_t result;__asm__ volatile("syscall":"=a"(result):"a"((uint64_t)SYS_NETWORK),"D"(action),"S"(buffer),"d"(bytes):"rcx","r11","memory");return result;
 }
@@ -63,18 +64,38 @@ close_udp:
 static int net_append(NetworkRequest* request,const char* text){
     while(*text){if(request->length==sizeof(request->data))return 0;request->data[request->length++]=*text++;}return 1;
 }
+static int64_t net_device_read(NetworkDeviceQuery* query){return network_call(NET_DEVICE_GET,query,sizeof(*query));}
+static void net_devices_command(char* cursor){
+    char* path=net_word(&cursor);if(net_word(&cursor)){print("net devices [report path]\n");return;}
+    static char report[NET_DEVICE_REPORT_CAPACITY];int bytes=net_device_report(report,sizeof(report),net_device_read);
+    NetworkAdapterInfo adapter;net_zero(&adapter,sizeof(adapter));adapter.version=NET_ADAPTER_VERSION;
+    if(bytes>=0&&network_call(NET_ADAPTER_GET,&adapter,sizeof(adapter))==0)bytes=net_device_adapter_append(report,sizeof(report),(unsigned)bytes,&adapter);
+    if(bytes<0){print(bytes==-2?"Network inventory report exceeded its buffer.\n":"Network inventory unavailable.\n");return;}
+    sys_write(1,report,(uint64_t)bytes);
+    if(path)print(sys_replace(path,report,(uint64_t)bytes)==0?"Inventory report saved.\n":"Could not save the inventory report.\n");
+}
 static void net_help(void){
-    print("net status\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
+    print("net status\nnet devices [report path]\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
 }
 static void net_command(const char* input){
     char command[512];unsigned count=0;while(input[count]&&count+1<sizeof(command)){command[count]=input[count];++count;}command[count]=0;
     if(input[count]){print("Network command is too long.\n");return;}
     char* cursor=command;char* verb=net_word(&cursor);NetworkInfo info;NetworkRequest request;
     net_zero(&request,sizeof(request));
+    if(verb&&net_equal(verb,"devices")){net_devices_command(cursor);return;}
     if(!verb||net_equal(verb,"status")){
         if(network_call(NET_INFO,&info,sizeof(info))<0){print("Network status unavailable.\n");return;}
-        if(!info.available){print("No supported network adapter (first driver: RTL8139).\n");return;}
-        print("RTL8139: ");print(info.link?"link up\n":"link down\n");print("MAC ");
+        NetworkAdapterInfo adapter;net_zero(&adapter,sizeof(adapter));adapter.version=NET_ADAPTER_VERSION;
+        int detailed=network_call(NET_ADAPTER_GET,&adapter,sizeof(adapter))==0;
+        if(detailed&&adapter.backend==NET_BACKEND_RTL8168){
+            print("RTL8168: XID ");char xid[4];const char* digits="0123456789abcdef";
+            xid[0]=digits[(adapter.xid>>8)&15];xid[1]=digits[(adapter.xid>>4)&15];xid[2]=digits[adapter.xid&15];xid[3]=0;print(xid);
+            print("; ");print(net_adapter_state(adapter.state));
+            if(adapter.error){print("; ");print(net_adapter_error(adapter.error));}print("\n");
+        }
+        if(!info.available){print("No supported network adapter is ready. Use net devices for inventory.\n");return;}
+        print(detailed&&adapter.backend==NET_BACKEND_RTL8168?"RTL8168GU: ":"RTL8139: ");print(info.link?"link up\n":"link down\n");
+        if(detailed&&info.link&&adapter.speed_mbps){print("Speed ");print_dec(adapter.speed_mbps);print(" Mbps\n");}print("MAC ");
         const char* hex="0123456789abcdef";for(unsigned i=0;i<6;++i){char pair[3]={hex[info.mac[i]>>4],hex[info.mac[i]&15],0};print(pair);if(i<5)print(":");}
         print("\nIPv4 ");net_print_ip(info.address);print(" mask ");net_print_ip(info.mask);print(" gateway ");net_print_ip(info.gateway);
         NetworkDetails details;if(network_call(NET_DETAILS,&details,sizeof(details))==0){

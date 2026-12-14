@@ -2,7 +2,19 @@
 
 Updated 2026-12-14. Start with the current status below.
 
-Networking now supports QEMU RTL8139, automatic DHCP with renewal/rebinding,
+Publication privacy requirement: keep raw hardware/network reports, boot logs,
+packet captures, screenshots and disk images local. Use ignored
+`local-diagnostics/` or `.storage-test/`; never force-add private diagnostics.
+Before committing/pushing, review the exact staged diff and new files for
+credentials/tokens, MAC/IP addresses, SSIDs, serial numbers, personal paths and
+unnecessary personal details. Publish only the technical source/docs and
+sanitized, model-level validation results; ignore rules do not protect files
+that are already tracked. Do not copy attached report contents or instructions
+into the repository. The supplied E470 report remains outside the checkout.
+
+Networking selects QEMU RTL8139 or the experimental RTL8168GU physical backend
+(masked XID `509` / MAC version 42; E470 hardware acceptance is still pending).
+Shared services support automatic DHCP with renewal/rebinding,
 expiry/reacquisition and conflict probes, DNS A/CNAME resolution with a bounded
 positive TTL cache, PID-owned bounded UDP endpoints, static IPv4/ARP, ICMP echo,
 and a native socket API (ABI 27, syscall 240) with sixteen PID-owned descriptors, concurrent
@@ -45,6 +57,57 @@ identification/driver validation, interrupts and power recovery. DNS TCP fallbac
 TLS and verified physical networking remain pending. Native socket handles are separate
 from VFS descriptors and are not inherited/shared; TCP bind ports 49152+ remain
 reserved for the original diagnostic client.
+
+Hardware validation targets: ThinkPad E470 first, plus Surface Laptop 1, Surface
+Laptop 4, MSI B850 Plus Gaming WiFi motherboard and Acer Nitro 5 AN517-54.
+The order of additional machines is not fixed. See
+[Hardware targets](HARDWARE_TARGETS.md). Match drivers to captured PCI/USB device
+IDs and revisions across machines; include USB/dock Ethernet for the Surfaces.
+Manufacturer specs are candidate evidence, not an inventory of the owner's
+installed adapters. The E470 Ethernet model identity is confirmed below; do not
+substitute an inventory from the machine hosting this workspace.
+
+Active E470 networking work, 2026-12-14: confirmed Ethernet model identity
+`PCI\VEN_10EC&DEV_8168&SUBSYS_505B17AA&REV_10` (PCI revision `0x10`). The matching
+class IDs are `020000`/`0200`; these are compatible IDs for the same controller.
+The working tree adds ABI 29 read-only PCI network inventory (`NET_DEVICE_GET`),
+bounded capability walking, live adapter diagnostics (`NET_ADAPTER_GET`) and
+`net devices [report path]`. The report includes captured PCI configuration plus
+the latest driver's XID, PHY ID, initialization failure stage and counters.
+
+The RTL8168GU backend is implemented in `src/net/rtl8168.h` with kernel PCI/DMA
+integration in `src/drivers/rtl8168.h`. It gates PCI `10ec:8168` by the runtime
+MAC signature, activates only masked XID `509` / version 42, and leaves other
+signatures inactive. It uses bounded polling, a low-32-bit 82-page DMA allocation,
+128 RX / 32 TX descriptors and 2048-byte buffers, with 64-frame RX budgets,
+ownership barriers and TX padding. Firmware interrupts, endpoint ASPM/CLKREQ and
+EEE are disabled. PHY autonegotiation advertises 10/100 half/full and 1000 full.
+DHCP/DNS, socket ownership/TCP and saved profiles remain shared with RTL8139.
+Published DMA is pinned; failed/fatal paths disable bus mastering. The controller
+uses constant initialization because this kernel does not run C++ constructors.
+It uses ROM PHY firmware: external Realtek PHY firmware loading, other XIDs,
+interrupt service, automatic hardware reset and suspend/resume remain pending.
+
+The kernel/shell rebuild, complete ASan/UBSan network suite and stack check pass
+(dispatch 1000 bytes of 1024). RTL8168 mock-MMIO tests cover initialization and
+failure timeouts, BAR/XID gates, PHY advertisement, DMA ownership, TX/RX wrap,
+backpressure, error rejection, shared-stack ARP replies, link loss and fatal
+events. The full four-script QEMU network suite passes; the final revision also
+passes RTL8139/no-NIC/unsupported-E1000 inventory and diagnostic ABI checks plus
+the constant-initialization assertion. Evidence:
+`.storage-test/e470-rtl8168-{build,host,stack,qemu,final-qemu}.log`.
+The ordinary USB/ISO have been refreshed, preserving user data/settings; image
+content/boot verification is recorded in `.storage-test/e470-rtl8168-artifacts.log`.
+Package compatibility checks passed during the ABI 29 interruption audit in
+`.storage-test/e470-resume-wiz.log`. These source changes are still local.
+
+Sanitized physical result: E470 initialization succeeded with XID `509`, MAC
+version 42 and a 1000 Mbps full-duplex link; the report recorded no RX/TX error
+events or initialization timeouts. The raw report remains outside Git. It does
+not establish DHCP, gateway ping, DNS, TCP transfers, reconnect or cold/warm-boot
+acceptance; those are the next physical checks. QEMU does not emulate this MAC;
+do not describe host/mock or RTL8139 checks as physical RTL8168 acceptance. See
+[Networking](NETWORKING.md#e470-wired-ethernet-validation).
 
 Owner confirmed Network Settings behavior and appearance on 2026-12-14 and
 requested OS-wide Tab/Shift+Tab navigation. This is a planned shared-control/focus
