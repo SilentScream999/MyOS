@@ -43,7 +43,7 @@ typedef unsigned long long wiz_u64;
 
 #define WIZ_FOOTER_SIZE    40u
 #define WIZ_FORMAT_VERSION 2u
-#define WIZ_ABI            29u         // ABI 29 adds PCI network inventory and live adapter diagnostics
+#define WIZ_ABI            30u         // ABI 30 adds network runtime diagnostics and asynchronous reset
 #define WIZ_MAX_MANIFEST   4096u
 #define WIZ_MAX_ICON       (4u * 1024u * 1024u)
 #define WIZ_MAX_ENTRIES    512u

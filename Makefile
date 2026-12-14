@@ -18,6 +18,8 @@ test-network:
 	.storage-test/network-inventory-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/rtl8168_test.cpp -o .storage-test/rtl8168-test
 	.storage-test/rtl8168-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/pci_msi_test.cpp -o .storage-test/pci-msi-test
+	.storage-test/pci-msi-test
 
 .PHONY: test-battery
 test-battery:
@@ -739,6 +741,7 @@ QEMU_NET ?= -nic none
 run-network: QEMU_NET = -netdev user,id=network -device rtl8139,netdev=network
 run-network: run
 test-network-qemu: all
+	python3 tests/qemu_network_irq_test.py
 	python3 tests/qemu_network_test.py
 	python3 tests/qemu_network_services_test.py
 	python3 tests/qemu_socket_test.py

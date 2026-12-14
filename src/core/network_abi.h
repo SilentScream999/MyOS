@@ -20,6 +20,15 @@
 #define NET_PROFILE_SAVE 15u
 #define NET_DEVICE_GET 16u
 #define NET_ADAPTER_GET 17u
+#define NET_RUNTIME_GET 18u
+#define NET_RESET 19u
+#define NET_RUNTIME_VERSION 1u
+#define NET_IRQ_POLL 0u
+#define NET_IRQ_PIC 1u
+#define NET_IRQ_MSI 2u
+#define NET_RUNTIME_SUSPENDED 1u
+#define NET_RUNTIME_RECOVERING 2u
+#define NET_RUNTIME_FAILED 4u
 #define NET_ADAPTER_VERSION 1u
 #define NET_ADAPTER_ABSENT 0u
 #define NET_ADAPTER_PROBING 1u
@@ -98,4 +107,9 @@ typedef struct NetworkAdapterInfo {
     uint32_t timeouts,resets;
     uint8_t full_duplex,reserved[7];
 } NetworkAdapterInfo;
+typedef struct NetworkRuntimeInfo {
+    uint32_t version,interrupt_mode,vector,flags;
+    uint64_t interrupts,wakeups,watchdog_polls,recoveries,recovery_failures,last_service_tick;
+    uint32_t reset_requests,rx_budget_exhausted,suspend_count,resume_count;
+} NetworkRuntimeInfo;
 #endif

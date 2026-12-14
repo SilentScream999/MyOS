@@ -50,8 +50,9 @@ PCI revision `0x10` is distinct from the controller's MAC-version/XID.
    Realtek PHY firmware loading is pending. See [Networking](NETWORKING.md#e470-wired-ethernet-validation).
 3. Validate gateway ping, DHCP, DNS, concurrent stream transfers and reconnects,
    retaining the existing QEMU/host regressions.
-4. Add and verify interrupt-driven service and link/power-state recovery, then
-   expand validation to the other inventoried devices in the fleet.
+4. Physically verify the implemented MSI worker notifications, bounded reset and
+   S1/S3 stop/reconnect hooks. Host/QEMU checks do not establish E470 firmware
+   power restoration. Then expand validation to additional inventoried devices.
 
 Collect inventory on the named machine. A report from the computer hosting this
 workspace is not automatically an E470 report. Windows Device Manager exposes

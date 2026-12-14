@@ -232,7 +232,7 @@ console app; `run /bin/win_test.elf` demonstrates mapped GUI surfaces.
 | [Project handoff](docs/AI_HANDOFF.md) | Current architecture, constraints, known gaps and verification boundary |
 | [Possible next moves](docs/NEXT_STEPS.md) | Doom, MP4, Mesa and remaining platform/app/display options |
 | [Storage](docs/PERSISTENT_STORAGE.md) | Boot layout, persistence, updates, recovery and diagnostics |
-| [Networking](docs/NETWORKING.md) | Saved DHCP/static Network Settings, PCI inventory and diagnostics; QEMU RTL8139, experimental E470 RTL8168GU, DNS, owned UDP/TCP sockets, concurrent streams/listening and diagnostic HTTP |
+| [Networking](docs/NETWORKING.md) | Saved DHCP/static Network Settings, PCI/runtime diagnostics, MSI/PIC service and bounded reset/sleep reconnect; QEMU RTL8139, experimental E470 RTL8168GU, DNS and owned UDP/TCP sockets |
 | [Hardware targets](docs/HARDWARE_TARGETS.md) | E470-first validation fleet, device inventory and shared-driver plan |
 | [ext4 internals](docs/EXT4.md) | Supported profile, capacity setup and write/recovery semantics |
 | [Applications](docs/APP_LOADING.md) | `.wiz`/`.elf`, manifests, launch and process lifecycle |

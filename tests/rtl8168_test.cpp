@@ -121,5 +121,15 @@ int main(){
         f.nic.poll(packet,[](const uint8_t*,unsigned){assert(false);});assert(f.nic.fault&&!f.nic.pending()&&!f.nic.link_up());}
     {Fixture f;f.io.eri[0xe0/4]=f.io.eri[0xe4/4]=0;for(unsigned i=0;i<6;++i)f.io.registers[i]=0;
         assert(f.nic.identify()&&!f.nic.prepare()&&f.nic.error==invalid_mac&&!f.nic.dma_exposed);}
+    {Fixture f;f.start();auto* memory=f.nic.memory;uint64_t physical=f.nic.physical;assert(f.nic.stop());
+        unsigned enabled=0;assert(f.nic.restart([&]{++enabled;assert(f.nic.rx[0].status&own);}));
+        assert(enabled==1&&f.nic.ready&&f.nic.memory==memory&&f.nic.physical==physical&&f.nic.dma_exposed);
+        f.io.reset_stuck=true;unsigned published=f.io.publications;
+        assert(!f.nic.restart([&]{++enabled;})&&enabled==1&&f.nic.dma_exposed&&f.io.publications==published);
+    }
+    {Fixture f;f.start();unsigned enabled=0;f.io.eri[0xe4/4]=0x4300;
+        assert(!f.nic.restart([&]{++enabled;})&&f.nic.error==invalid_mac&&f.nic.mac[5]==0x42&&!enabled);
+        f.io.eri[0xe4/4]=0x4200;assert(f.nic.restart([&]{++enabled;})&&enabled==1);
+    }
     puts("PASS: RTL8168GU XID/BAR gates, bounded initialization/timeouts, PHY negotiation, DMA layout/ownership, TX padding/backpressure/wrap, bounded RX/wrap/error rejection, stack ARP reply, link and fatal error handling");
 }

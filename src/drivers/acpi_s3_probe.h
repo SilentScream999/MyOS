@@ -1417,6 +1417,7 @@ struct SleepVideo {
 };
 
 static bool resume_desktop_cycle(uacpi_u64& saved_media_keys){
+    ethernet::SleepNetwork network;
     SleepVideo video;
     hda::SleepAudio audio;
     if(multicore_requested()&&!audio.acquire()){
@@ -1462,6 +1463,7 @@ static bool resume_desktop_cycle(uacpi_u64& saved_media_keys){
     }
     uint32_t bar0=pci_read(0x10);
     uint32_t bar1=pci_read(0x14);
+    if(!network.park()){trace("s3: network could not stop; sleep cancelled\n");return false;}
     if(!audio.park()){trace("s3: audio could not stop; sleep cancelled\n");return false;}
     if(desktop_test){
         // A second request may arrive before the previous frame pause has

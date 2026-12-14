@@ -178,6 +178,21 @@ template<class Io> struct Controller {
         io.w16(0x3c,0);io.w16(0x3e,0xffff);ready=true;error=ok;return true;
     }
     bool link_up()const{return ready&&!fault&&(io.r8(0x6c)&2)&&io.r8(0x6c)!=255;}
+    bool stop(){
+        ready=false;io.w16(0x3c,0);io.w8(0x37,0);
+        return wait([&]{return (uint32_t)io.r8(0x37);},12,0,100,10,reset_timeout);
+    }
+    template<class Enable> bool restart(Enable enable_dma){
+        uint8_t expected[6];for(unsigned i=0;i<6;++i)expected[i]=mac[i];
+        ready=false;fault=false;error=ok;
+        if(!memory||!physical)return fail(dma_unavailable);
+        // Bus mastering is disabled by the caller. A completed reset must prove
+        // the old descriptor engine stopped before any pinned buffer is reused.
+        if(!reset()||!identify()||!prepare()){for(unsigned i=0;i<6;++i)mac[i]=expected[i];return false;}
+        for(unsigned i=0;i<6;++i)if(mac[i]!=expected[i]){for(unsigned n=0;n<6;++n)mac[n]=expected[n];return fail(invalid_mac);}
+        if(!bind(memory,physical))return false;
+        enable_dma();return start();
+    }
     unsigned speed()const{uint8_t value=io.r8(0x6c);return value&0x10?1000:value&8?100:value&4?10:0;}
     bool pending()const{return ready&&!fault&&!(rx[rx_index].status&own);}
     bool send(const uint8_t* bytes,unsigned length){

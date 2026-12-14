@@ -1,6 +1,7 @@
 #ifndef WYZAR_RTL8168_DRIVER_H
 #define WYZAR_RTL8168_DRIVER_H
 #include "../net/rtl8168.h"
+#include "pci_config.h"
 
 namespace rtl8168_driver {
 static constexpr uint64_t mmio_base=0xffff8c0000000000ull;
@@ -22,10 +23,12 @@ struct Access {
 static Access access;
 static constinit net::rtl8168::Controller<Access> controller(access);
 static NetworkAdapterInfo diagnostic={NET_ADAPTER_VERSION,NET_BACKEND_NONE,NET_ADAPTER_ABSENT};
-static uint64_t ecam,dma;static uint8_t first_bus,bus,slot,function;static unsigned attempts;
+static uint64_t dma;static unsigned attempts;static PciConfigAccess pci;
+static NetworkDevice selected{};static uint16_t command_seed;
+static bool maintenance=false;
 static void log(const char* label,uint64_t value){char text[32];print((char*)label);to_hex(value,text);print(text);}
-static uint16_t config(unsigned reg){return pci_cfg_read16(ecam,first_bus,bus,slot,function,(uint16_t)reg);}
-static void config(unsigned reg,uint16_t value){pci_cfg_write16(ecam,first_bus,bus,slot,function,(uint16_t)reg,value);}
+static uint16_t config(unsigned reg){return pci.r16(reg);}
+static void config(unsigned reg,uint16_t value){pci.w16(reg,value);}
 static void disable_master(){config(4,(config(4)|0x400u)&~4u);}
 static void refresh(){
     diagnostic.error=controller.error;diagnostic.xid=controller.xid;diagnostic.mac_version=controller.xid&&net::rtl8168::mac_version(controller.xid<<20)?42:0;
@@ -36,7 +39,7 @@ static void refresh(){
 }
 static bool discover(uint64_t base,uint8_t start,uint8_t target_bus,uint8_t target_slot,uint8_t target_function,NetworkDevice& device){
     if(attempts==4||controller.ready||controller.dma_exposed)return false;
-    ecam=base;first_bus=start;bus=target_bus;slot=target_slot;function=target_function;
+    pci={base,start,target_bus,target_slot,target_function};
     access.mmio=0;controller.clear();
     diagnostic={};diagnostic.version=NET_ADAPTER_VERSION;diagnostic.backend=NET_BACKEND_RTL8168;diagnostic.state=NET_ADAPTER_PROBING;
     // No register access on a bridge, broken capability chain or an invalid BAR.
@@ -62,6 +65,7 @@ static bool discover(uint64_t base,uint8_t start,uint8_t target_bus,uint8_t targ
         if(powered)config(device.pm_cap+4,old_pm&~0x8000u);return false;
     }
     log("Network: RTL8168GU XID",controller.xid);device.driver=NET_BACKEND_RTL8168;
+    selected=device;command_seed=old_command;
     // Suppress firmware MSI/MSI-X as well as INTx; polling owns no interrupt vector.
     if(device.msi_cap)config(device.msi_cap+2,config(device.msi_cap+2)&~1u);
     if(device.msix_cap)config(device.msix_cap+2,(config(device.msix_cap+2)&~0x8000u)|0x4000u);
@@ -78,9 +82,35 @@ static bool discover(uint64_t base,uint8_t start,uint8_t target_bus,uint8_t targ
         diagnostic.state=NET_ADAPTER_FAILED;refresh();log("Network: RTL8168 initialization error",diagnostic.error);return false;
     }
     diagnostic.state=NET_ADAPTER_READY;refresh();log("Network: RTL8168 PHY identity",controller.phy_id);
-    print((char*)"Network: RTL8168GU ready (experimental polling, ROM PHY firmware)");return true;
+    print((char*)"Network: RTL8168GU ready (experimental, ROM PHY firmware)");return true;
 }
-static NetworkAdapterInfo snapshot(){if(diagnostic.backend==NET_BACKEND_RTL8168&&access.mmio)refresh();return diagnostic;}
+static NetworkAdapterInfo snapshot(){if(!maintenance&&diagnostic.backend==NET_BACKEND_RTL8168&&access.mmio)refresh();return diagnostic;}
+static bool park(){maintenance=true;disable_master();bool stopped=controller.stop();refresh();return stopped;}
+static bool recover(){
+    maintenance=true;diagnostic.state=NET_ADAPTER_PROBING;
+    bool identity_ok=false;
+    auto failed=[&](){if(identity_ok)disable_master();controller.ready=false;controller.fault=true;diagnostic.state=NET_ADAPTER_FAILED;refresh();maintenance=false;return false;};
+    if(pci.r32(0)!=0x816810ec||pci.r32(0x2c)!=((uint32_t)selected.subsystem_device<<16|selected.subsystem_vendor)){
+        controller.error=net::rtl8168::pci_configuration;return failed();
+    }
+    identity_ok=true;
+    config(4,(command_seed|0x400u)&~7u);
+    if(selected.pm_cap){uint16_t pm=config(selected.pm_cap+4);config(selected.pm_cap+4,pm&~0x8003u);access.delay_us(10000);
+        if(config(selected.pm_cap+4)&3){controller.error=net::rtl8168::pci_configuration;return failed();}}
+    // Firmware may reset BARs in S3. Restore only this selected function's
+    // boot-reserved resources, with all decoding and DMA disabled.
+    for(unsigned i=0;i<6;++i){uint32_t low=selected.bars[i];
+        if(!(low&1)&&(low&6)==4&&i<5){pci.w32(0x14+4*i,selected.bars[i+1]);pci.w32(0x10+4*i,low);++i;}
+        else pci.w32(0x10+4*i,low);
+    }
+    for(unsigned i=0;i<6;++i)if(pci.r32(0x10+4*i)!=selected.bars[i]){controller.error=net::rtl8168::pci_configuration;return failed();}
+    config(4,(command_seed|0x402u)&~4u);
+    if(selected.msi_cap)config(selected.msi_cap+2,config(selected.msi_cap+2)&~1u);
+    if(selected.msix_cap)config(selected.msix_cap+2,(config(selected.msix_cap+2)&~0x8000u)|0x4000u);
+    if(selected.pcie_cap)config(selected.pcie_cap+0x10,config(selected.pcie_cap+0x10)&~0x103u);
+    if(!controller.restart([](){config(4,config(4)|6u);}))return failed();
+    diagnostic.state=NET_ADAPTER_READY;refresh();maintenance=false;return true;
+}
 template<class Receive> static void poll(uint8_t* packet,Receive receive){
     bool failed=controller.fault;controller.poll(packet,receive);
     if(!failed&&controller.fault){disable_master();diagnostic.state=NET_ADAPTER_FAILED;print((char*)"Network: RTL8168 stopped after device/PCI error");}

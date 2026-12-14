@@ -17,6 +17,11 @@ schedule. Implemented behavior belongs in the feature guides linked from
   reconnect/reboot acceptance remain to be recorded. Raw diagnostics stay local;
   publish only sanitized technical outcomes.
 
+- The owner reports that the subsequent E470 MSI/reset/Sleep-wake checks look
+  correct, with three successful recoveries after several runs. Treat this as
+  basic manual acceptance; extended transfers/stress/repeated power cycles remain
+  follow-ups. Next is the UTC/entropy/TLS foundation and an HTTPS downloader.
+
 - The owner confirmed the suggested Network Settings checks work and accepted
   its appearance on 2026-12-14. Saved DHCP/static profiles, live status and
   asynchronous diagnostics are implemented; see [Networking](NETWORKING.md).
@@ -99,7 +104,7 @@ owner-confirmed; relative capture and larger-video measurements remain follow-up
 | Doom follow-up | Retest relative mouse capture on ThinkPad | Click during a level captures; Esc, focus loss and desktop menus release. Owner accepts fullscreen play, sampled GM music, concurrent loading and shared audio. See [Doom](DOOM.md). |
 | MP4 playback follow-up | Measure larger sources and plan higher-resolution decoding | Owner confirms smooth external-drive playback and flawless resized/fullscreen UI on ThinkPad. H.264/AAC playback is capped at 1920x1080; measure 1080p bitrate/frame-rate limits before increasing resolution. Stop/close writes `/home/video-status.txt`. Other codecs, subtitles and hardware decoding remain separate. See [Video Player](VIDEO_PLAYER.md). |
 | Hardware video decoding | Verify real Baseline MP4 playback on the E470 | Synthetic 720p and 1080p I/P sequences passed on hardware. The first runtime backend checks initial pictures against software and falls back automatically. Measure actual GPU use and timing in video-status.txt before expanding to CABAC, multiple references and B frames. |
-| Expand networking | Physically validate the implemented experimental E470 RTL8168GU backend, then interrupts and power recovery | The owner supplied `10ec:8168`, subsystem `17aa:505b`, PCI revision `0x10`; activation additionally requires runtime XID `509`. The driver shares DHCP/DNS, UDP/TCP sockets and Settings with RTL8139. Other signatures, PHY firmware loading, interrupts, power recovery, TLS and Wi-Fi remain separate work. See [Hardware targets](HARDWARE_TARGETS.md) and [Networking](NETWORKING.md). |
+| Expand networking | Validate E470 MSI notifications, asynchronous reset and Sleep/wake reconnect | RTL8168GU initialization and Gigabit link are confirmed. MSI/PIC worker service, polling fallback, bounded recovery and S1/S3 hooks are implemented; physical acceptance remains pending. DHCP/DNS, UDP/TCP sockets and Settings are shared with RTL8139. Additional signatures, PHY firmware loading, MSI-X/interrupt remapping, descriptor-stall recovery, TLS and Wi-Fi remain separate work. See [Hardware targets](HARDWARE_TARGETS.md) and [Networking](NETWORKING.md). |
 | Add Bluetooth | Discover and pair a device through one supported USB Bluetooth adapter, then support a keyboard or mouse | Large hardware/protocol project: USB HCI transport, controller initialization, discovery, pairing/bond storage, L2CAP and the selected HID profile. Bluetooth audio and broader Classic/BLE profile coverage are separate milestones. |
 | Add SAM/SSAM support | Identify supported Surface Aggregator Module hardware and establish controller communication, then expose one useful device function | Owner-requested backlog item, 2026-12-07. Stage transport, protocol/event handling and device enumeration before battery, keyboard/touchpad or other model-specific integrations. Battery/AC should feed the shared battery model and tray, avoiding duplicate packs. Confirm hardware/model coverage before implementation. |
 | Explore accelerated Mesa | An Intel Iris-rendered textured scene presented in a native window | Large, uncertain port. Start with a bounded feasibility sprint, not a fixed delivery promise. Pin a Mesa version and inventory the runtime/kernel interfaces it actually needs. |

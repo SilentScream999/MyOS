@@ -98,6 +98,9 @@ static constexpr uint8_t CPU_WORK_VECTOR = 65;
 static constexpr uint8_t CPU_TLB_VECTOR = 66;
 static constexpr uint8_t LOCAL_SPURIOUS_VECTOR = 255;
 static irq_handler_t g_local_timer_handler = nullptr;
+static constexpr unsigned DEVICE_IRQ_BASE=80,DEVICE_IRQ_COUNT=8;
+static irq_handler_t g_device_irq_handlers[DEVICE_IRQ_COUNT]{};
+static irq_handler_t g_device_irq_eoi=nullptr;
 // Secondary CPUs must bypass BSP scheduler/accounting, including on faults.
 static bool (*g_secondary_interrupt_handler)(ExceptionFrame*) = nullptr;
 static bool (*g_tlb_interrupt_handler)(ExceptionFrame*) = nullptr;
@@ -211,6 +214,10 @@ void exception_dispatch(ExceptionFrame* f) {
     if (f->vector == LOCAL_TIMER_VECTOR && g_local_timer_handler) {
         g_local_timer_handler();
         return;
+    }
+    if(f->vector>=DEVICE_IRQ_BASE&&f->vector<DEVICE_IRQ_BASE+DEVICE_IRQ_COUNT){
+        if(auto handler=g_device_irq_handlers[f->vector-DEVICE_IRQ_BASE])handler();
+        if(g_device_irq_eoi)g_device_irq_eoi();return;
     }
 
     // ── Hardware IRQ path (vectors 32-47, PIC IRQ lines 0-15) ─────────────────
@@ -426,6 +433,14 @@ ISR_NO_ERR(48)
 ISR_NO_ERR(64)    // Local APIC timer
 ISR_NO_ERR(65)    // Secondary CPU work notification
 ISR_NO_ERR(66)    // Acknowledged TLB shootdown (also serviced by IF=0 waiters)
+ISR_NO_ERR(80)
+ISR_NO_ERR(81)
+ISR_NO_ERR(82)
+ISR_NO_ERR(83)
+ISR_NO_ERR(84)
+ISR_NO_ERR(85)
+ISR_NO_ERR(86)
+ISR_NO_ERR(87)
 ISR_NO_ERR(255)   // Local APIC spurious interrupt
 
 // ── init_idt ──────────────────────────────────────────────────────────────────
@@ -438,6 +453,9 @@ static void init_idt() {
     idt_set_gate(LOCAL_TIMER_VECTOR, (void*)isr_stub_64, 0, IDT_GATE_INTERRUPT);
     idt_set_gate(CPU_WORK_VECTOR, (void*)isr_stub_65, 0, IDT_GATE_INTERRUPT);
     idt_set_gate(CPU_TLB_VECTOR, (void*)isr_stub_66, 0, IDT_GATE_INTERRUPT);
+    void* device_stubs[DEVICE_IRQ_COUNT]={(void*)isr_stub_80,(void*)isr_stub_81,(void*)isr_stub_82,(void*)isr_stub_83,
+        (void*)isr_stub_84,(void*)isr_stub_85,(void*)isr_stub_86,(void*)isr_stub_87};
+    for(unsigned i=0;i<DEVICE_IRQ_COUNT;++i)idt_set_gate(DEVICE_IRQ_BASE+i,device_stubs[i],0,IDT_GATE_INTERRUPT);
     idt_set_gate(LOCAL_SPURIOUS_VECTOR, (void*)isr_stub_255, 0, IDT_GATE_INTERRUPT);
 
     // ── CPU exceptions 0-31 ───────────────────────────────────────────────────

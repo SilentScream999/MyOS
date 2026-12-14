@@ -69,6 +69,7 @@ static bool flush_storage(){
 
 static void sleep(){
     if(!g_sleep_available||!registers.event||g_gpu_ready)return;
+    ethernet::SleepNetwork network;
     battery_acpi::EcOwnership ownership;
     storage_guard storage;
     // Sync without unmounting the filesystems, and block competing writers
@@ -81,6 +82,7 @@ static void sleep(){
         print((char*)"[sleep] Firmware preparation failed. Sleep cancelled.");
         return;
     }
+    if(!network.park()){print((char*)"[sleep] Network could not stop. Sleep cancelled.");return;}
     bool woke;
     {
         TtyIrqGuard guard;

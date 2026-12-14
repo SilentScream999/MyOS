@@ -70,12 +70,14 @@ static void net_devices_command(char* cursor){
     static char report[NET_DEVICE_REPORT_CAPACITY];int bytes=net_device_report(report,sizeof(report),net_device_read);
     NetworkAdapterInfo adapter;net_zero(&adapter,sizeof(adapter));adapter.version=NET_ADAPTER_VERSION;
     if(bytes>=0&&network_call(NET_ADAPTER_GET,&adapter,sizeof(adapter))==0)bytes=net_device_adapter_append(report,sizeof(report),(unsigned)bytes,&adapter);
+    NetworkRuntimeInfo runtime;net_zero(&runtime,sizeof(runtime));runtime.version=NET_RUNTIME_VERSION;
+    if(bytes>=0&&network_call(NET_RUNTIME_GET,&runtime,sizeof(runtime))==0)bytes=net_device_runtime_append(report,sizeof(report),(unsigned)bytes,&runtime);
     if(bytes<0){print(bytes==-2?"Network inventory report exceeded its buffer.\n":"Network inventory unavailable.\n");return;}
     sys_write(1,report,(uint64_t)bytes);
     if(path)print(sys_replace(path,report,(uint64_t)bytes)==0?"Inventory report saved.\n":"Could not save the inventory report.\n");
 }
 static void net_help(void){
-    print("net status\nnet devices [report path]\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
+    print("net status\nnet devices [report path]\nnet reset\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
 }
 static void net_command(const char* input){
     char command[512];unsigned count=0;while(input[count]&&count+1<sizeof(command)){command[count]=input[count];++count;}command[count]=0;
@@ -83,6 +85,11 @@ static void net_command(const char* input){
     char* cursor=command;char* verb=net_word(&cursor);NetworkInfo info;NetworkRequest request;
     net_zero(&request,sizeof(request));
     if(verb&&net_equal(verb,"devices")){net_devices_command(cursor);return;}
+    if(verb&&net_equal(verb,"reset")){
+        if(net_word(&cursor)){print("net reset\n");return;}
+        int64_t result=network_call(NET_RESET,0,0);
+        print(result==0?"Network reset queued; existing connections will close.\n":result==-2?"Network reset is busy.\n":"No network adapter is available to reset.\n");return;
+    }
     if(!verb||net_equal(verb,"status")){
         if(network_call(NET_INFO,&info,sizeof(info))<0){print("Network status unavailable.\n");return;}
         NetworkAdapterInfo adapter;net_zero(&adapter,sizeof(adapter));adapter.version=NET_ADAPTER_VERSION;
@@ -94,6 +101,11 @@ static void net_command(const char* input){
             if(adapter.error){print("; ");print(net_adapter_error(adapter.error));}print("\n");
         }
         if(!info.available){print("No supported network adapter is ready. Use net devices for inventory.\n");return;}
+        NetworkRuntimeInfo runtime;net_zero(&runtime,sizeof(runtime));runtime.version=NET_RUNTIME_VERSION;
+        if(network_call(NET_RUNTIME_GET,&runtime,sizeof(runtime))==0){
+            print("Service: ");print(net_interrupt_name(runtime.interrupt_mode));print("; interrupts ");print_dec(runtime.interrupts);
+            print("; recoveries ");print_dec(runtime.recoveries);print("\n");
+        }
         print(detailed&&adapter.backend==NET_BACKEND_RTL8168?"RTL8168GU: ":"RTL8139: ");print(info.link?"link up\n":"link down\n");
         if(detailed&&info.link&&adapter.speed_mbps){print("Speed ");print_dec(adapter.speed_mbps);print(" Mbps\n");}print("MAC ");
         const char* hex="0123456789abcdef";for(unsigned i=0;i<6;++i){char pair[3]={hex[info.mac[i]>>4],hex[info.mac[i]&15],0};print(pair);if(i<5)print(":");}

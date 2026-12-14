@@ -52,7 +52,16 @@ directory. This command works without a supported adapter. The PCI snapshot does
 not probe BAR sizes or read device MMIO. A separate live adapter section includes
 the RTL8168 backend's captured XID, PHY ID, initialization result and error
 counters, even if initialization fails. USB network adapters are not enumerated.
+The report also includes interrupt mode/counts, worker wakes and reset/sleep
+counters. Raw reports stay local; publish only sanitized technical outcomes.
 The E470's confirmed PCI identity is recorded in [Hardware targets](HARDWARE_TARGETS.md).
+
+`net reset` queues a bounded hardware reconnect while preserving the current
+DHCP/static profile. Existing TCP streams fail and must be reopened. Reset runs
+in the network worker, with no filesystem writes or NIC IRQ lock held during
+MAC/PHY waits. Busy profile saves, diagnostics, sleep or another reset return a
+busy result. `net status` reports MSI/PIC/polling service and interrupt/recovery
+counters; `net devices` saves the fuller runtime report.
 
 ## E470 wired Ethernet validation
 
@@ -72,8 +81,13 @@ a small known file from a reachable LAN HTTP test server with
 Unplug/reconnect the cable and repeat. Then check a cold boot and a warm restart.
 If initialization fails, keep the inventory report and boot log: they identify
 the signature and failed stage instead of assuming a different chip revision.
-Concurrent stream stress, interrupt service and suspend/resume remain additional
-physical acceptance steps.
+The next image adds MSI notifications and bounded reset/sleep recovery. Check
+that `net status` reports MSI and its interrupt counter rises during gateway
+pings. Run `net reset`, wait for reconnection and repeat ping/DNS. Reconnect the
+cable, then test one normal OS Sleep/wake cycle and repeat. Keep the report local;
+sharing the service mode and success/failure is sufficient for the first check.
+Concurrent stream stress and physical MSI/reset/suspend acceptance remain to be
+recorded; the earlier Gigabit-link report does not cover these new paths.
 
 To restart automatic configuration, use `net dhcp`. To select static addressing:
 
@@ -141,15 +155,33 @@ Persistent saves require a mounted system root, as with other Settings choices.
   at most 64 frames; fragmented/error/oversized RX descriptors are discarded.
   TX ownership gates reuse and short frames are padded to 60 bytes. Published DMA
   stays pinned; failures suppress bus mastering and interrupt delivery. Fatal
-  PCI/device errors stop the backend and report link loss; automatic reset,
-  interrupt service, PHY firmware loading and suspend/resume are pending.
-- A network worker polls at 10 ms during diagnostics, DHCP acquisition/probing
-  or outstanding socket work, and 100 ms otherwise. Idle listening/established
-  sockets do not force the faster interval. It
-  processes at most 64 RX packets per iteration and keeps the fast interval while
-  receive work remains. Interrupts remain masked on
-  this first driver. Ring errors/overruns discard the ring rather than parsing
-  overwritten data. Unavailable/unsupported adapters do not create this worker.
+  PCI/device errors stop the backend and report link loss. Recovery resets the
+  stopped engine before reusing pinned DMA and rejects changed device/MAC
+  identity. PHY firmware loading and additional XIDs remain pending.
+- `src/arch/device_irq.h` reserves eight LAPIC device vectors (80–87) and uses an
+  already enabled local APIC. `pci_msi.h` programs a single 32/64-bit MSI message
+  to a physical destination APIC ID at most 255. Unsupported/failed routing
+  retains polling; MSI-X and interrupt remapping are not implemented. RTL8139
+  can use an unoccupied, nonreserved PIC line. Routes are never recycled while
+  messages may remain in flight. ISR work is limited to masking the NIC and
+  waking its worker; the common dispatcher sends the appropriate EOI.
+- The worker drains at most 64 RX frames, handles all protocols and rearms
+  interrupts after draining, with a final pending check to close MSI edge races.
+  It waits atomically on events and deadlines: 10 ms for active protocol timers,
+  up to one second as an idle IRQ watchdog, or 100 ms for polling fallback.
+  Activity/owner departure explicitly wakes it. Repeated unclaimed INTx or
+  watchdog-observed events without interrupts switch to polling, preventing
+  a shared line or failed MSI route from trapping the system in an IRQ loop.
+  Ring errors/overruns discard overwritten data. Unavailable adapters do not
+  create a worker.
+- Fatal PCI/device events queue at most three reset attempts with bounded
+  backoff; exhausted recovery remains stopped until an explicit `net reset`.
+  Saved/static settings survive recovery. S1/S3 hooks stop interrupts and bus
+  mastering before sleep, then queue PCI D0/BAR restoration, MAC reset, IRQ
+  rearming and profile application after wake. In-flight streams are failed;
+  seamless transport continuation, wake-on-LAN, D3 power-saving policy and
+  descriptor-stall watchdog recovery remain separate work. Physical E470 MSI
+  and firmware sleep restoration still require validation.
 - `src/net/stack.h` has no allocator or hardware dependency. It validates frame
   lengths, IPv4 headers/checksums, ICMP/TCP/UDP checksums, endpoints, and sequence/
   acknowledgment values. Fragmented IP packets are rejected. Reordered or
@@ -233,8 +265,8 @@ fragmentation/reassembly are not implemented. DNS currently supports ASCII names
 suffix expansion, negative cache, EDNS query extension, DNSSEC, AAAA lookup, or TCP
 fallback. A reply requiring TCP produces an explicit error. DHCP option-overloaded
 BOOTP fields and RFC 3396 option concatenation are not supported. Wider physical
-NIC support, interrupt-driven service and power-state restoration remain separate
-stages. The original `net tcp`/`net get` diagnostic path still has its small
+NIC support, MSI-X/interrupt remapping and verified physical power-state
+restoration remain separate stages. The original `net tcp`/`net get` diagnostic path still has its small
 request and 4096-byte response limits; native sockets stream beyond those limits.
 
 ## Application sockets
@@ -276,8 +308,8 @@ port. See [syscalls](../APIDocs/Syscalls.md) for action layouts and errors and
 5. **Network Settings — implemented:** saved DHCP/static profiles, connection status and
    diagnostics, using the same controls as the terminal.
 6. **Physical wired Ethernet — driver implemented, hardware test pending:** validate
-   the ThinkPad E470's RTL8168GU backend, then interrupt-driven service and
-   link/suspend recovery.
+   the ThinkPad E470's RTL8168GU backend, including implemented MSI service and
+   bounded reset/sleep recovery.
    Extend shared services through PCIe/USB Ethernet backends across the
    [hardware fleet](HARDWARE_TARGETS.md): Surface Laptop 1, Surface Laptop 4,
    MSI B850 Plus Gaming WiFi motherboard and Acer Nitro 5 AN517-54. Inventory
@@ -309,13 +341,24 @@ initialization and reset/FIFO/ERI/EPHY/PHY timeouts, PHY advertisement, DMA
 ownership, TX padding/full rings/wrap, bounded RX draining/wrap/error rejection,
 ARP replies through the shared stack, link loss and fatal hardware events. These
 tests validate software behavior; QEMU does not emulate the RTL8168GU hardware.
+The host suite also covers MSI 32/64-bit layout/masking/readback and rejected
+capabilities/destinations, interrupt fallback thresholds, bounded reset backoff,
+sleep deferral and preservation of DMA/MAC identity across restart failures.
+
+`qemu_network_irq_test.py` builds a private kernel using QEMU's EDU PCI device.
+One-CPU and four-CPU runs each deliver 64 actual MSIs through the reserved vector
+and LAPIC EOI path, waking a blocked worker. The same tests park/reconnect the
+RTL8139, verify the same DMA allocation and reacquire DHCP. Normal images contain
+no test backend. These checks cover the device hooks, not firmware S3 entry or
+physical RTL8168 MSI/power behavior.
 
 `make test-network-qemu` builds a private diskless test ISO and serves a local TCP
 fixture. It checks invalid user pointers/configuration, pending-request exclusion,
 80 pings and TX descriptor reuse, actual TCP bytes and
 FIN exchange, the shell HTTP command, link down/up recovery, and inventory syscall
-validation. Additional boots check an empty inventory without a NIC and an
-unsupported E1000 that is inventoried while networking remains unavailable. It
+validation. Its ABI 30 runtime/reset test also verifies IRQ counters, asynchronous reconnect,
+static profile restoration and ping after reset. Additional boots check an empty
+inventory without a NIC and an unsupported E1000 that is inventoried while networking remains unavailable. It
 leaves persistent USB images alone. Networking tests use QEMU's RTL8139; they do
 not establish physical hardware compatibility.
 
@@ -362,6 +405,10 @@ RTL8168 register/PHY facts were checked against
 [Linux v6.12 r8169](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/realtek/r8169_main.c),
 [its PHY configuration](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/realtek/r8169_phy_config.c)
 and [FreeBSD 14.2 re(4)](https://github.com/freebsd/freebsd-src/blob/releng/14.2/sys/dev/re/if_re.c).
+MSI field/message facts:
+[Linux PCI register definitions](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/pci_regs.h)
+and [x86 MSI layout](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/msi.h).
+The interrupt regression fixture uses the [QEMU EDU device](https://www.qemu.org/docs/master/specs/edu.html).
 
 Protocol references: [UDP (RFC 768)](https://www.rfc-editor.org/rfc/rfc768),
 [DHCP (RFC 2131)](https://www.rfc-editor.org/rfc/rfc2131),

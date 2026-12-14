@@ -7,6 +7,8 @@
 #include "../net/device_inventory.h"
 #include "../core/irq_spinlock.h"
 #include "rtl8168.h"
+#include "../arch/device_irq.h"
+#include "../net/recovery.h"
 // Legacy C-mode DMA layout: a wrapping 64 KiB RX ring followed by four TX buffers.
 // Register reference: QEMU v9.2.0 hw/net/rtl8139.c and Realtek 8139PG.
 namespace ethernet {
@@ -24,6 +26,25 @@ static uint64_t dma;
 static unsigned rx_offset,tx_slot;
 static bool ready,link;
 static unsigned backend=NET_BACKEND_NONE;
+static NetworkRuntimeInfo runtime={NET_RUNTIME_VERSION};
+static net::Recovery recovery;
+static PciConfigAccess legacy_pci;
+static pci_msi::Route interrupt_route;
+static int selected_index=-1;static unsigned msi_vector=0;
+static bool hardware_failed=false,service_pending=true,service_waiting=false;
+static bool device_parked=false;
+static net::InterruptHealth interrupt_health;static bool interrupt_fallback_report=false;
+static Task* service_thread=nullptr;static uint32_t legacy_error=0;
+static void wake_service(){
+    TtyIrqGuard guard;service_pending=true;
+    if(service_waiting&&service_thread&&service_thread->state==TaskState::BLOCKED){
+        service_thread->wake_at_tick=0;service_thread->state=TaskState::READY;++runtime.wakeups;
+    }
+}
+static void task_departed(uint32_t){if(ready)wake_service();}
+static void setup_interrupts();
+static void disable_interrupts(bool mask_device=true);
+static void use_polling(){disable_interrupts();runtime.interrupt_mode=NET_IRQ_POLL;runtime.vector=0;interrupt_fallback_report=true;wake_service();}
 static uint32_t owner;
 static NetworkProfile profile=net::default_profile(),saved_profile=net::default_profile();
 static bool profile_loaded,profile_saved,profile_invalid,profile_persistent,profile_saving,profile_override;
@@ -33,7 +54,7 @@ static void apply_profile(){
     if(!ready)return;
     if(profile.automatic)services.enable_dhcp(g_tick_count);
     else{services.configure(profile.address,profile.mask,profile.gateway);services.dns_server=profile.dns_server;}
-    sockets.tick(g_tick_count);owner=0;
+    sockets.tick(g_tick_count);owner=0;wake_service();
 }
 static NetworkProfile profile_snapshot(){
     NetworkProfile result=profile;result.flags=0;
@@ -61,7 +82,7 @@ static void w8(unsigned reg,uint8_t v){uint16_t port=io+reg;__asm__ volatile("ou
 static void w16(unsigned reg,uint16_t v){uint16_t port=io+reg;__asm__ volatile("outw %0,%1"::"a"(v),"Nd"(port):"memory");}
 static void w32(unsigned reg,uint32_t v){uint16_t port=io+reg;__asm__ volatile("outl %0,%1"::"a"(v),"Nd"(port):"memory");}
 static bool transmit(void*,const uint8_t* data,unsigned length){
-    if(!ready||!link||length>1514||length<14)return false;
+    if(!ready||!link||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended||length>1514||length<14)return false;
     if(backend==NET_BACKEND_RTL8168)return rtl8168_driver::controller.send(data,length);
     unsigned slot=tx_slot;
     if(!(r32(0x10+slot*4)&0x2000))return false;
@@ -83,10 +104,12 @@ static void discover(uint64_t base,uint16_t segment,uint8_t start,uint8_t bus,ui
     if(entry>=0&&id==0x816810ec&&inventory.devices[entry].subclass==0&&!ready){
         if(rtl8168_driver::discover(base,start,bus,dev,fn,inventory.devices[entry])){
             backend=NET_BACKEND_RTL8168;net::copy(stack.mac,rtl8168_driver::controller.mac,6);
-            ready=true;link=rtl8168_driver::controller.link_up();inventory.devices[entry].flags|=NET_DEVICE_ACTIVE;start_services();
+            ready=true;link=rtl8168_driver::controller.link_up();inventory.devices[entry].flags|=NET_DEVICE_ACTIVE;selected_index=entry;
+            start_services();setup_interrupts();
         }return;
     }
     if(id!=0x813910ec||((pci_cfg_read32(base,start,bus,dev,fn,8)>>16)&255)!=0)return;
+    if(entry<0)return;
     if((pci_cfg_read32(base,start,bus,dev,fn,12)>>16)&127)return;
     if(entry>=0)inventory.devices[entry].driver=NET_BACKEND_RTL8139;
     if(ready)return;
@@ -110,8 +133,61 @@ static void discover(uint64_t base,uint16_t segment,uint8_t start,uint8_t bus,ui
     w32(0x44,rx_config);
     w16(0x38,0xfff0);w16(0x3e,0xffff);ready=true;link=(r16(0x64)&4)!=0;
     if(entry>=0)inventory.devices[entry].flags|=NET_DEVICE_ACTIVE;
-    backend=NET_BACKEND_RTL8139;start_services();
-    print((char*)"Network: RTL8139 ready (polling)");
+    backend=NET_BACKEND_RTL8139;legacy_pci={base,start,bus,dev,fn};selected_index=entry;start_services();setup_interrupts();
+    print((char*)"Network: RTL8139 ready");
+}
+static PciConfigAccess& pci(){return backend==NET_BACKEND_RTL8168?rtl8168_driver::pci:legacy_pci;}
+static uint16_t interrupt_status(){return backend==NET_BACKEND_RTL8168?rtl8168_driver::access.r16(0x3e):r16(0x3e);}
+static void interrupt_mask(uint16_t value){
+    if(backend==NET_BACKEND_RTL8168){rtl8168_driver::access.w16(0x3c,value);(void)rtl8168_driver::access.r16(0x3c);}
+    else{w16(0x3c,value);(void)r16(0x3c);}
+}
+static bool receive_pending(){
+    if(!ready||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended)return false;
+    return backend==NET_BACKEND_RTL8168?rtl8168_driver::controller.pending():!(r8(0x37)&1);
+}
+static void interrupt(){
+    if(!ready||device_parked||recovery.busy||recovery.suspended||hardware_failed)return;
+    uint16_t status=interrupt_status();if(!status){
+        // An unclaimed shared INTx line must not starve its polling owner.
+        if(runtime.interrupt_mode==NET_IRQ_PIC&&interrupt_health.stray())use_polling();return;
+    }interrupt_health.claimed();
+    // Mask before EOI, preserve latched causes for the worker, never take its
+    // lock or process frames on an interrupted application/kernel stack.
+    interrupt_mask(0);++runtime.interrupts;wake_service();
+}
+static constexpr uint16_t interrupt_events=0x807f;
+static void disable_interrupts(bool mask_device){
+    if(!ready)return;if(mask_device)interrupt_mask(0);
+    auto& config=pci();uint32_t expected=backend==NET_BACKEND_RTL8168?0x816810ec:0x813910ec;
+    if(config.r32(0)==expected){interrupt_route.disable(config);config.w16(4,config.r16(4)|0x400u);}
+    if(runtime.interrupt_mode==NET_IRQ_PIC&&runtime.vector>=32&&runtime.vector<48&&g_irq_handlers[runtime.vector-32]==interrupt)irq_unregister(runtime.vector-32);
+}
+static void setup_interrupts(){
+    if(selected_index<0||!ready)return;TtyIrqGuard guard;
+    auto& device=inventory.devices[selected_index];auto& config=pci();
+    interrupt_health={};interrupt_health.last=runtime.interrupts;
+    interrupt_mask(0);
+    if(device.msi_cap&&(!msi_vector?(msi_vector=device_irq::allocate(interrupt)):device_irq::prepare())&&
+       interrupt_route.enable(config,device.msi_cap,device_irq::destination,msi_vector)){
+        runtime.interrupt_mode=NET_IRQ_MSI;runtime.vector=msi_vector;config.w16(4,config.r16(4)|0x400u);
+        print((char*)"Network: MSI worker notifications enabled");
+    }else if((!device.msi_cap||!(config.r16(device.msi_cap+2)&1))&&
+             device.interrupt_line>=3&&device.interrupt_line<16&&device.interrupt_line!=7&&device.interrupt_line!=8&&device.interrupt_line!=9&&
+             device.interrupt_line!=12&&device.interrupt_line!=13&&device.interrupt_line!=15&&
+             (!g_irq_handlers[device.interrupt_line]||g_irq_handlers[device.interrupt_line]==interrupt)){
+        irq_register(device.interrupt_line,interrupt);config.w16(4,config.r16(4)&~0x400u);
+        runtime.interrupt_mode=NET_IRQ_PIC;runtime.vector=32+device.interrupt_line;
+        print((char*)"Network: PIC worker notifications enabled");
+    }else{runtime.interrupt_mode=NET_IRQ_POLL;runtime.vector=0;config.w16(4,config.r16(4)|0x400u);}
+    wake_service();
+}
+static void arm_interrupts(){
+    if(!runtime.interrupt_mode||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended)return;
+    if(receive_pending()){service_pending=true;return;}
+    interrupt_mask(interrupt_events);
+    // An MSI is an edge: close the race between the final drain and unmasking.
+    if((interrupt_status()&interrupt_events)||receive_pending()){interrupt_mask(0);service_pending=true;}
 }
 static void poll(){
     if(backend==NET_BACKEND_RTL8168){
@@ -119,13 +195,19 @@ static void poll(){
         link=device.link_up();services.link_event(link,g_tick_count);
         uint64_t errors=device.rx_errors;
         rtl8168_driver::poll(packet,[](const uint8_t* bytes,unsigned length){stack.receive(bytes,length,g_tick_count);});
+        if(device.fault){hardware_failed=true;recovery.fault(g_tick_count);}
         stack.dropped+=device.rx_errors-errors;
         link=device.link_up();services.link_event(link,g_tick_count);
         if(link){services.tick(g_tick_count);stack.tick(g_tick_count);}return;
     }
+    uint16_t events=r16(0x3e);
+    if(events==0xffff||(events&0x8000)){
+        hardware_failed=true;legacy_error=net::rtl8168::device_lost;w16(0x3c,0);legacy_pci.w16(4,(legacy_pci.r16(4)|0x400u)&~4u);
+        link=false;services.link_event(false,g_tick_count);recovery.fault(g_tick_count);return;
+    }
     link=(r16(0x64)&4)!=0;
     services.link_event(link,g_tick_count);
-    if(!link)return;
+    if(!link){w16(0x3e,0xffff);return;}
     if(r16(0x3e)&0x50){
         // Discard the overrun ring; never parse potentially overwritten frames.
         ++rx_overruns;++stack.dropped;w8(0x37,4);rx_offset=0;w32(0x30,(uint32_t)dma);
@@ -148,11 +230,61 @@ static void poll(){
     }
     w16(0x3e,0xffff);services.tick(g_tick_count);stack.tick(g_tick_count);
 }
+static bool restart_legacy(){
+    auto& config=legacy_pci;
+    if(config.r32(0)!=0x813910ec){legacy_error=net::rtl8168::pci_configuration;return false;}
+    config.w16(4,(config.r16(4)|0x400u)&~7u);config.w32(0x10,inventory.devices[selected_index].bars[0]);
+    config.w16(4,(config.r16(4)|0x401u)&~4u);w16(0x3c,0);w8(0x52,0);w8(0x37,0x10);
+    unsigned i=0;for(;i<10000;++i){if(!(r8(0x37)&0x10))break;rtl8168_driver::access.delay_us(10);}
+    if(i==10000){legacy_error=net::rtl8168::reset_timeout;return false;}
+    for(unsigned n=0;n<6;++n)if(r8(n)!=stack.mac[n]){legacy_error=net::rtl8168::invalid_mac;return false;}
+    rx_offset=tx_slot=0;w32(0x30,(uint32_t)dma);
+    for(unsigned n=0;n<4;++n)w32(0x20+n*4,(uint32_t)(dma+tx_base+n*2048));
+    config.w16(4,config.r16(4)|5u);w8(0x37,12);w32(0x40,(3u<<24)|(6u<<8));w32(0x44,rx_config);
+    w16(0x38,0xfff0);w16(0x3e,0xffff);legacy_error=0;return true;
+}
+static void recover_if_due(){
+    {IrqSpinGuard guard(lock);
+        if(profile_saving||!recovery.begin(g_tick_count))return;
+        // After firmware sleep, old MMIO may no longer decode. Suppress PCI
+        // delivery first; the backend restores/verifies BARs before MAC access.
+        disable_interrupts(false);link=false;services.link_event(false,g_tick_count);sockets.tick(g_tick_count);owner=0;
+    }
+    // IRQs stay enabled during bounded MAC/PHY waits. User operations see busy;
+    // no IRQ lock or filesystem lock is held while the device is resetting.
+    bool success=backend==NET_BACKEND_RTL8168?rtl8168_driver::recover():restart_legacy();
+    {IrqSpinGuard guard(lock);recovery.finish(success,g_tick_count);hardware_failed=!success;
+        if(success){device_parked=false;link=backend==NET_BACKEND_RTL8168?rtl8168_driver::controller.link_up():(r16(0x64)&4)!=0;
+            setup_interrupts();services.link_event(link,g_tick_count);if(profile_loaded)apply_profile();
+        }else if(pci().r32(0)==(backend==NET_BACKEND_RTL8168?0x816810ec:0x813910ec))pci().w16(4,(pci().r16(4)|0x400u)&~4u);
+        wake_service();
+    }
+}
+struct SleepNetwork {
+    bool parked=false;
+    bool park(){
+        {IrqSpinGuard guard(lock);if(!ready)return true;if(profile_saving||recovery.busy||recovery.suspended)return false;
+            recovery.suspended=true;device_parked=true;disable_interrupts();link=false;services.link_event(false,g_tick_count);sockets.tick(g_tick_count);owner=0;parked=true;++runtime.suspend_count;
+        }
+        if(backend==NET_BACKEND_RTL8168)return rtl8168_driver::park();
+        legacy_pci.w16(4,(legacy_pci.r16(4)|0x400u)&~4u);w8(0x37,0);return (r8(0x37)&12)==0;
+    }
+    ~SleepNetwork(){if(parked){IrqSpinGuard guard(lock);recovery.suspended=false;recovery.request();++runtime.resume_count;wake_service();}}
+};
 static void service(){
+    {TtyIrqGuard guard;service_thread=g_current_task;}asm volatile("sti":::"memory");
     for(;;){bool active=false;{
-        IrqSpinGuard guard(lock);poll();sockets.tick(g_tick_count);
-        bool pending=backend==NET_BACKEND_RTL8168?rtl8168_driver::controller.pending():!(r8(0x37)&1);
-        active=services.fast()||sockets.tcp.fast()||(link&&pending);
+        IrqSpinGuard guard(lock);bool notified=service_pending;service_pending=false;
+        if(interrupt_fallback_report){interrupt_fallback_report=false;print((char*)"Network: interrupt delivery unavailable/shared; using polling");}
+        if(!notified)++runtime.watchdog_polls;
+        if(!notified&&runtime.interrupt_mode&&!recovery.requested&&!recovery.suspended&&!recovery.busy&&!hardware_failed){
+            bool arrived=(interrupt_status()&interrupt_events)||receive_pending();
+            if(interrupt_health.watchdog(arrived,runtime.interrupts))use_polling();
+        }
+        if(!recovery.requested&&!recovery.suspended&&!recovery.busy&&!hardware_failed){poll();runtime.last_service_tick=g_tick_count;}
+        sockets.tick(g_tick_count);
+        bool pending=receive_pending();if(pending)++runtime.rx_budget_exhausted;
+        active=!recovery.suspended&&(services.fast()||sockets.tcp.fast()||pending);
         auto alive=[](uint32_t pid){Task* t=g_task_list;
             if(t)do{if(t->pid==pid&&t->state!=TaskState::DEAD)return true;t=t->next;}while(t&&t!=g_task_list);return false;};
         // A dead client cannot pin the single experimental request slot.
@@ -161,7 +293,18 @@ static void service(){
         for(auto& endpoint:services.udp.endpoints){
             if(endpoint.owner&&!alive(endpoint.owner))services.close_udp(endpoint.owner,endpoint.handle);
         }
-    }task_sleep_ms(active?10:100);}
+    }
+        recover_if_due();
+        {TtyIrqGuard guard;
+            arm_interrupts();if(service_pending){yield();continue;}
+            uint64_t deadline=g_tick_count+(active?10:runtime.interrupt_mode?1000:100);
+            if(recovery.requested&&!recovery.suspended&&!profile_saving&&recovery.retry_at<deadline)deadline=recovery.retry_at;
+            if(deadline<=g_tick_count)continue;
+            service_thread->wake_at_tick=deadline;service_thread->state=TaskState::BLOCKED;service_waiting=true;
+            while(service_thread->state==TaskState::BLOCKED){schedule();if(service_thread->state==TaskState::BLOCKED)scheduler_idle_halt();}
+            service_waiting=false;
+        }
+    }
 }
 static bool user_range(uint64_t address,uint64_t bytes,bool write){
     if(!address||!bytes||address>=USERSPACE_END||bytes>USERSPACE_END-address)return false;
@@ -190,7 +333,9 @@ __attribute__((noinline)) static int64_t socket_control(uint64_t action,uint64_t
     }
     if(action==WSOCK_INFO&&(request.length!=sizeof(SocketInfo)||!user_range(request.buffer,sizeof(SocketInfo),true)))return WSOCK_FAULT;
     IrqSpinGuard guard(lock);if(!ready)return WSOCK_NET_DOWN;
-    if(profile_saving&&(action==WSOCK_BIND||action==WSOCK_CONNECT||action==WSOCK_LISTEN||action==WSOCK_SEND))return WSOCK_AGAIN;
+    if(hardware_failed&&recovery.exhausted&&(action==WSOCK_BIND||action==WSOCK_CONNECT||action==WSOCK_LISTEN||action==WSOCK_SEND))return WSOCK_NET_DOWN;
+    if((profile_saving||recovery.requested||recovery.busy||recovery.suspended||hardware_failed)&&(action==WSOCK_BIND||action==WSOCK_CONNECT||action==WSOCK_LISTEN||action==WSOCK_SEND))return WSOCK_AGAIN;
+    if(action==WSOCK_CONNECT||action==WSOCK_SEND||action==WSOCK_SHUTDOWN||action==WSOCK_CLOSE)wake_service();
     uint32_t pid=(uint32_t)g_current_task->pid;
     if(action==WSOCK_CREATE)return sockets.create(pid,request.type);
     if(action==WSOCK_POLL)return sockets.poll(pid,(SocketPoll*)request.buffer,request.count);
@@ -232,7 +377,7 @@ __attribute__((noinline)) static int64_t profile_control(uint64_t action,uint64_
     if(action==NET_PROFILE_GET){NetworkProfile output;{IrqSpinGuard guard(lock);output=profile_snapshot();}net::copy((void*)buffer,&output,sizeof(output));return 0;}
     NetworkProfile candidate;net::copy(&candidate,(void*)buffer,sizeof(candidate));if(!net::valid_profile(candidate))return -1;
     {IrqSpinGuard guard(lock);
-        if(!profile_loaded||profile_saving||(ready&&stack.active())||(owner&&owner!=(uint32_t)g_current_task->pid))return -2;
+        if(!profile_loaded||profile_saving||recovery.requested||recovery.busy||recovery.suspended||(ready&&stack.active())||(owner&&owner!=(uint32_t)g_current_task->pid))return -2;
         profile_saving=true;
     }
     // Reserve configuration while storage may sleep; never hold the NIC's IRQ
@@ -244,11 +389,24 @@ __attribute__((noinline)) static int64_t profile_control(uint64_t action,uint64_
 }
 __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer,uint64_t bytes){
     if(!g_current_task)return -1;
+    if(action==NET_RUNTIME_GET){
+        if(bytes!=sizeof(NetworkRuntimeInfo)||!user_range(buffer,bytes,true))return -1;
+        uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=NET_RUNTIME_VERSION)return -1;
+        NetworkRuntimeInfo info;{IrqSpinGuard guard(lock);info=runtime;info.recoveries=recovery.successes;info.recovery_failures=recovery.failures;
+            info.flags=(recovery.suspended?NET_RUNTIME_SUSPENDED:0)|((recovery.requested||recovery.busy)?NET_RUNTIME_RECOVERING:0)|(hardware_failed?NET_RUNTIME_FAILED:0);
+        }net::copy((void*)buffer,&info,sizeof(info));return 0;
+    }
+    if(action==NET_RESET){
+        if(buffer||bytes)return -1;IrqSpinGuard guard(lock);if(!ready)return -3;
+        if(profile_saving||recovery.busy||recovery.suspended||recovery.requested||stack.active())return -2;
+        ++runtime.reset_requests;recovery.request();wake_service();return 0;
+    }
     if(action==NET_ADAPTER_GET){
         if(bytes!=sizeof(NetworkAdapterInfo)||!user_range(buffer,bytes,true))return -1;
         uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=NET_ADAPTER_VERSION)return -1;
         NetworkAdapterInfo info;{IrqSpinGuard guard(lock);
-            if(backend==NET_BACKEND_RTL8139){info={};info.version=NET_ADAPTER_VERSION;info.backend=backend;info.state=NET_ADAPTER_READY;}
+            if(backend==NET_BACKEND_RTL8139){info={};info.version=NET_ADAPTER_VERSION;info.backend=backend;
+                info.state=recovery.busy?NET_ADAPTER_PROBING:hardware_failed?NET_ADAPTER_FAILED:NET_ADAPTER_READY;info.error=legacy_error;}
             else info=rtl8168_driver::snapshot();
         }net::copy((void*)buffer,&info,sizeof(info));return 0;
     }
@@ -274,6 +432,9 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
     }
     if(action==NET_CANCEL){IrqSpinGuard guard(lock);if(owner&&owner!=(uint32_t)g_current_task->pid)return -2;stack.cancel();services.cancel_kind(2);owner=0;return 0;}
     if(!ready)return -3;
+    if(hardware_failed&&recovery.exhausted&&action!=NET_READ)return -3;
+    if((recovery.requested||recovery.busy||recovery.suspended||hardware_failed)&&action!=NET_READ)return -2;
+    if(action==NET_DHCP||action==NET_CONFIG||action==NET_PING||action==NET_TCP||action==NET_RESOLVE||action==NET_UDP_SEND)wake_service();
     if(action>=NET_UDP_OPEN&&action<=NET_UDP_CLOSE)return udp_control(action,buffer,bytes);
     if(action==NET_DHCP){
         if(buffer||bytes)return -1;IrqSpinGuard guard(lock);if(profile_saving||stack.active()||(owner&&owner!=(uint32_t)g_current_task->pid))return -2;

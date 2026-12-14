@@ -37,7 +37,7 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 220 | `EJECT` | Path to an external FAT32/exFAT volume or an item inside it. Flushes and detaches all mounted volumes on the same physical drive. Returns 0 on success, 1 on logical eject without explicit device cache-flush support, -1 for an unsupported/unavailable path, -2 when files are open, or -3 when flushing fails. Old handles retain the retired volume |
 | 221 | `STORAGE_STATE` | Action 0 returns the storage namespace generation. Action 1 takes a path as the second argument and returns 1 if it supports external-drive eject, otherwise 0. Invalid requests return -1. Explorer polls the generation to refresh drives without directory polling |
 | 229 | `FILE_OPERATION` | ABI 17. Guarded file snapshot/validation/consumption and recoverable publication of staged files; details below |
-| 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. Actions 6–17 add DHCP/DNS, bounded UDP endpoints, saved profiles, PCI device inventory and live adapter diagnostics, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down; profile save additionally returns -5 for storage failure. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
+| 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. Actions 6–19 add DHCP/DNS, bounded UDP endpoints, saved profiles, PCI inventory, live adapter/runtime diagnostics and asynchronous reset, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down; profile save additionally returns -5 for storage failure. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
 | 240 | `SOCKET` | `(action, SocketRequest*, 48)`. PID-owned native UDP/TCP descriptors, partial nonblocking I/O, connect/listen/accept, shutdown, close, readiness polling and transport info. Definitions: `src/core/socket_abi.h`; C/C++ wrappers: `user/native_socket.h`. Details below. |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
@@ -148,6 +148,25 @@ codes: 0=none, 1=MMIO unavailable, 2=unsupported XID, 3=reset timeout, 4=FIFO ti
 diagnostic events rather than exact hardware packet statistics; RX includes
 rejected descriptors. This action copies live/captured driver state and does not
 start hardware discovery or initialization.
+
+ABI 30 adds **18 / NET_RUNTIME_GET** and **19 / NET_RESET**. Earlier inventory,
+adapter, profile and socket structures/actions remain compatible.
+
+- **18:** exactly 80 writable bytes as `NetworkRuntimeInfo`, input `version=1`.
+  Return 0 supplies four uint32 fields (`version`, `interrupt_mode`, `vector`,
+  `flags`), six uint64 counters/values (`interrupts`, `wakeups`, `watchdog_polls`,
+  `recoveries`, `recovery_failures`, `last_service_tick`), and four uint32 counters
+  (`reset_requests`, `rx_budget_exhausted`, `suspend_count`, `resume_count`).
+  Modes: 0=polling, 1=PIC, 2=MSI. Vector is zero in polling mode. Flags:
+  1=suspended, 2=reset queued/in progress, 4=hardware failed. Available without a
+  supported adapter; invalid version, size or user pages return -1.
+- **19:** `buffer=0`, `bytes=0`; queues an asynchronous hardware reconnect using
+  the current desired profile. Return 0=queued, -1=invalid arguments,
+  -2=profile/diagnostic/reset/sleep busy, -3=no selected adapter. Existing TCP
+  streams fail and must be reopened. Poll runtime recovery counters/flags and
+  adapter state for completion. Reset does not write the saved profile and may
+  be requested after automatic retries are exhausted. Device reset/PHY waits
+  execute outside the NIC IRQ lock, with interrupts enabled.
 
 ABI 27 `SOCKET` uses the 48-byte `SocketRequest` in `src/core/socket_abi.h`. It has
 `descriptor`, `type`, `flags`, `length` (uint32); `buffer` (uint64 user pointer);

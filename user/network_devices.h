@@ -35,6 +35,19 @@ static void net_device_entry(NetDeviceWriter* w,const NetworkDevice* d){
 }
 typedef int64_t (*NetDeviceRead)(NetworkDeviceQuery*);
 static const char* net_adapter_name(unsigned backend){return backend==NET_BACKEND_RTL8139?"RTL8139":backend==NET_BACKEND_RTL8168?"RTL8168":"none";}
+static const char* net_interrupt_name(unsigned mode){return mode==NET_IRQ_MSI?"MSI":mode==NET_IRQ_PIC?"PIC":"polling";}
+static int net_device_runtime_append(char* output,unsigned capacity,unsigned length,const NetworkRuntimeInfo* info){
+    if(!output||length>=capacity)return -2;if(!info||info->version!=NET_RUNTIME_VERSION)return -1;
+    NetDeviceWriter writer={output,capacity,length,0};NetDeviceWriter* w=&writer;
+    net_device_text(w,"Runtime service: ");net_device_text(w,net_interrupt_name(info->interrupt_mode));
+    net_device_text(w,"; interrupts ");net_device_number(w,info->interrupts);net_device_text(w,"; worker wakes ");net_device_number(w,info->wakeups);
+    net_device_text(w,"\n  Recoveries ");net_device_number(w,info->recoveries);net_device_text(w,"; failed attempts ");net_device_number(w,info->recovery_failures);
+    net_device_text(w,"; suspend/resume ");net_device_number(w,info->suspend_count);net_device_text(w,"/");net_device_number(w,info->resume_count);
+    if(info->flags&NET_RUNTIME_SUSPENDED)net_device_text(w,"; suspended");
+    if(info->flags&NET_RUNTIME_RECOVERING)net_device_text(w,"; reconnecting");
+    if(info->flags&NET_RUNTIME_FAILED)net_device_text(w,"; hardware stopped");
+    net_device_text(w,"\n");return writer.full?-2:(int)writer.length;
+}
 static const char* net_adapter_state(unsigned state){
     const char* names[]={"absent","initializing","ready","failed","unsupported MAC revision"};return state<5?names[state]:"unknown";
 }

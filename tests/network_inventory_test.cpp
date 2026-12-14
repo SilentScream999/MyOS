@@ -17,6 +17,7 @@ struct Config {
 static net::DeviceInventory inventory;
 static int64_t read_query(NetworkDeviceQuery* q){inventory.query(*q);return q->index<q->count?1:0;}
 int main(){
+    static_assert(sizeof(NetworkAdapterInfo)==64&&sizeof(NetworkRuntimeInfo)==80);
     Config config;const auto original=config.words;
     int index=inventory.capture(2,3,4,1,[&](unsigned at){return config(at);});assert(index==0&&config.words==original);
     const auto& d=inventory.devices[0];assert(d.vendor_id==0x10ec&&d.device_id==0x8168&&d.revision==12&&d.subsystem_vendor==0x17aa&&d.subsystem_device==0xabcd);
@@ -31,6 +32,9 @@ int main(){
     assert(combined>bytes&&strstr(report,"XID 541")&&strstr(report,"unsupported MAC/XID"));
     assert(net_device_adapter_append(report,(unsigned)combined,0,&adapter)>0);
     assert(net_device_adapter_append(report,1,0,&adapter)==-2&&report[0]==0);
+    NetworkRuntimeInfo runtime{};runtime.version=NET_RUNTIME_VERSION;runtime.interrupt_mode=NET_IRQ_MSI;runtime.interrupts=UINT64_MAX;
+    assert(net_device_runtime_append(report,sizeof(report),0,&runtime)>0&&strstr(report,"Runtime service: MSI")&&strstr(report,"18446744073709551615"));
+    assert(net_device_runtime_append(report,1,0,&runtime)==-2&&report[0]==0);
     bytes=net_device_report(report,sizeof(report),read_query);assert(bytes>0);
     for(unsigned size=0;size<100;++size){char short_report[101];memset(short_report,0x5a,sizeof(short_report));
         assert(net_device_report(short_report,size,read_query)==-2);assert((unsigned char)short_report[size]==0x5a);if(size)assert(short_report[size-1]==0);}

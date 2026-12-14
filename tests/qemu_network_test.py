@@ -106,7 +106,7 @@ def main():
                 q.type('net ping 10.0.2.2\n',pause=1)
                 assert number(symbols['ethernet::link'],1) and number(symbols['ethernet::stack']+error_at,4)==0
                 q.capture('network-complete')
-            print('PASS: QEMU '+('RTL8139 inventory/ABI, 80 pings/TX reuse, TCP bytes/FIN, shell HTTP, invalid pointers/config, busy state, link recovery' if present else 'unsupported E1000 inventory with clean unavailable networking' if adapter else 'empty inventory, boot without NIC and clean unavailable responses'),flush=True)
+            print('PASS: QEMU '+('RTL8139 inventory/runtime ABI, interrupt notifications, asynchronous reset/profile restore/ping, 80 pings/TX reuse, TCP bytes/FIN, shell HTTP, invalid pointers/config, busy state, link recovery' if present else 'unsupported E1000 inventory with clean unavailable networking' if adapter else 'empty inventory, boot without NIC and clean unavailable responses'),flush=True)
         finally:q.close()
     server.close();assert not errors,errors
     assert requests[0]==b'hello network' and requests[1].startswith(b'GET / HTTP/1.0\r\n'),requests

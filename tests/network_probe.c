@@ -4,6 +4,7 @@ volatile uint32_t network_probe_result=1;
 volatile uint32_t network_probe_device_count,network_probe_device_id;
 static NetworkDeviceQuery device_query;
 static NetworkAdapterInfo adapter_info;
+static NetworkRuntimeInfo runtime_info;
 static NetworkInfo info;
 static NetworkRequest request;
 static char response[NET_RESPONSE_MAX];
@@ -13,6 +14,12 @@ static void pause_ms(unsigned ms){call(35,ms,0,0);}
 static void finish(unsigned result){network_probe_result=result;for(;;)pause_ms(100);}
 static void check(int condition,unsigned code){if(!condition)finish(code);}
 static void check_inventory(void){
+    check(net(NET_RUNTIME_GET,(void*)0xffff800000000000ull,sizeof(runtime_info))==-1,68);
+    check(net(NET_RUNTIME_GET,&runtime_info,sizeof(runtime_info)-1)==-1,69);
+    runtime_info.version=NET_RUNTIME_VERSION+1;
+    check(net(NET_RUNTIME_GET,&runtime_info,sizeof(runtime_info))==-1,70);
+    runtime_info.version=NET_RUNTIME_VERSION;
+    check(net(NET_RUNTIME_GET,&runtime_info,sizeof(runtime_info))==0&&runtime_info.interrupt_mode<=NET_IRQ_MSI,71);
     check(net(NET_ADAPTER_GET,(void*)0xffff800000000000ull,sizeof(adapter_info))==-1,61);
     check(net(NET_ADAPTER_GET,&adapter_info,sizeof(adapter_info)-1)==-1,62);
     adapter_info.version=NET_ADAPTER_VERSION+1;
@@ -56,7 +63,7 @@ void _start(void){
     check(net(NET_INFO,(void*)0xffff800000000000ull,sizeof(info))==-1,11);
     check(net(NET_INFO,&info,sizeof(info)-1)==-1,12);
     check_inventory();
-    if(!info.available){check(net(NET_PING,&request,sizeof(request))==-3,13);finish(0x600e);}
+    if(!info.available){check(net(NET_PING,&request,sizeof(request))==-3,13);check(net(NET_RESET,0,0)==-3,72);finish(0x600e);}
     check(info.link,14);
     NetworkDetails details;
     for(unsigned i=0;i<1000;++i){check(net(NET_DETAILS,&details,sizeof(details))==0,15);check(net(NET_INFO,&info,sizeof(info))==0,15);
@@ -78,5 +85,14 @@ void _start(void){
     check(net(NET_TCP,&request,sizeof(request))==0,40);check(wait_result()==6,41);
     long length=net(NET_READ,response,sizeof(response));check(length==17,42);
     const char* expected="WYZAR-NETWORK-OK\n";for(unsigned i=0;i<17;++i)check(response[i]==expected[i],43);
-    check(net(NET_CANCEL,0,0)==0,44);finish(0x600d);
+    check(net(NET_CANCEL,0,0)==0,44);
+    check(net(NET_RUNTIME_GET,&runtime_info,sizeof(runtime_info))==0&&runtime_info.interrupt_mode!=NET_IRQ_POLL&&runtime_info.interrupts>0,73);
+    uint64_t recovered=runtime_info.recoveries;
+    check(net(NET_RESET,&info,0)==-1,74);check(net(NET_RESET,0,1)==-1,75);check(net(NET_RESET,0,0)==0,76);
+    for(unsigned i=0;i<500;++i){check(net(NET_RUNTIME_GET,&runtime_info,sizeof(runtime_info))==0,77);
+        if(runtime_info.recoveries>recovered)break;pause_ms(20);}
+    check(runtime_info.recoveries==recovered+1&&!runtime_info.recovery_failures&&!runtime_info.flags,78);
+    check(net(NET_INFO,&info,sizeof(info))==0&&info.link&&info.address==0x0a00020f,79);
+    check(net(NET_PING,&request,sizeof(request))==0&&wait_result()==6&&net(NET_CANCEL,0,0)==0,80);
+    finish(0x600d);
 }

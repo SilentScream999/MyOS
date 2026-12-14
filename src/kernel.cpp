@@ -44,6 +44,9 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "drivers/power_diag_collect.h"
 #include "drivers/battery_acpi.h"
 #include "drivers/acpi_s1.h"
+#ifdef NETWORK_IRQ_TEST
+#include "../tests/network_irq_backend.h"
+#endif
 
 static bool desktop_capture_pixels(uint8_t* output){
     uint64_t bytes=(uint64_t)fb->width*fb->height*4;
@@ -413,6 +416,7 @@ static void process_exit_ui(pid_t pid) {
     gpu_video::task_departed(pid);
     vcs_runtime::reap(pid);
     hda::task_departed(pid);
+    ethernet::task_departed(pid);
     bool foreground = pid == g_terminal_foreground_pid;
     wm_destroy_task_windows(pid);
     if (foreground && g_win_terminal) {
@@ -1920,6 +1924,9 @@ extern "C" void kmain(void) {
 					if (id == 0xFFFFFFFF) continue;
 					uint32_t class_reg = pci_cfg_read32(virt_base, start, bus, dev, fn, 0x08);
                     if((class_reg>>24)==2)ethernet::discover(virt_base,seg,start,bus,dev,fn,id);
+#ifdef NETWORK_IRQ_TEST
+                    network_irq_test::discover(virt_base,start,bus,dev,fn,id);
+#endif
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
                     if(!acpi_s3_probe::desktop_requested()||acpi_s3_probe::multicore_requested())
 #endif
@@ -1954,6 +1961,9 @@ extern "C" void kmain(void) {
     trace_nvidia_power("GPU PCI power snapshot: boot");
 #endif
     if(ethernet::ready)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
+#ifdef NETWORK_IRQ_TEST
+    scheduler_add_task(task_create(network_irq_test::run,16,"Network IRQ test"));
+#endif
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
     if(acpi_s3_probe::display_test_requested())acpi_s3_probe::boot();
     g_sleep_blitter=acpi_s3_probe::native_probe&&(acpi_s3_probe::requested("e470-s3-desktop-gpu")||

@@ -11,9 +11,21 @@ unnecessary personal details. Publish only the technical source/docs and
 sanitized, model-level validation results; ignore rules do not protect files
 that are already tracked. Do not copy attached report contents or instructions
 into the repository. The supplied E470 report remains outside the checkout.
+Also review author/committer metadata before publication. The baseline push used
+the existing project author email (also present in earlier commits), rather than
+a GitHub noreply address. The user explicitly chose to keep that author email
+on 2026-12-14; preserve the preference without asking again. Do not record the
+actual email in public docs. Raw diagnostics and credentials remain excluded.
 
 Networking selects QEMU RTL8139 or the experimental RTL8168GU physical backend
 (masked XID `509` / MAC version 42; E470 hardware acceptance is still pending).
+The initial backend/inventory milestone was pushed as `33bcb05` on `main`.
+ABI 30 adds MSI/PIC worker notifications, bounded reset and S1/S3 stop/reconnect
+hooks. The owner reported that the suggested E470 checks looked correct and
+observed three successful recoveries after several runs. This is basic manual
+acceptance; broader transfer/stress and repeated sleep testing remain pending.
+Next is the TLS/HTTPS foundation: validated UTC time, secure randomness, a
+maintained TLS client, certificate/hostname verification and a bounded downloader.
 Shared services support automatic DHCP with renewal/rebinding,
 expiry/reacquisition and conflict probes, DNS A/CNAME resolution with a bounded
 positive TTL cache, PID-owned bounded UDP endpoints, static IPv4/ARP, ICMP echo,
@@ -27,7 +39,7 @@ commands. `make run-network` selects the emulated adapter; DHCP runs on link-up.
 Ping/TCP/HTTP/UDP commands accept hostnames, and `net resolve`/`net dhcp` provide
 explicit controls. Original status/request ABI layouts stay compatible, with
 new actions for details and UDP endpoints. The driver uses pinned
-low-32-bit DMA and a bounded polling worker, with no worker on unsupported NICs.
+low-32-bit DMA and a bounded event/deadline worker, with no worker on unsupported NICs.
 ASan/UBSan protocol tests and diskless QEMU checks cover 80 pings/TX reuse, TCP
 bytes/FIN, shell HTTP, bad pointers/config, busy requests, link recovery and no-NIC
 boot. Independent Ethernet-peer QEMU tests additionally cover UDP queue/handle
@@ -52,8 +64,8 @@ Three-boot QEMU tests cover actual Settings static/DHCP saves, restored static
 addressing without premature DHCP, busy/save failure preservation, malformed-file
 fallback and no-NIC editing. Host tests cover compact layout, external changes
 preserving drafts, keyboard editing and async diagnostics. Settings declares
-ABI 28; apps using only sockets remain ABI 27. Next is target physical NIC
-identification/driver validation, interrupts and power recovery. DNS TCP fallback,
+ABI 28; apps using only sockets remain ABI 27. Next is physical validation of
+MSI service, reset and sleep reconnect on the selected NIC. DNS TCP fallback,
 TLS and verified physical networking remain pending. Native socket handles are separate
 from VFS descriptors and are not inherited/shared; TCP bind ports 49152+ remain
 reserved for the original diagnostic client.
@@ -70,7 +82,7 @@ substitute an inventory from the machine hosting this workspace.
 Active E470 networking work, 2026-12-14: confirmed Ethernet model identity
 `PCI\VEN_10EC&DEV_8168&SUBSYS_505B17AA&REV_10` (PCI revision `0x10`). The matching
 class IDs are `020000`/`0200`; these are compatible IDs for the same controller.
-The working tree adds ABI 29 read-only PCI network inventory (`NET_DEVICE_GET`),
+The pushed baseline adds ABI 29 read-only PCI network inventory (`NET_DEVICE_GET`),
 bounded capability walking, live adapter diagnostics (`NET_ADAPTER_GET`) and
 `net devices [report path]`. The report includes captured PCI configuration plus
 the latest driver's XID, PHY ID, initialization failure stage and counters.
@@ -78,15 +90,33 @@ the latest driver's XID, PHY ID, initialization failure stage and counters.
 The RTL8168GU backend is implemented in `src/net/rtl8168.h` with kernel PCI/DMA
 integration in `src/drivers/rtl8168.h`. It gates PCI `10ec:8168` by the runtime
 MAC signature, activates only masked XID `509` / version 42, and leaves other
-signatures inactive. It uses bounded polling, a low-32-bit 82-page DMA allocation,
+signatures inactive. It uses bounded worker service, a low-32-bit 82-page DMA allocation,
 128 RX / 32 TX descriptors and 2048-byte buffers, with 64-frame RX budgets,
-ownership barriers and TX padding. Firmware interrupts, endpoint ASPM/CLKREQ and
-EEE are disabled. PHY autonegotiation advertises 10/100 half/full and 1000 full.
+ownership barriers and TX padding. Firmware interrupt routes are disabled before
+the OS installs MSI/PIC delivery; endpoint ASPM/CLKREQ and EEE remain disabled.
+PHY autonegotiation advertises 10/100 half/full and 1000 full.
 DHCP/DNS, socket ownership/TCP and saved profiles remain shared with RTL8139.
 Published DMA is pinned; failed/fatal paths disable bus mastering. The controller
 uses constant initialization because this kernel does not run C++ constructors.
-It uses ROM PHY firmware: external Realtek PHY firmware loading, other XIDs,
-interrupt service, automatic hardware reset and suspend/resume remain pending.
+It uses ROM PHY firmware: external Realtek PHY firmware loading and other XIDs
+remain pending. The new event worker masks/flushes the NIC in a short ISR, sends
+EOI through the common dispatcher, and processes protocols/rearms only in its
+task. LAPIC device vectors 80–87 are reserved and never reused while MSI may be
+in flight; destinations above 255, missing APIC support or failed routing retain
+polling. MSI-X and interrupt remapping remain pending. Unclaimed/shared INTx or
+watchdog events with no interrupt progress cause bounded polling fallback.
+
+`NET_RUNTIME_GET` returns interrupt/recovery counters without changing the ABI 29
+structures. `NET_RESET`/`net reset` queue a reconnect with the current profile;
+existing TCP streams fail and must be reopened. Fatal PCI/device errors receive
+at most three automatic retries with backoff. Reset waits run outside the NIC
+IRQ lock with IRQs enabled; pinned DMA is reused only after reset completes and
+device/MAC identity is checked. Failed reset cannot recycle DMA or replace the
+expected MAC. S1/S3 hooks disable notifications/DMA before sleep and queue D0/BAR
+restore, reset, IRQ rearming and profile application afterward. Actual E470
+extended firmware S3 validation, D3 power policy, wake-on-LAN and descriptor-stall
+recovery remain pending. Basic owner checks looked correct; raw diagnostics stay
+local under the privacy requirement above.
 
 The kernel/shell rebuild, complete ASan/UBSan network suite and stack check pass
 (dispatch 1000 bytes of 1024). RTL8168 mock-MMIO tests cover initialization and
@@ -99,7 +129,22 @@ the constant-initialization assertion. Evidence:
 The ordinary USB/ISO have been refreshed, preserving user data/settings; image
 content/boot verification is recorded in `.storage-test/e470-rtl8168-artifacts.log`.
 Package compatibility checks passed during the ABI 29 interruption audit in
-`.storage-test/e470-resume-wiz.log`. These source changes are still local.
+`.storage-test/e470-resume-wiz.log`. That baseline was pushed as `33bcb05`.
+The new IRQ/reset stage has host tests for MSI layout/masking/readback, routing
+failure gates, interrupt health/fallback, bounded retry and DMA/MAC preservation.
+`qemu_network_irq_test.py` uses a private EDU PCI device/kernel: one/four CPUs
+each deliver 64 actual MSIs and blocked-worker wakes, then park/reconnect the
+RTL8139 with unchanged DMA and DHCP reacquisition. Production images contain no
+test backend. Evidence for this stage is in `.storage-test/network-irq-*.log`.
+The owner accepted the basic manual checks and requested publication of this stage.
+The completed full network regression target, sanitizer suite, package checks
+and stack budget pass for this stage. Normal USB/ISO are refreshed with data and
+settings preserved; `.storage-test/network-irq-artifacts.log` checks boot-content
+equality and boots both stock images (USB uses a disposable copy). Final targeted
+MSI/park/reset checks are in `network-irq-resume-final.log` and
+`network-irq-reset-final.log`. Recovery suppresses PCI interrupt delivery without
+reading old MAC MMIO before restoring BARs; parked-device IRQ/rearm paths do not
+touch potentially stale mappings.
 
 Sanitized physical result: E470 initialization succeeded with XID `509`, MAC
 version 42 and a 1000 Mbps full-duplex link; the report recorded no RX/TX error
