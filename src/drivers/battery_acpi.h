@@ -13,6 +13,8 @@
 #include "thinkpad_audio.h"
 #include "fn_trace.h"
 #include "acpi_runtime_poll.h"
+#include "acpi_alloc_cache.h"
+#include "runtime_report.h"
 extern "C" uacpi_bool wyzar_acpi_owns_global_lock(void);
 
 // All AML runs on the BSP power worker (or the boot task before PCI setup).
@@ -55,6 +57,7 @@ static Ec* interrupt_ec=nullptr;
 static ThinkpadEcDelivery ec_delivery{};
 static uint64_t ec_gpe_interrupts=0;
 static bool ec_irq_reported=false;
+static uint64_t ec_irq_rearms=0,ec_irq_idle_skips=0;
 // IRQ9 does no AML, allocation, locks, or EC commands. Preserve short-lived
 // SCI_EVT at interrupt time, then leave all dispatch to the serialized worker.
 static void ec_sci_interrupt(){
@@ -100,12 +103,21 @@ static void pause_ec_events(){
 }
 static void finish_ec_events(bool healthy){
     TtyIrqGuard guard;
-    if(ec_delivery.installed)outb(PIC2_DATA,inb(PIC2_DATA)|2u);
+    if(!ec_delivery.installed)return;
+    uint8_t mask=inb(PIC2_DATA);
+    // The normal idle loop leaves an already armed level SCI alone. An
+    // interrupt, suspend, failed EC or externally masked line still takes
+    // the full path. Read the actual mask instead of caching hardware state.
+    if(!ec_delivery.pending&&!ec_delivery.suspended&&healthy&&!(mask&2u)){
+        ++ec_irq_idle_skips;return;
+    }
+    if(!(mask&2u))outb(PIC2_DATA,mask|2u);
     ec_delivery.serviced();
     if(!ec_delivery.may_arm(healthy))return;
     // ACPI SCI is level-triggered. Preserve the other ELCR/PIC bits.
     outb(0x4d1,inb(0x4d1)|2u);
     irq_register(9,ec_sci_interrupt);
+    ++ec_irq_rearms;
     if(!ec_irq_reported){ec_irq_reported=true;POWER_DETAIL(print((char*)"EC events: level SCI IRQ9 delivery armed"));}
 }
 static uint32_t failed_address=0,failed_status=0;
@@ -114,11 +126,42 @@ static uacpi_namespace_node* nodes[battery::max_packs]{};
 static unsigned node_count=0;
 static battery::InfoCache information[battery::max_packs]{};
 static uint64_t info_reads=0,ec_transactions=0,ec_wait_sleeps=0,last_sample_ms=0,last_sample_cpu_us=0;
+enum SamplePhase { SampleAcBefore,SamplePresence,SampleInformation,SampleStatus,SampleAcAfter,SamplePhaseCount };
+static uint64_t sample_phase_cpu_us[SamplePhaseCount]{};
+static uint64_t worker_cpu_cycles(){
+    TtyIrqGuard guard;scheduler_account_cpu(scheduler_cycles());return g_current_task->cpu_cycles;
+}
+struct UpdateCpu {
+    uint64_t tick=0,total=0,events=0,read=0,report=0,publish=0,ui=0,tail=0;
+};
+static UpdateCpu last_update_cpu{},peak_update_cpu{};
+static uint64_t report_format_cycles=0,max_worker_loop_cpu_us=0,max_worker_events_cpu_us=0;
+template<class Operation> static auto sample_phase(SamplePhase phase,Operation operation){
+    auto cpu=[](){TtyIrqGuard guard;scheduler_account_cpu(scheduler_cycles());return g_current_task->cpu_cycles;};
+    uint64_t begin=cpu();
+    auto result=operation();
+    sample_phase_cpu_us[phase]+=(cpu()-begin)/(tsc_hz/1000000);
+    return result;
+}
 static uacpi_namespace_node* adapters[8]{};
 static unsigned adapter_count=0;
 static bool ready=false;
+static AcpiAllocCache allocation_cache;
+static uint64_t runtime_alloc_hits=0,runtime_alloc_fallbacks=0;
 static vnode* report_node=nullptr;
-static char report_text[4096];
+static RuntimeReport<8192> published_report;
+static uint64_t report_publish_failures=0;
+static void attach_report(vnode* point){
+    if(point&&published_report.attach(point))report_node=&published_report.node;
+}
+static void restore_report_mount(){
+    if(report_node&&!published_report.restore_mount())
+        print((char*)"Battery: runtime report mount could not be restored");
+}
+static void publish_report(const char* text){
+    if(report_node&&!published_report.publish(text,strlen(text)))++report_publish_failures;
+}
+static char report_text[8192];
 struct AdapterState {bool known,connected;};
 static AdapterState previous_adapter{};
 static AdapterState adapter_state(){
@@ -134,6 +177,17 @@ static AdapterState adapter_state(){
 static void report_number(const char* name,uint64_t value){
     resources::append(report_text,sizeof(report_text),name);char number[32];to_str(value,number);
     resources::append(report_text,sizeof(report_text),number);resources::append(report_text,sizeof(report_text),"\n");
+}
+static void report_update_cpu(const char* prefix,const UpdateCpu& update){
+    const char* fields[]={"tick_ms=","cpu_us=","events_cpu_us=","read_cpu_us=",
+        "report_cpu_us=","publish_cpu_us=","ui_cpu_us=","tail_cpu_us=","other_cpu_us="};
+    uint64_t known=update.events+update.read+update.report+update.publish+update.ui+update.tail;
+    const uint64_t values[]={update.tick,update.total,update.events,update.read,update.report,
+        update.publish,update.ui,update.tail,update.total>=known?update.total-known:0};
+    for(unsigned i=0;i<sizeof(values)/sizeof(values[0]);++i){
+        char label[80];resources::copy(label,sizeof(label),prefix);
+        resources::append(label,sizeof(label),fields[i]);report_number(label,values[i]);
+    }
 }
 struct EcOwnership {
     EcOwnership(){
@@ -416,27 +470,33 @@ static battery::Snapshot sample(){
     battery::Pack packs[battery::max_packs]{};
     uint32_t voltages[battery::max_packs];
     for(unsigned i=0;i<battery::max_packs;++i)voltages[i]=battery::unknown;
-    auto before=adapter_state();
+    for(auto& phase:sample_phase_cpu_us)phase=0;
+    auto before=sample_phase(SampleAcBefore,[](){return adapter_state();});
     if(previous_adapter.known&&before.known&&previous_adapter.connected!=before.connected)
         for(unsigned i=0;i<node_count;++i)information[i].next=0;
     for(unsigned i=0;i<node_count;++i){
         auto& p=packs[i];p.detected=true;uacpi_u32 sta=0;
         if(!ec_healthy())continue;
-        if(uacpi_eval_sta(nodes[i],&sta)!=UACPI_STATUS_OK)continue;
+        if(sample_phase(SamplePresence,[&](){return uacpi_eval_sta(nodes[i],&sta);})!=UACPI_STATUS_OK)continue;
         p.presence_known=true;p.present=(sta&0x11)==0x11;
         auto& cached=information[i];
         if(!p.present){cached.absent();continue;}
         uint32_t info[9],state[4];
         if(cached.due(g_tick_count)){
             ++info_reads;
-            if(package(nodes[i],"_BIX",info,9)&&info[0]<=1)cached.store(g_tick_count,true,info[1],info[3],info[5]);
-            else if(package(nodes[i],"_BIF",info,9))cached.store(g_tick_count,true,info[0],info[2],info[4]);
-            else cached.store(g_tick_count,false);
+            sample_phase(SampleInformation,[&](){
+                if(package(nodes[i],"_BIX",info,9)&&info[0]<=1)cached.store(g_tick_count,true,info[1],info[3],info[5]);
+                else if(package(nodes[i],"_BIF",info,9))cached.store(g_tick_count,true,info[0],info[2],info[4]);
+                else cached.store(g_tick_count,false);
+                return cached.valid;
+            });
         }
         if(cached.valid){p.units=cached.units;p.full=cached.full;p.voltage=cached.voltage;}
-        if(package(nodes[i],"_BST",state,4)){p.state=state[0];p.rate=state[1];p.remaining=state[2];voltages[i]=state[3];}
+        if(sample_phase(SampleStatus,[&](){return package(nodes[i],"_BST",state,4);})){
+            p.state=state[0];p.rate=state[1];p.remaining=state[2];voltages[i]=state[3];
+        }
     }
-    auto after=adapter_state();
+    auto after=sample_phase(SampleAcAfter,[](){return adapter_state();});
     previous_adapter=after;
     auto s=battery::summarize(packs,node_count,after.known,after.connected);
     bool transition=before.known&&after.known&&before.connected!=after.connected;
@@ -450,16 +510,34 @@ static battery::Snapshot sample(){
         for(unsigned i=0;i<node_count;++i)packs[i].presence_known=false;
     }
     last_sample_ms=g_tick_count-started;
-    {TtyIrqGuard guard;scheduler_account_cpu(scheduler_cycles());last_sample_cpu_us=(g_current_task->cpu_cycles-cpu_started)/(tsc_hz/1000000);}
+    uint64_t format_started=worker_cpu_cycles();
+    last_sample_cpu_us=(format_started-cpu_started)/(tsc_hz/1000000);
     resources::copy(report_text,sizeof(report_text),"Wyzar battery report v1\nbackend=ACPI control-method (polling)\n");
     report_number("sample_tick_ms=",g_tick_count);report_number("battery_slots=",node_count);report_number("embedded_controllers=",ec_count);
     report_number("sample_elapsed_ms=",last_sample_ms);report_number("info_reads_total=",info_reads);report_number("ec_transactions_total=",ec_transactions);
     report_number("sample_cpu_us=",last_sample_cpu_us);
+    report_number("sample_ac_before_cpu_us=",sample_phase_cpu_us[SampleAcBefore]);
+    report_number("sample_presence_cpu_us=",sample_phase_cpu_us[SamplePresence]);
+    report_number("sample_information_cpu_us=",sample_phase_cpu_us[SampleInformation]);
+    report_number("sample_status_cpu_us=",sample_phase_cpu_us[SampleStatus]);
+    report_number("sample_ac_after_cpu_us=",sample_phase_cpu_us[SampleAcAfter]);
+    report_number("aml_runtime_alloc_hits_total=",runtime_alloc_hits);
+    report_number("aml_runtime_alloc_fallbacks_total=",runtime_alloc_fallbacks);
+    report_number("report_publish_failures_total=",report_publish_failures);
+    // Full publication time is only known after the write. Report the last
+    // completed update and the peak update, with their own sample timestamps,
+    // instead of attributing old publication time to the current firmware read.
+    report_update_cpu("last_update_",last_update_cpu);
+    report_update_cpu("peak_update_",peak_update_cpu);
+    report_number("max_worker_loop_cpu_us=",max_worker_loop_cpu_us);
+    report_number("max_worker_events_cpu_us=",max_worker_events_cpu_us);
     report_number("ec_wait_sleeps_total=",ec_wait_sleeps);
     report_number("worker_loops_total=",worker_loops);
     report_number("worker_cpu_us_total=",worker_cpu_us);
     report_number("hkey_polls_total=",hkey_polls);
     report_number("sci_dispatches_total=",sci_dispatches);
+    report_number("ec_irq_rearms_total=",ec_irq_rearms);
+    report_number("ec_irq_idle_skips_total=",ec_irq_idle_skips);
     report_number("max_ec_event_cpu_us=",max_event_cpu_us);
     report_number("max_ec_event_elapsed_ms=",max_event_elapsed_ms);
     report_number("ec_failed=",!ec_healthy());
@@ -476,6 +554,7 @@ static battery::Snapshot sample(){
         report_number("remaining_capacity=",packs[i].remaining);report_number("present_rate=",packs[i].rate);report_number("state_bits=",packs[i].state);
         report_number("design_voltage_mv=",packs[i].voltage);report_number("present_voltage_mv=",voltages[i]);
     }
+    report_format_cycles=worker_cpu_cycles()-format_started;
     return s;
 }
 // Run on the AML worker under EcOwnership. QR_EC consumes an event, so
@@ -642,7 +721,7 @@ static void resume_ec_events(){
 static void service(){
     if(!ready){
         const char* message="Wyzar battery report v1\nbackend=unavailable (see /run/boot.log)\n";
-        if(report_node)ramfs_write(report_node,message,strlen(message),0);
+        publish_report(message);
         task_exit();return;
     }
     battery::Warning warnings{};battery::Snapshot previous{};unsigned steady=0;
@@ -657,21 +736,38 @@ static void service(){
          drain();
          bool query=service_e470_query();
          if(polls.hkey(g_tick_count,query))drain_hkey();}
-        if(g_tick_count>=next){
+        uint64_t events_end=worker_cpu_cycles(),tail_start=events_end;
+        uint64_t divisor=tsc_hz/1000000;
+        uint64_t events_us=(events_end-cpu_started)/divisor;
+        if(events_us>max_worker_events_cpu_us)max_worker_events_cpu_us=events_us;
+        bool sampled=g_tick_count>=next;
+        UpdateCpu update{};
+        if(sampled){
+            update.events=events_us;
+            uint64_t read_start=worker_cpu_cycles();
             battery::Snapshot s;
             {EcOwnership ownership;s=sample();}
+            uint64_t read_end=worker_cpu_cycles();
+            update.tick=g_tick_count;
+            update.report=report_format_cycles/divisor;
+            update.read=(read_end-read_start-report_format_cycles)/divisor;
             next=g_tick_count+5000; // A slow firmware call must not trigger back-to-back polls.
             // Require three consecutive comparable rate estimates before displaying time.
             if(s.minutes>=0&&previous.minutes>=0&&s.minutes>=previous.minutes-3&&s.minutes<=previous.minutes+3)++steady;else steady=0;
             previous=s;if(steady<2)s.minutes=-1;
             // RAM-only diagnostic file survives system-root switches and never
             // wakes a USB disk. Publish only from the BSP service task.
-            if(report_node){uint64_t length=strlen(report_text);ramfs_write(report_node,report_text,length,0);ramfs_truncate(report_node,length);}
+            uint64_t publish_start=worker_cpu_cycles();
+            publish_report(report_text);
+            uint64_t publish_end=worker_cpu_cycles();
+            update.publish=(publish_end-publish_start)/divisor;
             unsigned warning=warnings.update(s);
             {TtyIrqGuard guard;
              if(!battery::equal(battery::value,s)||battery::warning!=warnings.level){
                  battery::value=s;battery::warning=warnings.level;++battery::revision;}
              if(warning){battery::alert=warning;++battery::revision;}}
+            tail_start=worker_cpu_cycles();
+            update.ui=(tail_start-publish_end)/divisor;
         }
         finish_ec_events(e470_events_ready()&&ec_healthy());
         bool pressed;
@@ -681,9 +777,15 @@ static void service(){
             print((char*)(queued?"Power: button requested Sleep":
                                 "Power: button ignored; Sleep unavailable"));
         }
-        {TtyIrqGuard guard;
-         scheduler_account_cpu(scheduler_cycles());
-         worker_cpu_us+=(g_current_task->cpu_cycles-cpu_started)/(tsc_hz/1000000);++worker_loops;}
+        uint64_t loop_end=worker_cpu_cycles();
+        uint64_t loop_us=(loop_end-cpu_started)/divisor;
+        worker_cpu_us+=loop_us;++worker_loops;
+        if(loop_us>max_worker_loop_cpu_us)max_worker_loop_cpu_us=loop_us;
+        if(sampled){
+            update.total=loop_us;update.tail=(loop_end-tail_start)/divisor;
+            last_update_cpu=update;
+            if(update.total>peak_update_cpu.total)peak_update_cpu=update;
+        }
         sleep_ms(e470_events_ready()?20:250);
     }
 }
@@ -712,8 +814,25 @@ void* uacpi_kernel_map(uacpi_phys_addr address,uacpi_size length){
 }
 void uacpi_kernel_unmap(void*,uacpi_size){} // Shared HHDM mappings remain kernel-owned.
 void uacpi_kernel_log(uacpi_log_level,const char* message){print((char*)message);}
-void* uacpi_kernel_alloc(uacpi_size size){return kmalloc(size);}
-void uacpi_kernel_free(void* p){kfree(p);}
+void* uacpi_kernel_alloc(uacpi_size size){
+    if(battery_acpi::ready&&size){
+        TtyIrqGuard guard;
+        if(void* cached=battery_acpi::allocation_cache.allocate(size)){
+            ++battery_acpi::runtime_alloc_hits;return cached;
+        }
+        ++battery_acpi::runtime_alloc_fallbacks;
+    }
+    return kmalloc(size);
+}
+void uacpi_kernel_free(void* p){
+    AcpiAllocCache::Release result;
+    {TtyIrqGuard guard;result=battery_acpi::allocation_cache.release(p);}
+    if(result==AcpiAllocCache::Release::Freed)return;
+    if(result==AcpiAllocCache::Release::Invalid){
+        print((char*)"ACPI: invalid cached allocation free");hcf();
+    }
+    kfree(p);
+}
 uacpi_u64 uacpi_kernel_get_nanoseconds_since_boot(){return battery_acpi::clock_ns();}
 void uacpi_kernel_stall(uacpi_u8 us){uint64_t end=battery_acpi::clock_ns()+uint64_t(us)*1000;while(battery_acpi::clock_ns()<end)asm volatile("pause");}
 void uacpi_kernel_sleep(uacpi_u64 ms){sleep_ms(ms);}

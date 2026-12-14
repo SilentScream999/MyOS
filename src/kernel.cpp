@@ -1817,7 +1817,7 @@ extern "C" void kmain(void) {
     vfs_mkdir("/run");
     vnode* runtime_tmp = vfs_namei("/tmp");
     vnode* runtime_run = vfs_namei("/run");
-    battery_acpi::report_node=runtime_run?ramfs_create(runtime_run,"battery.txt"):nullptr;
+    battery_acpi::attach_report(runtime_run?ramfs_create(runtime_run,"battery.txt"):nullptr);
     file runtime_log{};
     if (vfs_open("/run/boot.log", 0x41, &runtime_log) == 0) {
         runtime_log.vn->ops = &klog_vfs_ops;
@@ -2076,7 +2076,10 @@ extern "C" void kmain(void) {
             recovery_reason = candidate ? "System-root marker /etc/root.cfg could not be opened." :
                 (setup < 0 ? "Automatic storage setup failed; seed preserved. Reboot to retry." :
                 "System partition recognized, but ext4 mount/journal initialization failed.");
-            if (candidate) vfs_mount_root(candidate);
+            if (candidate) {
+                vfs_mount_root(candidate);
+                battery_acpi::restore_report_mount();
+            }
             file marker{};
             char signature[12] = {};
             bool valid = candidate && vfs_open("/etc/root.cfg", 0, &marker) == 0;
@@ -2120,6 +2123,7 @@ extern "C" void kmain(void) {
             } else {
                 print((char*)"[storage] System signature, init file or runtime mounts unavailable.");
                 vfs_mount_root(recovery_root);
+                battery_acpi::restore_report_mount();
                 if (ext4_candidate.mounted) wy_ext4_unmount(&ext4_candidate);
             }
         }
@@ -2235,6 +2239,7 @@ extern "C" void kmain(void) {
             if(console_host){console_release(console_host);task_free(console_host);console_host=nullptr;}
             // Failed disk shell: enter the complete RAM recovery environment.
             vfs_mount_root(recovery_root);
+            battery_acpi::restore_report_mount();
             disk_root_active = false;
             g_resources_refresh=true; g_resources_requested=true; ++g_resource_demand_generation;
             print((char*)"[storage] Disk terminal failed; RAM recovery mode.");

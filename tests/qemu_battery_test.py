@@ -71,8 +71,29 @@ def main():
         mailbox(0,1,1,10000,25000,bix_fail=1)
         wait(q,lambda s:s['percent']==50 and s['discharging'] and s['ac_known'] and not s['ac'],'50% discharging')
         info_count=int.from_bytes(read(q,address('battery_acpi::info_reads'),8),'little')
-        report=read(q,address('battery_acpi::report_text'),4096).split(b'\0')[0]
+        deadline=time.monotonic()+12
+        while True:
+            report=read(q,address('battery_acpi::report_text'),8192).split(b'\0')[0]
+            sample_values=dict(line.split(b'=',1) for line in report.splitlines() if b'=' in line)
+            if (int(sample_values.get(b'last_update_tick_ms',b'0'))>0 and
+                    b'last_update_other_cpu_us' in sample_values and
+                    b'present_voltage_mv' in sample_values):
+                break
+            assert time.monotonic()<deadline, 'Completed battery update timing was not published'
+            time.sleep(.2)
         assert b'percent=50\n' in report and b'battery_slots=1\n' in report
+        assert int(sample_values[b'aml_runtime_alloc_hits_total'])>0, 'Runtime AML did not use the allocation cache'
+        assert int(sample_values[b'report_publish_failures_total'])==0
+        phase_names=(b'ac_before',b'presence',b'information',b'status',b'ac_after')
+        phase_cpu=sum(int(sample_values[b'sample_'+name+b'_cpu_us']) for name in phase_names)
+        assert phase_cpu<=int(sample_values[b'sample_cpu_us']), 'Battery phase CPU timings overlap'
+        for prefix in (b'last_update_',b'peak_update_'):
+            total=int(sample_values[prefix+b'cpu_us'])
+            parts=sum(int(sample_values[prefix+name+b'_cpu_us']) for name in
+                      (b'events',b'read',b'report',b'publish',b'ui',b'tail',b'other'))
+            assert total==parts, 'Whole-worker update timings omit or overlap CPU work'
+            assert int(sample_values[prefix+b'tick_ms'])<int(sample_values[b'sample_tick_ms'])
+        assert int(sample_values[b'peak_update_cpu_us'])>=int(sample_values[b'last_update_cpu_us'])
         mailbox(0,1,1,10000,20000,bix_fail=1)
         wait(q,lambda s:s['percent']==40,'_BIF fallback')
         mailbox(0,1,1,10000,25000)
@@ -113,7 +134,7 @@ def main():
         # reporting no flow. Keep raw evidence and show Not charging on AC.
         mailbox(1,1,1,0,49000)
         wait(q,lambda s:s['percent']==98 and not s['discharging'] and not s['charging'] and s['ac'],'98% on AC, zero-rate discharge quirk')
-        report=read(q,address('battery_acpi::report_text'),4096).split(b'\0')[0]
+        report=read(q,address('battery_acpi::report_text'),8192).split(b'\0')[0]
         assert b'state_bits=1\n' in report and b'present_rate=0\n' in report and b'interpreted_discharging=0\n' in report
         q.command('screendump',{'filename':str(smoke.OUT/'battery-near-full.ppm')})
         mailbox(1,1,1,10000,48000)

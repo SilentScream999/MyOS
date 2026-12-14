@@ -6,6 +6,11 @@ LD=ld.lld
 .PHONY: test-battery
 test-battery:
 	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/acpi_alloc_cache_test.cpp -o .storage-test/acpi-alloc-cache-test
+	.storage-test/acpi-alloc-cache-test
+	$(CXX) -std=c++20 -O1 -g -pthread -no-pie -fsanitize=address,undefined -I. -iquote src/core -iquote src/drivers tests/runtime_report_test.cpp -o .storage-test/runtime-report-test
+	ASAN_OPTIONS=detect_leaks=0 .storage-test/runtime-report-test
+	python3 tests/run_ec_irq_idle_test.py
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DPOWER_DIAGNOSTICS=0 -I. tests/power_diagnostics_test.cpp -o .storage-test/power-diagnostics-off-test
 	.storage-test/power-diagnostics-off-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DPOWER_DIAGNOSTICS=1 -I. tests/power_diagnostics_test.cpp -o .storage-test/power-diagnostics-on-test

@@ -32,8 +32,15 @@ def main():
         parser.error('--remove-root is tested without audio')
     track = '/mnt/470/sleep.mp3' if args.usb_audio else '/sleep.mp3'
     symbols = subprocess.check_output(['nm', '-n', str(smoke.ROOT / 'wyzar')], text=True)
+    named_symbols = subprocess.check_output(['nm','-n','-C',str(smoke.ROOT/'wyzar')],text=True)
     with tempfile.TemporaryDirectory(dir=smoke.OUT) as directory:
         work = Path(directory)
+        layout_program=work/'report-layout'
+        subprocess.run(['clang++','-std=c++20','-pthread','-I.','-iquote','src/core',
+                        '-iquote','src/drivers','tests/runtime_report_test.cpp',
+                        '-o',str(layout_program)],cwd=smoke.ROOT,check=True)
+        entry_size,point_offset,root_offset,size_offset,bytes_offset=map(int,
+            subprocess.check_output([str(layout_program),'--layout']).split())
         smoke.IMAGE = work / 'system.img'
         shutil.copyfile(args.image, smoke.IMAGE)
         trace = work / 'trace.log'
@@ -108,6 +115,26 @@ def main():
             assert not q.monitor(f'sendkey {name} 70')
             time.sleep(.25)
 
+        def check_report_mount():
+            def address(name):
+                return int(re.search(r'^([0-9a-f]+) [bBdD] '+re.escape(name)+r'$',named_symbols,re.M)[1],16)
+            def memory(start,length):
+                path=work/'report-memory'
+                assert not q.monitor(f'memsave 0x{start:x} {length} "{path}"')
+                return path.read_bytes()
+            report=address('battery_acpi::published_report')
+            def size():return int.from_bytes(memory(report+size_offset,8),'little')
+            wait(lambda: 0<size()<=8192)
+            count=int.from_bytes(memory(address('vfs_mount_count'),4),'little')
+            assert 0<count<=16
+            mounts=memory(address('vfs_mounts'),count*entry_size)
+            roots=[int.from_bytes(mounts[i*entry_size+root_offset:i*entry_size+root_offset+8],'little')
+                   for i in range(count)]
+            assert report in roots, 'Published battery report lost its mount during disk-root selection'
+            content=memory(report+bytes_offset,size())
+            assert content.startswith(b'Wyzar battery report v1\n')
+            assert b'last_update_report_cpu_us=' in content
+
         try:
             time.sleep(5)
             if not args.normal_boot:
@@ -123,6 +150,7 @@ def main():
             assert scalar('ps2_typematic_verified') == 1, 'Boot repeat setting was not acknowledged'
             q.type('write /home/wake.txt before\n', .5)
             check_power_log()
+            check_report_mount()
             if args.usb_audio:
                 q.command('device_add', {'driver':'usb-storage','drive':'music','id':'musicstick','bus':'xhci.0'})
                 wait(lambda: scalar('fat_volume_count') > 0)
@@ -176,6 +204,7 @@ def main():
                 assert scalar('g_smp_online_cpus') == 4
                 assert scalar('ps2_typematic_verified') == cycle + 1, 'Repeat setting was not restored on wake'
                 assert scalar('g_terminal_shell_pid') == pid
+                check_report_mount()
                 if args.remove_root:
                     wait(lambda: 'system disk missing; desktop remains available' in trace.read_text())
                     assert not scalar('g_sleep_available',1)

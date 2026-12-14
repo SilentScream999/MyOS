@@ -85,6 +85,92 @@ EC reads or observational AML evaluations. Errors, timeouts, missing-drive
 warnings and basic sleep/resume messages remain enabled. `/run/battery.txt`
 and its CPU counters remain available in normal builds. This flag does not
 change the 20/250/500 ms event-service timings or five-second battery sampling.
+
+The E470 idle reports captured on December 13 measured 117,788 microseconds
+of worker CPU over 25,149 milliseconds (0.468% of one logical CPU). Last-sample
+CPU times were 10,529 and 10,319 microseconds; polling counts matched the
+configured rates, with no EC failures or executed heavy EC events.
+
+The idle-IRQ candidate avoids repeating PIC masking, ELCR programming and
+`irq_register(9,...)` every 20 ms when SCI is already armed. It checks the real
+PIC mask once; pending interrupts, suspend, failed ECs and externally masked
+IRQs retain the full masking/rearm path. This reduces an idle finish call from
+eight port accesses to one, without changing the battery or hotkey intervals.
+The report adds `ec_irq_rearms_total` and `ec_irq_idle_skips_total` so hardware
+captures can confirm how often each path runs.
+
+Three subsequent E470 reports measured 0.302% and 0.350% over consecutive
+45-second intervals, or 0.326% across 90.724 seconds (about 30% below the
+earlier 0.468% observation). Of 4,487 worker iterations, 4,451 skipped idle IRQ
+reprogramming and 36 rearmed delivery. No EC failures/heavy firmware events
+were recorded. The second interval crossed the normal five-minute metadata
+refresh. These are separate native observation windows, not a controlled
+benchmark. The owner confirmed volume keys and power-button sleep/wake remain
+functional, and reported that the remaining greater-than-1% peak repeats every
+five seconds, matching the battery-sampling interval.
+
+The sample report now separates scheduled CPU time into
+`sample_ac_before_cpu_us`, `sample_presence_cpu_us`,
+`sample_information_cpu_us`, `sample_status_cpu_us` and
+`sample_ac_after_cpu_us`. These measure the existing AC, `_STA`, `_BIX`/`_BIF`
+and `_BST` evaluations; no new firmware calls or log messages are added.
+Information time is zero when cached metadata remains valid. The values are
+per sample, summed across packs/adapters, and exclude time spent sleeping.
+They identify which firmware evaluations merit optimization before changing
+EC wait/handshake behavior. They do not by themselves measure busy-wait time
+separately from other CPU work inside an evaluation.
+
+Whole-worker profiling additionally publishes `last_update_*` and
+`peak_update_*` CPU timings, with separate `tick_ms` fields. Each completed
+update includes event processing, battery reads/EC ownership, report formatting,
+RAM-file publication, warning/UI work and the final IRQ/power-button work.
+`other_cpu_us` accounts for the remaining loop overhead; the components sum
+to the total. Sleep/wait time spent off CPU is excluded. The report necessarily
+describes the previous completed update, because the cost of publishing the
+current report is not known until after it is written. The peak record covers
+sampled updates since boot and can therefore describe initial metadata work;
+use its timestamp when interpreting it. Maximum loop and event CPU counters
+also cover iterations that did not sample the battery. Formatting time includes
+the diagnostic fields themselves. No additional firmware calls or verbose logs
+are introduced, and polling intervals remain unchanged.
+
+The next optimization uses an 80 KiB bounded cache for small runtime AML
+allocations (64--1024-byte slots). Namespace initialization, larger objects
+and cache exhaustion retain the ordinary heap; frees identify cached slots
+and reject invalid/double frees. This avoids repeated first-fit heap scans
+for short-lived interpreter objects without caching or skipping battery data.
+`aml_runtime_alloc_hits_total` and `aml_runtime_alloc_fallbacks_total` show
+whether the runtime benefits. The allocator metadata is serialized on the BSP,
+where this backend executes all AML. Native CPU savings are not yet established.
+
+The battery report is now a mounted, read-only file backed by a fixed 8 KiB
+snapshot. Each publication copies the completed text and updates its size and
+revision under its own short snapshot lock. It neither allocates/frees a RAMFS data
+buffer nor reads the RTC for file timestamps, and it does not issue a separate
+truncate. Reads/stat/directory sizes remain live, including after shorter
+reports. `report_publish_failures_total` detects rejected oversized snapshots.
+The previous early publication stall was not isolated to allocation, locking,
+copying or RTC work; this change excludes allocation and RTC work from the
+new path, while the existing publication CPU timing still measures lock/copy
+cost. No EC command, hotkey setup, wait policy or polling interval is changed.
+
+The first snapshot version still acquired the global filesystem mutex. The
+populated native report showed ordinary publication at 3 microseconds but an
+early 1.33-second publication peak remained. That mutex is also held across USB
+enumeration and other storage work. Publication/read/stat now use a separate
+CPU-owned IRQ-safe snapshot lock, so they no longer wait on disk activity.
+Only bounded kernel-memory copies occur under that lock. Reads copy through
+an at-most-8-KiB stack snapshot and release the lock before touching the caller's
+destination, allowing user-memory faults outside the critical section. The
+global filesystem mutex is forbidden in the snapshot's host regression, which
+also checks concurrent writers/readers for mixed snapshots. Native confirmation
+that the early publication peak is gone was supplied in the next report:
+the largest update used 12.062 ms CPU, compared with 1.334 seconds in the
+previous run. Both the latest update and the peak update recorded 3 microseconds
+in publication. The latest complete update used 3.310 ms, with zero EC or
+publication failures. This establishes success for that run rather than an
+average-CPU benchmark across identical workloads.
+
 AC is read before and after the battery queries. If it changes during a sample,
 the UI waits for the next coherent status instead of displaying a mixed reading.
 

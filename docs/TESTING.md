@@ -77,7 +77,7 @@ placement, and the missing-drive case retained input/rendering and shutdown.
 Boot-log assertions confirmed verbose messages were absent while the missing-
 drive warning remained visible. Filesystem integrity checks passed.
 
-Current quiet image SHA-256:
+Accepted quiet baseline image SHA-256:
 `f948d33ee9040a4cb01003151d0a257f501bbacc123c9fed125514350f09778c`.
 The owner subsequently returned
 `.storage-test/e470-main-quiet-four-hour-bootlog.txt` and reported a four-hour
@@ -90,6 +90,207 @@ comes from the owner's report; this log does not timestamp the suspended interva
 The unsupported SCSI cache-flush response and unrelated root-port enumeration
 failures also occur before sleep. Actual key delivery and native battery-worker
 CPU changes cannot be established from this quiet log alone.
+
+### SCI idle overhead candidate
+
+Two owner reports showed 117,788 microseconds of worker CPU in 25,149
+milliseconds (0.468% of one logical CPU), with the expected 1,250 worker
+loops, 50 HKEY polls, 100 SCI scans and no EC failures/heavy firmware events.
+The worker previously repeated PIC masking, ELCR setup and IRQ registration
+on every idle loop. The candidate reads the actual PIC mask and leaves an
+already armed, healthy SCI alone. Event-service and battery-sampling intervals
+are unchanged. New report counters distinguish IRQ rearming from idle skips.
+
+`make test-battery` extracts the production finish routine and runs sanitized
+port-I/O regressions with diagnostics both off and on. They cover 1,250 idle
+iterations without register writes, real IRQ rearming while preserving the
+EC query latch, suspend/resume, failed EC masking, unrelated PIC/ELCR bits,
+unowned IRQs and externally masked-line recovery. These host tests and the
+kernel/image build passed. The quiet normal-entry QEMU suite also passed
+three wakes with recorded audio, exFAT/root writes, four CPUs, secondary-CPU
+composition, shutdown and filesystem integrity checks. QEMU does not exercise
+the native E470 SCI observer.
+
+The owner returned three native reports, preserved as
+`.storage-test/e470-ec-irq-after-battery-{1,2,3}.txt`. Their consecutive
+45.298/45.426-second intervals used 136,911/159,012 microseconds of worker CPU:
+0.302%/0.350% of one logical CPU, or 0.326% across the full 90.724 seconds.
+This is about 30% lower than the earlier 0.468% observation. Idle skip/rearm
+deltas were 4,451/36 across 4,487 loops, confirming the optimized path runs.
+No EC failures or heavy firmware events appeared; the second interval included
+one normal five-minute metadata refresh. Different observation windows do not
+establish a controlled benchmark or the maximum one-second CPU peak. Native
+sleep/hotkey behavior was subsequently confirmed: the owner reported working
+volume keys and power-button sleep/wake. Remaining CPU peaks recur every five
+seconds, consistent with the existing battery-sampling period.
+
+Candidate `wyzar-usb.img` SHA-256:
+`5ec91bc3591da4ead22a4dca0deff5d0f8f67df8dbe03736bb3d6c2f2af69bc4`.
+### Battery sample CPU breakdown
+
+The next diagnostic image keeps the validated IRQ idle shortcut and records
+per-sample scheduled CPU time for AC before/after, battery presence, metadata
+and status evaluations in `/run/battery.txt`. It adds no firmware evaluations
+or verbose logging and leaves battery/hotkey intervals and EC waits unchanged.
+The real-AML QEMU battery test checks that the phase fields are present and
+their sum does not exceed total sample CPU time, alongside its existing battery
+state, metadata caching, AC, warning, malformed-response and replacement tests.
+One native report from this image can identify the dominant evaluation; it
+does not yet claim to remove the five-second CPU peak.
+
+The sanitizer suite, kernel/USB/ISO build and full real-AML QEMU battery test
+passed, including the nonoverlapping phase-time assertion. The normal-entry
+QEMU suite also passed two wakes with four CPUs, secondary-CPU composition,
+verified USB writes, shutdown and filesystem integrity checks. Profiling image
+`wyzar-usb.img` SHA-256:
+`984f2aeaa5094444daf595760df13f78c222fccdf6489cf06414988eef7bbff6`.
+Boot the profiling image, let at least several five-second samples complete,
+then capture one fresh `/run/battery.txt` to attribute the remaining cost.
+
+The returned `.storage-test/e470-battery-sample-phases-hardware.txt` records
+3,019 microseconds of sample CPU: AC before 508, presence 297, metadata 0,
+status 1,935 and AC after 275 microseconds. Elapsed sample time was 26 ms;
+the EC was healthy. These are one sample's timings, not maximum values or a
+controlled speedup over prior captures. The phase sum is 3,015 microseconds.
+At the usual one-second Task Manager refresh this sample alone represents
+about 0.3% of one CPU; it does not fully account for an observed peak above
+1%. Report formatting/publication and other worker work are outside the
+current `sample_cpu_us` measurement and remain possible contributors.
+
+### Complete battery-worker accounting
+
+After the owner confirmed the greater-than-1% peak persists every five seconds,
+the next profiling image measures event work, reads/ownership, report building,
+RAM publication, warning/UI work, and final IRQ/power handling through the end
+of each sampled worker iteration. Reports contain the previous completed and
+peak sampled updates, each with a timestamp, plus maximum loop/event times
+across all worker iterations. This avoids attributing current firmware timings
+to an earlier publication and includes report generation in the measured total.
+The real-AML QEMU test waits for a completed record and verifies its stage sum
+matches the whole-update total and that the timestamp predates the current
+sample. No firmware sequence, EC wait or polling interval changes are included.
+
+Sanitizer checks, kernel/USB/ISO builds, the real-AML battery suite (including
+whole-update sum/timestamp assertions) and two normal-entry QEMU sleep/wake
+cycles with USB writes, shutdown and filesystem checks all passed.
+Whole-worker profiling image SHA-256:
+`34fa2585107c36ed826d7c4fc9770563f3f4d8fb42b283b7261cf808e8444a3b`.
+Capture a fresh `/run/battery.txt` after at least 30 seconds on the E470. Native
+whole-worker timings and the remaining greater-than-1% peak are still pending.
+
+The returned `.storage-test/e470-battery-whole-worker-hardware.txt` records
+a completed update at tick 175,233 ms using 12,952 microseconds of CPU:
+events 4, reads/ownership 12,467, report formatting 260, publication 188,
+warning/UI 0, tail 31 and other overhead 2 microseconds. The components sum
+exactly to the total. Thus report formatting/publication account for only
+448 microseconds of this update; the read path dominates. The following
+firmware sample used 12,842 microseconds, including 11,592 in `_BST`, with
+no EC failure or heavy firmware event. These measurements explain a roughly
+1.3% contribution to a one-second CPU window when the update occurs.
+
+A separate peak at tick 8,451 ms used 1,335,820 microseconds, of which
+1,321,428 were in report publication. This is an early publication stall,
+not the latest ordinary update; allocation, storage-mutex acquisition, RAM
+copy and RTC timestamp work are not yet timed separately. Do not attribute
+the stall to one of those causes without further evidence. The recurring
+sample spike directs further investigation toward `_BST` and EC execution,
+rather than normal report formatting/publication.
+
+### Runtime AML allocation and report snapshot candidate
+
+The candidate adds a bounded 80 KiB cache for small runtime AML allocations,
+preserving heap fallback for startup, large requests and exhausted bins. This
+targets the repeated general-heap first-fit scans used by interpreter objects;
+the timing captures did not yet separate allocator CPU from other `_BST` work.
+It changes no firmware method, EC handshake or polling interval.
+
+Report publication now uses a preallocated read-only VFS snapshot mounted over
+the `/run/battery.txt` placeholder. It avoids RAMFS growth/free, RTC timestamps
+and truncation during periodic writes. The original 1.32-second publication
+stall was not attributed to one specific suboperation; the new path removes
+allocation and RTC from that timed region, leaving mutex/copy costs measurable.
+
+Sanitized tests exhaust/reuse every allocation bin, check alignment, invalid
+and double frees, and stress mixed-size live allocations for overlap. The
+snapshot test covers 1,000 publications without allocation/clock reads,
+read/stat/list sizes, shortening/empty reports, bounds failures and read-only
+mount behavior. Both tests and the battery/IRQ host suite passed.
+
+Kernel/USB/ISO builds and the full real-AML battery suite passed, including
+runtime allocation-cache hits and zero snapshot publication failures. The
+normal-entry quiet QEMU suite passed three wakes with recorded audio, exFAT/
+root writes, four CPUs, secondary-CPU composition, shutdown and filesystem
+integrity checks. These do not measure native E470 CPU improvement.
+
+Candidate `wyzar-usb.img` SHA-256:
+`c9d8d96c820a50e5a7502fc9f01184fb14a3379da411706900cb114cc1754a43`.
+Native acceptance requires a fresh battery report (allocation hits/fallbacks,
+whole-update and publication CPU), volume keys and power-button sleep/wake.
+
+The owner reported that the CPU spike disappeared and other functionality
+remained working, but battery reports were always zero bytes. The snapshot was
+still being generated; normal disk-root selection clears the VFS mount table,
+discarding the new report attachment and exposing its empty RAMFS placeholder.
+The prior synthetic battery test booted without a disk/root switch and read the
+private formatting buffer, so it did not catch this namespace failure.
+
+The repair restores the existing report attachment after disk-root selection
+and both recovery-root fallback paths, preserving the snapshot contents. Host
+tests reproduce the empty placeholder after root switching, verify remounting
+without data loss/allocation/RTC calls, and cover repeated recovery fallback.
+The packaged normal-boot sleep test now checks the active mount table and the
+published snapshot bytes using actual C++ structure offsets, at boot and after
+each wake (including removed-boot-drive recovery). It no longer relies solely
+on the private formatting buffer. The allocation cache and periodic publication
+paths are unchanged by this mount repair.
+
+The repaired image passed sanitizer checks, kernel/USB/ISO builds, three
+normal-entry audio/exFAT wakes and removed-boot-drive recovery. The new live
+report mount/data assertions passed at boot and after each wake. Shutdown and
+filesystem integrity checks also passed. Repaired `wyzar-usb.img` SHA-256:
+`b2922981c1523c1bc4434638d5b9ecf1abcf7228b3d7444447492178fb7bda3e`.
+Capture a fresh report on the E470 to confirm visible publication and quantify
+the owner's observed elimination of the CPU spike.
+
+The populated `.storage-test/e470-battery-cache-remount-hardware.txt` confirms
+zero publication failures and 3,064 allocation-cache hits/217 fallbacks. Its
+latest completed update used 3,098 microseconds (reads 2,772, formatting 286,
+publication 3), versus 12,952 in the earlier observation. The current firmware
+sample used 2,895 microseconds, including 1,812 in `_BST`. These captures and
+the owner's report support improved steady behavior; they are not controlled
+benchmark intervals. The early peak remained: at tick 8,446 ms, publication
+used 1,329,772 microseconds of a 1,333,588-microsecond update.
+
+### Isolated runtime-report locking
+
+The snapshot still used `storage_guard`, shared with USB enumeration. The
+next repair removes that unnecessary dependency using a private IRQ-safe
+snapshot lock. It covers only bounded kernel-memory access, with copy-out to
+callers after unlocking. A root-switch-safe mount is retained. Host tests ban
+references to the global storage guard and stress two concurrent publishers
+and a reader for coherent snapshots; the existing allocation/RTC and namespace
+regressions remain. The native early peak is not yet attributed within the
+old lock/scheduling path; the new publication path cannot wait on USB's
+filesystem mutex. Native timing confirmation is still required.
+
+Sanitized tests passed, including concurrent snapshot readers/writers, the
+no-global-storage-guard compile check, allocation/RTC checks and root-switch
+restoration. Kernel/USB/ISO builds and three normal-entry audio/exFAT wakes
+passed, with live report mount/data assertions, four CPUs, secondary-CPU
+composition, shutdown and filesystem integrity checks. Isolated-lock image
+`wyzar-usb.img` SHA-256:
+`c81bd7edb136c2c9945a6f380584b56392f398fd0119c2e27b9362792501ab01`.
+
+The returned `.storage-test/e470-battery-private-lock-hardware.txt` confirms
+the long publication peak is absent in this run. The largest sampled update
+was 12,062 microseconds at tick 3,394 ms (reads 11,423, formatting 501,
+publication 3). The latest completed update was 3,310 microseconds, including
+2,979 in reads, 289 in formatting and 3 in publication. Maximum worker-loop
+CPU was also 12,062 microseconds, versus 1,333,588 in the previous capture.
+Publication failures and EC failures were zero; allocation-cache counts were
+6,083 hits/468 fallbacks. This verifies the repaired report is populated and
+supports the storage-lock dependency as the removed early-stall path. These
+are separate runs, not a controlled average-CPU benchmark.
 
 ### Missing boot drive on wake
 
