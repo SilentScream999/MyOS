@@ -1,8 +1,180 @@
 # Verification guide
 
-Updated 2026-12-13. Run commands from the repository root in WSL/Linux.
+Updated 2026-12-14. Run commands from the repository root in WSL/Linux.
 Use current build artifacts, clang sanitizers, QEMU, OVMF and e2fsprogs as needed.
 Build/setup instructions are in [README](../README.md).
+
+The owner confirmed the refreshed HTTPS Download app works on the physical
+E470 on 2026-12-14. This records basic manual download/UI acceptance; it does
+not establish extended transfer stress or physical entropy-health coverage.
+Wi-Fi bring-up is now authorized; see [the controller checkpoint](WIFI.md).
+
+## Intel 8265 first controller checkpoint
+
+`make test-wifi` runs ASan/UBSan tests for the exact PCI/subsystem/revision gate,
+BAR/D0/configuration validation, bounded NIC/clock/access waits, radio-switch
+polarity, interrupt and bus-master suppression, restoration after success and
+failure, unavailable MMIO and device disappearance. There is no firmware, DMA
+queue, radio transmission or connection implementation in this checkpoint.
+The existing QEMU network probe also checks the read-only `/run/wifi.txt`
+report on RTL8139, unsupported E1000 and no-NIC boots; these do not emulate an
+8265. The owner subsequently confirmed the corrected E470 probe passed:
+no error, host/PCI state restored and radio enabled. Raw photos/logs remain local
+and ignored.
+
+The 2026-12-14 checks pass: `make test-wifi`, `make test-network`, the three
+QEMU NIC cases, stock ISO/USB boot and report display, and the syscall stack
+budget. Final USB/ISO boot content is compared with the built kernel, shell
+and initrd; the saved UTC profile and exact HTTPS package remain intact.
+These automated checks establish integration and the simulated probe's behavior;
+the separate owner report establishes physical access for that tested boot.
+
+## Intel 8265 INIT firmware checkpoint
+
+`make test-wifi` additionally verifies the public firmware/license hashes and
+runs the real container through the bounded parser. Synthetic truncation,
+duplicate/invalid TLVs, paging bounds and mutations are checked under ASan/UBSan.
+The bootstrap model checks actual INIT section/chunk order, both CPUs, 36-bit
+DMA addresses, RX descriptor publication, ALIVE v3/v4 framing, clock/RF-kill/
+silicon gates, DMA and firmware failures, deadlines and shutdown verification.
+No model result establishes physical firmware startup.
+
+The native network probe checks syscall 239 action 20 rejects nonzero arguments
+and returns unavailable on RTL8139, unsupported E1000 and no-NIC boots. Package
+tests cover the current ABI maximum while keeping older app minimums. The syscall
+dispatcher remains within its 1024-byte stack budget. Stock image checks also
+verify the public firmware bytes in the kernel and matching notices/provenance
+in recovery and persistent roots, with the saved UTC profile retained.
+
+Next physical check: run `net wifi firmware` once, wait a few seconds, then
+`net wifi`. Record firmware result/error, ALIVE and DMA-disabled status. The
+test stops firmware after ALIVE; scanning/joining and operational firmware are
+not implemented. Published DMA pages remain allocated until reboot, and Sleep
+is blocked during work or after shutdown cannot be verified. Reboot before
+retrying. The owner confirmed INIT ALIVE/no error/DMA disabled on the physical
+E470. This establishes that tested initialization path, not a Wi-Fi connection.
+
+## Intel 8265 NVM checkpoint
+
+`make test-wifi` also models the scheduler command queue, pinned paging image
+and read-only NVM requests. It checks both paging acknowledgement forms,
+sequence/queue/opcode checks, truncated/oversized and mismatched replies,
+one-to-three trailing bytes and fixed-size transport envelopes (ignored bytes
+never enter section data), all short-header sizes and header-only error fields,
+arbitrary returned type fields and upper-byte bits with request-selected
+destinations (including a synthetic 64-byte software section),
+empty EOF/missing-section responses, per-section and total bounds, MAC-override
+fallback, metadata validation, timeouts and shutdown failure. DMA buffers are
+checked for clearing after verified shutdown. Addresses in the model are
+synthetic; no raw physical NVM is used as a fixture or exported to diagnostics.
+The shared firmware model remains a separate regression check.
+
+Header-only firmware error responses may retain a nonzero requested length.
+Tests check status-first handling, optional lookup errors with arbitrary status,
+factory-address fallback and the older NVM regulatory layout. Required-section
+errors, errors after partial optional reads, missing hardware sections, invalid
+factory addresses, short headers, truncated/oversized successful replies and
+optional-command timeouts must still fail. No error payload enters section
+storage or its byte totals.
+
+Native QEMU tests check action 21's invalid-argument and no-target results on
+RTL8139, unsupported E1000 and no-NIC boots. Package tests cover ABI 33 and the
+syscall stack budget remains unchanged. These do not validate physical NVM.
+For an E470 regression check, use a fresh boot and run `net wifi nvm` directly, wait,
+then `net wifi`. Record the NVM result, paging, checkpoint error, factory-address
+validity and DMA-disabled state. No raw section dump or hardware MAC is needed.
+The owner confirmed this full checkpoint passed on the physical E470 on
+2026-12-14, including optional-override fallback to factory registers, final
+metadata validation, paging and verified DMA shutdown. This is one diagnostic
+checkpoint acceptance, not sustained wireless operation. Calibration, runtime
+regulatory policy, operational firmware and scanning/joining remain future stages.
+
+## Boot clock, splash pacing and wallpaper regression
+
+The TLS-capable QEMU CPU setting exposed unsupported CPUID leaf aliasing in the
+old USB/resource timing helper. A reproduction observed a 96-TSC-tick splash
+interval and a wallpaper read timeout despite the saved asset being present.
+The fix checks the highest supported basic leaf, explicitly selects subleaf
+zero, validates the actual TSC ratio and publishes the verified PIT/HPET boot
+calibration for shared driver/resource deadlines. CPU base MHz is not treated
+as TSC frequency. The splash rebases after calibration; taking its timestamp
+inside IRQ exclusion prevents stale-time subtraction after interrupt reentry.
+
+`make test-boot-timing` passes ASan/UBSan tests for unsupported/aliasing leaves,
+missing ratio fields, frequency bounds, measured-clock preference, fractional
+frame cadence, catch-up and backward/stale timestamps. `make
+test-boot-timing-qemu` uses disposable images with qemu64/one CPU and max/one and
+four CPUs. Each boot checks that the wallpaper loads before shell startup,
+resource deadlines and the 30 Hz animation use the same measured frequency,
+and the splash retires. Captures remain local. USB hub/root reset, read/write
+completion and timeout/retry sanitizer regressions also pass.
+
+Evidence stays ignored in `.storage-test/boot-timing-{before,host,build,qemu}.log`
+and `boot-timing-max-1.png`. Splash handoff, native TLS/GUI behavior, stock images
+and the retained time profile are checked separately in `boot-timing-splash.log`,
+`boot-timing-tls.log`, `boot-timing-artifacts.log` and
+`boot-timing-package-image.log`.
+
+## UTC and hardware randomness
+
+`make test-platform-security` passes under ASan/UBSan: Gregorian bounds,
+post-2038 conversion, RTC correction/profile parsing, unconfirmed and invalid
+time, stopped-clock and cumulative backward-step rejection, hardware-source
+absence/retry limits, startup/stuck-output checks and atomic failure output.
+`make test-platform-security-qemu` passes all four disposable four-CPU boots:
+strict pointer/version/length checks, an unmapped output page, real hardware
+random instructions, failed clock-save preservation, shell UTC confirmation,
+cold-boot profile restore, a CPU without RDSEED/RDRAND, confirmation clearing,
+malformed-profile fallback and RAM recovery's session-only save.
+
+The complete host network and package suites pass. QEMU network and socket
+regressions pass, including three concurrent 128 KiB streams and no-NIC boots.
+The syscall dispatcher remains within its 1024-byte budget at 1000 bytes;
+the file-operation helper uses 616 bytes. The refreshed USB and ISO boot files
+match the current kernel/shell/initrd, and both stock images boot successfully;
+the USB check uses a disposable clone. Persistent user files/settings are retained.
+
+Private evidence: `.storage-test/platform-{host,packages-host,qemu}.log`,
+`platform-network-regression.log`, `platform-final-stack.log`,
+`platform-images.log` and `platform-artifacts.log`. See
+[UTC and randomness](SECURE_PLATFORM.md) for semantics and pending E470 checks.
+The owner subsequently confirmed the manual UTC clock, saved settings, reboot
+and Sleep/wake checks passed. Physical entropy/HTTPS checks remain pending.
+
+## Native TLS and HTTPS Download
+
+`make test-https` passes ASan/UBSan URL parsing, fragmented fixed/chunked binary
+bodies, oversized/ambiguous/truncated responses, authenticated-close framing,
+redirect parsing, 5000 parser mutations and bounded formatting (including a
+non-terminated precision-limited string). `make test-https-qemu` uses local
+Python/OpenSSL servers and generates all certificate keys in ignored storage.
+It checks the full public root bundle, real TLS 1.2 RSA/TLS 1.3 ECDSA, DNS/IP/SNI
+verification, exact rejection flags for wrong/expired/future/untrusted certs,
+missing entropy, changed UTC, abrupt TLS closure, malformed bodies, HTTPS-only
+redirect bounds, cancellation and destination races. The real GUI downloads a
+131117-byte binary file and verifies Escape cleanup after partial bytes arrive.
+A CPU without AES-NI checks a verified download using software AES.
+
+`make test-time-image` checks that a newly created image starts without a saved
+time profile, a normal boot/app refresh preserves one, and a subsequent fresh
+build removes it. All images are disposable. The standard persistent image's
+requested setting is configured separately through QEMU and retained across
+refreshes; its local value is not a kernel default.
+
+Host clock/randomness and package regressions pass. Imported upstream files and
+the embedded public CA bundle match their pinned checksums. Production ELF
+inspection confirms that generated fixture certificates/private keys are absent.
+Privacy review matches in upstream files are unchanged public source/license
+content; certificate fingerprint matches are public CA metadata. Project-source
+matches are deliberate invalid-URL or QEMU/test addresses. Raw reports, test
+keys, captures, logs and generated disk images stay local.
+
+Evidence stays in `.storage-test/https-{host,regressions,final-build,images,artifacts}.log`,
+`tls-qemu.log` and `time-image.log`. GUI capture:
+`.storage-test/tls-fixtures/gui-complete.png`. See [HTTPS Download](HTTPS.md).
+Final `.storage-test/https-package-image.log` checks the persistent time profile,
+exact installed production package, bundled licenses/provenance and embedded
+public roots. The local USB ZIP is refreshed and CRC-checked; it stays ignored.
 
 ## E470 sleep integration
 

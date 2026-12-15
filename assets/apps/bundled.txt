@@ -10,3 +10,4 @@ file_search
 archive_manager
 doom
 video_player
+https

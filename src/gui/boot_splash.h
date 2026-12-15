@@ -1,5 +1,6 @@
 #ifndef BOOT_SPLASH_H
 #define BOOT_SPLASH_H
+#include "boot_splash_timing.h"
 
 // Early boot has neither a scheduler nor a working IRQ timer yet. Pump this
 // small animation from boot's wait loops using the TSC, never an extra delay.
@@ -84,16 +85,14 @@ static void boot_splash_render(uint32_t phase) {
 
 void boot_splash_tick() {
     if (!g_boot_splash_active || g_fatal_screen_visible) return;
-    uint64_t now = rdtsc();
-    if (now - g_boot_splash_last < g_boot_splash_frame_ticks) return;
     // Lock the handoff against preemption. Once the compositor starts, no old
     // splash frame may paint over its desktop or over a fatal error screen.
     uint64_t flags;
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
-    if (g_boot_splash_active && !g_fatal_screen_visible) {
-        uint64_t frames = (now - g_boot_splash_last) / g_boot_splash_frame_ticks;
-        g_boot_splash_last = now;
-        g_boot_splash_phase = (g_boot_splash_phase + frames * 6) & 255;
+    // Read time and advance only after excluding IRQ reentry. An IRQ can have
+    // rendered a newer frame since the caller's first eligibility check.
+    if (g_boot_splash_active && !g_fatal_screen_visible &&
+        boot_splash_advance(rdtsc(),g_boot_splash_last,g_boot_splash_frame_ticks,g_boot_splash_phase)) {
         boot_splash_render(g_boot_splash_phase);
 #if BOOT_DIAGNOSTICS
         char status[64] = "Timer interrupt count: ";
@@ -104,11 +103,16 @@ void boot_splash_tick() {
     if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");
 }
 
+static void boot_splash_set_frequency(uint64_t hz) {
+    uint64_t flags;__asm__ volatile("pushfq; pop %0; cli":"=r"(flags)::"memory");
+    g_boot_splash_frame_ticks=hz/30;if(!g_boot_splash_frame_ticks)g_boot_splash_frame_ticks=1;
+    g_boot_splash_last=rdtsc();
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+}
+
 static void boot_splash_begin() {
     if (!fb || !fb->address || fb->bpp != 32) return;
-    g_boot_splash_frame_ticks = _usb_tsc_hz() / 30;
-    if (!g_boot_splash_frame_ticks) g_boot_splash_frame_ticks = 1;
-    g_boot_splash_last = rdtsc();
+    boot_splash_set_frequency(_usb_tsc_hz());
     g_boot_splash_phase = 192;
     g_boot_splash_active = true;
     vram_fill(BOOT_SPLASH_BG);

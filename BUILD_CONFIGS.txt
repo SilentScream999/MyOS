@@ -3,7 +3,7 @@ WyzarOS build configurations (WSL)
 
 Close QEMU before rebuilding its image. From WSL:
 
-cd /mnt/c/Users/kaihe/Downloads/MyOS
+cd /path/to/MyOS
 
 Run normally, preserving saved files:
 make clean && make run

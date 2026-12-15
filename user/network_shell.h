@@ -77,6 +77,7 @@ static void net_devices_command(char* cursor){
     if(path)print(sys_replace(path,report,(uint64_t)bytes)==0?"Inventory report saved.\n":"Could not save the inventory report.\n");
 }
 static void net_help(void){
+    print("net wifi\nnet wifi firmware\nnet wifi nvm  (one firmware or NVM test per boot)\n");
     print("net status\nnet devices [report path]\nnet reset\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
 }
 static void net_command(const char* input){
@@ -85,6 +86,23 @@ static void net_command(const char* input){
     char* cursor=command;char* verb=net_word(&cursor);NetworkInfo info;NetworkRequest request;
     net_zero(&request,sizeof(request));
     if(verb&&net_equal(verb,"devices")){net_devices_command(cursor);return;}
+    if(verb&&net_equal(verb,"wifi")){
+        char* option=net_word(&cursor);
+        if(option){
+            if((!net_equal(option,"firmware")&&!net_equal(option,"nvm"))||net_word(&cursor)){print("net wifi [firmware|nvm]\n");return;}
+            int64_t status=network_call(net_equal(option,"nvm")?NET_WIFI_NVM:NET_WIFI_FIRMWARE,0,0);
+            print(status==0?"Wi-Fi checkpoint queued. Wait a few seconds, then run net wifi.\n":
+                status==-2?"Wi-Fi test is busy, sleeping or already attempted; reboot before retrying.\n":
+                status==-5?"Bundled Wi-Fi firmware did not validate.\n":"No verified Intel 8265 is available for the firmware test.\n");return;
+        }
+        int64_t fd=(int64_t)sys_open("/run/wifi.txt",0);
+        if(fd<0){print("Wi-Fi probe report is unavailable.\n");return;}
+        char text[256];unsigned total=0;
+        while(total<2048){uint64_t bytes=sys_read((uint64_t)fd,text,sizeof(text));
+            if(bytes>sizeof(text)){print("Could not read the Wi-Fi probe report.\n");break;}
+            if(!bytes)break;sys_write(1,text,bytes);total+=(unsigned)bytes;}
+        sys_close((uint64_t)fd);return;
+    }
     if(verb&&net_equal(verb,"reset")){
         if(net_word(&cursor)){print("net reset\n");return;}
         int64_t result=network_call(NET_RESET,0,0);

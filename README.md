@@ -233,6 +233,8 @@ console app; `run /bin/win_test.elf` demonstrates mapped GUI surfaces.
 | [Possible next moves](docs/NEXT_STEPS.md) | Doom, MP4, Mesa and remaining platform/app/display options |
 | [Storage](docs/PERSISTENT_STORAGE.md) | Boot layout, persistence, updates, recovery and diagnostics |
 | [Networking](docs/NETWORKING.md) | Saved DHCP/static Network Settings, PCI/runtime diagnostics, MSI/PIC service and bounded reset/sleep reconnect; QEMU RTL8139, experimental E470 RTL8168GU, DNS and owned UDP/TCP sockets |
+| [UTC and randomness](docs/SECURE_PLATFORM.md) | Saved RTC-to-UTC confirmation and bounded hardware random bytes used by the TLS client |
+| [HTTPS Download](docs/HTTPS.md) | Native cancellable downloads with verified TLS 1.2/1.3, public CA trust and safe file publication |
 | [Hardware targets](docs/HARDWARE_TARGETS.md) | E470-first validation fleet, device inventory and shared-driver plan |
 | [ext4 internals](docs/EXT4.md) | Supported profile, capacity setup and write/recovery semantics |
 | [Applications](docs/APP_LOADING.md) | `.wiz`/`.elf`, manifests, launch and process lifecycle |

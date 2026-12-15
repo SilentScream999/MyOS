@@ -2,14 +2,17 @@
 
 Networking selects one Ethernet adapter: RTL8139 in QEMU or the experimental
 RTL8168GU backend (PCI `10ec:8168`, runtime XID `509` / MAC version 42) for the E470.
-Physical initialization and a 1000 Mbps full-duplex link are confirmed; DHCP/DNS/TCP
-and reconnect/reboot acceptance still need validation. It implements automatic
+Physical initialization and a 1000 Mbps full-duplex link are confirmed, and basic
+owner MSI/reset/Sleep-wake checks looked correct. Extended stress remains pending.
+It implements automatic
 DHCP, DNS hostname resolution, PID-owned UDP and TCP sockets, static IPv4, ARP,
 and ICMP echo requests/replies. Applications can use concurrent TCP streams,
 listening sockets, nonblocking I/O and readiness polling through syscall 240.
 The native Terminal provides `net`, retaining the original bounded diagnostic
 TCP/HTTP commands through syscall 239.
-Physical adapters and suspend/resume with an attached NIC are not validated.
+[HTTPS Download](HTTPS.md) adds verified userspace TLS 1.2/1.3 and bounded file
+downloads. The owner confirmed basic HTTPS/UI operation on the physical E470;
+extended transfer and entropy-health validation remain follow-ups.
 
 Build and boot with `make run-network` under WSL/Linux. This uses QEMU user-mode
 networking without host port forwarding. The ordinary `make run` uses no NIC;
@@ -56,6 +59,22 @@ The report also includes interrupt mode/counts, worker wakes and reset/sleep
 counters. Raw reports stay local; publish only sanitized technical outcomes.
 The E470's confirmed PCI identity is recorded in [Hardware targets](HARDWARE_TARGETS.md).
 
+`net wifi` reads the boot controller-access report in `/run/wifi.txt`. The first
+Intel 8265 checkpoint recognizes the E470's confirmed identity, tests bounded
+NIC/clock access and restores host/PCI settings without starting DMA or firmware.
+The owner confirmed that access probe passed on the physical E470, with state
+restored and the radio enabled. `net wifi firmware` (ABI 32) explicitly queues
+one bounded INIT firmware/ALIVE test per boot. It stops the controller afterward;
+read the result with `net wifi`. The owner confirmed INIT ALIVE and DMA shutdown
+on the physical E470. `net wifi nvm` (ABI 33) starts INIT, configures paging and
+reads essential NVM sections; it shares the one-attempt-per-boot limit. Reports
+omit raw data and MAC addresses. The owner confirmed the full checkpoint passed
+on the physical E470 on 2026-12-14, including paging, essential reads, factory-
+address fallback, metadata validation and verified DMA shutdown. Calibration,
+operational firmware and runtime regulatory setup remain before scanning/joining.
+It does not scan, join or carry network traffic. Other adapters retain wired
+selection. See [Wi-Fi bring-up](WIFI.md) for scope and physical validation.
+
 `net reset` queues a bounded hardware reconnect while preserving the current
 DHCP/static profile. Existing TCP streams fail and must be reopened. Reset runs
 in the network worker, with no filesystem writes or NIC IRQ lock held during
@@ -81,13 +100,14 @@ a small known file from a reachable LAN HTTP test server with
 Unplug/reconnect the cable and repeat. Then check a cold boot and a warm restart.
 If initialization fails, keep the inventory report and boot log: they identify
 the signature and failed stage instead of assuming a different chip revision.
-The next image adds MSI notifications and bounded reset/sleep recovery. Check
+The current image includes MSI notifications and bounded reset/sleep recovery. Check
 that `net status` reports MSI and its interrupt counter rises during gateway
 pings. Run `net reset`, wait for reconnection and repeat ping/DNS. Reconnect the
 cable, then test one normal OS Sleep/wake cycle and repeat. Keep the report local;
 sharing the service mode and success/failure is sufficient for the first check.
-Concurrent stream stress and physical MSI/reset/suspend acceptance remain to be
-recorded; the earlier Gigabit-link report does not cover these new paths.
+The owner reports that these basic checks looked correct, with three successful
+recoveries after several runs. Concurrent stream stress and extended repeated
+sleep/power-cycle acceptance remain pending.
 
 To restart automatic configuration, use `net dhcp`. To select static addressing:
 
@@ -259,7 +279,9 @@ copy at most 4096 bytes at a time; UDP retains its 1200-byte datagram limit and
 eight endpoint slots shared with the original diagnostic API. TCP bind ports
 49152–65535 are reserved for the original diagnostic client; socket ephemeral
 ports are 32768–49151. TCP connections can use any remote port.
-There is no IPv6, TLS/HTTPS, Wi-Fi or proxy support yet. Multicast, loopback delivery and IP
+TLS/HTTPS is supplied by the userspace [HTTPS Download](HTTPS.md) app. There is
+no IPv6, Wi-Fi connection or proxy support yet; the Intel 8265 work currently
+provides controller diagnostics and an explicit INIT firmware test. Multicast, loopback delivery and IP
 fragmentation/reassembly are not implemented. DNS currently supports ASCII names
 (including externally encoded punycode), A records and CNAMEs; it has no search
 suffix expansion, negative cache, EDNS query extension, DNSSEC, AAAA lookup, or TCP
@@ -307,17 +329,22 @@ port. See [syscalls](../APIDocs/Syscalls.md) for action layouts and errors and
    control, retransmission and connection teardown/TIME_WAIT.
 5. **Network Settings — implemented:** saved DHCP/static profiles, connection status and
    diagnostics, using the same controls as the terminal.
-6. **Physical wired Ethernet — driver implemented, hardware test pending:** validate
-   the ThinkPad E470's RTL8168GU backend, including implemented MSI service and
-   bounded reset/sleep recovery.
+6. **Physical wired Ethernet — basic E470 manual acceptance recorded:** expand
+   transfer stress and repeated sleep/power-cycle checks for the RTL8168GU
+   backend, MSI service and bounded reset/sleep recovery.
    Extend shared services through PCIe/USB Ethernet backends across the
    [hardware fleet](HARDWARE_TARGETS.md): Surface Laptop 1, Surface Laptop 4,
    MSI B850 Plus Gaming WiFi motherboard and Acer Nitro 5 AN517-54. Inventory
    actual device IDs/revisions and dock adapters before selecting each driver.
-7. **TLS/HTTPS:** reliable time, certificate trust/validation and a bounded
-   downloader built on the socket API.
+7. **TLS/HTTPS — implemented, basic E470 acceptance recorded:** ABI 31 UTC/entropy
+   services now support the pinned Mbed TLS client, public CA trust, mandatory
+   certificate/time/hostname checks and a bounded cancellable GUI downloader.
+   The owner confirmed the refreshed downloader works on the physical E470.
+   Extended transfer and entropy-health validation remain follow-ups.
+   See [HTTPS Download](HTTPS.md) for tests, usage and remaining protocol limits.
 8. **Wi-Fi:** identify supported hardware, implement driver/firmware and secure
    association, then scanning/joining UI that reuses DHCP, DNS and socket services.
+   This is the active next milestone; see [Wi-Fi bring-up](WIFI.md).
 
 Each stage needs focused host tests and a usable QEMU milestone; physical driver
 and power-state claims additionally require target-hardware verification.

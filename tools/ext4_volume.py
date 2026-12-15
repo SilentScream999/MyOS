@@ -151,6 +151,9 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
         put('share/doomgeneric-license.txt', (ROOT / 'third_party/doomgeneric/LICENSE').read_bytes())
         put('share/opal-license.txt', (ROOT / 'third_party/opal/LICENSE.txt').read_bytes())
         put('share/uacpi-license.txt', (ROOT / 'third_party/uacpi/LICENSE').read_bytes())
+        put('share/iwl8265-firmware-license.txt', (ROOT / 'third_party/iwl8265/LICENCE.iwlwifi_firmware').read_bytes())
+        put('share/iwl8265-driver-notices.txt', (ROOT / 'third_party/iwl8265/DRIVER-NOTICES.txt').read_bytes())
+        put('share/iwl8265-firmware-provenance.json', (ROOT / 'third_party/iwl8265/UPSTREAM.json').read_bytes())
         put('share/tinysoundfont-license.txt', (ROOT / 'third_party/tinysoundfont/LICENSE').read_bytes())
         # The initrd build stages the selected optional IWAD and its license.
         # Install the same data into the persistent root used by normal boots;

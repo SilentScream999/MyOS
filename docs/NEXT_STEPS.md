@@ -20,7 +20,22 @@ schedule. Implemented behavior belongs in the feature guides linked from
 - The owner reports that the subsequent E470 MSI/reset/Sleep-wake checks look
   correct, with three successful recoveries after several runs. Treat this as
   basic manual acceptance; extended transfers/stress/repeated power cycles remain
-  follow-ups. Next is the UTC/entropy/TLS foundation and an HTTPS downloader.
+  follow-ups. ABI 31 now supplies saved UTC confirmation and bounded hardware
+  random bytes; the owner confirmed the manual UTC/persistence/Sleep-wake tests.
+  [HTTPS Download](HTTPS.md) now implements verified TLS 1.2/1.3, public CA trust,
+  bounded streaming and cancellable GUI downloads. The owner subsequently
+  confirmed the refreshed downloader works on the physical E470 (basic manual
+  HTTPS/UI acceptance). Extended entropy-health/transfer and longer network
+  stress checks remain follow-ups.
+  The owner authorized E470 Wi-Fi work and supplied the actual WLAN identity:
+  Intel 8265, `8086:24fd`, subsystem `8086:1130`, revision `88` (hex). A bounded
+  boot wake/access probe and explicit INIT firmware/ALIVE test passed on hardware,
+  including verified DMA shutdown. The owner confirmed the full NVM checkpoint
+  passed on the E470: paging, essential reads, optional address-override fallback
+  to factory registers and final metadata validation. Next are bounded INIT
+  calibration, operational-firmware bring-up and runtime regulatory setup before
+  scanning and secure association.
+  See [Wi-Fi bring-up](WIFI.md) for the current checkpoint and stages.
 
 - The owner confirmed the suggested Network Settings checks work and accepted
   its appearance on 2026-12-14. Saved DHCP/static profiles, live status and
@@ -104,7 +119,7 @@ owner-confirmed; relative capture and larger-video measurements remain follow-up
 | Doom follow-up | Retest relative mouse capture on ThinkPad | Click during a level captures; Esc, focus loss and desktop menus release. Owner accepts fullscreen play, sampled GM music, concurrent loading and shared audio. See [Doom](DOOM.md). |
 | MP4 playback follow-up | Measure larger sources and plan higher-resolution decoding | Owner confirms smooth external-drive playback and flawless resized/fullscreen UI on ThinkPad. H.264/AAC playback is capped at 1920x1080; measure 1080p bitrate/frame-rate limits before increasing resolution. Stop/close writes `/home/video-status.txt`. Other codecs, subtitles and hardware decoding remain separate. See [Video Player](VIDEO_PLAYER.md). |
 | Hardware video decoding | Verify real Baseline MP4 playback on the E470 | Synthetic 720p and 1080p I/P sequences passed on hardware. The first runtime backend checks initial pictures against software and falls back automatically. Measure actual GPU use and timing in video-status.txt before expanding to CABAC, multiple references and B frames. |
-| Expand networking | Validate E470 MSI notifications, asynchronous reset and Sleep/wake reconnect | RTL8168GU initialization and Gigabit link are confirmed. MSI/PIC worker service, polling fallback, bounded recovery and S1/S3 hooks are implemented; physical acceptance remains pending. DHCP/DNS, UDP/TCP sockets and Settings are shared with RTL8139. Additional signatures, PHY firmware loading, MSI-X/interrupt remapping, descriptor-stall recovery, TLS and Wi-Fi remain separate work. See [Hardware targets](HARDWARE_TARGETS.md) and [Networking](NETWORKING.md). |
+| Expand networking | Intel 8265 INIT calibration and operational-firmware bring-up | The E470 wake/access, INIT ALIVE, paging, essential NVM, factory-address fallback, metadata validation and DMA-shutdown checks passed on hardware. Next implement bounded calibration, operational firmware and runtime regulatory setup before scanning, secure association and shared IPv4 integration. Basic wired MSI/reset/Sleep-wake, UTC/persistence and HTTPS/UI are owner-accepted. See [Wi-Fi bring-up](WIFI.md), [HTTPS Download](HTTPS.md) and [Networking](NETWORKING.md). |
 | Add Bluetooth | Discover and pair a device through one supported USB Bluetooth adapter, then support a keyboard or mouse | Large hardware/protocol project: USB HCI transport, controller initialization, discovery, pairing/bond storage, L2CAP and the selected HID profile. Bluetooth audio and broader Classic/BLE profile coverage are separate milestones. |
 | Add SAM/SSAM support | Identify supported Surface Aggregator Module hardware and establish controller communication, then expose one useful device function | Owner-requested backlog item, 2026-12-07. Stage transport, protocol/event handling and device enumeration before battery, keyboard/touchpad or other model-specific integrations. Battery/AC should feed the shared battery model and tray, avoiding duplicate packs. Confirm hardware/model coverage before implementation. |
 | Explore accelerated Mesa | An Intel Iris-rendered textured scene presented in a native window | Large, uncertain port. Start with a bounded feasibility sprint, not a fixed delivery promise. Pin a Mesa version and inventory the runtime/kernel interfaces it actually needs. |
@@ -180,13 +195,39 @@ commitment.
 | Notepad expansion | Larger documents, line-ending controls and Unicode text | Find/replace, logical line numbers, go-to-line, Page Up/Down and 32-step grouped undo/redo are implemented. The existing 64 KiB/ASCII bounds remain. |
 | Disk usage viewer | Folder sizes, sortable results and a simple space-usage chart | Cancellable traversal with partial/error reporting; begin read-only. |
 | Network utility / downloader | Connection status, ping and downloading a file with progress | Requires networking; HTTPS adds TLS, certificate validation and a reliable civil clock. |
-| Browser | Explore a deliberately scoped web viewer or an existing engine port | Major separate project: networking, TLS, fonts/text, runtime compatibility and possibly JavaScript. Mesa alone does not provide a browser. |
+| Browser | Assess an existing engine port for modern websites, webmail and video sites | Owner-requested direction, 2026-12-14: sending email, YouTube and other video sites. Netflix and DRM-dependent playback are deferred. Start after stable Wi-Fi and automatic UTC synchronization. Assess runtime/process isolation, HTML/CSS/JavaScript, fonts, cookies/storage and streaming media support before choosing an engine. See browser milestones below. |
 | Emulator / 3D model viewer | One emulator with software output, or a textured model viewer after Mesa | Choose and evaluate a specific port later. Some emulators can use native software surfaces; 3D viewers can exercise Mesa integration. |
 
 Good early choices are Calculator for a compact app. Screenshot is implemented
 for development and bug reports. Archive Manager, File Search and Notepad improvements are now
 implemented; expand them as separate milestones. Doom and the MP4 player are
 listed in the main project table above.
+
+## Browser direction
+
+The owner accepted assessing an existing browser engine for webmail, YouTube
+and other video sites, and explicitly deferred Netflix. These are goals, not
+implemented features or compatibility promises. Proposed sequence after stable
+Wi-Fi and automatic UTC synchronization:
+
+1. Assess maintained engines against the actual native runtime, memory,
+   process/thread, graphics, networking and sandbox interfaces. Include ongoing
+   security updates; an engine port alone does not establish service compatibility.
+2. Bring up HTTPS navigation, HTML/CSS layout, JavaScript, input, fonts,
+   cookies and persistent storage. Use a local test account/site first, then
+   verify webmail login, reading, composing, sending and attachments.
+3. Integrate browser streaming media, codecs and synchronized audio/video.
+   Verify ordinary YouTube playback and a representative set of other video
+   sites and embedded players: play/pause, seeking, volume, fullscreen and
+   adaptive streaming where used. Select sites and codec/streaming test cases
+   during engine assessment rather than assuming universal compatibility.
+   Existing local MP4 playback is a useful foundation, not evidence of browser
+   streaming support.
+
+Netflix and other DRM-dependent playback are deferred; do not make Widevine
+integration a prerequisite for the first browser milestones. Reassess that
+separate platform dependency if the owner brings protected streaming back into
+scope. Ordinary playback support does not establish protected-content support.
 
 ## Desktop-app follow-up
 

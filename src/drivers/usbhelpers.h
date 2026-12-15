@@ -16,6 +16,7 @@
 #include "usb_hub_transfer.h"
 #include "usb_hub_protocol.h"
 #include "usbhelpers.h"
+#include "../arch/tsc_frequency.h"
 
 /* ── Ring / Event Ring sizes ──────────────────────────────── */
 #define RING_SIZE   256
@@ -52,19 +53,13 @@ static inline uint64_t _usb_rdtsc(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
+static constinit timing::TscFrequency g_usb_tsc_frequency;
 static uint64_t _usb_tsc_hz(void) {
-    uint32_t eax, ebx, ecx, edx;
-    // CPUID leaf 0x15: TSC/crystal ratio (Intel Skylake+)
-    __asm__ volatile ("cpuid"
-        : "=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx)
-        : "a"(0x15u) : "memory");
-    if (eax && ebx && ecx) return (uint64_t)ecx * ebx / eax;
-    // CPUID leaf 0x16: base frequency in MHz
-    __asm__ volatile ("cpuid"
-        : "=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx)
-        : "a"(0x16u) : "memory");
-    if (eax & 0xFFFFu) return (uint64_t)(eax & 0xFFFFu) * 1000000ULL;
-    return 3000000000ULL;   // fallback: 3 GHz
+    return g_usb_tsc_frequency.get([](uint32_t leaf,uint32_t subleaf){
+        timing::CpuidRegisters r;
+        __asm__ volatile("cpuid":"=a"(r.a),"=b"(r.b),"=c"(r.c),"=d"(r.d):"a"(leaf),"c"(subleaf):"memory");
+        return r;
+    });
 }
 
 // Accurate millisecond delay — call from anywhere in usbhelpers.h

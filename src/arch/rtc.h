@@ -157,13 +157,17 @@ static inline int rtc_format_date(const RtcTime& t, char* buf) {
 #define CMOS_REG_STATB   0x0B
 #define CMOS_REG_CENTURY 0x32   // conventional location; validated in rtc_decode
 
-// One index/data access. Interrupts are masked for the pair so a task switch cannot land between the
-// outb and the inb (the index latch is shared). The NMI-disable bit (0x80) is deliberately NOT set.
+// The CMOS index latch is shared by all CPUs. Serialize each pair as well as
+// masking local interrupts; the compositor and a userspace query can overlap.
+// The NMI-disable bit (0x80) is deliberately NOT set.
+static uint8_t g_cmos_lock;
 static inline uint8_t cmos_read(uint8_t reg) {
     uint64_t flags;
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    while (__atomic_exchange_n(&g_cmos_lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
     outb(CMOS_INDEX, reg);
     uint8_t v = inb(CMOS_DATA);
+    __atomic_store_n(&g_cmos_lock, 0, __ATOMIC_RELEASE);
     if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");
     return v;
 }
@@ -191,19 +195,22 @@ static inline bool rtc_raw_equal(const RtcRaw& a, const RtcRaw& b) {
 }
 
 // Two consecutive identical reads = a consistent snapshot (no rollover in between).
-static inline bool rtc_read_time(RtcTime* out) {
+static inline bool rtc_read_unadjusted(RtcTime* out) {
     RtcRaw a, b;
     if (!rtc_read_raw_once(&a)) return false;
     for (int tries = 0; tries < 5; tries++) {
         if (!rtc_read_raw_once(&b)) return false;
         if (rtc_raw_equal(a, b)) {
             if (!rtc_decode(b, out)) return false;
-            rtc_add_minutes(out, CLOCK_UTC_OFFSET_MIN);
             return true;
         }
         a = b;
     }
     return false;
+}
+static inline bool rtc_read_time(RtcTime* out) {
+    if(!rtc_read_unadjusted(out))return false;
+    rtc_add_minutes(out,CLOCK_UTC_OFFSET_MIN);return true;
 }
 
 // ── Cached clock state (single writer: the compositor thread) ────────────────

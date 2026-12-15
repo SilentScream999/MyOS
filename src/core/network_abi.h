@@ -22,6 +22,8 @@
 #define NET_ADAPTER_GET 17u
 #define NET_RUNTIME_GET 18u
 #define NET_RESET 19u
+#define NET_WIFI_FIRMWARE 20u
+#define NET_WIFI_NVM 21u
 #define NET_RUNTIME_VERSION 1u
 #define NET_IRQ_POLL 0u
 #define NET_IRQ_PIC 1u

@@ -3,6 +3,35 @@ CXX=clang++
 LD=ld.lld
 .DEFAULT_GOAL := all
 
+.PHONY: test-wifi
+test-wifi:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_probe_test.cpp -o .storage-test/iwl8265-probe-test
+	.storage-test/iwl8265-probe-test
+	python3 tools/vendor_iwl8265.py
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_firmware_test.cpp -o .storage-test/iwl8265-firmware-test
+	.storage-test/iwl8265-firmware-test third_party/iwl8265/iwlwifi-8265-36.ucode
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_nvm_test.cpp -o .storage-test/iwl8265-nvm-test
+	.storage-test/iwl8265-nvm-test third_party/iwl8265/iwlwifi-8265-36.ucode
+
+.PHONY: test-boot-timing test-boot-timing-qemu
+test-boot-timing:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/boot_timing_test.cpp -o .storage-test/boot-timing-test
+	.storage-test/boot-timing-test
+
+test-boot-timing-qemu: iso
+	python3 tests/qemu_boot_timing_test.py
+
+.PHONY: test-platform-security test-platform-security-qemu
+test-platform-security:
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/platform_security_test.cpp -o .storage-test/platform-security-test
+	.storage-test/platform-security-test
+
+test-platform-security-qemu: all
+	python3 tests/qemu_platform_security_test.py
+
 .PHONY: test-network
 test-network:
 	@mkdir -p .storage-test
@@ -154,7 +183,16 @@ SRC=src/kernel.cpp
 OBJ=$(SRC:.cpp=.o) src/gui/image.o src/gui/overlay_renderer.o src/gui/window_shadow.o src/gui/title_bar.o src/gui/window_glass.o src/gui/alpha_renderer.o src/gui/gpu_opaque_coverage.o
 UACPI_SRC = $(wildcard third_party/uacpi/source/*.c)
 UACPI_OBJ = $(UACPI_SRC:.c=.o)
-OBJ += $(UACPI_OBJ) src/drivers/acpi_lock.o
+OBJ += $(UACPI_OBJ) src/drivers/acpi_lock.o build/iwl8265-firmware.o
+
+IWL8265_ASSETS := third_party/iwl8265/iwlwifi-8265-36.ucode third_party/iwl8265/LICENCE.iwlwifi_firmware third_party/iwl8265/UPSTREAM.json third_party/iwl8265/DRIVER-NOTICES.txt
+.storage-test/iwl8265-firmware.ok: $(IWL8265_ASSETS) tools/vendor_iwl8265.py
+	@mkdir -p .storage-test
+	python3 tools/vendor_iwl8265.py
+	@touch $@
+
+build/iwl8265-firmware.o: src/drivers/iwl8265_firmware.S .storage-test/iwl8265-firmware.ok | build
+	$(CC) -target x86_64-elf -c $< -o $@
 CFLAGS += -Ithird_party/uacpi/include -DUACPI_USE_BUILTIN_STRING
 
 src/drivers/acpi_lock.o: src/drivers/acpi_lock.c
@@ -210,7 +248,7 @@ test-gpu-render:
 # Generated app executables live under build/. Legacy make targets remain aliases.
 APP_ELFS := $(addprefix build/,archive_manager.elf bundle_demo.elf console.elf counter.elf \
              doom.elf explorer.elf extract.elf file_search.elf fn_diag.elf fn_special_diag.elf \
-             glass_test.elf gpu_test.elf image_viewer.elf init.elf mp3_player.elf music_player.elf \
+             glass_test.elf gpu_test.elf https.elf image_viewer.elf init.elf mp3_player.elf music_player.elf \
              notepad.elf power_diag.elf screenshot.elf settings.elf task_manager.elf \
              video_player.elf win_test.elf)
 $(APP_ELFS): | build
@@ -222,6 +260,8 @@ $(notdir $(APP_ELFS)): %.elf: build/%.elf
 .PHONY: $(notdir $(APP_ELFS))
 
 all: wyzar build/init.elf build/counter.elf build/win_test.elf build/gpu_test.elf initrd.tar
+
+initrd.tar: $(IWL8265_ASSETS)
 
 # Backward compatibility alias
 myos: wyzar
@@ -395,6 +435,7 @@ USER_CFLAGS = $(USER_OPT) -g -ffreestanding -fno-stack-protector -fno-pic -fno-p
 # Flag changes must rebuild apps too, rather than leave stale debug binaries
 include user/doom/doom.mk
 include user/video/video.mk
+include user/tls/build.mk
 
 user/console.o user/explorer.o user/notepad.o user/settings.o user/screenshot.o \
 user/image_viewer.o user/music_player.o user/file_search.o user/archive_manager.o \
@@ -581,6 +622,7 @@ user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.
 user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h src/gui/wiz_icon.h src/gui/start_button_visuals.h
 user/settings.o: user/settings_network.h user/settings_network_view.h src/net/profile.h src/core/network_abi.h
 user/init.o: user/network_devices.h
+user/init.o: user/time_shell.h user/native_platform.h src/core/platform_abi.h src/core/utc_time.h
 user/explorer.o: src/gui/wiz_icon.h
 
 build/settings.elf: user/settings.o user/image_codec.o
@@ -703,6 +745,9 @@ initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) b
 	cp third_party/doomgeneric/LICENSE initrd_root/share/doomgeneric-license.txt
 	cp third_party/opal/LICENSE.txt initrd_root/share/opal-license.txt
 	cp third_party/uacpi/LICENSE initrd_root/share/uacpi-license.txt
+	cp third_party/iwl8265/LICENCE.iwlwifi_firmware initrd_root/share/iwl8265-firmware-license.txt
+	cp third_party/iwl8265/DRIVER-NOTICES.txt initrd_root/share/iwl8265-driver-notices.txt
+	cp third_party/iwl8265/UPSTREAM.json initrd_root/share/iwl8265-firmware-provenance.json
 	mkdir -p initrd_root/share/doom
 	cp third_party/timgm6mb/TimGM6mb.sf2 initrd_root/share/doom/
 	cp third_party/timgm6mb/COPYRIGHT.txt initrd_root/share/doom/TimGM6mb-COPYRIGHT.txt
@@ -737,6 +782,9 @@ PERSIST_DISK ?= wyzar-usb.img
 # Prefer a supplied firmware file; WSL installations commonly provide this path.
 OVMF ?= $(firstword $(wildcard OVMF.fd /usr/share/OVMF/OVMF_CODE.fd))
 QEMU_NET ?= -nic none
+# Expose the emulated random instructions needed for TLS. Physical CPUs are
+# still checked at runtime; selecting a CPU without a source fails closed.
+QEMU_CPU ?= max
 .PHONY: run-network test-network-qemu
 run-network: QEMU_NET = -netdev user,id=network -device rtl8139,netdev=network
 run-network: run
@@ -765,6 +813,7 @@ run: iso
 	$(if $(OVMF),,$(error No OVMF firmware found; set OVMF=/path/to/OVMF_CODE.fd))
 	qemu-system-x86_64 \
 		-machine q35 \
+		-cpu $(QEMU_CPU) \
 		-m 512M \
 		-bios $(OVMF) \
 		-drive if=none,id=bootcd,media=cdrom,readonly=on,file=wyzar.iso \
@@ -784,7 +833,7 @@ run: iso
 QEMU_AUDIO ?= -audiodev driver=none,id=audio
 run-audio: iso
 	$(if $(OVMF),,$(error No OVMF firmware found; set OVMF=/path/to/OVMF_CODE.fd))
-	qemu-system-x86_64 -machine q35 -m 512M -bios $(OVMF) \
+	qemu-system-x86_64 -machine q35 -cpu $(QEMU_CPU) -m 512M -bios $(OVMF) \
 		-drive if=none,id=bootcd,media=cdrom,readonly=on,file=wyzar.iso \
 		-device ide-cd,drive=bootcd,bootindex=1 \
 		-device qemu-xhci,id=xhci -device usb-kbd -device usb-mouse \
@@ -819,6 +868,7 @@ test-audio:
 
 
 clean:
+	rm -rf build/tls build/https.elf
 	rm -f user/screenshot.o build/screenshot.elf
 	rm -f build/video_player.elf video_player.wiz
 	rm -rf build/video
@@ -841,7 +891,7 @@ usb-image: all
 # Boot directly from the USB image (uses its embedded kernel/initrd).
 run-usb: usb-image
 	$(if $(OVMF),,$(error No OVMF firmware found; set OVMF=/path/to/OVMF_CODE.fd))
-	qemu-system-x86_64 -machine q35 -m 512M -bios $(OVMF) \
+	qemu-system-x86_64 -machine q35 -cpu $(QEMU_CPU) -m 512M -bios $(OVMF) \
 		-device qemu-xhci,id=xhci -device usb-kbd -device usb-mouse \
 		-drive if=none,id=stick,format=raw,file=$(PERSIST_DISK) \
 		-device usb-storage,drive=stick,bootindex=1 -rtc base=localtime

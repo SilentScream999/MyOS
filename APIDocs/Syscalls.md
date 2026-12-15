@@ -39,6 +39,8 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 229 | `FILE_OPERATION` | ABI 17. Guarded file snapshot/validation/consumption and recoverable publication of staged files; details below |
 | 239 | `NETWORK` | `(action, buffer, bytes)`. Original actions remain compatible: 0=status (`NetworkInfo`, 72 bytes), 1=static configuration, 2=ping, 3=bounded TCP (`NetworkRequest`, 280 bytes), 4=read response (up to 4096 bytes), 5=cancel caller's diagnostic. Actions 6–19 add DHCP/DNS, bounded UDP endpoints, saved profiles, PCI inventory, live adapter/runtime diagnostics and asynchronous reset, described below. Poll status for state 6=done or 7=failed (8=DNS wait). Errors: -1 invalid arguments/pages/configuration, -2 busy/wrong owner, -3 no supported adapter, -4 link down; profile save additionally returns -5 for storage failure. Definitions: `src/core/network_abi.h`. See [Networking](../docs/NETWORKING.md). |
 | 240 | `SOCKET` | `(action, SocketRequest*, 48)`. PID-owned native UDP/TCP descriptors, partial nonblocking I/O, connect/listen/accept, shutdown, close, readiness polling and transport info. Definitions: `src/core/socket_abi.h`; C/C++ wrappers: `user/native_socket.h`. Details below. |
+| 241 | `PLATFORM_CLOCK` | ABI 31. `(action, buffer, size)`. GET=0 reads a 64-byte clock/status snapshot; SAVE=1 atomically saves a 16-byte RTC-to-UTC correction/confirmation profile. Use UTC only with `PLATFORM_CLOCK_UTC_VALID`. Definitions: `src/core/platform_abi.h`; wrappers: `user/native_platform.h`. See [UTC and randomness](../docs/SECURE_PLATFORM.md) for flags, errors and confirmation semantics. |
+| 242 | `SECURE_RANDOM` | ABI 31. `(buffer, size, action)`. GET=0 returns 1–256 hardware random bytes; INFO=1 reads a versioned 48-byte source/health snapshot. Missing sources, bounded retry exhaustion and health failures return errors without modifying byte output. See [UTC and randomness](../docs/SECURE_PLATFORM.md). |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
 | 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and per-PID mixed PCM streams, described below. Errors: -1 failed/unavailable hardware or DMA failure; -2 busy/stream slots full/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
@@ -167,6 +169,23 @@ adapter, profile and socket structures/actions remain compatible.
   adapter state for completion. Reset does not write the saved profile and may
   be requested after automatic retries are exhausted. Device reset/PHY waits
   execute outside the NIC IRQ lock, with interrupts enabled.
+
+ABI 32 adds **20 / NET_WIFI_FIRMWARE**, with `buffer=0`, `bytes=0`.
+Return 0 queues the explicit asynchronous Intel 8265 INIT/ALIVE test; -1 means
+invalid arguments, -2 busy/sleep/already attempted, -3 no verified target, and
+-5 invalid bundled firmware. One attempt is allowed per boot. Read completion
+and failure details in `/run/wifi.txt` (`net wifi`); this action does not scan,
+join or change wired profiles. Published DMA pages remain owned until reboot,
+and Sleep is excluded during the test or after an unverified DMA shutdown.
+See [Wi-Fi bring-up](../docs/WIFI.md).
+
+ABI 33 adds **21 / NET_WIFI_NVM**, with `buffer=0`, `bytes=0` and the same
+argument/busy/unavailable/firmware-error returns as action 20. It shares that
+action's one-attempt-per-boot limit, starts INIT, configures paging and makes
+bounded read-only NVM requests. `/run/wifi.txt` contains metadata and validity
+results only; raw NVM/MAC data is not exported. DMA is disabled afterward and
+published pages retained until reboot; private buffers are cleared after
+verified shutdown. It does not scan, join or change wired profiles.
 
 ABI 27 `SOCKET` uses the 48-byte `SocketRequest` in `src/core/socket_abi.h`. It has
 `descriptor`, `type`, `flags`, `length` (uint32); `buffer` (uint64 user pointer);

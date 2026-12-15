@@ -1,0 +1,74 @@
+#ifndef WYZAR_TLS_CRYPTO_CONFIG_H
+#define WYZAR_TLS_CRYPTO_CONFIG_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdarg.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void* wyzar_tls_calloc(size_t,size_t);
+void wyzar_tls_free(void*);
+int wyzar_tls_snprintf(char*,size_t,const char*,...);
+int wyzar_tls_vsnprintf(char*,size_t,const char*,va_list);
+int64_t wyzar_tls_time(int64_t*);
+#ifdef __cplusplus
+}
+#endif
+#define TF_PSA_CRYPTO_CONFIG_VERSION 0x01000000
+#define MBEDTLS_PSA_CRYPTO_C
+#define MBEDTLS_PSA_DRIVER_GET_ENTROPY
+#define MBEDTLS_CTR_DRBG_C
+#define MBEDTLS_PLATFORM_C
+#define MBEDTLS_PLATFORM_MEMORY
+#define MBEDTLS_PLATFORM_NO_STD_FUNCTIONS
+#define MBEDTLS_PLATFORM_CALLOC_MACRO wyzar_tls_calloc
+#define MBEDTLS_PLATFORM_FREE_MACRO wyzar_tls_free
+#define MBEDTLS_PLATFORM_SNPRINTF_MACRO wyzar_tls_snprintf
+#define MBEDTLS_PLATFORM_VSNPRINTF_MACRO wyzar_tls_vsnprintf
+#define MBEDTLS_HAVE_TIME
+#define MBEDTLS_HAVE_TIME_DATE
+#define MBEDTLS_PLATFORM_TIME_TYPE_MACRO int64_t
+#define MBEDTLS_PLATFORM_TIME_MACRO wyzar_tls_time
+#define MBEDTLS_PLATFORM_GMTIME_R_ALT
+#define MBEDTLS_PLATFORM_MS_TIME_ALT
+#define MBEDTLS_ASN1_PARSE_C
+#define MBEDTLS_ASN1_WRITE_C
+#define MBEDTLS_BASE64_C
+#define MBEDTLS_PEM_PARSE_C
+#define MBEDTLS_PK_C
+#define MBEDTLS_PK_PARSE_C
+#define MBEDTLS_MD_C
+#define MBEDTLS_ECP_NIST_OPTIM
+#define MBEDTLS_NO_UDBL_DIVISION
+#define MBEDTLS_HAVE_ASM
+#define MBEDTLS_AESNI_C
+#define MBEDTLS_ECP_WINDOW_SIZE 3
+#define MBEDTLS_MPI_MAX_SIZE 512
+#define MBEDTLS_PSA_KEY_SLOT_COUNT 48
+#define PSA_WANT_ALG_ECDH 1
+#define PSA_WANT_ALG_ECDSA 1
+#define PSA_WANT_ALG_GCM 1
+#define PSA_WANT_ALG_SHA_256 1
+#define PSA_WANT_ALG_SHA_384 1
+#define PSA_WANT_ALG_SHA_512 1
+#define PSA_WANT_ALG_SHA_1 1
+#define PSA_WANT_ALG_HMAC 1
+#define PSA_WANT_ALG_HKDF 1
+#define PSA_WANT_ALG_HKDF_EXTRACT 1
+#define PSA_WANT_ALG_HKDF_EXPAND 1
+#define PSA_WANT_ALG_TLS12_PRF 1
+#define PSA_WANT_ALG_RSA_PKCS1V15_SIGN 1
+#define PSA_WANT_ALG_RSA_PSS 1
+#define PSA_WANT_ECC_SECP_R1_256 1
+#define PSA_WANT_ECC_SECP_R1_384 1
+#define PSA_WANT_ECC_SECP_R1_521 1
+#define PSA_WANT_KEY_TYPE_AES 1
+#define PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY 1
+#define PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_BASIC 1
+#define PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_IMPORT 1
+#define PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_GENERATE 1
+#define PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY 1
+#define PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC 1
+#define PSA_WANT_KEY_TYPE_HMAC 1
+#define PSA_WANT_KEY_TYPE_DERIVE 1
+#endif

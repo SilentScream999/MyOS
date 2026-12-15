@@ -1,0 +1,7 @@
+id=https
+name=HTTPS Download
+version=1.0.0
+abi=31
+type=gui
+icon=https
+description=Download a file over HTTPS with certificate and hostname verification.

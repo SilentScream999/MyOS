@@ -7,8 +7,10 @@
 #include "../net/device_inventory.h"
 #include "../core/irq_spinlock.h"
 #include "rtl8168.h"
+#include "iwl8265.h"
 #include "../arch/device_irq.h"
 #include "../net/recovery.h"
+#include "../core/user_memory.h"
 // Legacy C-mode DMA layout: a wrapping 64 KiB RX ring followed by four TX buffers.
 // Register reference: QEMU v9.2.0 hw/net/rtl8139.c and Realtek 8139PG.
 namespace ethernet {
@@ -101,6 +103,7 @@ static void start_services(){
 }
 static void discover(uint64_t base,uint16_t segment,uint8_t start,uint8_t bus,uint8_t dev,uint8_t fn,uint32_t id){
     int entry=inventory.capture(segment,bus,dev,fn,[&](unsigned reg){return pci_cfg_read32(base,start,bus,dev,fn,(uint16_t)reg);});
+    if(entry>=0)wifi::discover(base,start,inventory.devices[entry]);
     if(entry>=0&&id==0x816810ec&&inventory.devices[entry].subclass==0&&!ready){
         if(rtl8168_driver::discover(base,start,bus,dev,fn,inventory.devices[entry])){
             backend=NET_BACKEND_RTL8168;net::copy(stack.mac,rtl8168_driver::controller.mac,6);
@@ -261,15 +264,16 @@ static void recover_if_due(){
     }
 }
 struct SleepNetwork {
-    bool parked=false;
+    bool parked=false,wifi_parked=false;
     bool park(){
+        if(!wifi::begin_sleep())return false;wifi_parked=true;
         {IrqSpinGuard guard(lock);if(!ready)return true;if(profile_saving||recovery.busy||recovery.suspended)return false;
             recovery.suspended=true;device_parked=true;disable_interrupts();link=false;services.link_event(false,g_tick_count);sockets.tick(g_tick_count);owner=0;parked=true;++runtime.suspend_count;
         }
         if(backend==NET_BACKEND_RTL8168)return rtl8168_driver::park();
         legacy_pci.w16(4,(legacy_pci.r16(4)|0x400u)&~4u);w8(0x37,0);return (r8(0x37)&12)==0;
     }
-    ~SleepNetwork(){if(parked){IrqSpinGuard guard(lock);recovery.suspended=false;recovery.request();++runtime.resume_count;wake_service();}}
+    ~SleepNetwork(){if(wifi_parked)wifi::end_sleep();if(parked){IrqSpinGuard guard(lock);recovery.suspended=false;recovery.request();++runtime.resume_count;wake_service();}}
 };
 static void service(){
     {TtyIrqGuard guard;service_thread=g_current_task;}asm volatile("sti":::"memory");
@@ -306,17 +310,7 @@ static void service(){
         }
     }
 }
-static bool user_range(uint64_t address,uint64_t bytes,bool write){
-    if(!address||!bytes||address>=USERSPACE_END||bytes>USERSPACE_END-address)return false;
-    for(uint64_t page=address&~4095ull;page<address+bytes;page+=4096){
-        uint64_t table=read_cr3()&PTE_ADDR_MASK;
-        for(int shift=39;shift>=12;shift-=9){
-            uint64_t entry=((volatile uint64_t*)(HHDM+table))[(page>>shift)&511];
-            if((entry&5)!=5||(write&&!(entry&2)))return false;
-            if(shift==12||((shift==30||shift==21)&&(entry&128)))break;table=entry&PTE_ADDR_MASK;
-        }
-    }return true;
-}
+using user_memory::user_range;
 __attribute__((noinline)) static int64_t socket_control(uint64_t action,uint64_t buffer,uint64_t bytes){
     if(!g_current_task||action>WSOCK_INFO)return WSOCK_INVALID;
     bool output=action==WSOCK_ACCEPT||action==WSOCK_RECV;
@@ -389,6 +383,7 @@ __attribute__((noinline)) static int64_t profile_control(uint64_t action,uint64_
 }
 __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer,uint64_t bytes){
     if(!g_current_task)return -1;
+    if(action==NET_WIFI_FIRMWARE||action==NET_WIFI_NVM){if(buffer||bytes)return -1;return wifi::request_firmware(action==NET_WIFI_NVM);}
     if(action==NET_RUNTIME_GET){
         if(bytes!=sizeof(NetworkRuntimeInfo)||!user_range(buffer,bytes,true))return -1;
         uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=NET_RUNTIME_VERSION)return -1;

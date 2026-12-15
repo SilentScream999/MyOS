@@ -16,16 +16,155 @@ the existing project author email (also present in earlier commits), rather than
 a GitHub noreply address. The user explicitly chose to keep that author email
 on 2026-12-14; preserve the preference without asking again. Do not record the
 actual email in public docs. Raw diagnostics and credentials remain excluded.
+The older tracked `wyzar-usb.zip` was removed from the current branch and ignored
+in pushed commit `264a7fe`; the local archive remains. Prior Git history still
+contains the old archive. A bounded local review of its home/configuration text
+files found no sensitive-data pattern matches; larger/binary files were excluded,
+so this is not a claim that the historical image is free of private content.
+Do not re-add generated images or rewrite shared history without explicit scope.
+Workstation editor launch JSON configurations are also local-only and ignored;
+their local copies are retained. Build instructions use a portable workspace
+placeholder. Removing these paths from the published tree does not remove
+earlier versions from shared Git history.
 
 Networking selects QEMU RTL8139 or the experimental RTL8168GU physical backend
-(masked XID `509` / MAC version 42; E470 hardware acceptance is still pending).
-The initial backend/inventory milestone was pushed as `33bcb05` on `main`.
+(masked XID `509` / MAC version 42; basic E470 manual acceptance is recorded below).
+The initial backend/inventory milestone was pushed as `33bcb05` on `main`;
+interrupt/recovery work was pushed as `24a499e`.
 ABI 30 adds MSI/PIC worker notifications, bounded reset and S1/S3 stop/reconnect
 hooks. The owner reported that the suggested E470 checks looked correct and
 observed three successful recoveries after several runs. This is basic manual
 acceptance; broader transfer/stress and repeated sleep testing remain pending.
-Next is the TLS/HTTPS foundation: validated UTC time, secure randomness, a
-maintained TLS client, certificate/hostname verification and a bounded downloader.
+ABI 31 implements the first TLS prerequisite: explicit saved RTC-to-UTC
+confirmation and a hardware random-byte API, described in
+[UTC and randomness](SECURE_PLATFORM.md). `time`, `time rtc <correction minutes>`
+and `time clear` use syscall 241. UTC defaults unconfirmed; save atomically
+replaces `/etc/time.cfg` before applying. Invalid profiles, RTC dates, stopped
+clocks and backward jumps fail closed. This does not write CMOS or change tray/
+filesystem offsets. Syscall 242 checks CPUID, prefers RDSEED or uses RDRAND,
+bounds carry retries, detects simple stuck output and exposes no raw entropy
+in diagnostics. Both APIs validate all user pages. The owner confirmed the
+manual clock/reboot/persistence/Sleep-wake checks passed. The owner subsequently
+confirmed basic HTTPS/UI operation on the physical E470; extended physical
+entropy-health and transfer validation remain follow-ups.
+
+`https.wiz` now provides native HTTPS Download: URL/path inputs, Browse, progress,
+Cancel/Escape/close cleanup and Tab/Shift+Tab focus navigation. It uses the pinned
+Mbed TLS 4.1.2 / TF-PSA-Crypto 1.1.2 userspace client, an 8 MiB reusable crypto
+heap and the kernel entropy API to seed its maintained CTR-DRBG. Certificate
+chain/time/hostname/IP-SAN verification is mandatory; UTC loss or a changed
+profile generation rejects the connection. TLS 1.2/1.3 ECDHE/AES-GCM and RSA/ECDSA
+certificates are supported; insecure bypasses, early data and resumption are off.
+The exact 113-root public Mozilla/curl extract is embedded and checksum-pinned.
+Source import and trust provenance live in `third_party/mbedtls/UPSTREAM.json`
+and `assets/security/UPSTREAM.json`. `.gitattributes` preserves LF bytes on
+Windows for these checksums. Runtime upstream files are unchanged and shipped
+under the Apache-2.0 option, with license texts in the app package. Test keys,
+ephemeral test CAs, private fixture apps/images and logs stay ignored; none are
+embedded in the production app. See [HTTPS Download](HTTPS.md) for current limits.
+
+The owner confirmed the refreshed downloader works on the physical E470 on
+2026-12-14 (basic manual HTTPS/UI acceptance). Its dedicated `https` icon uses the existing
+code-generated theme family: download arrow, tray and lock at all seven sizes.
+Button focus uses a rounded ring only for keyboard navigation; mouse clicks
+clear it and disabled buttons stay undecorated. Wi-Fi work is owner-authorized.
+The E470 photo confirms Intel Dual Band Wireless-AC 8265: `8086:24fd`, subsystem
+`8086:1130`, revision `88` (hex). Keep the photo outside the repository; retain
+only these model-level identifiers. `src/net/iwl8265_probe.h` and
+`src/drivers/iwl8265.h` implement the first narrowly matched boot wake/access
+check. It masks PCI interrupt delivery and bus mastering, maps one CSR page,
+requests NIC/clock access with bounded waits and restores host-owned/PCI state.
+The owner confirmed the corrected probe passed on the physical E470: no error,
+host/PCI state restored, radio enabled. `net wifi` reads the read-only RAM report
+`/run/wifi.txt`; probe fields are a boot snapshot, not live after Sleep/wake.
+Unknown identities are reported without hardware writes.
+ABI 32 adds syscall 239 action 20, `NET_WIFI_FIRMWARE` (zero buffer/size), exposed
+as `net wifi firmware`. This queues one INIT firmware boot per OS boot, with a
+bounded parser, service-channel DMA and legacy RX ALIVE handling. A dedicated
+worker runs with interrupts enabled; sleep is excluded during work and after an
+unverified exposed-DMA shutdown. Firmware is stopped/reset after the ALIVE test,
+PCI delivery/mastering disabled, and published DMA pages retained until reboot.
+The owner confirmed INIT ALIVE/no error/DMA-disabled on the physical E470.
+ABI 33 adds syscall 239 action 21, `NET_WIFI_NVM`, exposed as `net wifi nvm`.
+It shares the one-attempt limit with the firmware-only test, boots INIT itself,
+sets up command transport/paging and reads essential NVM sections with bounded,
+read-only requests. The owner confirmed the full NVM checkpoint passed on the
+physical E470 on 2026-12-14: INIT, paging, essential sections, hardware-section
+presence, factory-address fallback, final metadata validation and verified DMA
+shutdown. The optional MAC override was unavailable and fallback succeeded.
+The parser processes firmware status before success-data validation; error
+headers can retain a requested length without data. Initial optional-section
+read errors select fallback; required-section errors, partial-read errors,
+malformed success replies and timeouts still fail. Following upstream
+iwm/iwlwifi, returned type is diagnostic only;
+queue/index/opcode, offset, status and size bounds still match each serialized
+read. Destination sections come from requests, never returned type values.
+Bounded trailing transport bytes remain ignored; declared success bytes must
+all be present. Error payloads never enter NVM section storage. Reports include only header
+fields/rejection reason, optional error status and the address source.
+Next are bounded INIT calibration, operational-firmware bring-up and runtime
+regulatory setup before scanning. No calibration, operational firmware,
+runtime regulatory policy, scanning or connection is implemented yet.
+Reports contain metadata, protocol header diagnostics and an address-valid boolean; raw NVM,
+MAC bytes and serials never enter reports/logs/files. Private DMA buffers are
+cleared after verified shutdown; published pages remain retained until reboot.
+Use the NVM command directly on a fresh boot, without running firmware first.
+Unmodified public Intel firmware/license/provenance are pinned in
+`third_party/iwl8265/`; the kernel embeds the verified bytes. Driver adaptations
+retain BSD/ISC notices. Notices/provenance ship in both root types. Research and
+raw photos stay ignored/outside the repository. See [Wi-Fi bring-up](WIFI.md).
+The first physical probe was skipped as unsupported: an earlier photo
+transcription incorrectly used revision `78`. The new clear report confirms
+`88`; the exact match and test fixture are corrected. No PCI writes/CSR reads
+were reached in that rejected attempt. The corrected probe subsequently passed.
+Skipped reports now say restoration was unnecessary and registers
+were not read; do not interpret the original zero values as hardware failure.
+
+Browser direction: the owner accepted exploring an existing engine port and
+wants webmail, YouTube and other video sites. Netflix is explicitly deferred;
+DRM integration is not a prerequisite for the initial browser milestones.
+Proposed order is stable Wi-Fi, automatic UTC synchronization, then browser
+feasibility and staged compatibility tests. Cover embedded players, seeking,
+audio, fullscreen and adaptive streaming; site compatibility remains to be
+verified. Record modern JavaScript/webmail and streaming media as goals. See
+[browser milestones](NEXT_STEPS.md#browser-direction). Wi-Fi remains the current
+next implementation milestone; do not start a browser port during E470 testing.
+
+The downloader handles fixed/chunked bodies and authenticated close framing,
+caps files at 64 MiB, follows at most three absolute-HTTPS or root-path redirects,
+and rejects ambiguous/truncated/compressed responses. New destinations only:
+exclusive sibling temporary file, streaming, fsync/close then non-overwriting
+rename. Cancellation/normal failures attempt cleanup; forced termination or
+storage failure can leave a partial file. DNS and sockets stay nonblocking;
+crypto operations and individual filesystem calls are synchronous. No cookies,
+authentication, IPv6, proxy, resumable download, OCSP/CRL fetching or automatic
+trust updates. The PEM extract does not include browser-specific root policy.
+
+Saved QEMU UTC settings are image-local. See ignored
+`.storage-test/local-image-settings.json`; preserve the current profile through
+ordinary updates until `FRESH=1`, and never make it a universal kernel default.
+The standard image was configured through the actual QEMU `time` command.
+Diskless recovery starts unconfirmed; ISO boots using persistent USB root read
+the saved profile. Make launch targets use `QEMU_CPU=max` to expose emulated
+random instructions; a custom CPU without a source still rejects HTTPS.
+The CPU change exposed a legacy `_usb_tsc_hz()` bug: querying unsupported basic
+CPUID leaves (with no fixed subleaf) could alias XSAVE data and fabricate a tiny
+frequency. That sped up/glitched the boot ring and immediately expired wallpaper
+read deadlines. `arch/tsc_frequency.h` now gates leaf 0x15, uses subleaf zero,
+validates the ratio and shares the verified boot calibration with driver/resource
+deadlines. CPUID.16 CPU base MHz is not used as TSC frequency. The splash rebases
+after calibration and reads/advances time inside IRQ exclusion, preventing stale
+timestamps from underflowing after an interrupt renders a newer frame. Fractional
+frame time is retained. Keep the TLS-capable QEMU CPU setting; the clock handling
+is corrected. Sanitizer and qemu64/max single-/four-CPU boot regressions verify
+wallpaper loading before the desktop, matching clock/animation intervals and
+shell readiness. See [Testing](TESTING.md).
+Host security/network/package checks and all four platform-security QEMU boots
+pass, along with existing QEMU network/socket regressions. The dispatcher stays
+at 1000/1024 stack bytes. USB/ISO artifacts were refreshed and verified locally;
+tests use disposable images and do not change the owner's RTC confirmation.
+Host HTTP/URL/format tests and native TLS certificate/HTTP/UI rejection tests
+pass. See [Testing](TESTING.md).
 Shared services support automatic DHCP with renewal/rebinding,
 expiry/reacquisition and conflict probes, DNS A/CNAME resolution with a bounded
 positive TTL cache, PID-owned bounded UDP endpoints, static IPv4/ARP, ICMP echo,
@@ -64,9 +203,8 @@ Three-boot QEMU tests cover actual Settings static/DHCP saves, restored static
 addressing without premature DHCP, busy/save failure preservation, malformed-file
 fallback and no-NIC editing. Host tests cover compact layout, external changes
 preserving drafts, keyboard editing and async diagnostics. Settings declares
-ABI 28; apps using only sockets remain ABI 27. Next is physical validation of
-MSI service, reset and sleep reconnect on the selected NIC. DNS TCP fallback,
-TLS and verified physical networking remain pending. Native socket handles are separate
+ABI 28; apps using only sockets remain ABI 27. Broader physical stress testing,
+DNS TCP fallback and extended physical entropy-health/transfer validation remain pending. Basic E470 HTTPS/UI operation is owner-confirmed. Native socket handles are separate
 from VFS descriptors and are not inherited/shared; TCP bind ports 49152+ remain
 reserved for the original diagnostic client.
 

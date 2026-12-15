@@ -95,6 +95,7 @@ def main():
             assert user_number('network_probe_device_id')==({'rtl8139':0x813910ec,'e1000':0x100e8086}.get(adapter,0))
             q.monitor('sendkey ctrl-c 40');time.sleep(.6)
             q.type('net devices\n',pause=.5)
+            q.type('net wifi\n',pause=.5)
             if present:
                 q.type(f'net get 10.0.2.2 {port} /\n',pause=2)
                 response=memory(symbols['ethernet::stack']+response_at,256)

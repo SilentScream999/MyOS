@@ -1,0 +1,16 @@
+{
+  "project": "linux-firmware",
+  "tag": "20241210",
+  "files": {
+    "iwlwifi-8265-36.ucode": {
+      "url": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/20241210/iwlwifi-8265-36.ucode?format=TEXT",
+      "bytes": 2436632,
+      "sha256": "d7d84c9b6a3b1976acb97a2bec7102e24a6b5d794110c0dcbd107ab5d9877e5f"
+    },
+    "LICENCE.iwlwifi_firmware": {
+      "url": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/20241210/LICENCE.iwlwifi_firmware?format=TEXT",
+      "bytes": 2046,
+      "sha256": "16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5"
+    }
+  }
+}

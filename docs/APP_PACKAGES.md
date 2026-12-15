@@ -105,6 +105,18 @@ it also uses ABI 25 private allocation.
 Applications using syscall 240 native UDP/TCP sockets should declare `abi=27`.
 This adds concurrent streams, listening/accept, nonblocking I/O and readiness
 polling; existing applications retain their current minimum ABI requirements.
+Applications using the UTC clock or secure random-byte service declare
+`abi=31`; see [UTC and randomness](SECURE_PLATFORM.md). This does not change
+older apps' minimum ABI or add TLS automatically.
+ABI 32 adds the explicit Intel 8265 firmware-test action to syscall 239. Apps
+using `NET_WIFI_FIRMWARE` should declare `abi=32`; this does not change existing
+apps' minimum ABI. See [Wi-Fi bring-up](WIFI.md).
+ABI 33 adds `NET_WIFI_NVM` for the read-only configuration checkpoint; apps using
+that action should declare `abi=33`. Older app minimums remain unchanged.
+HTTPS Download (`https.wiz`) declares ABI 31 and links its userspace TLS runtime.
+Its embedded public trust bundle is checksum-pinned; upstream TLS and Mozilla
+CA licenses/provenance are included as package data. No test CA/private keys or
+build-host trust settings are shipped. See [HTTPS Download](HTTPS.md).
 Settings requires ABI 28 for saved Ethernet profiles and also uses ABI 25 private
 image allocation. Its Network page shares live status and diagnostics with the
 terminal controls.

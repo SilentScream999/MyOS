@@ -39,6 +39,31 @@ def inside(x, y, points):
 def desktop_symbol(name, x, y):
     """Full-size desktop silhouettes, without a padded background tile."""
     color = None
+    if name == 'https':
+        # Download tray and a broad arrow, with a gold lock for verified HTTPS.
+        # Match the native app set's shaded silhouettes and transparent margin.
+        tray = [(5,40),(12,40),(12,51),(49,51),(49,40),(56,40),(56,55),(52,59),(9,59),(5,55)]
+        if inside(x,y,tray):
+            color = (116,96,160) if y < 54 else (80,65,121)
+        if 8 <= x <= 53 and 54 <= y <= 56:
+            color = (166,145,207)
+        arrow = [(23,6),(35,6),(35,25),(46,25),(29,44),(12,25),(23,25)]
+        if inside(x,y,arrow):
+            t = max(0,min(1,(y-6)/38))
+            color = (round(113-53*t),round(211-61*t),round(224-40*t))
+        if 24 <= x <= 26 and 8 <= y <= 27:
+            color = (169,236,240)
+        shackle = math.hypot(x-49,y-37)
+        if y <= 40 and 5 <= shackle <= 8:
+            color = (239,214,158) if x < 49 else (180,145,87)
+        if inside(x,y,[(39,39),(59,39),(61,41),(61,57),(59,59),(39,59),(37,57),(37,41)]):
+            t = max(0,min(1,(y-39)/20))
+            color = (round(255-31*t),round(217-53*t),round(138-63*t))
+        if 40 <= x <= 58 and 40 <= y <= 42:
+            color = (255,234,179)
+        if math.hypot(x-49,y-48) < 2.2 or (48 <= x <= 50 and 48 <= y <= 53):
+            color = (91,72,75)
+        return color
     if name == 'file_search':
         color = desktop_symbol('explorer', x, y)
         radius = math.hypot(x-39, y-35)
@@ -200,7 +225,7 @@ def icon(name, size):
             for sy in range(4):
                 for sx in range(4):
                     x, y = (px+(sx+.5)/4)*64/size, (py+(sy+.5)/4)*64/size
-                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager'):
+                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https'):
                         color = desktop_symbol(name, x, y)
                         if color is not None:
                             for i in range(3): sums[i] += color[i]
@@ -242,7 +267,7 @@ def icon(name, size):
 
 
 def main():
-    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager')
+    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=names, help='Regenerate one icon family')
     args = parser.parse_args()

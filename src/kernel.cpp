@@ -1769,6 +1769,10 @@ extern "C" void kmain(void) {
 
 	// LAPIC/HPET fallback needs MMIO mappings, so start the timer after PMM/VMM.
 	init_boot_timer();
+    // All driver/resource deadlines use the same measured clock as the timer
+    // and scheduler. Retire the early estimate and rebase the animation once.
+    g_usb_tsc_frequency.publish(tsc_hz);
+    boot_splash_set_frequency(_usb_tsc_hz());
 	boot_splash_stage("[boot] Initializing PS/2 input...");
 	synaptics_init();
 	ps2kb_init();
@@ -1822,6 +1826,7 @@ extern "C" void kmain(void) {
     vnode* runtime_tmp = vfs_namei("/tmp");
     vnode* runtime_run = vfs_namei("/run");
     battery_acpi::attach_report(runtime_run?ramfs_create(runtime_run,"battery.txt"):nullptr);
+    wifi::attach_report(runtime_run?ramfs_create(runtime_run,"wifi.txt"):nullptr);
     file runtime_log{};
     if (vfs_open("/run/boot.log", 0x41, &runtime_log) == 0) {
         runtime_log.vn->ops = &klog_vfs_ops;
@@ -1961,6 +1966,7 @@ extern "C" void kmain(void) {
     trace_nvidia_power("GPU PCI power snapshot: boot");
 #endif
     if(ethernet::ready)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
+    if(wifi::found)scheduler_add_task(task_create(wifi::service,16,"Wi-Fi firmware test"));
 #ifdef NETWORK_IRQ_TEST
     scheduler_add_task(task_create(network_irq_test::run,16,"Network IRQ test"));
 #endif
@@ -2091,6 +2097,7 @@ extern "C" void kmain(void) {
             if (candidate) {
                 vfs_mount_root(candidate);
                 battery_acpi::restore_report_mount();
+                wifi::restore_report_mount();
             }
             file marker{};
             char signature[12] = {};
@@ -2136,6 +2143,7 @@ extern "C" void kmain(void) {
                 print((char*)"[storage] System signature, init file or runtime mounts unavailable.");
                 vfs_mount_root(recovery_root);
                 battery_acpi::restore_report_mount();
+                wifi::restore_report_mount();
                 if (ext4_candidate.mounted) wy_ext4_unmount(&ext4_candidate);
             }
         }
@@ -2151,6 +2159,8 @@ extern "C" void kmain(void) {
     if (!wallpaper_loaded) {
         wallpaper_loaded = true;
         ethernet::load_profile(disk_root_active);
+        platform_service::load(disk_root_active);
+        wifi::boot_probe();
 #if BOOT_DIAGNOSTICS
         uint64_t font_started = rdtsc();
 #endif
@@ -2253,6 +2263,7 @@ extern "C" void kmain(void) {
             // Failed disk shell: enter the complete RAM recovery environment.
             vfs_mount_root(recovery_root);
             battery_acpi::restore_report_mount();
+            wifi::restore_report_mount();
             disk_root_active = false;
             g_resources_refresh=true; g_resources_requested=true; ++g_resource_demand_generation;
             print((char*)"[storage] Disk terminal failed; RAM recovery mode.");

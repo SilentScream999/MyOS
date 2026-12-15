@@ -13,6 +13,25 @@ static long net(unsigned action,void* p,unsigned bytes){return call(SYS_NETWORK,
 static void pause_ms(unsigned ms){call(35,ms,0,0);}
 static void finish(unsigned result){network_probe_result=result;for(;;)pause_ms(100);}
 static void check(int condition,unsigned code){if(!condition)finish(code);}
+static int contains(const char* bytes,unsigned length,const char* text){
+    for(unsigned i=0;i<length;++i){unsigned j=0;while(text[j]&&i+j<length&&bytes[i+j]==text[j])++j;if(!text[j])return 1;}return 0;
+}
+static void check_wifi_report(void){
+    check(net(NET_WIFI_FIRMWARE,(void*)1,0)==-1,97);
+    check(net(NET_WIFI_FIRMWARE,0,1)==-1,98);
+    check(net(NET_WIFI_FIRMWARE,0,0)==-3,99);
+    check(net(NET_WIFI_NVM,(void*)1,0)==-1,100);
+    check(net(NET_WIFI_NVM,0,1)==-1,101);
+    check(net(NET_WIFI_NVM,0,0)==-3,102);
+    long fd=call(2,(uint64_t)"/run/wifi.txt",0,0);check(fd>=0,90);
+    long length=call(0,(uint64_t)fd,(uint64_t)response,sizeof(response));check(length>0&&length<=2048,91);
+    check(contains(response,(unsigned)length,"Wyzar Wi-Fi bring-up v1"),92);
+    check(contains(response,(unsigned)length,"no Intel 8265 PCI candidate found"),93);
+    check(contains(response,(unsigned)length,"Scanning/joining is not implemented yet"),94);
+    check(call(0,(uint64_t)fd,(uint64_t)response,1)==0,95);call(3,(uint64_t)fd,0,0);
+    fd=call(2,(uint64_t)"/run/wifi.txt",1,0);
+    if(fd>=0){check(call(1,(uint64_t)fd,(uint64_t)"X",1)<=0,96);call(3,(uint64_t)fd,0,0);}
+}
 static void check_inventory(void){
     check(net(NET_RUNTIME_GET,(void*)0xffff800000000000ull,sizeof(runtime_info))==-1,68);
     check(net(NET_RUNTIME_GET,&runtime_info,sizeof(runtime_info)-1)==-1,69);
@@ -62,7 +81,7 @@ void _start(void){
     check(net(NET_INFO,&info,sizeof(info))==0,10);
     check(net(NET_INFO,(void*)0xffff800000000000ull,sizeof(info))==-1,11);
     check(net(NET_INFO,&info,sizeof(info)-1)==-1,12);
-    check_inventory();
+    check_inventory();check_wifi_report();
     if(!info.available){check(net(NET_PING,&request,sizeof(request))==-3,13);check(net(NET_RESET,0,0)==-3,72);finish(0x600e);}
     check(info.link,14);
     NetworkDetails details;
