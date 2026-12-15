@@ -47,12 +47,12 @@ static NetworkDevice device(){NetworkDevice d{};d.vendor_id=0x8086;d.device_id=0
     d.subsystem_device=0x1130;d.revision=0x88;d.base_class=2;d.subclass=0x80;d.bars[0]=0xf2000004;
     d.pm_cap=0x40;d.msi_cap=0x50;d.msix_cap=0x60;d.pcie_cap=0x70;return d;}
 struct Io {
-    Pci& pci;const fw::Image& image;std::vector<uint8_t>& memory;uint64_t physical,clock=0;
+    Pci& pci;const fw::Image& image;const fw::Image* current_image;std::vector<uint8_t>& memory;uint64_t physical,clock=0;
     std::array<uint32_t,2048> registers{};unsigned maps=0,writes=0,resets=0,prph_address=0;
     unsigned section_index=0,section_offset=0,chunk_count=0;uint32_t extended=0;
     bool no_clock=false,blocked=false,bad_revision=false,rx_busy=false,dma_stall=false,no_alive=false;
     bool bad_alive=false,reject_alive=false,firmware_error=false,disappear=false,unavailable=false;
-    explicit Io(Pci& p,const fw::Image& fw,std::vector<uint8_t>& bytes,uint64_t address):pci(p),image(fw),memory(bytes),physical(address){
+    explicit Io(Pci& p,const fw::Image& fw,std::vector<uint8_t>& bytes,uint64_t address):pci(p),image(fw),current_image(&fw),memory(bytes),physical(address){
         registers[hw_rev/4]=0x230;registers[gp/4]=radio_enabled;registers[0x1c44/4]=0x1000000;
     }
     uint64_t now_us(){return clock;}
@@ -71,7 +71,7 @@ struct Io {
         if(at==0x444||at==0x448){prph_address=(value&0xfffff)|0xa00000;return;}
         if(at==0x44c){if(prph_address==0xa01ff8)extended=value;return;}
         registers[at/4]=value;
-        if(at==reset&&value==0x80){++resets;registers[gp/4]=radio_enabled;registers[8/4]=registers[0x10/4]=0;}
+        if(at==reset&&value==0x80){++resets;registers[gp/4]=radio_enabled;registers[8/4]=registers[0x10/4]=registers[0x1af0/4]=0;}
         if(at==0x1c00&&(value&0x80000000)){
             assert(pci.r16(4)&4);assert(registers[0x1bc4/4]==(physical+fw::rx_descriptors)>>8);
             assert(registers[0x1bc0/4]==(physical+fw::rx_status)>>4);
@@ -81,8 +81,8 @@ struct Io {
             assert(pci.r16(4)&4);assert(!(pci.r16(0x52)&1)&&!(pci.r16(0x62)&0x8000));
             unsigned length=registers[0x194c/4]&0xfffff;
             uint64_t source=registers[0x1948/4]|((uint64_t)(registers[0x194c/4]>>28)<<32);assert(source==physical);
-            if(section_index==image.cpu_split)++section_index;
-            assert(section_index<image.paging_split);const auto& section=image.init[section_index];
+            if(section_index==current_image->cpu_split)++section_index;
+            assert(section_index<current_image->paging_split);const auto& section=current_image->init[section_index];
             unsigned expected=section.size-section_offset;if(expected>fw::chunk_bytes)expected=fw::chunk_bytes;
             assert(length==expected&&registers[0x19c8/4]==section.address+section_offset);
             bool is_extended=registers[0x19c8/4]>=0x40000&&registers[0x19c8/4]<=0x57fff;assert(bool(extended&1)==is_extended);

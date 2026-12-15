@@ -102,9 +102,61 @@ read. Destination sections come from requests, never returned type values.
 Bounded trailing transport bytes remain ignored; declared success bytes must
 all be present. Error payloads never enter NVM section storage. Reports include only header
 fields/rejection reason, optional error status and the address source.
-Next are bounded INIT calibration, operational-firmware bring-up and runtime
-regulatory setup before scanning. No calibration, operational firmware,
-runtime regulatory policy, scanning or connection is implemented yet.
+The user authorized the remaining path through scanning and secure joining and
+confirmed Canada and WPA2-Personal/AES-CCMP as the first target. Do not ask for
+SSID/passphrase in chat. Baseline platform/HTTPS/NVM work and privacy cleanup
+were pushed to main as `0d5aa9c`. ABI 34 runtime work is local and physically accepted on
+2026-12-15: calibration, operational ALIVE/paging, replay, regulatory discovery
+and verified DMA shutdown. Firmware domain was world, with 15 passive and zero
+active candidates; no raw report or device address is retained in the repository. It collects bounded INIT calibration notifications, verifies stop,
+reboots the separate operational image, sets up paging, replays the private
+PHY database and queries the firmware regulatory domain. Host CA is an added
+restricted channel subset, not a forged firmware location or a global default.
+World-domain results allow passive candidates only; no scan/join/data command
+is implemented in this checkpoint. Runtime pages remain owned across the
+internal restart and quarantined until reboot, with private contents cleared
+after verified final shutdown. Radio disable is checked during both phases.
+Scanning/secure joining and shared IPv4 integration remain authorized follow-ups
+after each physical gate; do not describe wireless connectivity as done.
+An independent bounded beacon/RSN parser and private 32-entry BSS table are now
+in `src/net/wifi_scan.h`, with sanitizer tests and synthetic addresses/SSIDs.
+ABI 35 now connects it to passive UMAC scanning and validated legacy RX status,
+CRC and trusted channel metadata (`src/net/iwl8265_scan.h`). The owner confirmed
+physical scan acceptance on 2026-12-15: ready setup/auxiliary, completion, valid
+beacons/private local results, no checkpoint error and verified DMA shutdown.
+Reproduction: fresh boot, `net wifi scan CA` directly, wait, `net wifi`.
+`net wifi networks` in the same Terminal displays a process-owned RAM snapshot.
+No scan rows enter reports/files; failures/Sleep/departed-owner detection clear
+them, and queries enforce ownership and generation. Passive flags/dwell/SSID
+masks disable probes and passive-to-active conversion. Firmware-origin MCC
+hints use their actual source, never forged AP/BIOS/test location. Joining is
+still unimplemented. These ABI 34/35 changes remain local after `0d5aa9c`.
+The ABI 35 ISO, existing USB and USB ZIP are refreshed; confirmed +360 clock
+correction is preserved. Sanitizer, package, stack-budget, three QEMU network
+cases and stock ISO/USB boot checks pass. Exact artifacts/notices/HTTPS and
+ZIP CRC were verified. Next: resolve the firmware regulatory TX gate, then
+continue the authorized secure-association work and shared interface integration.
+The accepted scan still selected world/zero active candidates after a firmware
+country notification. Do not force a firmware country or transmit on this
+result. Keep a local masked passphrase prompt/RAM-only credentials as the first
+join UI; never ask for SSID/password in chat or import actual identifiers.
+The first passive E470 attempt then failed at auxiliary ADD_STA 18 with a
+firmware fault, before scan setup/RX; runtime still passed and final DMA stop
+was verified. Corrected a definite protocol mismatch: STA_TYPE API bit 30 is
+advertised by the pinned image independently of legacy RX. ADD_STA metadata
+version 10 requires 48 bytes and AUX_ACTIVITY at byte 35; the old candidate
+sent the 44-byte v7 form. The new candidate validates metadata, selects v10 or
+legacy v7 from STA_TYPE, and adds auxiliary API/size/status diagnostics. Models
+exercise both versions and reject mismatches. The owner subsequently confirmed
+the corrected candidate passed passive scanning on the E470; joining remains
+unimplemented and unvalidated.
+The station-format candidate and USB ZIP are refreshed, with sanitizer and
+same-step firmware-fault cleanup tests, offline layout checks, stack budgets,
+stock ISO/USB boots and artifact/clock/notice checks passing. The accepted
+fresh-boot flow is `net wifi scan CA`; do not run runtime first. The raw report
+stays on the owner's external drive and is not imported into Git.
+It classifies the agreed PSK/CCMP target without treating unsupported suites or
+required protection as an open fallback; it does not authenticate or retain keys.
 Reports contain metadata, protocol header diagnostics and an address-valid boolean; raw NVM,
 MAC bytes and serials never enter reports/logs/files. Private DMA buffers are
 cleared after verified shutdown; published pages remain retained until reboot.

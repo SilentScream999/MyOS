@@ -39,6 +39,11 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
     using Base::error;using Base::read;using Base::update;using Base::wait;using Base::deadline;
     using Base::lock_mac;using Base::prph_read;using Base::prph_write;using Base::prph_update;
     Summary summary{};unsigned capacity=0,command_index=0,response_length=0;
+    unsigned reply_limit=chunk_size+8;
+    void* notification_context=nullptr;
+    // -1 rejects a known malformed notification, 0 leaves a command reply,
+    // 1 consumes a known asynchronous notification (as upstream dispatch does).
+    int (*notification_handler)(void*,unsigned,unsigned,const uint8_t*,unsigned)=nullptr;
     unsigned section_lengths[5]{};
     Readout(Pci& pci,Io& io,const NetworkDevice& device,const Image& image,uint8_t* bytes,uint64_t physical,unsigned size):
         Base(pci,io,device,image,bytes,physical),capacity(size){}
@@ -66,8 +71,9 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
         for(unsigned slot=0;slot<rx_current;++slot)clear(rx_buffers+slot*4096,4096);
         refill();return true;
     }
-    bool receive(unsigned opcode,unsigned group,unsigned index){
-        for(unsigned elapsed=0;elapsed<1000000;elapsed+=50){
+    bool receive(unsigned opcode,unsigned group,unsigned index,bool* complete=nullptr,unsigned timeout=1000000,unsigned timeout_error=command_timeout){
+        if(complete&&*complete)return true;
+        for(unsigned elapsed=0;elapsed<timeout;elapsed+=50){
             if(!deadline()||!Base::events())return false;io.acquire();
             unsigned producer=*(volatile uint16_t*)(memory+rx_status)&0xfff;
             if(producer>=rx_count)return error(bad_notification);
@@ -76,10 +82,14 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
                 for(unsigned at=0;at+8<=4096;){
                     uint32_t status=le32(bytes+at);if(!status||status==0x55550000)break;
                     unsigned length=status&0x3fff;if(length<4||length>4096-at-4)return error(bad_notification);
-                    if(bytes[at+7]==9&&bytes[at+6]==index){
+                    int notification=notification_handler?notification_handler(notification_context,bytes[at+4],bytes[at+5]&0x3f,bytes+at+8,length-4):0;
+                    if(notification<0)return false;
+                    if(!notification&&!complete&&bytes[at+7]==9&&bytes[at+6]==index){
                         unsigned reply_group=bytes[at+5]&0x3f;
-                        bool same_group=reply_group==group||(opcode==0x4f&&group==1&&reply_group==0);
-                        if(matched||bytes[at+4]!=opcode||!same_group||length-4>chunk_size+8)return error(bad_notification);
+                        // ALWAYS_LONG_GROUP commands can receive a legacy
+                        // narrow acknowledgement. Other groups stay exact.
+                        bool same_group=reply_group==group||(group==1&&reply_group==0);
+                        if(matched||bytes[at+4]!=opcode||!same_group||length-4>reply_limit)return error(bad_notification);
                         if(bytes[at+5]&0x40)return error(command_rejected);
                         response_length=length-4;
                         for(unsigned i=0;i<response_length;++i)memory[reply_buffer+i]=bytes[at+8+i];
@@ -89,15 +99,23 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
                 }
                 clear(rx_buffers+rx_current*4096,4096);rx_current=(rx_current+1)&255;refill();
                 if(matched){++summary.commands;return true;}
+                if(complete&&*complete)return true;
             }
             io.delay_us(50);
-        }return error(command_timeout);
+        }return error(timeout_error);
     }
     bool command(unsigned opcode,unsigned group,const uint8_t* payload,unsigned length){
         // Keep this bring-up path read-only and incapable of issuing RF commands.
         if(!payload||!((opcode==0x4f&&group==1&&length==144)||(opcode==0x88&&!group&&length==8&&payload[0]==0&&payload[1]==0)))return error(command_rejected);
+        return send_command(opcode,group,payload,length);
+    }
+    // Trusted backend transport; public actions retain their own narrow command
+    // allowlists. No user-supplied opcode or payload reaches this method.
+    bool send_command(unsigned opcode,unsigned group,const uint8_t* payload,unsigned length){
+        unsigned header=group?8:4;
+        if(!payload||length>4095-header||reply_limit>4088)return error(command_rejected);
         if(!deadline()||!lock_mac())return false;
-        unsigned header=group?8:4;clear(command_buffer,4096);response_length=0;
+        clear(command_buffer,4096);response_length=0;
         uint8_t* bytes=memory+command_buffer;bytes[0]=opcode;bytes[1]=group;bytes[2]=command_index;bytes[3]=9;
         if(group)store16(bytes+4,(uint16_t)length);
         for(unsigned i=0;i<length;++i)bytes[header+i]=payload[i];
@@ -171,7 +189,7 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
         if(offset)++summary.sections;else if(!optional)return error(nvm_invalid);
         return true;
     }
-    bool parse_configuration(){
+    bool parse_configuration(uint8_t* address_out=nullptr){
         const uint8_t* software=memory;const uint8_t* regulatory=memory+section_capacity;
         const uint8_t* phy=memory+2*section_capacity;
         if(section_lengths[0]<10||section_lengths[2]<8)return error(nvm_invalid);
@@ -193,9 +211,14 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
             summary.address_valid=valid_address(address);
             summary.address_from_factory=summary.address_valid;
         }
+        if(summary.address_valid&&address_out)for(unsigned i=0;i<6;++i)address_out[i]=address[i];
         // Address bytes never enter Summary, boot logs, the VFS report or disk.
         for(unsigned i=0;i<6;++i)((volatile uint8_t*)address)[i]=0;
         if(!summary.address_valid)return error(nvm_invalid);summary.configuration_valid=true;return true;
+    }
+    bool read_essential(uint8_t* address_out=nullptr){
+        result.stage=nvm_read;
+        return read_section(1,0)&&read_section(3,1)&&read_section(12,2)&&read_section(11,3,true)&&parse_configuration(address_out);
     }
     BootResult run(){
         unsigned required=allocation_bytes(image);
@@ -203,8 +226,7 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
         if(!required||capacity<required||!memory||!physical||physical>((1ull<<36)-required)){
             result.stage=validating;error(bad_dma);
         }else if(Base::start()&&initialize_commands()&&configure_paging()){
-            result.stage=nvm_read;
-            good=read_section(1,0)&&read_section(3,1)&&read_section(12,2)&&read_section(11,3,true)&&parse_configuration();
+            good=read_essential();
         }
         auto finished=Base::finish(good);
         if(finished.dma_disabled){

@@ -23,9 +23,10 @@ inline bool section_range(uint32_t address,uint32_t size){
     for(const auto& range:ranges)if(address>=range[0]&&address<range[1]&&size<=range[1]-address)return true;
     return false;
 }
-inline Error parse(const uint8_t* bytes,size_t size,Image& image){
+inline Error parse(const uint8_t* bytes,size_t size,Image& image,unsigned section_kind=20){
     image={};
     if(!bytes||size<88||size>max_file)return short_file;
+    if(section_kind!=19&&section_kind!=20)return metadata;
     if(le32(bytes)||le32(bytes+4)!=0x0a4c5749||le32(bytes+72)!=36)return header;
     bool cpus=false,phy=false,version=false,paging=false,split=false,page_split=false;
     unsigned count=0,tlvs=0;size_t at=88;
@@ -41,7 +42,7 @@ inline Error parse(const uint8_t* bytes,size_t size,Image& image){
         else if(kind==36){
             if(version)return duplicate;version=true;if(length!=12||le32(value)!=36)return metadata;
             image.major=le32(value);image.minor=le32(value+4);image.serial=le32(value+8);
-        }else if(kind==20){
+        }else if(kind==section_kind){
             if(length<4||count==max_sections)return section_bounds;
             uint32_t address=le32(value),payload=length-4;
             if(address==cpu_separator){

@@ -86,8 +86,91 @@ validity and DMA-disabled state. No raw section dump or hardware MAC is needed.
 The owner confirmed this full checkpoint passed on the physical E470 on
 2026-12-14, including optional-override fallback to factory registers, final
 metadata validation, paging and verified DMA shutdown. This is one diagnostic
-checkpoint acceptance, not sustained wireless operation. Calibration, runtime
-regulatory policy, operational firmware and scanning/joining remain future stages.
+checkpoint acceptance, not sustained wireless operation. The combined runtime
+checkpoint below subsequently passed on hardware; passive scanning is the next
+hardware gate and secure joining remains a future stage.
+
+## Intel 8265 calibration/operational checkpoint
+
+`make test-wifi` also parses the pinned operational image and calibration TLVs,
+models both firmware boots and the verified stop/restart between them, and
+checks asynchronous PHY records before/after command acknowledgements. It covers
+record bounds, duplicate updates, descending channel-group notifications,
+full-size RX/PHY commands, incomplete calibration, deadlines, radio changes,
+calibration replay rejection and shutdown failures in either phase. Regulatory
+tests cover exact response bounds, invalid countries/counts, empty channel maps,
+NVM/firmware/host intersection, world-domain TX exclusion and DFS exclusion.
+Private buffers must clear after verified shutdown and remain retained when
+shutdown is uncertain. All addresses and calibration records in tests are
+synthetic. Existing probe/INIT/NVM sanitizer regressions remain required.
+
+Native QEMU tests cover action 22's structure/version/reserved/country/page
+checks and unavailable-adapter results. They do not emulate an 8265 or prove
+calibration/radio behavior. For physical acceptance, refresh the USB, boot
+fresh, run `net wifi runtime CA` directly, wait several seconds, then `net wifi`.
+Record calibration, operational ALIVE/paging, replay, regulatory discovery,
+checkpoint error and verified DMA shutdown. The complete checkpoint should
+stop without scanning/joining or changing the wired profile. Keep its raw
+report and any screenshots local. The owner confirmed the full runtime
+checkpoint passed on the physical E470 on 2026-12-15. Firmware domain was world
+with 15 passive candidates and zero active candidates. This establishes the
+tested startup/calibration path, not a working wireless connection.
+
+The scan-parser host tests cover beacon/probe framing, truncated/duplicate IEs,
+SSID/channel bounds, RSN suite counts, CCMP/PSK selection, protected-management
+requirements, unsupported/no-pairwise modes, table limits/expiry, hidden SSIDs,
+escaped labels, clearing private rows and deterministic mutations. All frames
+and identities are synthetic; no physical scan capture is a fixture. Passing
+these parser tests alone does not establish radio behavior or a secure handshake.
+
+## Intel 8265 passive scan checkpoint
+
+ABI 35 adds scan action 23 and owner-only result query action 24. Sanitizer
+models check pinned command versions, auxiliary queue/station and PHY setup,
+zero active dwell/SSID masks, disabled passive-to-active conversion, legacy ACKs,
+CRC/status and RX bounds, malformed management frames, completion before ACK,
+wrong UID/status, radio disable, deadlines, trusted firmware MCC notifications,
+shutdown failure, buffer clearing and result ownership/generation/index bounds.
+All identifiers and frames are synthetic. Native QEMU network tests check the
+new structures, invalid pages/version/reserved fields, unavailable adapters and
+terminal commands on wired/unsupported/no-NIC boots. QEMU does not emulate the
+Intel card.
+
+The owner confirmed physical scan acceptance on 2026-12-15: auxiliary/setup
+ready, completed passive scan, valid beacons and local results, no checkpoint
+error and verified DMA shutdown. To reproduce, refresh the USB and boot fresh; run
+`net wifi scan CA` directly, wait several seconds, then `net wifi`. Expected
+results are passive scan passed, scan status 01, no checkpoint error and DMA
+disabled. Use `net wifi networks` in the same Terminal for local results. Share
+only the metadata report, not network names or BSSIDs. No join/key/data command
+is implemented, and this attempt stops the controller after collecting results.
+
+The 2026-12-15 candidate passes `make test-wifi` (ASan/UBSan), package tests,
+the syscall stack budget, all three QEMU network cases and stock ISO/USB boots.
+Scan/station/PHY/RX wire sizes and offsets were independently checked against
+the cached public FreeBSD definitions. The refreshed ISO/USB boot contents
+match the kernel, shell and initrd; firmware notices and the production HTTPS
+package match source, the USB retains its confirmed +360 RTC correction, and
+the refreshed USB ZIP passes its CRC check. The local privacy review found only
+public upstream author addresses in added license notices, with no raw reports,
+actual network names, device addresses or credentials included in pending
+source changes. Test identities remain synthetic.
+
+The first physical passive attempt passed runtime/calibration/regulatory
+startup but failed with a firmware fault at auxiliary ADD_STA 18, before RX;
+DMA shutdown was verified. A subsequent candidate fixes station API selection:
+the pinned image advertises STA_TYPE and ADD_STA v10 even with legacy RX, so
+it requires the extended 48-byte body and AUX_ACTIVITY type. Models check
+v10, the separate v7 branch and inconsistent/unsupported versions; the offline
+upstream-layout oracle checks both sizes and the station-type offset. The revised
+candidate subsequently passed on the physical E470. Raw diagnostic files remain
+outside Git. The firmware still selected the world domain with zero active
+candidates, so regulatory TX validation remains a separate gate before joining.
+The station-format candidate passes the complete Wi-Fi sanitizer suite and an
+additional same-step firmware-fault cleanup regression, independent v7/v10
+layout checks, stack budgets and stock ISO/USB boots. Images and the CRC-checked
+USB ZIP are refreshed; exact notices, HTTPS package and confirmed +360 RTC
+correction remain verified. No public ABI or app minimum changed for this fix.
 
 ## Boot clock, splash pacing and wallpaper regression
 

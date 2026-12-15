@@ -1,6 +1,6 @@
 # Wi-Fi bring-up
 
-Updated 2026-12-14. Wi-Fi is the active next networking project, authorized after
+Updated 2026-12-15. Wi-Fi is the active next networking project, authorized after
 the owner's successful physical E470 HTTPS/UI test. Wireless connectivity is
 not implemented yet. The inventory photo confirms Intel Dual Band Wireless-AC
 8265: `8086:24fd`, subsystem `8086:1130`, PCI revision `88` (hex). The photo stays
@@ -140,16 +140,130 @@ Reports retain only the optional error status and address source, never the
 address value. Paging accepts its narrow legacy/long-group acknowledgement
 forms while retaining the command queue/index/opcode checks.
 
+## Calibration and operational checkpoint
+
+ABI 34 adds the explicit `net wifi runtime CA` command. On a fresh boot run it
+directly, wait several seconds, then run `net wifi`. It includes the accepted
+INIT/NVM steps, so do not run a different Wi-Fi checkpoint first. The owner
+confirmed this checkpoint passed on the physical E470 on 2026-12-15:
+INIT calibration, operational ALIVE/paging, calibration replay, regulatory
+discovery and verified final DMA shutdown. The firmware reported the world
+domain, with 15 passive candidates and zero active candidates in the host subset.
+Only these sanitized outcomes are retained; the raw report stays local.
+
+The worker sends valid-antenna and PHY configuration commands using the pinned
+firmware's INIT calibration defaults. It collects bounded PHY database records
+and requires INIT completion plus complete, contiguous channel groups. A radio
+switch change, malformed record, firmware fault or deadline stops the attempt.
+Command replies and unsolicited calibration notifications may interleave; both
+are processed before RX slots are returned to the device.
+
+After verified DMA shutdown, the same owned allocation is reused to boot the
+container's separate operational image. The worker initializes its command
+queue/paging, configures coexistence/antennas, replays the private calibration
+records and sends operational PHY defaults. The two phases each retain the
+ten-second bootstrap deadline; calibration completion has a three-second wait.
+The diagnostic retains about 2.4 MiB until reboot. It never returns published
+pages to the general allocator, including across the internal restart. Private
+NVM, address and calibration contents are cleared after verified final shutdown.
+
+Regulatory discovery queries the firmware's current domain with the upstream
+GET_CURRENT flow. The host's explicitly requested Canada setting restricts the
+initial subset to channels 1–11 and 36/40/44/48, intersected with supported bands,
+NVM validity and the returned firmware map. It does not forge a BIOS/cellular
+location or use the OEM MCC test API. A world domain may provide passive
+candidates but contributes no active candidates. Active candidate counts also
+require firmware domain CA, both active flags and no radar/DFS restrictions.
+These are discovery results, not permission to send network traffic.
+
+Look for `Runtime checkpoint: passed`, `INIT calibration: passed`,
+`Operational ALIVE: yes`, `Operational paging: yes`, `Calibration replay: passed`,
+`Regulatory discovery: passed`, `Checkpoint error: none` and
+`Firmware DMA disabled: yes`. Failure reports include phase, last command,
+record counts and protocol header fields, never calibration bytes or addresses.
+The worker stops after this checkpoint; scanning and joining need subsequent
+hardware validation and implementation. The agreed first join target is
+WPA2-Personal with AES/CCMP. WPA3 is a later extension; no credentials should be
+sent through chat or written into source/tests/reports.
+
+The scan-result parser (`src/net/wifi_scan.h`) is implemented and host-tested,
+and the new passive checkpoint connects it to validated legacy RX frames. It bounds management
+frames/IEs, classifies RSN suites and required protection, keeps at most 32
+private BSS entries, expires stale entries and escapes nonprintable SSID bytes
+for local display. Open/WEP/WPA1, non-CCMP, enterprise/SAE-only and
+required unsupported protection are not classified as the supported WPA2 target.
+The parser stores no passphrases, keys or PMKIDs and exports no identifiers to
+`/run/wifi.txt`. It does not implement the WPA2 handshake.
+
+## Passive discovery checkpoint
+
+ABI 35 adds `net wifi scan CA`. Run it directly on a fresh boot, without first
+running a firmware/NVM/runtime command; all share one attempt per boot. It
+includes the accepted calibration/operational steps, configures an empty
+auxiliary queue/station and PHY contexts, then requests one undirected passive
+UMAC scan. The channel list remains restricted to the 15-channel host subset
+intersected with NVM, supported bands and the firmware map. Active dwell and
+SSID selection masks are zero, and passive-to-active conversion is disabled.
+The probe template is never selected for transmission. No association, key or
+network-data command is exposed. A scan has a four-second completion deadline.
+
+After several seconds run `net wifi`. Expected metadata includes `Passive scan:
+passed`, scan status `01`, `Checkpoint error: none` and `Firmware DMA
+disabled: yes`. RX processing bounds PHY/MPDU lengths, checks CRC/status and
+uses the trusted receive channel before parsing management frames. Firmware
+country notifications may trigger a fresh regulatory query using their actual
+source; AP Country IEs do not directly authorize transmission. Even a returned
+Canada map does not bypass the later association/security gates.
+
+In the same Terminal, `net wifi networks` displays the private snapshot with
+escaped names, channel, signal and security classification. At most 32 rows
+remain in kernel RAM; another process cannot retrieve them. Rows are cleared
+on failed scans, Sleep, a new job, or when a departed owner is detected. Results
+are published only after verified DMA shutdown. The metadata report contains
+counts/status only and never SSIDs, BSSIDs or credentials. Do not share the
+network-list output or use actual networks as public fixtures.
+
+The owner confirmed passive scanning passed on the physical E470 on 2026-12-15:
+auxiliary/scan setup ready, successful completion, valid received beacons,
+private local results, no checkpoint error and verified final DMA shutdown.
+The raw report and network identifiers remain outside Git. The first physical
+attempt passed runtime bring-up but hit a
+firmware fault at auxiliary ADD_STA (command 18), before scan setup or received
+frames; final DMA shutdown was verified. The pinned image advertises STA_TYPE
+API bit 30 and ADD_STA v10. The candidate now selects its 48-byte command and
+AUX_ACTIVITY type even with legacy RX, instead of incorrectly tying that choice
+to the RX API. Metadata/version mismatches fail before scan commands. Host tests
+cover v10, the separate legacy v7 branch and mismatched/unsupported versions;
+the revised candidate subsequently passed on hardware. Auxiliary API/size/status
+appear in the metadata report, without any station address.
+Zero results after a completed scan can also mean no visible AP in the subset.
+Secure joining and continuous wireless networking remain subsequent stages.
+
+The accepted scan still returned the world firmware domain and zero active
+channel candidates, including after a firmware-origin country notification.
+Before authentication/association or network TX, implement and validate the
+remaining location-aware regulatory flow and require a permitted channel from
+the NVM/firmware/host intersection. Do not force CA through a forged firmware
+location, test API or an unchecked AP Country IE. This result establishes
+passive discovery, not transmission permission or a working connection.
+
+The diagnostic list keeps one row per BSSID. Repeated names across different
+access points/radios are therefore retained. A later user-facing list can group
+by raw SSID and compatible security while preserving individual candidates for
+selection; a shared name alone is not proof of a shared trusted network.
+
 ## Implementation stages
 
 1. Wake/access and state restoration: owner-confirmed on the physical E470.
 2. INIT firmware/ALIVE with verified DMA shutdown: owner-confirmed on the E470.
    Paging, essential NVM reads, optional-section fallback and final metadata
-   validation also passed on the physical E470. Next implement bounded INIT
-   calibration and operational-firmware bring-up, then runtime regulatory setup
-   before scanning or transmitting network traffic.
-3. Implement scanning and bounded result handling, then secure association with
-   an explicitly supported security mode. Report unsupported modes and failed
+   validation also passed on the physical E470. Bounded INIT calibration,
+   operational-firmware bring-up and regulatory discovery passed in the runtime
+   checkpoint on the physical E470 on 2026-12-15.
+3. Passive scanning and bounded local results passed on the E470. Resolve the
+   remaining firmware regulatory/TX gate, then implement secure association
+   for WPA2-Personal/AES-CCMP, with a local masked passphrase prompt and RAM-only
+   credentials initially. Report unsupported modes and failed
    authentication; never silently downgrade to an open network.
 4. Integrate the working wireless link with existing IPv4, DHCP, DNS, sockets
    and HTTPS. Define explicit wired/wireless interface selection and profile
@@ -169,7 +283,7 @@ services. Hardware selection, interrupts, recovery and profile handling are
 currently coupled in `src/drivers/rtl8139.h`; define the shared device boundary
 as the chosen WLAN backend requires it rather than duplicating DHCP/DNS/TCP.
 Wireless association and security must complete before reporting a usable link.
-Only diagnostic firmware/NVM actions are defined; there is no connection ABI,
+Diagnostic firmware/runtime/passive-scan actions are defined; there is no connection ABI,
 saved credential format or automatic adapter switching yet. A successful clock
 probe does not establish firmware or network readiness.
 
@@ -180,7 +294,10 @@ TLVs, paging layout, mutations, CPU/chunk order, 36-bit DMA addresses, ALIVE
 framing, timeouts, error notifications and verified shutdown. Existing QEMU
 network tests also check argument/no-target errors and the report on RTL8139,
 unsupported E1000 and no-NIC boots. These do not emulate an Intel wireless card;
-each hardware stage needs target-device evidence. Keep raw logs, scans,
+each hardware stage needs target-device evidence. Passive-scan models also
+check command versions/layouts, disabled probe/active flags, auxiliary/PHY setup,
+legacy ACKs, CRC/bounds, completion/UID/status, firmware country hints, radio
+disable/timeouts, shutdown failures and owner/generation checks for private rows. Keep raw logs, scans,
 credentials and firmware experiments local and ignored. Publish only sanitized
 model-level outcomes.
 

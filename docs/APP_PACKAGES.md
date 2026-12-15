@@ -113,6 +113,10 @@ using `NET_WIFI_FIRMWARE` should declare `abi=32`; this does not change existing
 apps' minimum ABI. See [Wi-Fi bring-up](WIFI.md).
 ABI 33 adds `NET_WIFI_NVM` for the read-only configuration checkpoint; apps using
 that action should declare `abi=33`. Older app minimums remain unchanged.
+ABI 34 adds `NET_WIFI_RUNTIME` for the explicit calibration/operational firmware
+checkpoint; apps using action 22 should declare `abi=34`.
+ABI 35 adds `NET_WIFI_SCAN` and `NET_WIFI_SCAN_GET` for a bounded passive scan
+and process-owned RAM results. Existing app minimums remain unchanged.
 HTTPS Download (`https.wiz`) declares ABI 31 and links its userspace TLS runtime.
 Its embedded public trust bundle is checksum-pinned; upstream TLS and Mozilla
 CA licenses/provenance are included as package data. No test CA/private keys or

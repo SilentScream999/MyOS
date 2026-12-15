@@ -15,8 +15,10 @@ static_assert(dma_bytes%4096==0&&rx_buffers%4096==0);
 enum BootError : unsigned {boot_ok,bad_firmware,bad_pci,bad_dma,mmio_lost,nic_timeout,
     wake_timeout,radio_blocked,wrong_silicon,rx_stop_timeout,dma_timeout,firmware_fault,
     alive_timeout,bad_notification,alive_rejected,stop_failed,total_timeout,
-    command_timeout,command_rejected,nvm_reply,nvm_limit,nvm_invalid,scheduler_invalid};
-enum BootStage : unsigned {idle,queued,validating,preparing,cpu1,cpu2,alive_wait,passed,failed,stopping,command_queue,paging_setup,nvm_read};
+    command_timeout,command_rejected,nvm_reply,nvm_limit,nvm_invalid,scheduler_invalid,
+    calibration_timeout,calibration_invalid,runtime_metadata,regulatory_invalid,scan_invalid,scan_timeout,scan_failed};
+enum BootStage : unsigned {idle,queued,validating,preparing,cpu1,cpu2,alive_wait,passed,failed,stopping,command_queue,paging_setup,nvm_read,
+    calibration_start,calibration_wait,operational_start,calibration_replay,regulatory_setup,scan_setup,scan_wait};
 struct BootResult {
     unsigned stage=idle,last_stage=idle,error=boot_ok,section=0,chunks=0,loaded=0;
     uint32_t interrupt=0,fh_interrupt=0,hw_revision=0,silicon=0;
@@ -28,15 +30,18 @@ inline const char* boot_error_text(unsigned error){
         "DMA memory/address unavailable","device/MMIO unavailable","NIC ownership timed out",
         "MAC access timed out","hardware radio switch is blocked","unverified silicon revision",
         "RX channel did not stop","firmware DMA chunk timed out","firmware/hardware error",
-        "INIT ALIVE timed out","malformed firmware notification","firmware rejected initialization",
+        "firmware ALIVE timed out","malformed firmware notification","firmware rejected initialization",
         "DMA disable could not be verified","total bootstrap deadline exceeded",
         "firmware command timed out","firmware command rejected","invalid NVM response",
-        "NVM section/aggregate bound exceeded","NVM configuration incomplete or invalid","invalid scheduler configuration"};
+        "NVM section/aggregate bound exceeded","NVM configuration incomplete or invalid","invalid scheduler configuration",
+        "INIT calibration timed out","invalid or incomplete calibration data","unsupported operational firmware metadata","invalid regulatory response",
+        "invalid scan protocol data","passive scan timed out","passive scan failed or was aborted"};
     return error<sizeof(names)/sizeof(names[0])?names[error]:"unknown";
 }
 template<class Pci,class Io> struct Bootstrap {
     Pci& pci;Io& io;const NetworkDevice& device;const Image& image;uint8_t* memory;uint64_t physical;
     BootResult result{};uint64_t began=0;bool touched=false,mapped=false,reset_owned=false;
+    bool enforce_radio=false;
     uint16_t original_command=0,msi=0,msix=0;unsigned rx_current=0;
     Bootstrap(Pci& p,Io& access,const NetworkDevice& d,const Image& fw,uint8_t* data,uint64_t address):
         pci(p),io(access),device(d),image(fw),memory(data),physical(address){}
@@ -62,6 +67,7 @@ template<class Pci,class Io> struct Bootstrap {
         if(value==0xffffffffu)return error(mmio_lost);prph_write(reg,(value&~clear)|set);return true;}
     bool events(){
         if(!read(8,result.interrupt)||!read(0x10,result.fh_interrupt))return false;
+        if(enforce_radio){uint32_t value;if(!read(gp,value))return false;if(!(value&radio_enabled))return error(radio_blocked);}
         if((result.interrupt&((1u<<29)|(1u<<25)))||(result.fh_interrupt&0x80000000u))return error(firmware_fault);
         return true;
     }

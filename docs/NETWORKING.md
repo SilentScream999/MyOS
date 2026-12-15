@@ -70,10 +70,17 @@ on the physical E470. `net wifi nvm` (ABI 33) starts INIT, configures paging and
 reads essential NVM sections; it shares the one-attempt-per-boot limit. Reports
 omit raw data and MAC addresses. The owner confirmed the full checkpoint passed
 on the physical E470 on 2026-12-14, including paging, essential reads, factory-
-address fallback, metadata validation and verified DMA shutdown. Calibration,
-operational firmware and runtime regulatory setup remain before scanning/joining.
-It does not scan, join or carry network traffic. Other adapters retain wired
-selection. See [Wi-Fi bring-up](WIFI.md) for scope and physical validation.
+address fallback, metadata validation and verified DMA shutdown. The ABI 34
+runtime checkpoint (`net wifi runtime CA`) passed calibration, operational
+firmware/paging, replay, regulatory discovery and DMA shutdown on the physical
+E470 on 2026-12-15. ABI 35 adds `net wifi scan CA`, one bounded passive scan
+including those accepted startup steps. The owner confirmed passive scanning,
+local results and DMA shutdown passed on the E470 on 2026-12-15. The firmware
+still reports world/zero active candidates; resolve the regulatory TX gate
+before attempting secure joining.
+`net wifi networks` reads the private snapshot in the requesting Terminal;
+`net wifi` contains metadata only. Joining and network traffic remain pending.
+Other adapters retain wired selection. See [Wi-Fi bring-up](WIFI.md) for scope and physical validation.
 
 `net reset` queues a bounded hardware reconnect while preserving the current
 DHCP/static profile. Existing TCP streams fail and must be reopened. Reset runs
@@ -281,7 +288,8 @@ eight endpoint slots shared with the original diagnostic API. TCP bind ports
 ports are 32768–49151. TCP connections can use any remote port.
 TLS/HTTPS is supplied by the userspace [HTTPS Download](HTTPS.md) app. There is
 no IPv6, Wi-Fi connection or proxy support yet; the Intel 8265 work currently
-provides controller diagnostics and an explicit INIT firmware test. Multicast, loopback delivery and IP
+provides accepted calibration/operational diagnostics and a passive scan
+checkpoint accepted on the E470. Multicast, loopback delivery and IP
 fragmentation/reassembly are not implemented. DNS currently supports ASCII names
 (including externally encoded punycode), A records and CNAMEs; it has no search
 suffix expansion, negative cache, EDNS query extension, DNSSEC, AAAA lookup, or TCP

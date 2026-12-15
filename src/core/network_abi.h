@@ -24,6 +24,35 @@
 #define NET_RESET 19u
 #define NET_WIFI_FIRMWARE 20u
 #define NET_WIFI_NVM 21u
+#define NET_WIFI_RUNTIME 22u
+#define NET_WIFI_SCAN 23u
+#define NET_WIFI_SCAN_GET 24u
+#define NET_WIFI_SCAN_VERSION 1u
+#define NET_WIFI_SCAN_IDLE 0u
+#define NET_WIFI_SCAN_BUSY 1u
+#define NET_WIFI_SCAN_READY 2u
+#define NET_WIFI_SCAN_FAILED 3u
+#define NET_WIFI_SECURITY_OPEN 0u
+#define NET_WIFI_SECURITY_LEGACY 1u
+#define NET_WIFI_SECURITY_OTHER_RSN 2u
+#define NET_WIFI_SECURITY_WPA2_CCMP 3u
+#define NET_WIFI_SECURITY_MFP_REQUIRED 4u
+#define NET_WIFI_BSS_HIDDEN 1u
+typedef struct NetworkWifiScanEntry {
+    uint8_t ssid[32],bssid[6],ssid_length,security;
+    uint32_t channel;
+    int32_t signal_dbm;
+    uint32_t flags;
+} NetworkWifiScanEntry;
+typedef struct NetworkWifiScanQuery {
+    uint32_t version,index,generation,count,state,reserved;
+    NetworkWifiScanEntry entry;
+} NetworkWifiScanQuery;
+#define NET_WIFI_RUNTIME_VERSION 1u
+typedef struct NetworkWifiRuntimeRequest {
+    uint32_t version;
+    uint8_t country[2],reserved[2];
+} NetworkWifiRuntimeRequest;
 #define NET_RUNTIME_VERSION 1u
 #define NET_IRQ_POLL 0u
 #define NET_IRQ_PIC 1u

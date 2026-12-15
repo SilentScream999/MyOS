@@ -13,6 +13,12 @@ test-wifi:
 	.storage-test/iwl8265-firmware-test third_party/iwl8265/iwlwifi-8265-36.ucode
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_nvm_test.cpp -o .storage-test/iwl8265-nvm-test
 	.storage-test/iwl8265-nvm-test third_party/iwl8265/iwlwifi-8265-36.ucode
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_runtime_test.cpp -o .storage-test/iwl8265-runtime-test
+	.storage-test/iwl8265-runtime-test third_party/iwl8265/iwlwifi-8265-36.ucode
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/wifi_scan_test.cpp -o .storage-test/wifi-scan-test
+	.storage-test/wifi-scan-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_scan_test.cpp -o .storage-test/iwl8265-scan-test
+	.storage-test/iwl8265-scan-test third_party/iwl8265/iwlwifi-8265-36.ucode
 
 .PHONY: test-boot-timing test-boot-timing-qemu
 test-boot-timing:

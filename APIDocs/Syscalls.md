@@ -187,6 +187,42 @@ results only; raw NVM/MAC data is not exported. DMA is disabled afterward and
 published pages retained until reboot; private buffers are cleared after
 verified shutdown. It does not scan, join or change wired profiles.
 
+ABI 34 adds **22 / NET_WIFI_RUNTIME** with an 8-byte
+`NetworkWifiRuntimeRequest`: `version=1` (uint32), `country[2]` (bytes) and two
+zero reserved bytes. The initial implementation accepts uppercase `CA` only;
+all pages are validated for reading before copying and checking the request.
+It returns -1 for invalid arguments/pages/version/country, -2 for a busy,
+sleeping or already-attempted checkpoint, -3 for no verified adapter and -5 for
+unsupported bundled operational metadata. Zero queues INIT/NVM/calibration,
+verified stop/restart, operational ALIVE/paging, PHY database replay and bounded
+regulatory discovery. It shares the one-attempt-per-boot limit. The host Canada
+subset restricts the firmware-selected channel map; it does not force an MCC or
+authorize transmission. Results appear in `/run/wifi.txt`. No scan/join/data
+command is sent; the controller is stopped and DMA pages retained afterward.
+
+ABI 35 adds **23 / NET_WIFI_SCAN**, using the same 8-byte request and validation
+as action 22, and the same one-attempt-per-boot limit. It includes runtime
+startup and one undirected passive scan, then stops DMA. The initial country
+is `CA`; active dwell, per-channel SSID masks and passive-to-active conversion
+remain disabled. It does not join or submit network data. Diagnostic reports
+contain only counts/status, never network identifiers.
+
+**24 / NET_WIFI_SCAN_GET** uses a writable 76-byte `NetworkWifiScanQuery`:
+six uint32 fields `version=1`, `index`, `generation`, output `count`, output
+`state`, and zero `reserved`, followed by a 52-byte `NetworkWifiScanEntry`.
+The entry contains `ssid[32]`, `bssid[6]`, byte `ssid_length` and `security`,
+uint32 `channel`, int32 `signal_dbm`, uint32 `flags` (bit 0 hidden). Security
+0=open, 1=legacy, 2=other RSN, 3=WPA2-PSK/CCMP, 4=required unsupported MFP;
+these are parser classifications, not authentication results. State 0=idle,
+1=busy, 2=ready, 3=failed. Begin enumeration with generation 0, then echo the
+returned generation for later indices. Zero returns one row (or an empty
+header for count 0); -1 invalid argument/page/index, -2 busy/wrong process,
+-3 no owned scan, -6 stale generation. Every page is validated for writing;
+no partial copy occurs on error. Only the initiating process can query rows,
+and only after verified DMA shutdown. Rows remain private RAM snapshots and
+clear on failure, Sleep, new work or detected owner departure. The terminal
+command does not save them to a file.
+
 ABI 27 `SOCKET` uses the 48-byte `SocketRequest` in `src/core/socket_abi.h`. It has
 `descriptor`, `type`, `flags`, `length` (uint32); `buffer` (uint64 user pointer);
 `address` (uint32), `port`/`reserved0` (uint16); `how`/`count` (uint32); and

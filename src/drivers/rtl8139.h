@@ -384,6 +384,18 @@ __attribute__((noinline)) static int64_t profile_control(uint64_t action,uint64_
 __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer,uint64_t bytes){
     if(!g_current_task)return -1;
     if(action==NET_WIFI_FIRMWARE||action==NET_WIFI_NVM){if(buffer||bytes)return -1;return wifi::request_firmware(action==NET_WIFI_NVM);}
+    if(action==NET_WIFI_RUNTIME||action==NET_WIFI_SCAN){
+        if(bytes!=sizeof(NetworkWifiRuntimeRequest)||!user_range(buffer,bytes,false))return -1;
+        NetworkWifiRuntimeRequest request;net::copy(&request,(void*)buffer,sizeof(request));
+        if(request.version!=NET_WIFI_RUNTIME_VERSION||request.country[0]!='C'||request.country[1]!='A'||request.reserved[0]||request.reserved[1])return -1;
+        return wifi::request_firmware(true,true,action==NET_WIFI_SCAN,(uint32_t)g_current_task->pid);
+    }
+    if(action==NET_WIFI_SCAN_GET){
+        if(bytes!=sizeof(NetworkWifiScanQuery)||!user_range(buffer,bytes,true))return -1;
+        NetworkWifiScanQuery query;net::copy(&query,(void*)buffer,sizeof(query));
+        int64_t result=wifi::scan_results((uint32_t)g_current_task->pid,query);
+        if(result==0)net::copy((void*)buffer,&query,sizeof(query));return result;
+    }
     if(action==NET_RUNTIME_GET){
         if(bytes!=sizeof(NetworkRuntimeInfo)||!user_range(buffer,bytes,true))return -1;
         uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=NET_RUNTIME_VERSION)return -1;

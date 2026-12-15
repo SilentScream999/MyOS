@@ -76,8 +76,33 @@ static void net_devices_command(char* cursor){
     sys_write(1,report,(uint64_t)bytes);
     if(path)print(sys_replace(path,report,(uint64_t)bytes)==0?"Inventory report saved.\n":"Could not save the inventory report.\n");
 }
+static void net_wifi_networks(void){
+    NetworkWifiScanQuery query;net_zero(&query,sizeof(query));query.version=NET_WIFI_SCAN_VERSION;
+    int64_t status=network_call(NET_WIFI_SCAN_GET,&query,sizeof(query));
+    if(status<0){print(status==-2?"Scan results are busy or belong to another process.\n":"No scan results for this terminal. Run net wifi scan CA on a fresh boot.\n");return;}
+    if(query.state==NET_WIFI_SCAN_FAILED){print("Passive scan failed; run net wifi for stage details.\n");return;}
+    if(!query.count){print("No networks found in the supported passive channel subset.\n");return;}
+    print("Private passive results (this terminal only):\n");
+    for(unsigned i=0;i<query.count&&i<32;++i){
+        if(i){query.index=i;if(network_call(NET_WIFI_SCAN_GET,&query,sizeof(query))<0){print("Scan results changed or became unavailable.\n");return;}}
+        print_dec(i+1);print(". ");
+        if(query.entry.flags&NET_WIFI_BSS_HIDDEN)print("[hidden]");
+        else{char label[129];unsigned used=0;const char* hex="0123456789abcdef";
+            for(unsigned j=0;j<query.entry.ssid_length&&j<32;++j){unsigned c=query.entry.ssid[j];
+                if(c>=32&&c<127&&c!='\\')label[used++]=c;
+                else{label[used++]='\\';label[used++]='x';label[used++]=hex[c>>4];label[used++]=hex[c&15];}}
+            label[used]=0;print(label);
+        }
+        print("  channel ");print_dec(query.entry.channel);print("  ");
+        int64_t signal=query.entry.signal_dbm;if(signal<0){print("-");signal=-signal;}print_dec((uint64_t)signal);print(" dBm  ");
+        print(query.entry.security==NET_WIFI_SECURITY_WPA2_CCMP?"WPA2-Personal AES/CCMP":
+            query.entry.security==NET_WIFI_SECURITY_OPEN?"open (unsupported)":
+            query.entry.security==NET_WIFI_SECURITY_MFP_REQUIRED?"required management protection (unsupported)":
+            query.entry.security==NET_WIFI_SECURITY_LEGACY?"legacy security (unsupported)":"other RSN security (unsupported)");print("\n");
+    }
+}
 static void net_help(void){
-    print("net wifi\nnet wifi firmware\nnet wifi nvm  (one firmware or NVM test per boot)\n");
+    print("net wifi\nnet wifi firmware\nnet wifi nvm\nnet wifi runtime CA\nnet wifi scan CA\nnet wifi networks  (same terminal; one Wi-Fi job per boot)\n");
     print("net status\nnet devices [report path]\nnet reset\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
 }
 static void net_command(const char* input){
@@ -89,7 +114,21 @@ static void net_command(const char* input){
     if(verb&&net_equal(verb,"wifi")){
         char* option=net_word(&cursor);
         if(option){
-            if((!net_equal(option,"firmware")&&!net_equal(option,"nvm"))||net_word(&cursor)){print("net wifi [firmware|nvm]\n");return;}
+            if(net_equal(option,"networks")){
+                if(net_word(&cursor)){print("net wifi networks\n");return;}net_wifi_networks();return;
+            }
+            if(net_equal(option,"runtime")||net_equal(option,"scan")){
+                int scan=net_equal(option,"scan");
+                char* country=net_word(&cursor);
+                if(!country||!net_equal(country,"CA")||net_word(&cursor)){print("net wifi runtime CA\nnet wifi scan CA\n");return;}
+                NetworkWifiRuntimeRequest request;net_zero(&request,sizeof(request));request.version=NET_WIFI_RUNTIME_VERSION;
+                request.country[0]='C';request.country[1]='A';
+                int64_t status=network_call(scan?NET_WIFI_SCAN:NET_WIFI_RUNTIME,&request,sizeof(request));
+                print(status==0?(scan?"Passive scan queued. Wait several seconds; use net wifi for metadata or net wifi networks in this terminal for private results.\n":"Wi-Fi runtime checkpoint queued. Wait several seconds, then run net wifi.\n"):
+                    status==-2?"Wi-Fi test is busy, sleeping or already attempted; reboot before retrying.\n":
+                    status==-5?"Bundled operational Wi-Fi firmware did not validate.\n":"No verified Intel 8265 is available for the runtime test.\n");return;
+            }
+            if((!net_equal(option,"firmware")&&!net_equal(option,"nvm"))||net_word(&cursor)){print("net wifi [firmware|nvm|runtime CA|scan CA|networks]\n");return;}
             int64_t status=network_call(net_equal(option,"nvm")?NET_WIFI_NVM:NET_WIFI_FIRMWARE,0,0);
             print(status==0?"Wi-Fi checkpoint queued. Wait a few seconds, then run net wifi.\n":
                 status==-2?"Wi-Fi test is busy, sleeping or already attempted; reboot before retrying.\n":
@@ -98,7 +137,7 @@ static void net_command(const char* input){
         int64_t fd=(int64_t)sys_open("/run/wifi.txt",0);
         if(fd<0){print("Wi-Fi probe report is unavailable.\n");return;}
         char text[256];unsigned total=0;
-        while(total<2048){uint64_t bytes=sys_read((uint64_t)fd,text,sizeof(text));
+        while(total<3072){uint64_t bytes=sys_read((uint64_t)fd,text,sizeof(text));
             if(bytes>sizeof(text)){print("Could not read the Wi-Fi probe report.\n");break;}
             if(!bytes)break;sys_write(1,text,bytes);total+=(unsigned)bytes;}
         sys_close((uint64_t)fd);return;

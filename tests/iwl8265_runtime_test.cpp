@@ -1,0 +1,75 @@
+#include "iwl8265_runtime_fixture.h"
+int main(int argc,char** argv){
+    assert(argc==2);std::ifstream file(argv[1],std::ios::binary);assert(file);
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)),{});fw::Image init{},operational{};rt::Metadata metadata{};
+    assert(fw::parse(data.data(),data.size(),init)==fw::valid&&rt::parse(data.data(),data.size(),operational,metadata));
+    assert(operational.count==12&&operational.cpu_split==4&&metadata.flow[1]==0x1b8e00db);
+    assert(metadata.has_api(9)&&metadata.has_capability(1)&&metadata.has_capability(73));
+    for(unsigned mode=0;mode<22;++mode){
+        Pci pci;unsigned capacity=rt::allocation_bytes(init,operational);std::vector<uint8_t> memory(capacity,0xa5);
+        RuntimeIo io(pci,init,operational,memory,0x20000000);auto selected=device();char country[2]={'C','A'};
+        if(mode==1)io.no_complete=true;
+        if(mode==2)io.bad_db=true;
+        if(mode==3)io.incomplete_db=true;
+        if(mode==4)io.bad_regulatory=true;
+        if(mode==5)io.world=true;
+        if(mode==6)io.reject_replay=true;
+        if(mode==7)io.early_complete=true;
+        if(mode==8)io.missing_runtime_alive=true;
+        if(mode==9)io.block_runtime=true;
+        if(mode==10)country[0]='X';
+        if(mode==11)pci.reject_stop=true;
+        if(mode==12)io.block_calibration=true;
+        if(mode==13)io.stop_runtime_failure=true;
+        if(mode==14)io.short_regulatory=true;
+        if(mode==15)io.no_channels=true;
+        if(mode==16)io.bad_country=true;
+        if(mode==17)io.groups=3;
+        if(mode==18)io.large_record=true;
+        if(mode==19)io.dfs=true;
+        if(mode==20)io.notification_queue=0;
+        if(mode==21)io.notification_queue=9;
+        rt::Checkpoint<Pci,RuntimeIo> checkpoint(pci,io,selected,init,operational,metadata,memory.data(),0x20000000,capacity,country);
+        auto result=checkpoint.run();auto summary=checkpoint.summary;
+        if(mode==0||mode==5||mode==7||mode>=17){
+            if(result.stage!=fw::passed)fprintf(stderr,"runtime model mode %u failed: error %u stage %u phase %u, records %u replay %u, NVM %u alive %u/%u\n",
+                mode,result.error,result.last_stage,summary.phase,summary.records,summary.replay_commands,summary.nvm_valid,summary.init_alive,summary.operational_alive);
+            assert(result.stage==fw::passed&&result.dma_disabled&&summary.init_alive&&summary.nvm_valid&&summary.calibrated);
+            unsigned records=mode==17?8:4;
+            assert(summary.records==records&&summary.replay_commands==records&&summary.operational_alive&&summary.replayed&&summary.regulatory_ready);
+            assert(summary.scannable==15&&summary.active==(mode==5||mode==19?0u:15u));
+            assert(io.replay_count==records&&checkpoint.nvm.address_from_factory&&checkpoint.nvm.optional_status==0x100);
+            assert(summary.commands==io.host_commands+io.extra_commands);
+        }else{
+            if(result.stage!=fw::failed||!result.error)fprintf(stderr,"runtime failure model %u unexpectedly passed\n",mode);
+            assert(result.stage==fw::failed&&result.error);
+        }
+        if(mode==1)assert(result.error==fw::calibration_timeout&&!io.regular);
+        if(mode==2||mode==3)assert(result.error==fw::calibration_invalid&&!io.regular);
+        if(mode==4)assert(result.error==fw::regulatory_invalid);
+        if(mode==6)assert(result.error==fw::command_rejected);
+        if(mode==8)assert(result.error==fw::alive_timeout&&summary.calibrated&&!summary.operational_alive);
+        if(mode==9)assert(result.error==fw::radio_blocked&&!summary.operational_alive);
+        if(mode==10)assert(result.error==fw::runtime_metadata&&!io.maps&&!pci.writes&&!result.dma_exposed);
+        if(mode==12)assert(result.error==fw::radio_blocked&&!io.regular);
+        if(mode>=14&&mode<=16)assert(result.error==fw::regulatory_invalid);
+        if(mode==11||mode==13){assert(result.error==fw::stop_failed&&!result.dma_disabled);
+            bool retained=false;for(auto value:memory)retained|=value!=0;assert(retained);}
+        else if(mode!=10){assert(result.dma_disabled);for(auto value:memory)assert(!value);for(auto value:checkpoint.address)assert(!value);}
+    }
+    {
+        std::vector<uint8_t> storage(rt::database_bytes);rt::Database db(storage.data());
+        std::vector<uint8_t> record(12);nv::store16(record.data(),1);nv::store16(record.data()+2,8);
+        assert(db.add(record.data(),record.size())&&db.records==1&&db.bytes==12);
+        assert(db.add(record.data(),record.size())&&db.records==1&&db.bytes==12&&!db.complete());
+        nv::store16(record.data(),4);nv::store16(record.data()+4,16);assert(!db.add(record.data(),record.size()));
+        nv::store16(record.data()+4,0);nv::store16(record.data()+2,4000);assert(!db.add(record.data(),record.size()));
+        assert(!db.add(nullptr,12)&&!db.add(record.data(),3));
+    }
+    {
+        auto corrupt=data;unsigned at=find_tlv(corrupt,22);put(corrupt,at+8,1);
+        fw::Image unused{};rt::Metadata rejected{};assert(!rt::parse(corrupt.data(),corrupt.size(),unused,rejected));
+        corrupt=data;at=find_tlv(corrupt,48);put(corrupt,at+4,3);assert(!rt::parse(corrupt.data(),corrupt.size(),unused,rejected));
+    }
+    puts("PASS: pinned operational image/calibration metadata, INIT notification ordering and bounds, verified reset/handoff, calibration replay, regulatory channel intersection and cleanup");
+}
