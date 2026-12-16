@@ -26,7 +26,9 @@ struct WifiPicker {
     unsigned extra()const{return rows()*32+(selected>=0?76:0);}
     void choose(unsigned i,uint64_t now){
         if(i>=count||groups[i].connection_candidate==UINT32_MAX||expired||awaiting||refreshing)return;
-        erase();caret.reset(now);caret_visible=true;selected=i;note="Enter WPA2 password";
+        erase();caret.reset(now);caret_visible=true;selected=i;
+        note=wifi_indoor_only(entries[groups[i].connection_candidate].channel)?
+            "Indoor use only. Enter WPA2 password":"Enter WPA2 password";
     }
     void input(unsigned c,uint64_t now){
         if(expired||submit)return;

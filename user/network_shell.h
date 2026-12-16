@@ -94,7 +94,7 @@ static void net_wifi_networks(void){
     unsigned count=wifi_network_groups(rows,query.count,groups,32);
     net_wifi_choice_count=count;net_wifi_choice_generation=query.generation;
     for(unsigned i=0;i<count;++i)net_wifi_choice_map[i]=groups[i].connection_candidate;
-    for(unsigned i=0;i<count;++i){query.entry=rows[groups[i].representative];
+    for(unsigned i=0;i<count;++i){query.entry=rows[wifi_display_index(&groups[i])];
         print_dec(i+1);print(". ");
         if(query.entry.flags&NET_WIFI_BSS_HIDDEN)print("[hidden]");
         else{char label[129];unsigned used=0;const char* hex="0123456789abcdef";
@@ -103,14 +103,14 @@ static void net_wifi_networks(void){
                 else{label[used++]='\\';label[used++]='x';label[used++]=hex[c>>4];label[used++]=hex[c&15];}}
             label[used]=0;print(label);
         }
-        print("  channel ");print_dec(query.entry.channel);print("  ");
+        print("  channel ");print_dec(query.entry.channel);if(wifi_indoor_only(query.entry.channel))print(" (indoor only)");print("  ");
         int64_t signal=query.entry.signal_dbm;if(signal<0){print("-");signal=-signal;}print_dec((uint64_t)signal);print(" dBm  ");
         print(query.entry.security==NET_WIFI_SECURITY_WPA2_CCMP?"WPA2-Personal AES/CCMP":
             query.entry.security==NET_WIFI_SECURITY_OPEN?"open (unsupported)":
             query.entry.security==NET_WIFI_SECURITY_MFP_REQUIRED?"required management protection (unsupported)":
             query.entry.security==NET_WIFI_SECURITY_LEGACY?"legacy security (unsupported)":"other RSN security (unsupported)");
         if(groups[i].members>1){print("  (");print_dec(groups[i].members);print(" access points)");}print("\n");
-        if(groups[i].connection_candidate!=UINT32_MAX)print("   Permitted 2.4 GHz candidate for the association trial.\n");
+        if(groups[i].connection_candidate!=UINT32_MAX)print("   Permitted candidate for the association trial.\n");
     }
     net_zero(rows,sizeof(rows));net_zero(&query,sizeof(query));
 }
@@ -135,7 +135,7 @@ static void net_command(const char* input){
                 unsigned number=0;
                 if(!net_decimal(net_word(&cursor),32,&number)||!number||net_word(&cursor)){print("net wifi choose <number>\n");return;}
                 if(!net_wifi_choice_count||number>net_wifi_choice_count){print("Run net wifi networks in this terminal first.\n");return;}
-                if(net_wifi_choice_map[number-1]==UINT32_MAX){print("This group has no permitted 2.4 GHz WPA2 candidate for the initial trial.\n");return;}
+                if(net_wifi_choice_map[number-1]==UINT32_MAX){print("This group has no permitted WPA2 candidate for the initial trial.\n");return;}
                 NetworkWifiSelection request;net_zero(&request,sizeof(request));request.version=1;request.index=net_wifi_choice_map[number-1];request.generation=net_wifi_choice_generation;
                 int64_t status=network_call(NET_WIFI_CHOOSE,&request,sizeof(request));
                 print(status==0?"Association target selected. Wait a few seconds, then run net wifi.\n":status==-6?"Results changed; run net wifi networks again.\n":status==-2?"Selection is unavailable or already in progress.\n":"No active compatible trial. On a fresh boot, run net wifi associate CA first.\n");return;

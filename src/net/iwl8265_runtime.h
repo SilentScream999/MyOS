@@ -46,9 +46,33 @@ constexpr unsigned database_slots=34,database_bytes=database_slots*4096;
 constexpr unsigned channels[51]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,
     36,40,44,48,52,56,60,64,68,72,76,80,84,88,92,96,
     100,104,108,112,116,120,124,128,132,136,140,144,149,153,157,161,165,169,173,177,181};
-// Initial host subset: require the confirmed country, NVM validity and the
-// firmware's current channel flags. No forced MCC/test-mode or TX permission.
-inline bool host_channel(unsigned channel){return (channel>=1&&channel<=11)||(channel>=36&&channel<=48&&(channel&3)==0);}
+// Canadian 20 MHz primary channels. Discovery is passive even where
+// active scanning is permitted. Never use the RF channel as an NVM index.
+constexpr unsigned survey_count=36;
+constexpr bool host_channel(unsigned c){
+    return (c>=1&&c<=11)||((c%4)==0&&((c>=36&&c<=64)||(c>=100&&c<=144)))||
+           (c>=149&&c<=165&&(c-149)%4==0);
+}
+constexpr unsigned channel_index(unsigned c){
+    for(unsigned i=0;i<51;++i)if(channels[i]==c)return i;
+    return 51;
+}
+constexpr bool dfs_channel(unsigned c){return c>=52&&c<=144;}
+constexpr bool indoor_primary(unsigned c){return c>=36&&c<=48&&c%4==0;}
+// Managed station candidates only. Never use for probes, IBSS or AP creation.
+constexpr bool client_channel(unsigned c,unsigned nvm,unsigned fw){
+    // The AP selects the operating channel. Intel's UNIFORM flag does
+    // not prohibit a managed station from joining an existing BSS.
+    if(!host_channel(c)||dfs_channel(c)||((nvm|fw)&16))return false;
+    if(c<=11)return !(32&(nvm|fw))&&(nvm&fw&0x109)==0x109;
+    // Keep the indoor-only designation for 36-48. The existing AP must
+    // be heard on this channel before authentication. Unexpected indoor
+    // restrictions outside that range stay excluded.
+    if(((nvm|fw)&32)&&!indoor_primary(c))return false;
+    // ACTIVE controls active scans. A station on a non-DFS channel must
+    // still receive a fresh matching beacon before its first transmission.
+    return (nvm&fw&0x101)==0x101;
+}
 struct Summary {
     bool init_alive=false,nvm_valid=false,calibrated=false,operational_alive=false,operational_paging=false,replayed=false,regulatory_ready=false;
     unsigned records=0,bytes=0,replay_commands=0,commands=0,phase=0,scannable=0,active=0,regulatory_status=0;
@@ -86,6 +110,11 @@ template<class Pci,class Io> struct Checkpoint {
     uint8_t* memory;uint64_t physical;unsigned capacity;char country[2];
     Summary summary{};nv::Summary nvm{};BootResult result{};
     uint8_t address[6]{};uint16_t nvm_flags[51]{},regulatory_flags[51]{};
+    bool client_allowed(unsigned c)const{
+        unsigned i=channel_index(c);
+        return summary.firmware_country==0x4341&&i<51&&(c<=11?nvm.band24:nvm.band5)&&
+               client_channel(c,nvm_flags[i],regulatory_flags[i]);
+    }
     Transport* active=nullptr;Database* database=nullptr;bool complete_notification=false;
     void* continuation_context=nullptr;
     bool (*continuation)(void*,Checkpoint&,Transport&)=nullptr;
@@ -161,21 +190,21 @@ template<class Pci,class Io> struct Checkpoint {
         for(unsigned i=0;i<count;++i){
             uint32_t flags=le32(p+16+i*4);if(flags>65535)return transport.error(regulatory_invalid);
             regulatory_flags[i]=(uint16_t)flags;
-            if(host_channel(channels[i])){
+            if(host_channel(channels[i])&&channels[i]<=48){ // original diagnostic mask layout
                 unsigned bit=channels[i]<=11?channels[i]-1:11+(channels[i]-36)/4;
                 if(flags&1)summary.valid_mask|=1u<<bit;
                 if(flags&8)summary.firmware_active_mask|=1u<<bit;
                 if(nvm_flags[i]&8)summary.nvm_active_mask|=1u<<bit;
                 if(flags&256)summary.width20_mask|=1u<<bit;
                 if(nvm_flags[i]&256)summary.nvm_width20_mask|=1u<<bit;
-                if((flags|nvm_flags[i])&(16|32|128))summary.restricted_mask|=1u<<bit;
+                if(indoor_primary(channels[i])||((flags|nvm_flags[i])&(16|32)))summary.restricted_mask|=1u<<bit;
             }
             bool band=channels[i]<=14?nvm.band24:nvm.band5;
             if(band&&host_channel(channels[i])&&(nvm_flags[i]&1)&&(flags&1)){
                 ++summary.scannable;
                 // World/unknown firmware location cannot authorize TX here.
-                if(summary.firmware_country==0x4341&&(flags&(1u<<3))&&(nvm_flags[i]&(1u<<3))&&
-                   !((flags|nvm_flags[i])&((1u<<4)|(1u<<7))))++summary.active;
+                if(!dfs_channel(channels[i])&&summary.firmware_country==0x4341&&(flags&(1u<<3))&&(nvm_flags[i]&(1u<<3))&&
+                   !((flags|nvm_flags[i])&(1u<<4)))++summary.active;
             }
         }
         if(!summary.scannable)return transport.error(regulatory_invalid);

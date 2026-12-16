@@ -249,7 +249,7 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
             unsigned c=state.ssid[i];name[i]=c>=32&&c<=126?(char)c:'?';
         }
         bool off=state.state==NET_WIFI_SESSION_DISABLED;
-        const char* status=off?(state.busy?"Stopping Wi-Fi...":"Wi-Fi is off"):state.selected?(wm_wifi_address_ready?"Connected, secured":"Requesting address..."):state.sleeping?"Sleeping":
+        const char* status=off?(state.busy?"Stopping Wi-Fi...":"Wi-Fi is off"):state.selected?(wm_wifi_address_ready?(wifi_indoor_only(state.channel)?wifi_link_label(state.channel):state.channel>14?"Connected, secured (5 GHz)":"Connected, secured (2.4 GHz)"):"Requesting address..."):state.sleeping?"Sleeping":
             !state.available?"Adapter unavailable":!state.busy?"Disconnected":
             state.state==NET_WIFI_SESSION_RECONNECTING?"Reconnecting...":
             state.state==NET_WIFI_SESSION_RUNNING?"Connecting...":
@@ -267,7 +267,7 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         label(38,36,wm_picker.note?wm_picker.note:status,0xffbfc9e8,wm_clock_scale());
         for(unsigned row=0;row<wm_picker.rows();++row){
             unsigned i=wm_picker.first+row;
-            auto& group=wm_picker.groups[i];auto& entry=wm_picker.entries[group.representative];
+            auto& group=wm_picker.groups[i];auto& entry=wm_picker.entries[wifi_display_index(&group)];
             bool allowed=group.connection_candidate!=UINT32_MAX;
             int y=panel.y+74+32*row,ty=y+(32-(int)wm_text_height(wm_clock_scale()))/2;
             if((int)i==wm_picker.selected)rect(panel.x+8,y,panel.w-16,31,0xff485482);
@@ -278,7 +278,7 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
             int bars=entry.signal_dbm>=-60?3:entry.signal_dbm>=-72?2:1;
             for(int b=0;b<3;++b)rect(panel.x+16+5*b,y+20-4*b,3,4+4*b,b<bars?0xffd4dbff:0xff58607c);
             wm_draw_string(panel.x+40,ty,title,allowed?0xffeeeeff:0xff939ab3,wm_clock_scale(),panel.w-147);
-            wm_draw_string(panel.x+panel.w-98,ty,allowed?"WPA2":"Unsupported",0xffacb7d9,wm_clock_scale(),85);
+            wm_draw_string(panel.x+panel.w-98,ty,allowed?(wifi_indoor_only(entry.channel)?"Indoor only":wifi_band_label(entry.channel)):"Unavailable",0xffacb7d9,wm_clock_scale(),85);
         }
         int offset=wm_picker.extra();
         if(wm_picker.selected>=0){
@@ -384,7 +384,7 @@ static void wm_taskbar_render_popup(int min_y,int max_y) {
     // during a client update without a pointer or popup input event.
     hash(g_audio_mixer.value.percent);hash(g_audio_mixer.value.muted);
     hash(battery::revision);
-    if(g_taskbar_popup==5){auto state=wm_wifi_status;hash(wm_wifi_address_ready);hash(state.busy);hash(state.selected);hash(state.state);hash(state.error);hash(state.generation);hash(state.sleeping);hash(state.available);for(unsigned i=0;i<state.ssid_length&&i<32;++i)hash(state.ssid[i]);}
+    if(g_taskbar_popup==5){auto state=wm_wifi_status;hash(wm_wifi_address_ready);hash(state.busy);hash(state.selected);hash(state.channel);hash(state.state);hash(state.error);hash(state.generation);hash(state.sleeping);hash(state.available);for(unsigned i=0;i<state.ssid_length&&i<32;++i)hash(state.ssid[i]);}
     for(int i=0;i<panel.rows;++i){
         auto* win=wm_find_window(panel.ids[g_taskbar_first+i]);
         hash(win?win->id:0);
@@ -428,6 +428,7 @@ static void wm_wifi_changed(){
         wm_dirty_add(x,x+g_taskbar_h-1,fb->height-g_taskbar_h,fb->height-1);
         g_needs_refresh=true;
     }
+    revision^=state.channel*257u;
     revision^=state.generation*16777619u;
     for(unsigned i=0;i<state.ssid_length&&i<32;++i)revision=(revision^state.ssid[i])*16777619u;
     if(revision!=previous){previous=revision;int x=wm_wifi_tray_x();wm_dirty_add(x,x+g_taskbar_h-1,fb->height-g_taskbar_h,fb->height-1);g_needs_refresh=true;if(g_taskbar_popup==5)wm_taskbar_damage(false);}

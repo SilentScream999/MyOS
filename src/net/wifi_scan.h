@@ -10,9 +10,9 @@ enum class Security:uint8_t {open,legacy,other_rsn,wpa2_ccmp,management_protecti
 struct Bss {
     uint8_t bssid[6]{},ssid[32]{};unsigned ssid_length=0,channel=0;
     int signal_dbm=0;uint16_t capabilities=0;Security security=Security::open;
-    bool hidden=true;uint64_t seen_ms=0;uint16_t advertised_country=0,beacon_interval=0;
+    bool hidden=true;uint64_t seen_ms=0,timing_ms=0;uint16_t advertised_country=0,beacon_interval=0;
     uint8_t rates[12]{},rate_count=0,dtim_period=0,dtim_count=0,rsn_ie[258]{};unsigned rsn_bytes=0;
-    bool unsupported_basic_rate=false,initial_join_allowed=false;
+    bool unsupported_basic_rate=false,initial_join_allowed=false,advertises_indoor=false;
 };
 inline bool suite(const uint8_t* p,unsigned type){return p[0]==0&&p[1]==15&&p[2]==172&&p[3]==type;}
 inline bool rsn(const uint8_t* p,unsigned bytes,Security& security){
@@ -60,7 +60,7 @@ inline bool parse_beacon(const uint8_t* frame,unsigned bytes,unsigned radio_chan
         }else if(kind==1||kind==50){
             const uint8_t known[12]={2,4,11,22,12,18,24,36,48,72,96,108};
             if(!length||(kind==1&&length>8))result.unsupported_basic_rate=true;
-            for(unsigned i=0;i<length;++i){bool supported=false;for(unsigned j=0;j<12;++j)supported|=(p[i]&127)==known[j];
+            for(unsigned i=0;i<length;++i){bool supported=false;for(unsigned j=radio_channel>14?4:0;j<12;++j)supported|=(p[i]&127)==known[j];
                 if(!supported){if(p[i]&128)result.unsupported_basic_rate=true;continue;}
                 unsigned at=0;while(at<result.rate_count&&(result.rates[at]&127)!=(p[i]&127))++at;
                 if(at<result.rate_count)result.rates[at]|=p[i]&128;
@@ -69,14 +69,17 @@ inline bool parse_beacon(const uint8_t* frame,unsigned bytes,unsigned radio_chan
         }else if(kind==5){
             if(length>=4&&p[1]&&p[0]<p[1]){result.dtim_count=p[0];result.dtim_period=p[1];}
         }else if(kind==3){
-            if(ds||length!=1||!p[0]||p[0]>14||p[0]!=radio_channel)return false;ds=true;channel=p[0];
+            if(ds||length!=1||!p[0]||p[0]!=radio_channel)return false;ds=true;channel=p[0];
         }else if(kind==7){
             // Diagnostic only: an AP's unauthenticated Country IE never grants
             // transmission permission or becomes a firmware MCC source.
-            if(country_seen){result.advertised_country=0;continue;}country_seen=true;
+            if(country_seen){result.advertised_country=0;result.advertises_indoor=false;continue;}country_seen=true;
             bool letters=length>=6&&p[0]>='A'&&p[0]<='Z'&&p[1]>='A'&&p[1]<='Z';
             bool padding=length>=6&&((length-3)%3==0||((length-3)%3==1&&!p[length-1]));
-            if(letters&&padding&&(p[2]==' '||p[2]=='I'||p[2]=='O')&&!(p[0]=='Z'&&p[1]=='Z'))result.advertised_country=(uint16_t)((p[0]<<8)|p[1]);
+            if(letters&&padding&&(p[2]==' '||p[2]=='I'||p[2]=='O')&&!(p[0]=='Z'&&p[1]=='Z')){
+                result.advertised_country=(uint16_t)((p[0]<<8)|p[1]);
+                result.advertises_indoor=p[2]=='I';
+            }
         }else if(kind==61){
             if(ht||length<22||p[0]!=radio_channel)return false;ht=true;channel=p[0];
         }
@@ -102,7 +105,7 @@ struct ScanTable {
     void changed(){if(!++generation)++generation;}
     bool observe(const uint8_t* frame,unsigned bytes,unsigned channel,int signal_dbm,uint64_t now_ms){
         Bss candidate;if(!parse_beacon(frame,bytes,channel,signal_dbm,candidate))return false;
-        candidate.seen_ms=now_ms;unsigned slot=count;
+        candidate.seen_ms=now_ms;if(candidate.dtim_period)candidate.timing_ms=now_ms;unsigned slot=count;
         for(unsigned i=0;i<count;++i){bool same=true;for(unsigned j=0;j<6;++j)same&=entries[i].bssid[j]==candidate.bssid[j];if(same){slot=i;break;}}
         if(slot==count){
             if(count<maximum)++count;
@@ -110,6 +113,20 @@ struct ScanTable {
         }else if(candidate.hidden&&!entries[slot].hidden){
             candidate.ssid_length=entries[slot].ssid_length;candidate.hidden=false;
             for(unsigned i=0;i<32;++i)candidate.ssid[i]=entries[slot].ssid[i];
+        }
+        // A probe response can follow a beacon without repeating the TIM.
+        // Carry only timing from the same AP and unchanged security profile.
+        if((frame[0]&0xfc)==0x50&&!candidate.dtim_period){
+            const auto& prior=entries[slot];
+            bool match=prior.dtim_period&&prior.channel==channel&&prior.beacon_interval==candidate.beacon_interval&&
+                       prior.ssid_length==candidate.ssid_length&&prior.security==candidate.security&&
+                       prior.rsn_bytes==candidate.rsn_bytes&&now_ms>=prior.timing_ms&&now_ms-prior.timing_ms<=1000;
+            for(unsigned j=0;match&&j<6;++j)match=prior.bssid[j]==candidate.bssid[j];
+            for(unsigned j=0;match&&j<prior.ssid_length;++j)match=prior.ssid[j]==candidate.ssid[j];
+            for(unsigned j=0;match&&j<prior.rsn_bytes;++j)match=prior.rsn_ie[j]==candidate.rsn_ie[j];
+            if(match){
+                candidate.timing_ms=prior.timing_ms;candidate.dtim_period=prior.dtim_period;candidate.dtim_count=prior.dtim_count;
+            }
         }
         entries[slot]=candidate;changed();return true;
     }

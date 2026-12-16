@@ -24,6 +24,7 @@ int main(int argc,char** argv){
         if(mode==14)selected_metadata.station_version=7;
         if(mode==15)selected_metadata.station_version=11;
         if(mode==16)io.station_fault=true;
+        if(mode==17)io.primary=36;
         if(mode==18)io.delayed_country=true;
         if(mode==19)io.stale_completion=true;
         if(mode==20)io.no_scan_complete=true;
@@ -35,13 +36,22 @@ int main(int argc,char** argv){
         auto result=checkpoint.run();cache.finish(result.stage==fw::passed&&collector.summary.complete&&result.dma_disabled);
         // Three post-scan country windows and missing completion waits must
         // yield the CPU for their full duration, without extending timeouts.
+        if(mode==17){
+            const auto& s=collector.summary;
+            assert(s.seen5==1&&s.map5==1&&!s.indoor_only&&!s.eligible5);
+            assert(s.timing5==1&&s.rates5==1&&!s.hidden5&&!s.security5);
+        }
         if(mode==17)assert(io.slept_us>=1500000&&io.slept_us<1510000);
-        if(mode==1||mode==20)assert(io.slept_us>=4000000&&io.slept_us<4010000);
+        if(mode==1||mode==20)assert(io.slept_us>=6000000&&io.slept_us<6010000);
         if(mode==0||mode==2||mode==5||mode==8||mode==9||mode==10||mode==13||(mode>=17&&mode<=19)){
-            assert(result.stage==fw::passed&&result.dma_disabled&&collector.summary.complete&&collector.summary.channels==15&&io.scans==(mode>=17?3u:1u));
+            assert(result.stage==fw::passed&&result.dma_disabled&&collector.summary.complete&&collector.summary.channels==36&&io.scans==(mode>=17?3u:1u));
             assert(collector.summary.passes==io.scans);
+            if(mode==0){
+                const auto& s=collector.summary;
+                assert(s.seen24==1&&!s.allowed24&&s.metadata24==1&&!s.eligible24&&!s.uniform24);
+            }
             assert(cache.table.count==(mode==2||mode==8?0u:1u));
-            assert(checkpoint.summary.active==(mode==10||mode==18?15u:0u));
+            assert(checkpoint.summary.active==(mode==10||mode==18?20u:0u));
             assert(collector.summary.country_match==cache.table.count&&collector.summary.country_other==0);
         }else assert(result.stage==fw::failed&&result.error&&!cache.table.count);
         if(mode==1||mode==4||mode==20)assert(result.error==fw::scan_timeout);

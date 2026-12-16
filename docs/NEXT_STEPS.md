@@ -3,9 +3,11 @@
 Current Wi-Fi implementation: ABI 41 moves connection ownership to wifi-service and supports
 pairwise/group renewal, bounded reconnects, explicit shared-interface selection,
 Network Settings and a taskbar status popup. The standalone bring-up entry is
-retired. The E470 owner reported that the latest service build works.
-Next, verify the E470 ACPI capability probe and establish a trusted boot and key release
-path for unattended cold boot. Keep credentials in RAM until that is ready.
+retired. The E470 connected on 5 GHz channel 40 with automatic band selection
+available for mesh networks. The firmware TPM query passed with only SHA-1
+active and Secure Boot disabled. Kernel ACPI access remains restricted.
+After the small fixes, revisit SHA-256, trusted boot and key release for unattended
+cold boot. Keep credentials in RAM until that is ready.
 Then add saved profiles, automatic connection and Forget to the existing picker. See [Wi-Fi](WIFI.md) for scope and testing.
 
 Updated 2026-12-14. These are options, not a committed execution order or delivery

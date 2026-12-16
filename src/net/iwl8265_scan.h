@@ -12,13 +12,18 @@ struct Summary {
     unsigned channels=0,frames=0,beacons=0,crc_dropped=0,malformed=0,networks=0,supported=0,unsupported_padding=0;
     unsigned last_command=0,status=0,mcc_updates=0;
     unsigned station_version=0,station_bytes=0,station_status=0;
+    unsigned seen5=0,eligible5=0,eligible24=0;
+    unsigned hidden5=0,security5=0,timing5=0,rates5=0;
+    unsigned allowed5=0,dfs5=0,uniform5=0,map5=0;
+    unsigned seen24=0,allowed24=0,metadata24=0,uniform24=0;
+    unsigned indoor_only=0,indoor_ca_hint=0;
     unsigned passes=0,last_hint_country=0,last_hint_source=0,country_match=0,country_other=0,country_absent=0;
 };
 template<class Pci,class Io> struct Collector {
     using Runtime=rt::Checkpoint<Pci,Io>;using Transport=typename Runtime::Transport;
     net::wifi::ScanTable& table;Summary summary{};
     Runtime* runtime=nullptr;Transport* transport=nullptr;
-    uint8_t scratch[1800]{};unsigned selected[15]{},channel_count=0;
+    uint8_t scratch[1800]{};unsigned selected[rt::survey_count]{},channel_count=0;
     unsigned phy_channel=0,phy_system_time=0;int phy_signal=-127;bool phy_valid=false;
     uint16_t mcc_hint=0;unsigned mcc_source=0;bool mcc_valid=false;
     unsigned requested_passes=1;
@@ -44,7 +49,7 @@ template<class Pci,class Io> struct Collector {
     bool setup(){
         const auto& metadata=runtime->metadata;
         if(!metadata.has_capability(2)||!metadata.has_api(32)||metadata.scan_version!=7||
-           metadata.scan_config_version!=2||metadata.scan_channels<15||metadata.scan_channels>64)return transport->error(scan_invalid);
+           metadata.scan_config_version!=2||metadata.scan_channels<rt::survey_count||metadata.scan_channels>64)return transport->error(scan_invalid);
         // STA_TYPE is independent of the RX API. This firmware advertises it
         // even on the 8265's legacy RX path, requiring the extended v10 body.
         summary.station_version=metadata.station_version;
@@ -54,7 +59,7 @@ template<class Pci,class Io> struct Collector {
         for(unsigned i=0;i<51;++i){unsigned channel=rt::channels[i];
             bool band=channel<=14?runtime->nvm.band24:runtime->nvm.band5;
             if(band&&rt::host_channel(channel)&&(runtime->nvm_flags[i]&1)&&(runtime->regulatory_flags[i]&1)){
-                if(channel_count==15)return transport->error(scan_invalid);selected[channel_count++]=channel;
+                if(channel_count==rt::survey_count)return transport->error(scan_invalid);selected[channel_count++]=channel;
             }
         }
         if(!channel_count)return transport->error(regulatory_invalid);summary.channels=channel_count;
@@ -162,13 +167,13 @@ template<class Pci,class Io> struct Collector {
         transport->notification_context=this;transport->notification_handler=notify;
         if(requested_passes!=1&&requested_passes!=3)return transport->error(scan_invalid);
         if(!setup())return false;
-        if(requested_passes==3){transport->began=owner.io.now_us();transport->deadline_us=14000000;}
+        transport->began=owner.io.now_us();transport->deadline_us=requested_passes*7000000u;
         for(unsigned pass=0;pass<requested_passes;++pass){
             summary.started=false;
             if(pass&&!configure())return false;
             summary.complete=false;phy_valid=false;
             if(!start())return false;transport->result.stage=scan_wait;
-            if(!transport->receive(0,0,0,&summary.complete,4000000,scan_timeout))return false;
+            if(!transport->receive(0,0,0,&summary.complete,6000000,scan_timeout))return false;
             ++summary.passes;
             if(requested_passes==3&&!transport->listen(500000))return false;
             bool hint=mcc_valid;uint16_t country=mcc_hint;unsigned source=mcc_source;mcc_valid=false;
@@ -180,12 +185,40 @@ template<class Pci,class Io> struct Collector {
             summary.supported+=entry.security==net::wifi::Security::wpa2_ccmp;
             if(entry.advertised_country==0x4341)++summary.country_match;
             else if(entry.advertised_country)++summary.country_other;else ++summary.country_absent;
+            bool hidden=entry.hidden||!entry.ssid_length;
+            bool security=entry.security!=net::wifi::Security::wpa2_ccmp||!entry.rsn_bytes;
+            bool timing=entry.beacon_interval<16||!entry.dtim_period;
+            bool rates=!entry.rate_count||entry.unsupported_basic_rate;
+            bool allowed=owner.client_allowed(entry.channel);
+            bool indoor=rt::indoor_primary(entry.channel);
+            // Classify the channel separately so a bad beacon cannot hide
+            // regulatory restrictions. Metadata failures can overlap.
+            if(entry.channel>14){
+                ++summary.seen5;
+                summary.hidden5+=hidden;summary.security5+=security;
+                summary.timing5+=timing;summary.rates5+=rates;
+                unsigned index=rt::channel_index(entry.channel);
+                unsigned flags=index<51?owner.nvm_flags[index]|owner.regulatory_flags[index]:0;
+                if(flags&128)++summary.uniform5;
+                if(allowed)++summary.allowed5;
+                else if(rt::dfs_channel(entry.channel)||(flags&16))++summary.dfs5;
+                else ++summary.map5;
+            }else{
+                ++summary.seen24;
+                if(allowed)++summary.allowed24;
+                if(hidden||security||timing||rates)++summary.metadata24;
+                unsigned index=rt::channel_index(entry.channel);
+                if(index<51&&((owner.nvm_flags[index]|owner.regulatory_flags[index])&128))++summary.uniform24;
+            }
             entry.initial_join_allowed=false;
-            if(owner.summary.firmware_country==0x4341&&entry.channel>=1&&entry.channel<=11&&entry.security==net::wifi::Security::wpa2_ccmp&&
-               !entry.hidden&&entry.ssid_length&&entry.rsn_bytes&&entry.beacon_interval>=16&&entry.dtim_period&&entry.rate_count&&!entry.unsupported_basic_rate){
-                unsigned index=entry.channel-1;unsigned combined=owner.nvm_flags[index]|owner.regulatory_flags[index];
-                entry.initial_join_allowed=(owner.nvm_flags[index]&(1|8|256))==(1|8|256)&&
-                    (owner.regulatory_flags[index]&(1|8|256))==(1|8|256)&&!(combined&(16|32|128));
+            if(hidden||security||timing||rates)continue;
+            if(allowed){
+                entry.initial_join_allowed=true;
+                if(entry.channel>14)++summary.eligible5;else ++summary.eligible24;
+                if(!indoor)continue;
+                // Aggregate only. An AP's self-description never changes the station policy.
+                ++summary.indoor_only;
+                if(entry.advertised_country==0x4341&&entry.advertises_indoor)++summary.indoor_ca_hint;
             }
         }
         return true;

@@ -1,5 +1,111 @@
 # Wi-Fi bring-up
 
+## Dual-band station support
+
+The ThinkPad E470 connected on channel 40 with the Intel 8265 using the
+managed station path. Sustained transfers and sleep/wake on this band
+still need hardware verification.
+
+The Intel 8265 passively surveys up to 36 Canadian primary channels. It
+intersects the 1–11, 36–64, 100–144 and 149–165 channel sets with the
+adapter and firmware maps. The first two diagnostic mask lines retain the
+original 1–11 and 36–48 layout. The new 5 GHz counts in `net wifi` cover
+the whole survey and omit network names and addresses.
+
+Joining uses WPA2-Personal CCMP, a 20 MHz primary channel and legacy rates.
+The station waits for a fresh matching 5 GHz beacon before transmitting
+and uses OFDM on that band. Both maps must allow 20 MHz operation and
+firmware must report CA. Active scanning remains disabled. Channels
+149/153/157/161/165 are candidates when unrestricted. Channels 36, 40, 44
+and 48 are available to the managed station for indoor use only. The
+picker labels these candidates and the connected view shows the channel.
+Automatic selection and reconnect can use them without a separate prompt.
+Use this build indoors in Canada. Disconnect and disable Wi-Fi before
+leaving the indoor environment. The OS cannot detect that transition.
+DFS channels
+stay passive pending channel-switch handling and verified shutdown timing.
+See [ISED RSS-247 sections 7.3.1 and 7.3.6](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local)
+and [Intel channel flags](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.h.html).
+
+Both pickers, the shell and the reconnect service group exact WPA2 SSIDs.
+At join or reconnect a 5 GHz candidate at −67 dBm or better wins if it is
+within 6 dB of the strongest eligible 2.4 GHz AP. Otherwise signal strength
+wins. On a transmit failure the retry can choose another eligible BSSID
+for the same SSID and security. There is no periodic background roaming.
+
+Test close to a dual-band AP and again farther away after disconnecting.
+Verify the selected band in Settings, address assignment and a download,
+then sleep and wake. For triage share only the 5 GHz counts, selected
+channel and failure stage. Keep network names and credentials private.
+
+### Managed station behavior on channels 36–48
+
+[Linux mac80211 station setup](https://github.com/torvalds/linux/blob/master/net/mac80211/mlme.c#L1238-L1247)
+uses the disabled-channel flag when checking a proposed station channel.
+[The Intel regulatory translation](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c#L1532-L1539)
+keeps the indoor restriction separate from radar and no-initiating-radiation
+flags. [Active probing](https://github.com/torvalds/linux/blob/master/net/mac80211/scan.c#L979-L989)
+and [beaconing](https://github.com/torvalds/linux/blob/master/net/wireless/chan.c#L1639-L1667)
+have separate checks. This driver supports joining an existing AP only.
+It never creates a hotspot, initiates an independent network or sends
+scan probes. On 5 GHz it checks the selected AP's beacon, including BSSID,
+SSID, RSN, timing and radio channel, before sending authentication.
+An indoor Country IE hint is optional. The beacon identifies the AP and
+does not establish the location of the laptop.
+
+### Location signals and diagnostic counts
+
+Keep both pickers free of location prompts. The current driver can determine
+the country and channel restrictions but cannot independently determine
+whether the laptop is indoors. A restriction on a channel describes its
+permitted use. It does not report the position of the receiver.
+
+- [Intel MCC response and geographic flags](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h)
+  describe the regulatory profile. The documented geographic flag concerns
+  5 GHz traffic parameters. No indoor-position signal was found there.
+- [Windows connection task](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-wdi-task-connect)
+  permits vendor selection among access points. The interface does not
+  document Intel's indoor decision on this adapter.
+- [Linux indoor-only channel guidance](https://github.com/torvalds/linux/blob/master/include/uapi/linux/nl80211.h)
+  discusses mains power and AP control. ACPI `_PSR` reports external power
+  but cannot distinguish a wall outlet from a portable supply. A beacon
+  cannot establish the AP power source or which side of a wall received it.
+
+For an E470 survey, boot fresh, run `net wifi survey CA`, then check
+`net wifi` after completion. The hexadecimal pair `Indoor-only candidates /
+CA indoor hints` counts eligible APs on channels 36–48 and the subset
+advertising CA with environment byte I.
+The second number only counts hints within the first group. A zero pair
+leaves the environment hints on all other APs unknown.
+
+The 5 GHz channel line assigns each observed entry to one category.
+OK means the channel passes the station policy. DFS includes radar flags.
+Map covers the remaining country, band, validity or width checks. The three
+counts sum to the 5 GHz total.
+
+The separate uniform flag counts can overlap any channel category.
+Intel defines bit 7 as uniform spreading. The managed station follows
+an existing AP's channel. As in the [Intel Linux regulatory mapping](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c.html#1560),
+the flag alone does not exclude a station candidate. The firmware domain,
+validity, width, radar, indoor and fresh 5 GHz beacon checks still apply.
+The 2.4 GHz line reports total observations, channel approvals and the
+number of entries with any metadata failure. For zero channel approvals
+check the firmware domain and channel masks first.
+
+The failures line counts hidden names, incompatible security, missing or
+invalid beacon timing, and unsupported or missing rates independently.
+These failures can overlap each other and a channel restriction.
+Counts refer to the private survey table before mesh grouping.
+Missing or ambiguous hints never grant access.
+The survey can measure how often this matters without transmitting or
+retaining names in the diagnostic report.
+
+For the E470 test, use Find networks indoors after a fresh boot. Connect
+to the mesh and check the selected band in the popup or Settings. A
+channel 40 connection should display `5 GHz, ch 40 (indoor only)`.
+Verify DHCP and a download, then reconnect after sleep. A separate
+survey is optional and does not exercise authentication.
+
 ## E470 firmware diagnostic
 
 The E470 reported `_CRS memory marked read-only`. The kernel leaves those
@@ -480,7 +586,7 @@ forged. This validates the regulatory discovery gate, not a wireless link.
 Metadata now separates the conservative host candidate count from raw firmware
 valid/active, NVM active, firmware/NVM 20 MHz and restricted channel masks. Bits
 0–10 correspond to channels 1–11 and bits 11–14 to 36/40/44/48. Restricted is
-the union of radar, indoor-only and uniform-spreading flags. Country IE
+the union of radar and indoor limitations, including Canadian channels 36–48. Country IE
 CA/other/absent counts are diagnostic only and never grant TX permission.
 
 The private cache keeps one row per BSSID. The terminal now groups exact raw
@@ -504,7 +610,7 @@ This mode publishes a frozen, process-owned scan snapshot while firmware stays
 running for selection. Sleep is excluded until the worker stops. No identifier
 or passphrase is added to the metadata report.
 
-The selected candidate must satisfy the actual CA firmware map, both NVM and
+The original 2.4 GHz trial required the actual CA firmware map, both NVM and
 firmware VALID/ACTIVE/20 MHz flags, channel 1–11, and no radar/indoor/uniform
 requirements. It also needs supported PSK/CCMP RSN, a known legacy basic-rate
 set, a beacon interval of at least 16 TU and valid DTIM metadata. The worker

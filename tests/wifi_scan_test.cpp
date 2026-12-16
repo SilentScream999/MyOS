@@ -26,15 +26,35 @@ int main(){
         if(mode==4||mode==5)assert(!valid);
         else{assert(valid);assert(security==(mode==1||mode>=6?Security::other_rsn:mode==3?Security::management_protection_required:Security::wpa2_ccmp));}
     }
-    for(unsigned mode=0;mode<6;++mode){auto country=frame;std::vector<uint8_t> info={'C','A','I',1,11,20};
+    for(unsigned mode=0;mode<9;++mode){auto country=frame;std::vector<uint8_t> info={'C','A','I',1,11,20};
         if(mode==1)info[0]='c';
         if(mode==2)info.resize(2);
         if(mode==3)info.push_back(0);
         if(mode==4)info.push_back(1);
+        if(mode==6)info[2]='O';
+        if(mode==7)info[2]=' ';
+        if(mode==8)info[2]='?';
         ie(country,7,info);if(mode==5)ie(country,7,info);
         assert(parse_beacon(country.data(),country.size(),6,-40,bss));
-        assert(bss.advertised_country==((mode==0||mode==3)?0x4341:0));
+        assert(bss.advertised_country==((mode==0||mode==3||mode==6||mode==7)?0x4341:0));
+        assert(bss.advertises_indoor==(mode==0||mode==3));
         assert(bss.security==Security::wpa2_ccmp); // diagnostic IE never changes security.
+    }
+    {
+        ScanTable observations;
+        auto ap=beacon();ap[47]=149;
+        auto probe=ap;probe[0]=0x50;
+        ie(ap,5,{1,2,0,0});
+        assert(observations.observe(ap.data(),ap.size(),149,-55,100));
+        assert(observations.observe(probe.data(),probe.size(),149,-56,200));
+        assert(observations.entries[0].dtim_period==2&&observations.entries[0].dtim_count==1);
+        assert(observations.observe(probe.data(),probe.size(),149,-56,1050));
+        assert(observations.observe(probe.data(),probe.size(),149,-56,1150));
+        assert(!observations.entries[0].dtim_period);
+        assert(observations.observe(ap.data(),ap.size(),149,-55,1200));
+        probe[38]='X';
+        assert(observations.observe(probe.data(),probe.size(),149,-56,1300));
+        assert(!observations.entries[0].dtim_period);
     }
     ScanTable table;frame=beacon();assert(table.observe(frame.data(),frame.size(),6,-40,10)&&table.count==1);
     auto hidden=frame;hidden[37]=0;hidden.erase(hidden.begin()+38,hidden.begin()+45);

@@ -48,21 +48,23 @@ static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& sta
     if(visible_rows!=capacity){visible_rows=capacity;c::page=c::selected/visible_rows;}
     bool off=status.state==NET_WIFI_SESSION_DISABLED;
     s.text(x+16,y+12,"Wi-Fi",0xffeeebf8,x+w-16,18);
-    s.text(x+16,y+40,"Canada  |  WPA2-Personal  |  2.4 GHz",0xffb9aecb,x+w-16,12);
+    s.text(x+16,y+40,"Canada  |  WPA2-Personal  |  2.4 + 5 GHz",0xffb9aecb,x+w-16,12);
     if(off){
         s.text(x+16,y+62,"Wi-Fi is off. Turn it on from the taskbar.",0xffb9aecb,x+w-16,12);
         return;
     }
     if(status.selected&&status.ssid_length){NetworkWifiScanEntry row{};row.ssid_length=status.ssid_length>32?32:status.ssid_length;
         for(unsigned i=0;i<row.ssid_length;++i)row.ssid[i]=status.ssid[i];char name[129];c::label(row,name);
-        s.text(x+16,y+62,name,0xff99d5b7,x+w-16,12);
+        int band_x=x+w-(wifi_indoor_only(status.channel)?180:88);
+        s.text(x+16,y+62,name,0xff99d5b7,band_x-10,12);
+        s.text(band_x,y+62,wifi_link_label(status.channel),0xff99d5b7,x+w-12,12);
     }else s.text(x+16,y+62,c::stage==c::Selecting?"Choose a network":c::stage==c::Scanning?"Finding networks...":status.busy?"Connecting...":status.available?"Disconnected":"No supported wireless adapter",0xffb9aecb,x+w-16,12);
     for(unsigned slot=0;slot<displayed_rows();++slot){unsigned i=c::page*visible_rows+slot;if(i>=c::group_count)break;
         if(i==c::selected)s.rounded(x+12,y+88+slot*25,w-24,24,4,0xff403451);
-        char name[129];c::label(c::rows[c::groups[i].representative],name);bool allowed=c::groups[i].connection_candidate!=UINT32_MAX;
+        const auto& ap=c::rows[wifi_display_index(&c::groups[i])];char name[129];c::label(ap,name);bool allowed=c::groups[i].connection_candidate!=UINT32_MAX;
         s.text(x+20,y+93+slot*25,name,allowed?0xffeeebf8:0xff82788f,x+w-180,12);
-        if(c::groups[i].members>1)s.text(x+w-174,y+93+slot*25,"Multiple APs",0xffb9aecb,x+w-94,12);
-        char signal[24]="-";int level=c::rows[c::groups[i].representative].signal_dbm;native_number(level<0?-level:level,signal+1);unsigned end=native_length(signal);native_copy(signal+end,sizeof(signal)-end," dBm");
+        s.text(x+w-174,y+93+slot*25,wifi_indoor_only(ap.channel)?"Indoor only":ap.channel>14?(c::groups[i].members>1?"5 GHz Auto":"5 GHz"):(c::groups[i].members>1?"2.4 GHz Auto":"2.4 GHz"),0xffb9aecb,x+w-94,12);
+        char signal[24]="-";int level=ap.signal_dbm;native_number(level<0?-level:level,signal+1);unsigned end=native_length(signal);native_copy(signal+end,sizeof(signal)-end," dBm");
         s.text(x+w-88,y+93+slot*25,allowed?signal:"Unsupported",0xffb9aecb,x+w-12,12);
     }
     int controls=controls_y(y);
@@ -76,7 +78,8 @@ static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& sta
     char mask[64];c::password->mask(mask);c::password_view.position=c::password->position();c::password_view.anchor=c::password->anchor();
     // Native text helpers use the full surface width; keep the field within
     // the Settings content area with explicit drawing and masked text only.
-    s.text(x+16,controls+46,"Password",0xffb9aecb,x+w-16,12);
+    bool indoor=c::selected<c::group_count&&wifi_indoor_only(c::rows[wifi_display_index(&c::groups[c::selected])].channel);
+    s.text(x+16,controls+46,indoor?"Password    |    5 GHz, indoor use only":"Password",0xffb9aecb,x+w-16,12);
     s.rounded(x+16,controls+64,w-32,30,5,c::focus==1?0xff6a537d:0xff302a3a);
     if(c::stage==c::Selecting&&c::focus==1)c::password_view.draw(s,x+26,controls+72,x+w-26,mask,false,12,0xffeeebf8,0xff6a537d);
     else s.text(x+26,controls+72,mask,0xffeeebf8,x+w-26,12);native_wifi::erase(mask,sizeof(mask));

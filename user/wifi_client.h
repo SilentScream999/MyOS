@@ -21,7 +21,8 @@ static NetworkWifiSessionInfo info;static NetworkWifiEapol packet;
 static NetworkWifiData air_pending,plain_pending;static bool encrypted_check=false;
 static unsigned group_count=0,selected=0,page=0,generation=0,focus=0,frame=0,m4_ack=0;
 static bool persistent_mode=false,ever_connected=false,reconnecting=false;
-static bool delegated=false;
+static bool delegated=false,try_other_ap=false;
+static uint8_t last_peer[6]{};
 #ifdef WYZAR_WIFI_UI
 static bool awaiting_result=false,refreshing=false;
 #endif
@@ -38,7 +39,7 @@ static unsigned poll_delay_ms(){
     return idle_polls>=8?8:1;
 }
 static void clear_private(){password->clear();handshake->clear();frames->clear();erase(&packet,sizeof(packet));erase(&info,sizeof(info));erase(&air_pending,sizeof(air_pending));erase(&plain_pending,sizeof(plain_pending));pending_reply=keys_ready=done_sent=false;m4_ack=0;}
-static void forget(){erase(cached_pmk,32);erase(cached_ssid,32);cached_length=0;retry_at=0;reconnecting=false;ever_connected=false;}
+static void forget(){try_other_ap=false;erase(last_peer,6);erase(cached_pmk,32);erase(cached_ssid,32);cached_length=0;retry_at=0;reconnecting=false;ever_connected=false;}
 static void cancel(){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=persistent_mode?"Wi-Fi connection cancelled.":"Check cancelled. Restart before another check.";dirty=true;}
 static void fail(const char* reason){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=reason;dirty=true;}
 static void scan(unsigned refresh_epoch=0){
@@ -177,6 +178,7 @@ static void start_check(){
     if(!ready){fail("Could not prepare secure authentication.");return;}
     NetworkWifiSelection selection{1,index,generation,0};
     if(call(NET_WIFI_CHOOSE,&selection,sizeof(selection))<0){fail(persistent_mode?"Selection expired. Find networks and try again.":"The selection expired. Restart before another check.");return;}
+    for(unsigned i=0;i<6;++i)last_peer[i]=row.bssid[i];
     stage=Checking;focus=3;message="Verifying the password...";dirty=true;
 }
 static bool background_active(){return stage==Scanning||stage==Selecting||stage==Checking||retry_at;}
@@ -205,7 +207,7 @@ static void step(){
         if(persistent_mode)group_count=wifi_visible_groups(rows,groups,group_count);
         bool found=false;
         for(unsigned i=0;i<group_count;++i)if(groups[i].connection_candidate!=UINT32_MAX){selected=i;page=i/8;found=true;break;}
-        if(!found){fail("No permitted 2.4 GHz WPA2-Personal network is available.");return;}
+        if(!found){fail("No permitted WPA2-Personal network is available.");return;}
         stage=Selecting;focus=1;
 #ifdef WYZAR_WIFI_UI
         if(refreshing){
@@ -228,7 +230,14 @@ static void step(){
         if(persistent_mode&&reconnecting){
             for(unsigned i=0;i<group_count;++i){const auto& row=rows[groups[i].representative];bool same=row.ssid_length==cached_length;
                 for(unsigned j=0;j<row.ssid_length&&same;++j)same=row.ssid[j]==cached_ssid[j];
-                if(same&&groups[i].connection_candidate!=UINT32_MAX){selected=i;start_check();return;}}
+                if(same&&groups[i].connection_candidate!=UINT32_MAX){
+                    if(try_other_ap){
+                        groups[i].connection_candidate=wifi_retry_candidate(rows,query.count,groups[i].connection_candidate,last_peer);
+                        try_other_ap=false;
+                        if(groups[i].connection_candidate==UINT32_MAX)continue;
+                    }
+                    selected=i;start_check();return;
+                }}
             if(!retry_discovery())fail("The previous Wi-Fi network is unavailable. Choose a network to reconnect.");return;
         }
         message=persistent_mode?"Choose a network and enter its password to connect.":"Choose your network and enter its password. The check disconnects afterward.";dirty=true;return;
@@ -248,11 +257,12 @@ static void step(){
         if(status<0){if(stage==Stopping)return;fail(persistent_mode?"The connection ended. Find networks to reconnect.":"The Wi-Fi session is unavailable. Restart before another check.");return;}
         if(info.state==NET_WIFI_SESSION_FAILED||info.state==NET_WIFI_SESSION_RECONNECTING){
             if(persistent_mode&&!ever_connected&&cached_length&&!retries&&info.state==NET_WIFI_SESSION_RECONNECTING){
-                clear_private();stage=Idle;retry_at=now()+1000;++retries;
+                try_other_ap=true;clear_private();stage=Idle;retry_at=now()+1000;++retries;
                 message="Wi-Fi transmission failed. Retrying once...";dirty=true;return;
             }
             if(persistent_mode&&ever_connected&&cached_length&&retries<3&&
                (info.state==NET_WIFI_SESSION_RECONNECTING||info.error!=31)){
+                try_other_ap=info.state==NET_WIFI_SESSION_RECONNECTING&&info.error==32; // association_transmit
                 clear_private();stage=Idle;retry_at=now()+(1000u<<retries++);message="Wi-Fi connection lost. Reconnecting...";dirty=true;return;
             }
             fail(persistent_mode?"Could not connect. Check your password and wireless signal.":stage==Selecting?"The selection expired. Restart before another check.":encrypted_check?"Encrypted network checking did not finish. See net wifi for status.":"Wi-Fi authentication or setup did not finish. Check net wifi status.");return;}

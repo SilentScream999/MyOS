@@ -48,13 +48,10 @@ template<class Pci,class Io> struct Trial {
         if(!closing&&cancelled&&cancelled(context))return error(association_cancelled);
         if(scanner.mcc_valid){unsigned country=scanner.mcc_hint,source=scanner.mcc_source;scanner.mcc_valid=false;
             if(!runtime->regulatory(*transport,country,source))return false;}
-        unsigned channel=target.channel;if(runtime->summary.firmware_country!=0x4341||channel<1||channel>11||!target.initial_join_allowed||
+        unsigned channel=target.channel;if(!runtime->client_allowed(channel)||!target.initial_join_allowed||
            target.security!=net::wifi::Security::wpa2_ccmp||target.hidden||!target.ssid_length||target.ssid_length>32||!target.rate_count||target.rate_count>12||
            target.beacon_interval<16||!target.dtim_period||target.unsupported_basic_rate)return error(association_target);
         bool self=true;for(unsigned i=0;i<6;++i)self&=target.bssid[i]==runtime->address[i];if(self)return error(association_target);
-        unsigned flags=runtime->nvm_flags[channel-1]|runtime->regulatory_flags[channel-1];
-        if((runtime->nvm_flags[channel-1]&(1|8|256))!=(1|8|256)||(runtime->regulatory_flags[channel-1]&(1|8|256))!=(1|8|256)||
-           (flags&(16|32|128)))return error(association_target);
         uint32_t value;if(!transport->read(gp,value))return false;
         return value&radio_enabled?true:error(radio_blocked);
     }
@@ -72,13 +69,13 @@ template<class Pci,class Io> struct Trial {
         if(!send(0xd1,92))return false;
         const uint8_t values[12]={2,4,11,22,12,18,24,36,48,72,96,108},plcp[12]={10,20,55,110,13,15,5,7,9,11,1,3};
         unsigned cck=0,ofdm=0,lowest_cck=4,lowest_ofdm=12,chosen=255,chosen_rate=255;
-        for(unsigned i=0;i<target.rate_count;++i)for(unsigned j=0;j<12;++j)if((target.rates[i]&127)==values[j]){
+        for(unsigned i=0;i<target.rate_count;++i)for(unsigned j=target.channel>14?4:0;j<12;++j)if((target.rates[i]&127)==values[j]){
             if((target.rates[i]&128)&&values[j]<chosen_rate){chosen=j;chosen_rate=values[j];}
             if(target.rates[i]&128){if(j<4){cck|=1u<<j;if(j<lowest_cck)lowest_cck=j;}else{ofdm|=1u<<(j-4);if(j<lowest_ofdm)lowest_ofdm=j;}}
         }
         if(chosen==255)return error(association_target);
         if(lowest_ofdm>8)ofdm|=1u<<4;if(lowest_ofdm>6)ofdm|=1u<<2;ofdm|=1;
-        for(unsigned i=0;i<4;++i)if(i<lowest_cck)cck|=1u<<i;
+        if(target.channel<=14)for(unsigned i=0;i<4;++i)if(i<lowest_cck)cck|=1u<<i;
         unsigned antenna=runtime->nvm.tx_antennas&(~runtime->nvm.tx_antennas+1);
         rate=plcp[chosen]|(chosen<4?1u<<9:0)|(antenna<<14);
         clear();nvm::store32(scratch+4,1);nvm::store32(scratch+8,5);
@@ -95,7 +92,7 @@ template<class Pci,class Io> struct Trial {
         nvm::store32(scratch+124,dtim);nvm::store32(scratch+128,(uint32_t)((1ull<<32)/dtim));nvm::store32(scratch+132,10);
         for(unsigned i=0;i<148;++i)mac_context[i]=scratch[i];
         if(!send(0x28,148))return false;summary.mac_ready=true;
-        clear();nvm::store32(scratch+4,2);scratch[16]=1;scratch[17]=target.channel;nvm::store32(scratch+20,runtime->nvm.tx_antennas);
+        clear();nvm::store32(scratch+4,2);scratch[16]=target.channel<=14?1:0;scratch[17]=target.channel;nvm::store32(scratch+20,runtime->nvm.tx_antennas);
         unsigned chains=runtime->nvm.rx_antennas==3?2:1;nvm::store32(scratch+24,(runtime->nvm.rx_antennas<<1)|(chains<<10)|(chains<<12));
         if(!send(8,36))return false;
         clear();nvm::store32(scratch+4,1);nvm::store32(scratch+12,0xffffffff);nvm::store32(scratch+16,0xffffffff);
@@ -162,7 +159,11 @@ template<class Pci,class Io> struct Trial {
     }
     unsigned consecutive_losses=0;
     bool transmit(bool live_data=false){
-        if(!gate()||!transport->lock_mac())return false;
+        if(!gate())return false;
+        if(target.channel>14&&frame[0]==0xb0&&
+           (!fresh_beacon||runtime->io.now_us()-beacon_received_at>600000))
+            return error(association_timeout);
+        if(!transport->lock_mac())return false;
         if(frame_bytes<26||frame_bytes>sizeof(frame))return error(command_rejected);
         summary.tx_kind=frame[0]==0xb0?auth_tx:frame[0]==0?assoc_tx:frame[0]==0xc0?deauth_tx:
                         frame[0]==8?(frame[1]&0x40?data_tx:eapol_tx):none_tx;
@@ -203,9 +204,11 @@ template<class Pci,class Io> struct Trial {
             scanner.notification(code,group,p,length);
             if(length<8)return 1;unsigned size=le16(p);if(size<26||size>length-8||(le16(p+2)&0x2000)||(le32(p+4+size)&3)!=3||!scanner.phy_valid||scanner.phy_channel!=target.channel)return 1;
             const uint8_t* f=p+4;
-            if(air_received&&f[0]==0x80){net::wifi::Bss beacon;
+            if((air_received||target.channel>14)&&f[0]==0x80){net::wifi::Bss beacon;
                 if(net::wifi::parse_beacon(f,size,target.channel,scanner.phy_signal,beacon)&&beacon.beacon_interval>=16&&beacon.dtim_period&&beacon.rsn_bytes==target.rsn_bytes){
-                    bool same=true;for(unsigned i=0;i<6;++i)same&=beacon.bssid[i]==target.bssid[i];
+                    bool same=beacon.ssid_length==target.ssid_length;
+                    for(unsigned i=0;i<target.ssid_length;++i)same&=beacon.ssid[i]==target.ssid[i];
+                    for(unsigned i=0;i<6;++i)same&=beacon.bssid[i]==target.bssid[i];
                     for(unsigned i=0;i<target.rsn_bytes;++i)same&=beacon.rsn_ie[i]==target.rsn_ie[i];
                     if(same){beacon_tsf=le32(f+24)|((uint64_t)le32(f+28)<<32);beacon_system_time=scanner.phy_system_time;beacon_received_at=runtime->io.now_us();
                         target.signal_dbm=beacon.signal_dbm;target.beacon_interval=beacon.beacon_interval;target.dtim_period=beacon.dtim_period;target.dtim_count=beacon.dtim_count;fresh_beacon=true;}}
@@ -251,6 +254,12 @@ template<class Pci,class Io> struct Trial {
         transport->deadline_us=after_association?5000000:10000000;
         transport->packet_context=this;transport->packet_handler=on_packet;
         if(!configure())return false;
+        if(target.channel>14){
+            // A scan entry can be up to a minute old. Require a matching
+            // beacon after target selection even for a passive-only channel.
+            if(fresh_beacon&&runtime->io.now_us()-beacon_received_at>500000)fresh_beacon=false;
+            if(!transport->receive(0,0,0,&fresh_beacon,600000,association_timeout))return false;
+        }
         summary.phase=authenticating;transport->result.stage=association_auth;publish();management(0xb0);nvm::store16(frame+26,1);frame_bytes=30;
         if(!transmit()||!transport->receive(0,0,0,&summary.authenticated,2000000,association_timeout))return false;
         summary.phase=associating;transport->result.stage=association_wait;publish();management(0);

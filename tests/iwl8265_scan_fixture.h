@@ -9,16 +9,17 @@ struct ScanIo:RuntimeIo {
     bool rejected_station=false,malformed_mpdu=false,early_completion=false,country_update=false,radio_off=false,fail_stop=false,station_fault=false;
     unsigned scans=0,configs=0,contexts=0;bool phy_ready=false,legacy_station=false;
     bool delayed_country=false,stale_completion=false,later_radio=false;
-    bool association_beacon=false;
+    unsigned primary=6;bool association_beacon=false;
     ScanIo(Pci& pci,const fw::Image& init,const fw::Image& operational,std::vector<uint8_t>& bytes,uint64_t address):
         RuntimeIo(pci,init,operational,bytes,address){world=true;}
     void observations(){
         if(radio_off||(later_radio&&scans==2))blocked=true;
         if(delayed_country&&scans==3)country_update=true;
-        std::vector<uint8_t> phy(68);nv::store16(phy.data()+20,1);nv::store16(phy.data()+22,6);put(phy,28,45);
+        std::vector<uint8_t> phy(68);nv::store16(phy.data()+20,primary<=14);nv::store16(phy.data()+22,primary);put(phy,28,45);
         packet(0xc0,0,0x80,0,phy);
-        auto frame=beacon();ie(frame,7,{'C','A','I',1,11,20});
-        if(association_beacon){frame[15]^=0x10;frame[21]^=0x10;ie(frame,1,{0x82,0x84,0x8b,0x96,12,18,24,36});ie(frame,50,{48,72,96,108});ie(frame,5,{0,2,0,0});}
+        auto frame=beacon();frame[47]=primary;if(primary!=40)ie(frame,7,{'C','A','I',1,11,20});
+        if(association_beacon){frame[15]^=0x10;frame[21]^=0x10;if(primary>14)ie(frame,1,{0x8c,18,0x98,36,0xb0,72,96,108});
+            else{ie(frame,1,{0x82,0x84,0x8b,0x96,12,18,24,36});ie(frame,50,{48,72,96,108});}ie(frame,5,{0,2,0,0});}
         std::vector<uint8_t> mpdu(frame.size()+8);nv::store16(mpdu.data(),frame.size());
         memcpy(mpdu.data()+4,frame.data(),frame.size());put(mpdu,4+frame.size(),bad_crc?0:3);
         if(malformed_mpdu)nv::store16(mpdu.data(),65535);
@@ -48,19 +49,19 @@ struct ScanIo:RuntimeIo {
         else if(code==0x77){assert(!group&&length==4&&!fw::le32(p));}
         else if(code==0x0c){
             assert(group==1&&length==88);++configs;unsigned flags=fw::le32(p);
-            assert(!(flags&8)&&((flags>>26)&63)==15&&p[24]==0&&p[25]==110&&p[34]==1&&p[35]==0);
-            for(unsigned i=0;i<15;++i)assert(rt::host_channel(p[36+i]));
-            for(unsigned i=15;i<52;++i)assert(!p[36+i]);
+            assert(!(flags&8)&&((flags>>26)&63)==36&&p[24]==0&&p[25]==110&&p[34]==1&&p[35]==0);
+            for(unsigned i=0;i<36;++i)assert(rt::host_channel(p[36+i]));
+            for(unsigned i=36;i<52;++i)assert(!p[36+i]);
         }else if(code==0x0d){
             assert(group==1&&length==1684&&configs==scans+1&&contexts==3);++scans;scan_sent=true;
-            assert(fw::le32(p+4)==(scans-1)*256&&fw::le16(p+12)==44&&p[16]==0&&p[17]==110&&p[44]==0&&p[45]==15);
-            for(unsigned i=0;i<52;++i){assert(!fw::le32(p+48+i*8));if(i<15)assert(rt::host_channel(p[48+i*8+4])&&p[48+i*8+5]==1);}
+            assert(fw::le32(p+4)==(scans-1)*256&&fw::le16(p+12)==44&&p[16]==0&&p[17]==110&&p[44]==0&&p[45]==36);
+            for(unsigned i=0;i<52;++i){assert(!fw::le32(p+48+i*8));if(i<36)assert(rt::host_channel(p[48+i*8+4])&&p[48+i*8+5]==1);}
             unsigned tail=48+52*8;assert(p[tail+2]==1&&fw::le16(p+tail)==0);
             for(unsigned i=tail+540;i<length;++i)assert(p[i]==0); // no directed SSIDs.
         }else if(code==0xc8){
             assert(!group&&length==28&&fw::le16(p)==(country_update?0x4341:0x5a5a)&&p[2]==(country_update?5:0x10));
             response.resize(220);put(response,0,1);nv::store16(response.data()+4,country_update?0x4341:0x3030);put(response,12,51);
-            for(unsigned i=0;i<51;++i)put(response,16+i*4,association_beacon?(i<11?0x109:0x121):9);
+            for(unsigned i=0;i<51;++i)put(response,16+i*4,association_beacon?(i<11?0x109:i>=42?0x101:0x121):9);
             if(fail_stop)pci.reject_stop=true;
         }else assert(false);
         if(code==0x0d&&early_completion)observations();

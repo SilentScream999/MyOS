@@ -1,5 +1,31 @@
 #include "iwl8265_runtime_fixture.h"
 int main(int argc,char** argv){
+    static_assert(rt::channel_index(36)==14&&rt::channel_index(149)==42&&rt::channel_index(165)==46);
+    static_assert(rt::client_channel(40,0x181,0x121));
+    static_assert(rt::client_channel(44,0x121,0x101));
+    static_assert(rt::client_channel(48,0x101,0x101));
+    static_assert(!rt::client_channel(40,0x181,0x131));
+    static_assert(!rt::client_channel(40,0x181,0x120));
+    static_assert(!rt::client_channel(40,0x081,0x121));
+    static_assert(rt::client_channel(36,0x121,0x121));
+    static_assert(rt::client_channel(165,0x101,0x109));
+    static_assert(rt::client_channel(149,0x181,0x101));
+    static_assert(rt::client_channel(149,0x101,0x181));
+    static_assert(rt::client_channel(6,0x189,0x189));
+    static_assert(!rt::client_channel(6,0x189,0x181));
+    static_assert(rt::client_channel(36,0x181,0x181));
+    static_assert(!rt::client_channel(149,0x181,0x1a1));
+    static_assert(!rt::client_channel(149,0x181,0x191));
+    static_assert(!rt::client_channel(149,0x181,0x081));
+    static_assert(!rt::client_channel(100,0x181,0x181));
+    static_assert(!rt::client_channel(149,0x109,0x111));
+    static_assert(!rt::client_channel(149,0x109,0x001));
+    static_assert(!rt::client_channel(149,0x100,0x109));
+    static_assert(!rt::client_channel(149,0x121,0x109));
+    static_assert(!rt::client_channel(52,0x109,0x109));
+    static_assert(!rt::client_channel(144,0x109,0x109));
+    static_assert(!rt::client_channel(169,0x109,0x109));
+    static_assert(!rt::client_channel(6,0x101,0x109));
     assert(argc==2);std::ifstream file(argv[1],std::ios::binary);assert(file);
     std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)),{});fw::Image init{},operational{};rt::Metadata metadata{};
     assert(fw::parse(data.data(),data.size(),init)==fw::valid&&rt::parse(data.data(),data.size(),operational,metadata));
@@ -37,9 +63,9 @@ int main(int argc,char** argv){
             assert(result.stage==fw::passed&&result.dma_disabled&&summary.init_alive&&summary.nvm_valid&&summary.calibrated);
             unsigned records=mode==17?8:4;
             assert(summary.records==records&&summary.replay_commands==records&&summary.operational_alive&&summary.replayed&&summary.regulatory_ready);
-            assert(summary.scannable==15&&summary.active==(mode==5||mode==19?0u:15u));
+            assert(summary.scannable==36&&summary.active==(mode==5||mode==19?0u:20u));
             assert(summary.valid_mask==0x7fff&&summary.firmware_active_mask==0x7fff&&summary.nvm_active_mask==0x7fff);
-            assert(summary.width20_mask==0&&summary.restricted_mask==(mode==19?0x7fffu:0u));
+            assert(summary.width20_mask==0&&summary.restricted_mask==(mode==19?0x7fffu:0x7800u));
             assert(io.replay_count==records&&checkpoint.nvm.address_from_factory&&checkpoint.nvm.optional_status==0x100);
             assert(summary.commands==io.host_commands+io.extra_commands);
         }else{

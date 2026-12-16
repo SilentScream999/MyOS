@@ -170,7 +170,7 @@ __attribute__((noinline)) static void publish_report(){
                 append("\nOperational paging: ");append(runtime.operational_paging?"yes":"no");
                 append("\nCalibration replay: ");append(runtime.replayed?"passed":"not completed");
                 append("\nReplay/total commands (hex): ");hex(runtime.replay_commands,4);append("/");hex(runtime.commands,4);
-                append("\nHost country: CA (restricted initial channel subset)");
+                append("\nHost country: CA (dual-band, 20 MHz)");
                 append("\nRegulatory discovery: ");append(runtime.regulatory_ready?"passed":"not completed");
                 append("\nRegulatory status/count/bytes/domain (hex): ");hex(runtime.regulatory_status,8);append("/");hex(runtime.regulatory_channels,4);append("/");hex(runtime.regulatory_bytes,4);append("/");hex(runtime.firmware_country,4);
                 append("\nRegulatory source/capabilities (hex): ");hex(runtime.firmware_source,2);append("/");hex(runtime.firmware_capabilities,2);
@@ -192,6 +192,12 @@ __attribute__((noinline)) static void publish_report(){
                 append("\nRX unsupported padded frames (hex): ");hex(scan.unsupported_padding,8);
                 append("\nNetworks/WPA2-CCMP/MCC hints (hex): ");hex(scan.networks,2);append("/");hex(scan.supported,2);append("/");hex(scan.mcc_updates,4);
                 append("\nPassive passes/last MCC/source (hex): ");hex(scan.passes,2);append("/");hex(scan.last_hint_country,4);append("/");hex(scan.last_hint_source,2);
+                append("\n5 GHz seen / eligible 5 GHz / eligible 2.4 GHz (hex): ");hex(scan.seen5,2);append("/");hex(scan.eligible5,2);append("/");hex(scan.eligible24,2);
+                append("\n5 GHz channel OK/DFS/map (hex): ");hex(scan.allowed5,2);append("/");hex(scan.dfs5,2);append("/");hex(scan.map5,2);
+                append("\n2.4 GHz seen/channel OK/metadata failures (hex): ");hex(scan.seen24,2);append("/");hex(scan.allowed24,2);append("/");hex(scan.metadata24,2);
+                append("\nUniform flag 5/2.4 GHz (hex): ");hex(scan.uniform5,2);append("/");hex(scan.uniform24,2);
+                append("\n5 GHz failures hidden/security/timing/rates (hex): ");hex(scan.hidden5,2);append("/");hex(scan.security5,2);append("/");hex(scan.timing5,2);append("/");hex(scan.rates5,2);
+                append("\nIndoor-only candidates / CA indoor hints (hex): ");hex(scan.indoor_only,2);append("/");hex(scan.indoor_ca_hint,2);
                 append("\nAP Country IE CA/other/absent (hex): ");hex(scan.country_match,2);append("/");hex(scan.country_other,2);append("/");hex(scan.country_absent,2);
                 append("\nNetwork names and addresses omitted; results belong to the requesting process.");
                 append(requested_connection?"\nWi-Fi connection; credentials, keys and network addresses omitted.":with_network?"\nEncrypted DHCP trial; credentials, keys and network addresses omitted.":with_handshake?"\nWPA2 handshake trial; credentials/keys stay in owner memory; no IPv4 data.":with_association?"\nAssociation trial management only; no WPA2 keys or network data.":"\nPassive requests only; no association or network-data command was sent.");
@@ -363,7 +369,7 @@ __attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bo
         if(disabled)return -8;
         if(!found||!result.complete||!result.restored)return -3;
         if(firmware_error!=fw::valid||(with_runtime&&!runtime_valid))return -5;
-        if(with_scan&&(!owner||runtime_metadata.scan_version!=7||runtime_metadata.scan_config_version!=2||runtime_metadata.scan_channels<15||runtime_metadata.scan_channels>64))return -5;
+        if(with_scan&&(!owner||runtime_metadata.scan_version!=7||runtime_metadata.scan_config_version!=2||runtime_metadata.scan_channels<rt::survey_count||runtime_metadata.scan_channels>64))return -5;
         if(busy||pending||sleeping||(attempted&&!with_connection))return -2;
         if(attempted&&!firmware_result.safe_to_retry())return -7;
         if(!automatic)picker_epoch=0;

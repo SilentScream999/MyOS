@@ -6,11 +6,12 @@ static void button(int x,int y,int width,const char* text,bool enabled,unsigned 
 }
 static void render(){
     surface.rect(0,0,surface.w,surface.h,0xff1a1925);surface.text(16,16,"Wi-Fi Setup",0xffeeebf8,0,16);
-    surface.text(16,44,"Canada  |  WPA2-Personal  |  2.4 GHz",0xffb9aecb,0,12);
+    surface.text(16,44,"Canada  |  WPA2-Personal  |  2.4 + 5 GHz",0xffb9aecb,0,12);
     for(unsigned slot=0;slot<8;++slot){unsigned i=page*8+slot;if(i>=group_count)break;bool allowed=groups[i].connection_candidate!=UINT32_MAX;
         if(i==selected)surface.rounded(16,78+slot*27,surface.w-32,25,4,0xff403451);
         char name[129];label(rows[groups[i].representative],name);surface.text(24,83+slot*27,name,allowed?0xffeeebf8:0xff82788f,surface.w-114,12);
-        if(groups[i].members>1)surface.text(surface.w-108,83+slot*27,"Multiple APs",0xffb9aecb,surface.w-20,12);
+        bool indoor=wifi_indoor_only(rows[wifi_display_index(&groups[i])].channel);
+        if(indoor||groups[i].members>1)surface.text(surface.w-108,83+slot*27,indoor?"Indoor only":"Multiple APs",0xffb9aecb,surface.w-20,12);
     }
     button(16,302,90,"Previous",stage==Selecting&&page>0,4);button(116,302,90,"Next",stage==Selecting&&(page+1)*8<group_count,5);
     surface.text(16,348,"Password",0xffb9aecb,0,12);char mask[64];password->mask(mask);

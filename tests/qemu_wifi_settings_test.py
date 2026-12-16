@@ -98,7 +98,16 @@ def main():
         write(bss+o['Bss_hidden'],bytes([0]))
         write(bss+o['Bss_security'],bytes([3]))
         write(bss+o['Bss_initial_join_allowed'],bytes([1]))
-        put(table+o['ScanTable_count'],2)  # second entry remains hidden
+        # One mesh row, two usable bands and one hidden entry. The service
+        # should get index 1 despite the stronger 2.4 GHz representative.
+        put(bss+o['Bss_channel'],6)
+        write(bss+o['Bss_signal_dbm'],struct.pack('<i',-56))
+        other=bss+o['Bss_size']
+        write(other,read(bss,o['Bss_size']))
+        write(other+o['Bss_bssid'],bytes([2,1,2,3,4,6]))
+        put(other+o['Bss_channel'],40)
+        write(other+o['Bss_signal_dbm'],struct.pack('<i',-60))
+        put(table+o['ScanTable_count'],3)
         for key in ('requested_association','requested_handshake','requested_connection','busy'):
             write(k['wifi::'+key],bytes([1]))
         put(k['wifi::association_summary'],1);put(k['wifi::chosen_index'],0xfffffffe)
@@ -123,7 +132,7 @@ def main():
         assert number(session+o['Session_owner'],4)==number(service+o['task_pid'],4)
         assert read(picker+o['picker_secret'],64)==bytes(64)
         for _ in range(100):
-            if not number(k['wifi::chosen_index'],4):break
+            if number(k['wifi::chosen_index'],4)==1:break
             time.sleep(.1)
         else:raise AssertionError('Popup service did not choose selected network')
         assert number(picker+o['picker_count'],4)==1
@@ -131,7 +140,7 @@ def main():
         observe(k['wm_wifi_phase'],4,{1,2,3,4})
         put(session+o['Session_state'],3);write(k['wifi::busy'],bytes(1))
         time.sleep(.6)
-        print('PASS: popup selection, masked input, buffer erasure and service launch',flush=True)
+        print('PASS: popup dual-band mesh selection, masked input, buffer erasure and service launch',flush=True)
         write(k['wifi::found'],bytes([0]))
         write(k['wifi::result']+2,bytes(2))
         click(left+40,top+90)

@@ -13,7 +13,15 @@ struct AssociationIo:ScanIo {
         association_beacon=country_update=true;clock_limit=80000000;
         for(unsigned i=0;i<11;++i){sections[3][i*2]=9;sections[3][i*2+1]=1;}
     }
-    void time_event(){if(omit_event)return;std::vector<uint8_t> event(24);put(event,8,42);put(event,16,1);put(event,20,event_start_failed?0:1);packet(0x2a,0,0x80,0,event);}
+    bool omit_beacon=false,wrong_beacon=false;
+    void five_beacon(){
+        std::vector<uint8_t> phy(68);nv::store16(phy.data()+22,primary);put(phy,28,45);packet(0xc0,0,0x80,0,phy);
+        auto frame=beacon();frame[47]=primary;if(wrong_beacon)frame[38]='X';frame[15]^=0x10;frame[21]^=0x10;ie(frame,5,{0,2,0,0});
+        std::vector<uint8_t> packet_data(frame.size()+8);nv::store16(packet_data.data(),frame.size());
+        memcpy(packet_data.data()+4,frame.data(),frame.size());put(packet_data,4+frame.size(),3);
+        packet(0xc1,0,0x80,0,packet_data);
+    }
+    void time_event(){if(omit_event)return;std::vector<uint8_t> event(24);put(event,8,42);put(event,16,1);put(event,20,event_start_failed?0:1);packet(0x2a,0,0x80,0,event);if(primary>14&&!omit_beacon)five_beacon();}
     void eapol(unsigned info,const uint8_t* outgoing){
         bool qos=eapol_mode==2;unsigned header=qos?26:24;std::vector<uint8_t> frame(header+8+99);frame[0]=qos?0x88:8;frame[1]=2;
         memcpy(frame.data()+4,outgoing+10,6);memcpy(frame.data()+10,outgoing+4,6);memcpy(frame.data()+16,outgoing+4,6);
@@ -26,7 +34,7 @@ struct AssociationIo:ScanIo {
     }
     void received(const uint8_t* outgoing,unsigned type){
         if(type==0xc0||no_auth)return;
-        std::vector<uint8_t> phy(68);nv::store16(phy.data()+20,1);nv::store16(phy.data()+22,6);put(phy,28,45);packet(0xc0,0,0x80,0,phy);
+        std::vector<uint8_t> phy(68);nv::store16(phy.data()+20,primary<=14);nv::store16(phy.data()+22,primary);put(phy,28,45);packet(0xc0,0,0x80,0,phy);
         std::vector<uint8_t> frame(30);frame[0]=type==0xb0?0xb0:0x10;
         memcpy(frame.data()+4,outgoing+10,6);memcpy(frame.data()+10,outgoing+4,6);memcpy(frame.data()+16,outgoing+16,6);
         if(type==0xb0){nv::store16(frame.data()+26,2);nv::store16(frame.data()+28,reject_auth?13:0);}
@@ -35,8 +43,8 @@ struct AssociationIo:ScanIo {
         std::vector<uint8_t> mpdu(frame.size()+8);nv::store16(mpdu.data(),frame.size());memcpy(mpdu.data()+4,frame.data(),frame.size());put(mpdu,frame.size()+4,3);packet(0xc1,0,0x80,0,mpdu);
         if(type==0&&eapol_mode)eapol(0x008a,outgoing);
         if(type==0&&network_mode&&network_mode!=2){
-            std::vector<uint8_t> phy(68);put(phy,4,120000);nv::store16(phy.data()+20,1);nv::store16(phy.data()+22,6);put(phy,28,45);packet(0xc0,0,0x80,0,phy);
-            auto fresh=beacon();fresh[15]^=0x10;fresh[21]^=0x10;put(fresh,24,1000000);ie(fresh,5,{1,2,0,0});
+            std::vector<uint8_t> phy(68);put(phy,4,120000);nv::store16(phy.data()+20,primary<=14);nv::store16(phy.data()+22,primary);put(phy,28,45);packet(0xc0,0,0x80,0,phy);
+            auto fresh=beacon();fresh[47]=primary;fresh[15]^=0x10;fresh[21]^=0x10;put(fresh,24,1000000);ie(fresh,5,{1,2,0,0});
             std::vector<uint8_t> mpdu(fresh.size()+8);nv::store16(mpdu.data(),fresh.size());memcpy(mpdu.data()+4,fresh.data(),fresh.size());put(mpdu,fresh.size()+4,3);packet(0xc1,0,0x80,0,mpdu);
         }
     }
@@ -44,7 +52,7 @@ struct AssociationIo:ScanIo {
         if(at==0x460&&(value&255)&&((value>>8)&255)==0){
             Io::write(at,value);uint8_t* bytes=memory.data();unsigned index=bytes[2];const uint8_t* tx=bytes+4;unsigned size=fw::le16(tx);
             assert(bytes[0]==0x1c&&bytes[3]==0&&((index+1)&255)==(value&255)&&size>=26&&size<=512);
-            assert(fw::le32(tx+4)==(8|4096|8192)&&fw::le32(tx+12)==(10|512|16384)&&tx[16]==0&&tx[17]==0);
+            assert(fw::le32(tx+4)==(8|4096|8192)&&fw::le32(tx+12)==(primary>14?(13|16384):(10|512|16384))&&tx[16]==0&&tx[17]==0);
             assert(fw::le32(tx+44)==physical+12&&tx[49]==60&&tx[50]==15);
             const uint8_t* descriptor=memory.data()+fw::tx_descriptors+index*128;assert(descriptor[3]==3);
             for(unsigned i=0;i<3;++i){uint64_t address=fw::le32(descriptor+4+i*6)|((uint64_t)(fw::le16(descriptor+8+i*6)&15)<<32);
@@ -84,7 +92,7 @@ struct AssociationIo:ScanIo {
             if(fw::le32(p+4)==2){assert(network_mode&&fw::le32(p+52)==94&&fw::le32(p+100)==1&&fw::le32(p+104)==222400&&fw::le32(p+108)==1102400&&fw::le32(p+136)==1);if(network_mode==4){registers[2]|=1u<<25;return;}}
             else assert(fw::le32(p+4)==1&&fw::le32(p+52)==(eapol_mode?95u:94u));
             if(firmware_mac_error){registers[2]|=1u<<25;return;}}
-        else if(code==8){assert(length==36&&fw::le32(p+4)==2&&p[16]==1&&p[17]==6);}
+        else if(code==8){assert(length==36&&fw::le32(p+4)==2&&p[16]==(primary<=14)&&p[17]==primary);}
         else if(code==0x2b){assert(length==24&&fw::le32(p+4)==1&&fw::le32(p+8)==0&&fw::le32(p+12)==0xffffffff&&fw::le32(p+20)==0);response=words({0});}
         else if(code==0x1d){assert(length==12&&p[1]==0&&p[3]==0&&p[4]==1&&p[6]==0&&p[7]==64);}
         else if(code==0x18){assert(length==48&&p[8]==2&&p[13]==0x45&&p[16]==0&&p[35]==0&&fw::le32(p+40)==1);response=words({1});}
@@ -147,7 +155,7 @@ int main(int argc,char** argv){
     assert(argc==2);std::ifstream file(argv[1],std::ios::binary);std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)),{});
     fw::Image init{},op{};rt::Metadata metadata{};assert(fw::parse(data.data(),data.size(),init)==fw::valid&&rt::parse(data.data(),data.size(),op,metadata));
     assert(metadata.quota_version==2);
-    for(unsigned mode=0;mode<44;++mode){Pci pci;unsigned size=rt::allocation_bytes(init,op);std::vector<uint8_t> memory(size);AssociationIo io(pci,init,op,memory,0x20000000);
+    for(unsigned mode=0;mode<51;++mode){Pci pci;unsigned size=rt::allocation_bytes(init,op);std::vector<uint8_t> memory(size);AssociationIo io(pci,init,op,memory,0x20000000);
         if(mode==5)io.bad_tx=true;if(mode==6)io.wrong_tx_queue=true;if(mode==7)io.malformed_tx=true;
         if(mode==8)io.no_auth=true;if(mode==9)io.reject_auth=true;if(mode==10)io.reject_assoc=true;
         if(mode==11)io.wrong_peer=true;if(mode==12)io.firmware_mac_error=true;if(mode==13)io.early_reply=true;if(mode==14)io.early_event=true;
@@ -158,19 +166,36 @@ int main(int argc,char** argv){
         if(mode==24)io.omit_event=true;
         if(mode>=25){io.eapol_mode=mode<33?mode-24:1;io.early_reply=true;}
         if(mode>=33)io.network_mode=mode-32;
+        if(mode>=44){
+            io.primary=mode==44?149:mode==48?100:mode==46?36:40;io.network_mode=1;
+            io.omit_beacon=mode==47;
+            io.wrong_beacon=mode==49;
+            if(mode==50)io.country_update=false;
+            nv::store16(io.sections[3].data()+2*rt::channel_index(io.primary),0x181);
+        }
         auto selected=device();char country[2]={'C','A'};net::wifi::ScanCache cache;cache.begin(7);as::Trial<Pci,AssociationIo> trial(cache.table);Choose choice{&io,mode};trial.context=&choice;trial.selection=select;
         if(mode>=25){choice.session.begin(7,9);trial.after_association=exchange_eapol;trial.eapol_received=receive_eapol;}
         if(mode>=33)trial.air_received=receive_air;auto selected_metadata=metadata;if(mode==39)selected_metadata.quota_version=1;
         rt::Checkpoint<Pci,AssociationIo> checkpoint(pci,io,selected,init,op,selected_metadata,memory.data(),0x20000000,size,country);
         checkpoint.continuation_context=&trial;checkpoint.continuation=as::Trial<Pci,AssociationIo>::continue_trial;
         auto result=checkpoint.run();cache.finish(result.stage==fw::passed&&result.dma_disabled);
-        if(mode==0||mode==13||mode==14||mode==20||mode==21||mode==25||mode==26||mode==33||mode==41){
+        if(mode==0||mode==13||mode==14||mode==20||mode==21||mode==25||mode==26||mode==33||mode==41||mode==44||mode==45||mode==46){
             if(result.stage!=fw::passed)fprintf(stderr,"association model %u failed: error %u stage %u phase %u\n",mode,result.error,result.last_stage,trial.summary.phase);
             assert(result.stage==fw::passed&&trial.summary.authenticated&&trial.summary.associated&&trial.summary.aid==1&&trial.summary.tx_packets==3&&trial.summary.event_ready&&trial.scanner.summary.passes==3);
         }else{assert(result.stage==fw::failed&&result.error&&!cache.table.count);}
         if(mode==1)assert(result.error==fw::association_cancelled&&!io.management_count);
         if(mode==2)assert(result.error==fw::association_target&&!io.management_count);
         if(mode==3||mode==6||mode==8||mode==11)assert(result.error==fw::association_timeout);
+        if(mode>=44){
+            const auto& survey=trial.scanner.summary;
+            assert(survey.seen5==1&&survey.allowed5+survey.dfs5+survey.map5==1&&survey.uniform5==1);
+            assert(survey.dfs5==(mode==48)&&survey.map5==(mode==50));
+            assert(!survey.hidden5&&!survey.security5&&!survey.timing5&&!survey.rates5);
+            assert(trial.scanner.summary.indoor_only==(mode==45||mode==46||mode==47||mode==49?1u:0u));
+            assert(trial.scanner.summary.indoor_ca_hint==(mode==46?1u:0u));
+        }
+        if(mode==50||mode==48)assert(!io.management_count&&result.error==fw::association_target);
+        if(mode==47||mode==49)assert(!io.management_count&&result.error==fw::association_timeout);
         if(mode==4)assert(result.error==fw::radio_blocked&&!io.management_count);
         if(mode==5)assert(result.error==fw::association_transmit);
         if(mode==7)assert(result.error==fw::bad_notification);
