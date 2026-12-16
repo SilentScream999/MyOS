@@ -481,6 +481,7 @@ static void wm_prepare_menu_cache(){
 static void wm_taskbar_close();
 static bool wm_taskbar_popup_open();
 static bool wm_taskbar_escape(char c,uint32_t mods);
+static bool wm_wifi_key(char c,uint32_t mods);
 // Action IDs never overlap catalog indices.
 static constexpr int MENU_RESTART = -2, MENU_SHUTDOWN = -3;
 static constexpr int MENU_PREVIOUS = -4, MENU_NEXT = -5;
@@ -1592,9 +1593,10 @@ static unsigned wm_wifi_strength(){
     int signal=wm_wifi_status.signal_dbm;
     return signal>=0?0:signal>=-60?3:signal>=-72?2:1;
 }
+static unsigned wm_wifi_phase=0;
 static void wm_draw_wifi_icon(int x,int y,int size,bool connected,int min_y,int max_y){
-    const unsigned strength=wm_wifi_strength();
-    const bool idle=!connected&&(!wm_wifi_status.busy||wm_wifi_status.state==NET_WIFI_SESSION_DISABLED);
+    const bool off=wm_wifi_status.state==NET_WIFI_SESSION_DISABLED||!wm_wifi_status.available;
+    const unsigned strength=wm_wifi_phase?wm_wifi_phase-1:connected?wm_wifi_strength():0;
     // Sample a 24 px glyph in quarter-pixel units. Keep all arcs concentric.
     for(int py=0;py<size;++py){
         int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;
@@ -1604,7 +1606,7 @@ static void wm_draw_wifi_icon(int x,int y,int size,bool connected,int min_y,int 
             for(int j=0;j<4;++j)for(int i=0;i<4;++i){
                 int dx=(px*8+i*2+1)*12/size-48,dy=76-(py*8+j*2+1)*12/size;
                 int d=dx*dx+dy*dy,slash=dx+dy-28;
-                if(idle&&slash>=-10&&slash<=10){
+                if(off&&slash>=-10&&slash<=10){
                     if(dx>=-34&&dx<=34&&slash>=-5&&slash<=5)alpha+=4;
                     continue;
                 }
@@ -1612,7 +1614,7 @@ static void wm_draw_wifi_icon(int x,int y,int size,bool connected,int min_y,int 
                 // Extend the fan from 90 to 106 degrees without clipping the tips.
                 if(4*dy<3*(dx<0?-dx:dx))continue;
                 unsigned arc=d>=16*16&&d<=24*24?1:d>=33*33&&d<=41*41?2:d>=50*50&&d<=58*58?3:0;
-                if(arc)alpha+=arc<=strength?4:idle?2:1;
+                if(arc)alpha+=arc<=strength?4:off?1:2;
             }
             if(!alpha)continue;
             auto* pixel=(uint32_t*)(g_master_backbuffer+(uint64_t)yy*fb->pitch)+xx;
@@ -2217,6 +2219,7 @@ static inline void wm_dispatch_key(char c, uint32_t scancode, bool is_down, uint
     // Escape is always an OS-level escape from pointer capture, even if the
     // application is busy. Continue delivery so it can also open its menu.
     if(c==27||(mods&WIN_MOD_GUI)||((mods&WIN_MOD_ALT)&&c=='\t'))wm_relative_release();
+    if(wm_wifi_key(c,mods))return;
     if(g_desktop_shortcut_hook&&g_desktop_shortcut_hook(c,mods,repeat,scancode))return;
     if(wm_taskbar_escape(c,mods))return;
     if(wm_clipboard_key(c,scancode,mods,repeat))return;

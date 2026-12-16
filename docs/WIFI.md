@@ -1,20 +1,55 @@
 # Wi-Fi bring-up
 
+## E470 firmware diagnostic
+
+The E470 reported `_CRS memory marked read-only`. The kernel leaves those
+ranges untouched. To check the independent pre-boot path, run `make tpm-probe`.
+The resulting `build/tpm-probe.img` is a separate x64 UEFI diagnostic.
+Writing it replaces the target disk contents. Use a blank spare USB drive
+and keep the WyzarOS USB separate. Alternatively, on a spare FAT32 drive
+without a bootloader, copy `build/tpmcheck.efi` to `EFI/BOOT/BOOTX64.EFI`.
+Use the one-time UEFI boot menu. The diagnostic is unsigned. If the firmware
+declines to launch it, leave boot security settings unchanged.
+
+The diagnostic reads the UEFI SecureBoot variable and submits the kernel's
+TPM2_GetCapability command through the firmware
+[TCG2 protocol](https://github.com/tianocore/edk2/blob/master/MdePkg/Include/Protocol/Tcg2Protocol.h).
+The E470 query passed with Secure Boot disabled. The follow-up run confirmed
+that both the TPM and UEFI list SHA-1 and SHA-256, with only the SHA-1 PCR
+bank active. Keep Wi-Fi credentials in RAM on this configuration.
+
+For other machines, record the TPM listed/active and UEFI supported/active
+lines or the unavailable message. No PCR values are displayed. Leave bank
+settings unchanged. Press a key to return.
+It does not access disks, provision the TPM or write firmware variables.
+Success checks the pre-boot transport only. WyzarOS still needs a trusted
+boot and credential release design before automatic unlock can be enabled.
+Run `python3 tests/qemu_tpm_probe_test.py` with OVMF and swtpm to exercise
+USB boot with no TPM, TIS and CRB.
+
 ## Hardware-backed storage groundwork
 
 The target is unattended connection at boot on an enrolled machine. The
-portable image still keeps credentials in RAM. The kernel reads only the
-[ACPI TPM2 table](https://raw.githubusercontent.com/torvalds/linux/master/include/acpi/actbl3.h)
-at boot. Run `net wifi` and report just the TPM2 interface line. This
-identifies the firmware transport hint. It cannot establish TPM readiness,
-Secure Boot status or which images the loader measured. Leave firmware
-settings unchanged.
+portable image still keeps credentials in RAM. On the E470 the firmware
+advertises [ACPI TPM2 start method 2](https://raw.githubusercontent.com/torvalds/linux/master/include/acpi/actbl3.h).
+The boot probe looks up MSFT0101 and checks its current resources (_CRS).
+It accepts writable FixedMemory32, single-base Memory32, and fixed,
+untranslated consumer memory in DWord, QWord and extended QWord descriptors
+below 4 GiB. It reports missing or undecodable _CRS separately from read-only,
+unsupported, empty or absent memory. The E470 first reported "no writable
+fixed resources", which could have meant any of those cases. Once the
+resources and _DSM start function are verified, it sends a single TPM2_GetCapability
+request for the PCR banks. It uses the [MSFT0101 start convention](https://github.com/torvalds/linux/blob/master/drivers/char/tpm/tpm_crb.c)
+and bounds the wait for completion. It does not provision the TPM or change
+PCRs. The other start methods report inventory only.
 
-The next hardware step is to validate the reported transport and read
-capabilities without provisioning the TPM. Before persisting any network
-key, establish how to authenticate the loader, kernel, recovery modules and
-credential consumers, verify the measurements, and handle image updates.
-Until then there is no automatic release or disk fallback.
+Run `net wifi` before connecting and report only the TPM2 interface and
+capabilities lines. An active SHA-256 bank leaves the boot trust question
+open. The current boot path has no verified policy covering the kernel,
+initrd, modules and credential consumers. Before saving credentials, verify
+those measurements, bind release to the approved boot chain, and test
+update and recovery behavior. No password or PMK should be stored alongside
+an unprotected unlock key.
 
 For offline testing, `python3 tests/wifi_tpm_policy_test.py` uses swtpm and
 tpm2-tools with a private Unix socket and random test input. It checks
@@ -29,13 +64,43 @@ and places its controls directly below the visible rows.
 
 ## Wi-Fi service (ABI 41)
 
-Settings owns discovery and password entry. Network action 44 checks the
-selecting PID, scan generation and eligible row before and after loading a
-fixed embedded userspace ELF. A 48-byte launch record transfers a derived
-PMK directly to the service stack. Both processes erase their handoff buffers.
+Use Find networks in the taskbar popup while disconnected, click a compatible
+row, and enter the WPA2 password. Enter or Connect submits. Back clears the
+field and Escape dismisses the popup. The list groups matching WPA2 access
+points and scrolls beyond five entries. The radio worker owns this discovery
+until handoff. Cancelling a popup scan checks the owner and generation.
+
+Settings still sends a 48-byte request through action 44 with a derived PMK.
+Both entry points check owner, scan generation and eligibility before and
+after loading a fixed embedded userspace ELF. The internal 80-byte stack
+record carries either the Settings PMK or the popup passphrase. The service
+derives the key for tray connections. The sender and service clear the
+temporary secret buffers.
 The service owns the scan and session until disconnect or final failure.
 Settings can exit while authentication, CCMP, renewal and reconnect continue.
 Nothing saves the PMK across a reboot.
+
+While the initiating picker stays open it keeps its previous rows visible
+during a connection attempt. A final failure requests one fresh survey using
+NET_WIFI_CONNECT_REFRESH. The kernel checks the original picker PID and
+generation and waits for the service to exit. Disconnect, radio off, sleep
+and a new manual scan invalidate this permission. Old rows cannot submit a
+connection. Settings restores password focus only if the same compatible
+SSID appears again. The popup requires selecting a fresh row.
+
+### Stage 6 E470 checks
+
+1. From both the popup and Settings, enter a deliberately wrong password.
+   Check that the caret blinks, the tray bars animate, the list stays visible
+   and a fresh selection becomes possible without pressing Find networks.
+   Confirm the field is empty. Repeat with a test AP switched off during join.
+2. Connect successfully, close Settings and run a sustained download. Verify
+   the tray settles at signal strength after DHCP and the transfer completes.
+3. Disconnect, reconnect and switch to Ethernet. Check that no background
+   survey overrides the change. Turn Wi-Fi off mid-attempt and verify the
+   slashed icon. Turn it on again and check for dim bars while disconnected.
+4. Sleep and wake while connected. Verify session reconnect, then disconnect
+   and scan again. Report outcomes only, without passwords or network names.
 
 For live encrypted data, completed short/long retry-limit failures (0x82
 and 0x83 in the [Intel TX status table](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/fw/api/tx.h.html#363))
@@ -590,8 +655,8 @@ services. Hardware selection, interrupts, recovery and profile handling are
 currently coupled in `src/drivers/rtl8139.h`; define the shared device boundary
 as the chosen WLAN backend requires it rather than duplicating DHCP/DNS/TCP.
 Wireless association and security must complete before reporting a usable link.
-Diagnostic firmware/runtime/passive-scan actions are defined; there is no connection ABI,
-saved credential format or automatic adapter switching yet. A successful clock
+ABI 41 supports managed connections and manual Ethernet selection.
+Saved credentials remain deferred. A successful clock
 probe does not establish firmware or network readiness.
 
 `make test-wifi` uses ASan/UBSan to check identity/BAR/power gates, bounded waits,

@@ -52,7 +52,13 @@ def main():
     secret = secrets.token_bytes(32)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
+        wire = root / 'wire'
+        subprocess.run(['clang++', '-std=c++20', '-I.', 'tests/tpm_capability_wire.cpp',
+                        '-o', str(wire)], check=True)
         with boot(root, 'first') as run:
+            response = run('send', data=subprocess.check_output([wire]))
+            assert subprocess.check_output([wire, 'parse'], input=response).strip() == b'passed, SHA-256 bank active'
+            print('PASS: simulated TPM accepted the kernel capability query and returned an active SHA-256 bank')
             run('createpolicy', '--policy-pcr', '-l', 'sha256:16', '-L', 'policy')
             run('create', '-C', 'parent', '-i', '-', '-u', 'pub', '-r', 'blob',
                 '-a', 'fixedtpm|fixedparent', '-L', 'policy', data=secret)

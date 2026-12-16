@@ -30,9 +30,19 @@ static uint64_t native_call(uint64_t syscall,uint64_t action,uint64_t output,uin
         return 0;
     }
     if(action==NET_WIFI_STOP)return 0;
+#ifdef WYZAR_WIFI_UI
+    if(action==NET_WIFI_START_SERVICE)return 0;
+    if(action==NET_WIFI_CONNECT){
+        const auto& request=*(NetworkWifiConnectRequest*)output;
+        assert(request.flags==NET_WIFI_CONNECT_REFRESH&&request.generation==9);
+        if(stale_at_start)return (uint64_t)-6;
+        ++starts;return 0;
+    }
+#else
     if(action==NET_WIFI_CONNECT){const auto& request=*(NetworkWifiConnectRequest*)output;assert(request.version==1&&request.flags==NET_WIFI_CONNECT_AUTO&&request.generation==wifi_client::generation);if(stale_at_start)return (uint64_t)-6;++starts;return 0;}
+#endif
     if(action==NET_WIFI_CHOOSE){++choices;return 0;}
-    if(action==NET_WIFI_STATUS){auto& status=*(NetworkWifiStatus*)output;status={};status.version=1;status.available=1;status.sleeping=sleeping;status.busy=busy;status.generation=other_generation?other_generation:wifi_client::generation;return 0;}
+    if(action==NET_WIFI_STATUS){auto& status=*(NetworkWifiStatus*)output;status={};status.version=1;status.available=1;status.state=fake_state;status.sleeping=sleeping;status.busy=busy;status.generation=other_generation?other_generation:wifi_client::generation;return 0;}
     if(action==NET_WIFI_SESSION_GET){auto& info=*(NetworkWifiSessionInfo*)output;unsigned generation=info.generation;info={};info.version=1;info.generation=generation;info.state=fake_state;info.error=fake_error;
         const uint8_t rsn[22]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};info.rsn_bytes=22;memcpy(info.rsn_ie,rsn,22);const uint8_t mac[6]={2,6,7,8,9,10};memcpy(info.local_address,mac,6);return 0;}
     if(action==NET_WIFI_SCAN_GET){auto& query=*(NetworkWifiScanQuery*)output;query={};query.version=1;query.generation=10;query.state=NET_WIFI_SCAN_READY;query.count=1;
@@ -47,6 +57,26 @@ int main(){
     assert(strstr(c::message,"retry"));c::dirty=false;c::address_progress(status);assert(!c::dirty);
     status.dhcp_state=net::DhcpBound;status.flags=NET_WIFI_DATA_DHCP_BOUND;c::address_progress(status);
     assert(c::message==c::connected_message&&c::dirty);
+#ifdef WYZAR_WIFI_UI
+    c::handshake=&handshake;c::frames=&frames;c::password=&password;c::persistent_mode=c::crypto_ready=true;
+    assert(psa_crypto_init()==PSA_SUCCESS);
+    c::generation=9;c::group_count=2;c::groups[1]={1,1,1};c::selected=1;
+    auto& row=c::rows[1];memcpy(row.ssid,"TestNet",7);row.ssid_length=7;row.security=NET_WIFI_SECURITY_WPA2_CCMP;
+    for(int i=0;i<8;++i)password.key('x',0);
+    fake_state=NET_WIFI_SESSION_SELECTING;c::stage=c::Selecting;c::start_check();
+    assert(c::awaiting_result&&!password.length()&&c::group_count==2);
+    busy=true;fake_state=NET_WIFI_SESSION_RECONNECTING;c::check_handoff();assert(!starts&&c::awaiting_result);
+    busy=false;fake_state=NET_WIFI_SESSION_FAILED;c::check_handoff();c::check_handoff();
+    assert(starts==1&&c::refreshing&&c::group_count==2);
+    c::step();assert(c::stage==c::Selecting&&c::selected==0&&c::generation==10&&c::focus==1&&!password.length());
+    c::generation=9;c::awaiting_result=true;c::rows[0].ssid[0]='X';c::check_handoff();c::step();
+    assert(c::focus==0&&c::stage==c::Selecting&&starts==2&&!choices);
+    c::generation=9;c::awaiting_result=true;stale_at_start=true;c::check_handoff();
+    assert(c::stage==c::Idle&&!c::refreshing&&starts==2);
+    c::awaiting_result=true;fake_state=NET_WIFI_SESSION_DISABLED;c::check_handoff();assert(!c::awaiting_result&&starts==2);
+    puts("PASS: failed handoff, one refresh, reordered/missing AP, revoked attempt, radio off and cleared password");
+    return 0;
+#endif
     c::handshake=&handshake;c::frames=&frames;c::password=&password;c::persistent_mode=c::crypto_ready=true;remember();
     native_wifi::PendingWifiKeys keys{};
     const uint8_t peer[6]={2,1},local[6]={2,2};

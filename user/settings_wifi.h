@@ -6,14 +6,18 @@
 namespace wifi_view {
 namespace c=wifi_client;
 static unsigned visible_rows=8;
+static bool showing_rows(){
+    return c::stage==c::Selecting||c::awaiting_result||(c::refreshing&&c::stage==c::Scanning);
+}
 static unsigned displayed_rows(){
     unsigned first=c::page*visible_rows;
-    if(c::stage!=c::Selecting||first>=c::group_count)return 0;
+    if(!showing_rows()||first>=c::group_count)return 0;
     unsigned count=c::group_count-first;
     return count<visible_rows?count:visible_rows;
 }
 static int controls_y(int y){
-    if(c::stage!=c::Selecting)return y+96-106;
+    if(!showing_rows())return y+96-106;
+    if(c::stage!=c::Selecting)return y+displayed_rows()*25-10;
     return y+96+displayed_rows()*25-(c::group_count>visible_rows?0:40);
 }
 static void initialize(native_wifi::Handshake& handshake,native_wifi::Frames& frames,native_wifi::Passphrase& password){
@@ -22,12 +26,19 @@ static void initialize(native_wifi::Handshake& handshake,native_wifi::Frames& fr
     c::message=c::crypto_ready?"Find a network, then connect with its WPA2 password.":"Secure randomness is unavailable. Wi-Fi is disabled.";
 }
 static bool active(){return c::background_active();}
-static bool tick(){if(!c::password)return false;c::step();bool changed=c::dirty;c::dirty=false;return changed;}
+static bool tick(){
+    if(!c::password)return false;
+    bool scanning=c::stage==c::Scanning;
+    c::step();
+    if(scanning&&c::stage==c::Selecting)c::page=c::selected/visible_rows;
+    bool changed=c::dirty;c::dirty=false;return changed;}
 static void stop(){if(c::password){if(!c::delegated)c::cancel();c::forget();}}
 static void action(unsigned id,const NetworkWifiStatus& status){
     if(status.state==NET_WIFI_SESSION_DISABLED)return;
+    if(id==0&&(c::awaiting_result||c::stage==c::Scanning))return;
+    if(id<=1)c::awaiting_result=c::refreshing=false;
     if(id==0){if(c::stage==c::Selecting)c::start_check();else if(!status.busy&&c::crypto_ready){c::clear_private();c::forget();c::scan();}}
-    else if(id==1){c::call(NET_WIFI_DISCONNECT);c::clear_private();c::forget();c::stage=c::Idle;c::message="Disconnecting Wi-Fi...";}
+    else if(id==1){c::delegated=false;c::call(NET_WIFI_DISCONNECT);c::clear_private();c::forget();c::stage=c::Idle;c::message="Disconnecting Wi-Fi...";}
     else if(id==2){if(c::page)--c::page;}
     else if(id==3){if((c::page+1)*visible_rows<c::group_count)++c::page;}
     c::dirty=true;
@@ -47,7 +58,7 @@ static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& sta
         s.text(x+16,y+62,name,0xff99d5b7,x+w-16,12);
     }else s.text(x+16,y+62,c::stage==c::Selecting?"Choose a network":c::stage==c::Scanning?"Finding networks...":status.busy?"Connecting...":status.available?"Disconnected":"No supported wireless adapter",0xffb9aecb,x+w-16,12);
     for(unsigned slot=0;slot<displayed_rows();++slot){unsigned i=c::page*visible_rows+slot;if(i>=c::group_count)break;
-        if(c::stage==c::Selecting&&i==c::selected)s.rounded(x+12,y+88+slot*25,w-24,24,4,0xff403451);
+        if(i==c::selected)s.rounded(x+12,y+88+slot*25,w-24,24,4,0xff403451);
         char name[129];c::label(c::rows[c::groups[i].representative],name);bool allowed=c::groups[i].connection_candidate!=UINT32_MAX;
         s.text(x+20,y+93+slot*25,name,allowed?0xffeeebf8:0xff82788f,x+w-180,12);
         if(c::groups[i].members>1)s.text(x+w-174,y+93+slot*25,"Multiple APs",0xffb9aecb,x+w-94,12);
@@ -70,7 +81,8 @@ static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& sta
     if(c::stage==c::Selecting&&c::focus==1)c::password_view.draw(s,x+26,controls+72,x+w-26,mask,false,12,0xffeeebf8,0xff6a537d);
     else s.text(x+26,controls+72,mask,0xffeeebf8,x+w-26,12);native_wifi::erase(mask,sizeof(mask));
     }
-    bool can_connect=status.available&&c::crypto_ready&&((!status.busy&&(c::stage==c::Idle||c::stage==c::Finished||c::stage==c::Failed))||c::stage==c::Selecting);
+
+    bool can_connect=!c::awaiting_result&&status.available&&c::crypto_ready&&((!status.busy&&(c::stage==c::Idle||c::stage==c::Finished||c::stage==c::Failed))||c::stage==c::Selecting);
     ring(2,x+16,controls+106,126);ring(3,x+154,controls+106,104);ring(6,x+270,controls+106,112);
     tool_button(s,x+16,controls+106,126,c::stage==c::Selecting?"Connect":"Find networks",can_connect);
     tool_button(s,x+154,controls+106,104,"Disconnect",status.busy);
@@ -109,7 +121,7 @@ static bool key(const NativeEvent& e,const NetworkWifiStatus& status){
         if(c::focus==6){NetworkInterfaceRequest request{1,NET_INTERFACE_ETHERNET,{0,0}};c::call(NET_INTERFACE_SELECT,&request,sizeof(request));c::forget();}
         else action(c::focus==3?1:c::focus==4?2:c::focus==5?3:0,status);return true;
     }
-    if(c::stage==c::Selecting&&c::focus==1){c::password->key(e.key,e.mods);c::password_view.cursor.reset(c::frame++);return true;}
+    if(c::stage==c::Selecting&&c::focus==1){c::password->key(e.key,e.mods);c::password_view.cursor.reset(c::frame);return true;}
     if(c::stage==c::Selecting&&(e.key==0x1041||e.key==0x1042)){
         unsigned previous=c::selected;
         unsigned step=e.key==0x1041?c::group_count-1:1;

@@ -11,6 +11,10 @@ test-wifi:
 	python3 tools/vendor_iwl8265.py
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/tpm_inventory_test.cpp -o .storage-test/tpm-inventory-test
 	.storage-test/tpm-inventory-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. -Ithird_party/uacpi/include tests/tpm_resources_test.cpp -o .storage-test/tpm-resources-test
+	.storage-test/tpm-resources-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/tpm_capability_test.cpp -o .storage-test/tpm-capability-test
+	.storage-test/tpm-capability-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_firmware_test.cpp -o .storage-test/iwl8265-firmware-test
 	.storage-test/iwl8265-firmware-test third_party/iwl8265/iwlwifi-8265-36.ucode
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_nvm_test.cpp -o .storage-test/iwl8265-nvm-test
@@ -930,3 +934,15 @@ font-atlas:
 	python3 tools/bake_ui_font.py
 
 .PHONY: font-atlas
+
+# Independent firmware diagnostic. Keep the normal Limine boot path intact.
+.PHONY: tpm-probe
+tpm-probe: build/tpm-probe.img
+
+build/tpmcheck.efi: tools/tpm_probe_efi.cpp src/arch/tpm_capability.h
+	@mkdir -p build
+	$(CXX) -target x86_64-pc-windows-msvc -I. -std=c++20 -O2 -ffreestanding -fno-stack-protector -fno-exceptions -fno-rtti -mno-red-zone -c $< -o build/tpmcheck.obj
+	lld-link /nodefaultlib /machine:x64 /subsystem:efi_application /entry:efi_main /out:$@ build/tpmcheck.obj
+
+build/tpm-probe.img: build/tpmcheck.efi tools/make_tpm_probe.py tools/make_usb_image.py
+	python3 tools/make_tpm_probe.py

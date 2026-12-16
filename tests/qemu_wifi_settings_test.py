@@ -82,6 +82,56 @@ def main():
             assert number(k['wifi::disabled'],1)==disabled
             assert number(k['g_taskbar_popup'],4)==5
             if disabled:q.capture('wifi-tray-off')
+        # Fixture starts after the hardware survey. Drive the actual popup,
+        # native password handler, private launch and service target selection.
+        def put(at,value):write(at,struct.pack('<I',value))
+        cache=k['wifi::scan_cache'];session=k['wifi::session'];picker=k['wm_picker']
+        epoch=91;owner=123456
+        for field,value in [('owner',owner),('generation',epoch),('state',1)]:
+            put(session+o['Session_'+field],value)
+        for field,value in [('owner',owner),('generation',epoch),('state',2)]:
+            put(cache+o['ScanCache_'+field],value)
+        write(session+o['Session_local_address'],bytes([2,6,7,8,9,10]))
+        write(bss+o['Bss_bssid'],bytes([2,1,2,3,4,5]))
+        rsn=bytes([48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0])
+        write(bss+o['Bss_rsn_ie'],rsn);put(bss+o['Bss_rsn_bytes'],len(rsn))
+        write(bss+o['Bss_hidden'],bytes([0]))
+        write(bss+o['Bss_security'],bytes([3]))
+        write(bss+o['Bss_initial_join_allowed'],bytes([1]))
+        put(table+o['ScanTable_count'],2)  # second entry remains hidden
+        for key in ('requested_association','requested_handshake','requested_connection','busy'):
+            write(k['wifi::'+key],bytes([1]))
+        put(k['wifi::association_summary'],1);put(k['wifi::chosen_index'],0xfffffffe)
+        put(picker+o['picker_epoch'],epoch);put(picker+o['picker_owner'],owner)
+        time.sleep(.85)
+        assert number(picker+o['picker_count'],4)==1
+        click(left+50,top-32+88)
+        assert number(picker+o['picker_selected'],4)==0
+        q.type('fixturepass',pause=.2)
+        assert number(picker+o['picker_length'],4)==11
+        q.capture('wifi-tray-password')
+        def observe(address,size,values):
+            seen=set()
+            for _ in range(35):
+                seen.add(number(address,size))
+                if values<=seen:return
+                time.sleep(.075)
+            raise AssertionError(f'Missing UI phases {values-seen}')
+        observe(picker+o['picker_caret_visible'],1,{0,1})
+        q.type('\n',pause=.2)
+        service=wait_task(number,read,k,o['task_next'],o['task_exec'],'/share/system/wifi-service')
+        assert number(session+o['Session_owner'],4)==number(service+o['task_pid'],4)
+        assert read(picker+o['picker_secret'],64)==bytes(64)
+        for _ in range(100):
+            if not number(k['wifi::chosen_index'],4):break
+            time.sleep(.1)
+        else:raise AssertionError('Popup service did not choose selected network')
+        assert number(picker+o['picker_count'],4)==1
+        assert number(picker+o['picker_awaiting'],1)
+        observe(k['wm_wifi_phase'],4,{1,2,3,4})
+        put(session+o['Session_state'],3);write(k['wifi::busy'],bytes(1))
+        time.sleep(.6)
+        print('PASS: popup selection, masked input, buffer erasure and service launch',flush=True)
         write(k['wifi::found'],bytes([0]))
         write(k['wifi::result']+2,bytes(2))
         click(left+40,top+90)

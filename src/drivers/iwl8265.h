@@ -14,6 +14,7 @@
 #include "../arch/tpm_inventory.h"
 
 namespace wifi {
+static const char* tpm_probe="unprobed transport";
 static tpm_inventory::Interface tpm_interface=tpm_inventory::absent;
 static bool disabled=false;
 namespace fw=net::iwl8265::fw;
@@ -52,6 +53,9 @@ static bool requested_nvm=false,requested_runtime=false,requested_scan=false,req
 static bool requested_association=false,requested_handshake=false,requested_network=false,stop_requested=false;static int chosen_index=-2;static unsigned chosen_live_index=0;
 static bool pending=false,busy=false,attempted=false,sleeping=false;
 static bool resume_pending=false;
+// Keep the initiating picker epoch across service retries. Explicit radio
+// changes and manual scans revoke its one-shot discovery refresh.
+static uint32_t picker_epoch=0,picker_pid=0;
 static bool requested_connection=false,connected=false,selected_wireless=false,reconnect_requested=false;
 static unsigned dma_capacity=0;static uint64_t owner_activity=0;
 // Hooks run outside boot_lock. The shared network service may acquire its own
@@ -100,6 +104,7 @@ __attribute__((noinline)) static void publish_report(){
         for(unsigned i=digits;i;--i){char part[2]={alphabet[(value>>((i-1)*4))&15],0};append(part);}};
     append("Wyzar Wi-Fi bring-up v1\nRegister values are a boot snapshot; connection fields update at checkpoints.\n");
     append("TPM2 interface: ");append(tpm_inventory::name(tpm_interface));append(" (credentials in RAM only)\n");
+    append("TPM2 capabilities: ");append(tpm_probe);append("\n");
     if(!found)append("Controller: no Intel 8265 PCI candidate found.\n");
     else{
         append("Controller: Intel Dual Band Wireless-AC 8265\nPCI\\VEN_");hex(selected.vendor_id,4);append("&DEV_");hex(selected.device_id,4);
@@ -241,7 +246,7 @@ static void boot_probe(){
         "Wi-Fi: Intel 8265 wake/access probe passed; firmware stage pending":"Wi-Fi: Intel 8265 probe incomplete; see /run/wifi.txt"));
 }
 static bool begin_sleep(){
-    {IrqSpinGuard guard(boot_lock);if(sleeping)return false;sleeping=true;
+    {IrqSpinGuard guard(boot_lock);if(sleeping)return false;sleeping=true;picker_epoch=0;
         if(busy&&requested_connection){
             // Latch the reconnect intent even if the owner next runs after wake.
             if(connected&&!stop_requested)reconnect_requested=true;
@@ -271,17 +276,22 @@ static int64_t choose_target(uint32_t pid,const NetworkWifiSelection& request){
     if(request.index>=scan_cache.table.count||!scan_cache.table.entries[request.index].initial_join_allowed)return -1;
     chosen_index=(int)request.index;chosen_live_index=request.index;return 0;
 }
-static int64_t public_status(NetworkWifiStatus& output,bool* address_ready=nullptr){
+static int64_t public_status(NetworkWifiStatus& output,bool* address_ready=nullptr,uint32_t caller=0){
     if(output.version!=1||output.reserved)return -1;IrqSpinGuard guard(boot_lock);
     output={};output.version=1;output.available=found&&result.complete&&result.restored;
     output.busy=busy;output.state=connected?NET_WIFI_SESSION_NETWORKING:busy?session.state:session.state==NET_WIFI_SESSION_FAILED?NET_WIFI_SESSION_FAILED:NET_WIFI_SESSION_IDLE;
     if(address_ready)*address_ready=selected_wireless&&(data_pipe.info.flags&NET_WIFI_DATA_DHCP_BOUND);
+    if(picker_epoch&&!busy&&!connected&&caller!=session.owner&&scan_owner_alive()){
+        output.busy=1;output.state=NET_WIFI_SESSION_RECONNECTING;
+    }else if(picker_epoch&&!busy&&session.state==NET_WIFI_SESSION_RECONNECTING)
+        output.state=NET_WIFI_SESSION_FAILED;
     output.error=session.error;output.selected=selected_wireless;output.sleeping=sleeping;output.generation=session.generation;
     if(disabled){output.state=NET_WIFI_SESSION_DISABLED;output.selected=0;return 0;}
     if(connected&&chosen_live_index<scan_cache.table.count){const auto& row=scan_cache.table.entries[chosen_live_index];output.channel=row.channel;output.signal_dbm=row.signal_dbm;output.ssid_length=row.ssid_length;output.security=(unsigned)row.security;net::copy(output.ssid,row.ssid,row.ssid_length);}
     return 0;
 }
 static int64_t disconnect(){IrqSpinGuard guard(boot_lock);
+    picker_epoch=0;
     if(requested_connection){
         // Explicit disconnect/Ethernet intent supersedes both an active job
         // and an owner's delayed RAM-only retry, under the same epoch lock.
@@ -347,12 +357,16 @@ __attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bo
     with_runtime|=with_scan;with_nvm|=with_runtime;
     {IrqSpinGuard guard(boot_lock);
         if(automatic&&(!requested_connection||session.owner!=owner||session.generation!=expected_generation))return -6;
+        if(expected_generation&&!automatic&&
+           (picker_epoch!=expected_generation||picker_pid!=owner||scan_owner_alive()||
+            (session.state!=NET_WIFI_SESSION_FAILED&&session.state!=NET_WIFI_SESSION_RECONNECTING)))return -6;
         if(disabled)return -8;
         if(!found||!result.complete||!result.restored)return -3;
         if(firmware_error!=fw::valid||(with_runtime&&!runtime_valid))return -5;
         if(with_scan&&(!owner||runtime_metadata.scan_version!=7||runtime_metadata.scan_config_version!=2||runtime_metadata.scan_channels<15||runtime_metadata.scan_channels>64))return -5;
         if(busy||pending||sleeping||(attempted&&!with_connection))return -2;
         if(attempted&&!firmware_result.safe_to_retry())return -7;
+        if(!automatic)picker_epoch=0;
         requested_nvm=with_nvm;requested_runtime=with_runtime;requested_scan=with_scan;requested_survey=with_survey;requested_association=with_association;
         requested_handshake=with_handshake;
         requested_network=with_network;requested_connection=with_connection;owner_activity=g_tick_count;dhcp_counts={};

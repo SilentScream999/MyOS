@@ -42,7 +42,9 @@ def layout():
         for name in names.split():fields[kind+'_'+name]=(kind,name)
     for kind,names in [('DataPipe','owner local peer ready closed ethernet_out air_in air_out ethernet_in info'),('DataFifo','packets first count'),('DataPacket','bytes data'),('DataInfo','version generation phase flags')]:
         for name in names.split():fields[kind+'_'+name]=(kind,name)
-    source='#include <cstdint>\n#include <cstddef>\n#include <cstdio>\n#include "src/net/wifi_data.h"\n#include "src/net/wifi_scan_cache.h"\n#include "user/settings_network.h"\nusing namespace net::wifi;using Packet=Session::Packet;using DataInfo=NetworkWifiDataInfo;\n#define MAX_FDS '+re.search(r'#define MAX_FDS (\d+)',s)[1]+'\n'+enum+'\n'+task+'\nint main(){\n'
+    for field in ('owner','epoch','count','selected','length','secret','caret_visible','awaiting','refreshing'):
+        fields['picker_'+field]=('WifiPicker',field)
+    source='#include "src/gui/wifi_picker.h"\n#include <cstdint>\n#include <cstddef>\n#include <cstdio>\n#include "src/net/wifi_data.h"\n#include "src/net/wifi_scan_cache.h"\n#include "user/settings_network.h"\nusing namespace net::wifi;using Packet=Session::Packet;using DataInfo=NetworkWifiDataInfo;\n#define MAX_FDS '+re.search(r'#define MAX_FDS (\d+)',s)[1]+'\n'+enum+'\n'+task+'\nint main(){\n'
     source+='printf("Settings_wireless %zu\\n",offsetof(NetworkSettings,wireless));\n'
     source+='printf("Stack_address %zu\\n",offsetof(net::Stack,address));\n'
     source+='printf("Stack_response %zu\\n",offsetof(net::Stack,response));\n'

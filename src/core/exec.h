@@ -35,7 +35,7 @@ static void exec_load_checkpoint(){
 // Load an ELF executable from a memory buffer, create a new process around it,
 // and return the ready Task*.
 
-static Task* execve_memory(const uint8_t* elf_data,NetworkWifiStart** wifi_start=nullptr) {
+static Task* execve_memory(const uint8_t* elf_data,WifiServiceLaunch** wifi_start=nullptr) {
     if (!elf_data) return nullptr;
 
     const Elf64_Ehdr* ehdr = (const Elf64_Ehdr*)elf_data;
@@ -96,7 +96,7 @@ static Task* execve_memory(const uint8_t* elf_data,NetworkWifiStart** wifi_start
         }
         // alloc_phys_page guarantees a zeroed stack page.
         if(wifi_start&&p+PAGE_SIZE==user_stack_top)
-            *wifi_start=(NetworkWifiStart*)(HHDM+phys+PAGE_SIZE-sizeof(NetworkWifiStart));
+            *wifi_start=(WifiServiceLaunch*)(HHDM+phys+PAGE_SIZE-sizeof(WifiServiceLaunch));
     }
     
     // ── Create the PCB ────────────────────────────────────────────────────────

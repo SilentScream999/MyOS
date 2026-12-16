@@ -7,11 +7,14 @@ extern "C" void _start(){
     Handshake auth;Frames cipher;Passphrase empty;
     handshake=&auth;frames=&cipher;password=&empty;
     persistent_mode=true;
-    auto* start=(NetworkWifiStart*)WIFI_START_ADDRESS;
+    auto* start=(WifiServiceLaunch*)WIFI_START_ADDRESS;
     const unsigned index=start->index;
     generation=start->generation;
-    bool valid=start->version==1&&!start->reserved&&generation&&index<32;
-    if(valid)for(unsigned i=0;i<32;++i)cached_pmk[i]=start->pmk[i];
+    bool derived=start->length==0;
+    bool valid=start->version==1&&generation&&index<32&&(derived||(start->length>=8&&start->length<=63));
+    if(valid&&derived)for(unsigned i=0;i<32;++i)cached_pmk[i]=start->secret[i];
+    if(valid&&!derived)for(unsigned i=0;i<start->length;++i)
+        if(!empty.key(start->secret[i],0)){valid=false;break;}
     erase(start,sizeof(*start));
     NetworkWifiScanQuery query{};query.version=1;query.generation=generation;query.index=index;
     if(valid&&(crypto_ready=psa_crypto_init()==PSA_SUCCESS)&&
@@ -21,7 +24,7 @@ extern "C" void _start(){
         rows[index]=query.entry;group_count=1;groups[0].connection_candidate=index;
         cached_length=query.entry.ssid_length;
         for(unsigned i=0;i<cached_length;++i)cached_ssid[i]=query.entry.ssid[i];
-        reconnecting=true;stage=Selecting;start_check();
+        reconnecting=derived;stage=Selecting;start_check();
         while(keep_background()){step();native_call(35,poll_delay_ms());}
     }
     if(valid)call(NET_WIFI_STOP);

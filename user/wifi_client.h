@@ -22,6 +22,9 @@ static NetworkWifiData air_pending,plain_pending;static bool encrypted_check=fal
 static unsigned group_count=0,selected=0,page=0,generation=0,focus=0,frame=0,m4_ack=0;
 static bool persistent_mode=false,ever_connected=false,reconnecting=false;
 static bool delegated=false;
+#ifdef WYZAR_WIFI_UI
+static bool awaiting_result=false,refreshing=false;
+#endif
 static uint8_t cached_pmk[32]{},cached_ssid[32]{};static unsigned cached_length=0,retries=0;static uint64_t retry_at=0;
 static bool dirty=true,exiting=false,keyboard_focus=false,crypto_ready=false,pending_reply=false,keys_ready=false,done_sent=false;
 enum Stage {Idle,Scanning,Selecting,Checking,Stopping,Finished,Failed};static Stage stage=Idle;
@@ -38,11 +41,11 @@ static void clear_private(){password->clear();handshake->clear();frames->clear()
 static void forget(){erase(cached_pmk,32);erase(cached_ssid,32);cached_length=0;retry_at=0;reconnecting=false;ever_connected=false;}
 static void cancel(){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=persistent_mode?"Wi-Fi connection cancelled.":"Check cancelled. Restart before another check.";dirty=true;}
 static void fail(const char* reason){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=reason;dirty=true;}
-static void scan(){
+static void scan(unsigned refresh_epoch=0){
     delegated=false;
     if(!crypto_ready){message="Secure randomness is unavailable. Restart after checking hardware support.";dirty=true;return;}
     NetworkWifiRuntimeRequest request{1,{'C','A'},{0,0}};int result;
-    if(persistent_mode){NetworkWifiConnectRequest connect{1,{'C','A'},{0,0},reconnecting?generation:0,reconnecting?NET_WIFI_CONNECT_AUTO:0};result=call(NET_WIFI_CONNECT,&connect,sizeof(connect));}
+    if(persistent_mode){NetworkWifiConnectRequest connect{1,{'C','A'},{0,0},reconnecting?generation:refresh_epoch,reconnecting?NET_WIFI_CONNECT_AUTO:refresh_epoch?NET_WIFI_CONNECT_REFRESH:0};result=call(NET_WIFI_CONNECT,&connect,sizeof(connect));}
     else result=call(NET_WIFI_NETWORK_TRIAL,&request,sizeof(request));
     if(result==-6&&persistent_mode){clear_private();forget();stage=Idle;message="Another Wi-Fi connection was selected.";dirty=true;return;}
     if(result<0){
@@ -52,6 +55,21 @@ static void scan(){
     if(persistent_mode){NetworkWifiStatus status{};status.version=1;if(call(NET_WIFI_STATUS,&status,sizeof(status))==0)generation=status.generation;}
     stage=Scanning;encrypted_check=false;message="Finding networks...";dirty=true;
 }
+#ifdef WYZAR_WIFI_UI
+// Poll only while the initiating page is visible. The cached Settings
+// snapshot can still describe the previous scan just after handoff.
+static void check_handoff(){
+    NetworkWifiStatus state{};state.version=1;
+    if(!awaiting_result||call(NET_WIFI_STATUS,&state,sizeof(state))<0)return;
+    if(!state.selected&&!state.sleeping&&state.state!=NET_WIFI_SESSION_DISABLED&&state.busy)return;
+    awaiting_result=false;dirty=true;
+    if(!state.selected&&!state.sleeping&&state.state==NET_WIFI_SESSION_FAILED){
+        scan(generation);
+        refreshing=stage==Scanning;
+        if(refreshing)message="Connection failed. Refreshing networks...";
+    }
+}
+#endif
 static void handle_renewal(Handshake::Result result){
     if(result==Handshake::Aborted){fail("Wi-Fi key renewal failed. Reconnect to continue.");return;}
     if(result==Handshake::InstallKeys){const auto* keys=handshake->pending_keys();
@@ -151,7 +169,7 @@ static void start_check(){
     int launched=ready?call(NET_WIFI_START_SERVICE,&request,sizeof(request)):-1;
     erase(&request,sizeof(request));
     if(launched<0){fail("Could not start Wi-Fi service. Find networks and try again.");return;}
-    clear_private();forget();delegated=true;stage=Idle;focus=3;dirty=true;
+    clear_private();forget();delegated=true;awaiting_result=true;stage=Idle;focus=3;dirty=true;
     message="Connecting...";return;
 #endif
     if(ready&&persistent_mode&&!reconnecting){forget();for(unsigned i=0;i<32;++i)cached_pmk[i]=pmk[i];cached_length=row.ssid_length;for(unsigned i=0;i<cached_length;++i)cached_ssid[i]=row.ssid[i];}
@@ -178,6 +196,10 @@ static void step(){
         NetworkWifiScanQuery query{};query.version=1;int result=call(NET_WIFI_SCAN_GET,&query,sizeof(query));if(result==-2)return;
         if(result<0||query.state!=NET_WIFI_SCAN_READY){if(!retry_discovery())fail("Wi-Fi discovery failed. See net wifi for status metadata.");return;}
         if(!query.count){if(!retry_discovery())fail("No nearby compatible networks were found.");return;}generation=query.generation;
+#ifdef WYZAR_WIFI_UI
+        NetworkWifiScanEntry previous{};
+        if(refreshing&&selected<group_count)previous=rows[groups[selected].representative];
+#endif
         for(unsigned i=0;i<query.count&&i<32;++i){query.index=i;if(call(NET_WIFI_SCAN_GET,&query,sizeof(query))<0){fail("Wi-Fi results changed. Restart before another check.");return;}rows[i]=query.entry;}
         group_count=wifi_network_groups(rows,query.count,groups,32);
         if(persistent_mode)group_count=wifi_visible_groups(rows,groups,group_count);
@@ -185,6 +207,24 @@ static void step(){
         for(unsigned i=0;i<group_count;++i)if(groups[i].connection_candidate!=UINT32_MAX){selected=i;page=i/8;found=true;break;}
         if(!found){fail("No permitted 2.4 GHz WPA2-Personal network is available.");return;}
         stage=Selecting;focus=1;
+#ifdef WYZAR_WIFI_UI
+        if(refreshing){
+            refreshing=false;focus=0;
+            message="Network unavailable. Choose another network.";
+            for(unsigned i=0;i<group_count;++i){
+                const auto& row=rows[groups[i].representative];
+                if(groups[i].connection_candidate==UINT32_MAX||row.security!=previous.security||
+                   row.ssid_length!=previous.ssid_length)continue;
+                unsigned j=0;
+                while(j<row.ssid_length&&row.ssid[j]==previous.ssid[j])++j;
+                if(j!=row.ssid_length)continue;
+                selected=i;focus=1;
+                message="Connection failed. Check the password or choose another network.";
+                break;
+            }
+            dirty=true;return;
+        }
+#endif
         if(persistent_mode&&reconnecting){
             for(unsigned i=0;i<group_count;++i){const auto& row=rows[groups[i].representative];bool same=row.ssid_length==cached_length;
                 for(unsigned j=0;j<row.ssid_length&&same;++j)same=row.ssid[j]==cached_ssid[j];

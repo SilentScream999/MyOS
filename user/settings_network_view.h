@@ -134,6 +134,19 @@ static void settings_network_click(int x,int y,uint32_t mods){auto& n=network_se
     auto r=NetworkLayout::current().control(id);n.inputs[id].click(n.fields[id],n.replace[id],x-r.x-9,14,n.frame,n.focus==id,mods);n.focus=id;dirty=true;
 }
 static void settings_network_animate(unsigned frame){auto& n=network_settings;
+#ifndef NATIVE_HOST_TEST
+    if(page==NETWORK_PAGE&&n.wireless&&!picker.window){
+        namespace c=wifi_client;
+        c::frame=frame;
+        if(c::awaiting_result&&frame%12==0)c::check_handoff();
+        static bool editing=false;
+        bool active=c::stage==c::Selecting&&c::focus==1&&n.wifi.state!=NET_WIFI_SESSION_DISABLED;
+        if(active&&!editing)c::password_view.cursor.reset(frame);
+        editing=active;
+        if(active)dirty|=c::password_view.cursor.animate(surface,window,frame,true,dirty);
+        return;
+    }
+#endif
     if(page==NETWORK_PAGE&&!picker.window&&n.focus>=0&&n.focus<5)
         dirty|=n.inputs[n.focus].cursor.animate(surface,window,frame,settings_network_enabled(n.focus),dirty);
 }

@@ -52,10 +52,16 @@ typedef struct NetworkWifiStart {
     uint32_t version,index,generation,reserved;
     uint8_t pmk[32];
 } NetworkWifiStart;
-#define WIFI_START_ADDRESS (0x00007fff00000000ull-sizeof(NetworkWifiStart))
+// Internal service stack only. The public Settings syscall still takes NetworkWifiStart.
+typedef struct WifiServiceLaunch {
+    uint32_t version,index,generation,length;
+    uint8_t secret[64];
+} WifiServiceLaunch;
+#define WIFI_START_ADDRESS (0x00007fff00000000ull-sizeof(WifiServiceLaunch))
 #define NET_INTERFACE_ETHERNET 0u
 #define NET_INTERFACE_WIFI 1u
 #define NET_WIFI_CONNECT_AUTO 1u
+#define NET_WIFI_CONNECT_REFRESH 2u
 typedef struct NetworkWifiConnectRequest {
     uint32_t version;
     uint8_t country[2],reserved[2];

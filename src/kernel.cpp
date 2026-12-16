@@ -31,20 +31,18 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "core/exec.h"
 
 extern "C" const uint8_t wifi_service_image[];
-static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
-    if(size!=sizeof(NetworkWifiStart)||!user_memory::user_range(buffer,size,false))return -1;
-    auto* request=(const NetworkWifiStart*)buffer;
-    const unsigned pid=g_current_task->pid;
+static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,const uint8_t* secret,unsigned length){
+    if(!pid||!secret||(length&&(length<8||length>63)))return -1;
     auto valid=[&](){
-        return request->version==1&&!request->reserved&&wifi::busy&&wifi::requested_connection&&
+        return !wifi::disabled&&wifi::busy&&wifi::requested_connection&&
             !wifi::stop_requested&&wifi::session.owner==pid&&wifi::scan_cache.owner==pid&&
             wifi::session.state==NET_WIFI_SESSION_SELECTING&&wifi::chosen_index==-2&&
-            wifi::scan_cache.state==NET_WIFI_SCAN_READY&&request->generation==wifi::session.generation&&
-            request->generation==wifi::scan_cache.generation&&
-            request->index<wifi::scan_cache.table.count&&wifi::scan_cache.table.entries[request->index].initial_join_allowed;
+            wifi::scan_cache.state==NET_WIFI_SCAN_READY&&epoch==wifi::session.generation&&
+            epoch==wifi::scan_cache.generation&&
+            index<wifi::scan_cache.table.count&&wifi::scan_cache.table.entries[index].initial_join_allowed;
     };
     {IrqSpinGuard guard(wifi::boot_lock);if(!valid())return -3;}
-    NetworkWifiStart* slot=nullptr;
+    WifiServiceLaunch* slot=nullptr;
     Task* service=execve_memory(wifi_service_image,&slot);
     if(!service)return -4;
     strcpy(service->executable,"/share/system/wifi-service");
@@ -54,7 +52,9 @@ static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
     // A cancelled launch receives an empty slot and exits immediately.
     {IrqSpinGuard guard(wifi::boot_lock);
         if(valid()){
-            net::copy(slot,request,sizeof(*slot));
+            slot->version=1;slot->index=index;slot->generation=epoch;slot->length=length;
+            net::copy(slot->secret,secret,length?length:32);
+            wifi::picker_epoch=epoch;wifi::picker_pid=pid;
             wifi::session.owner=wifi::scan_cache.owner=service->pid;
             accepted=true;
         }
@@ -62,8 +62,82 @@ static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
     }
     return accepted?0:-3;
 }
+static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
+    if(size!=sizeof(NetworkWifiStart)||!user_memory::user_range(buffer,size,false))return -1;
+    auto* request=(const NetworkWifiStart*)buffer;
+    if(request->version!=1||request->reserved)return -1;
+    return launch_wifi_owner(g_current_task->pid,request->index,request->generation,request->pmk,0);
+}
 #include "gui/graphics.h"
 #include "gui/wm.h"
+// A tray scan uses the radio worker as its provisional owner. Matching both
+// the owner and epoch keeps stale popup actions away from Settings sessions.
+static bool begin_tray_scan(WifiPicker& picker){
+    if(!wifi::service_thread)return false;
+    unsigned pid=wifi::service_thread->pid;
+    if(!pid||wifi::request_firmware(true,true,true,pid,true,true,true,true,true,picker.refreshing?picker.epoch:0))return false;
+    IrqSpinGuard guard(wifi::boot_lock);
+    picker.owner=pid;picker.epoch=wifi::session.generation;return true;
+}
+static void cancel_tray_scan(unsigned owner,unsigned epoch){
+    IrqSpinGuard guard(wifi::boot_lock);
+    if(wifi::session.owner==owner&&wifi::session.generation==epoch)wifi::stop_association(owner);
+}
+static void refresh_tray_scan(){
+    auto& p=wm_picker;
+    if(p.awaiting){
+        if(wm_wifi_status.selected||wm_wifi_status.sleeping||wm_wifi_status.state==NET_WIFI_SESSION_DISABLED){
+            p.reset();wm_taskbar_damage();return;
+        }
+        if(wm_wifi_status.busy)return;
+        p.awaiting=false;
+        if(wm_wifi_status.state!=NET_WIFI_SESSION_FAILED){p.reset();wm_taskbar_damage();return;}
+        p.refreshing=true;
+        if(!begin_tray_scan(p)){p.reset();p.note="Could not refresh networks";}
+        else p.note="Connection failed. Refreshing...";
+        wm_taskbar_damage();return;
+    }
+    if(!p.owner)return;
+    if(p.submit){
+        if(p.selected<0||(unsigned)p.selected>=p.count||p.length<8){wm_picker_close();wm_taskbar_damage();return;}
+        const unsigned epoch=p.epoch;
+        int rc=launch_wifi_owner(p.owner,p.groups[p.selected].connection_candidate,epoch,p.secret,p.length);
+        if(p.epoch!=epoch)return;
+        p.erase();
+        if(!rc){
+            p.owner=0;p.selected=-1;p.awaiting=true;p.note="Connecting...";
+            wm_taskbar_damage();return;
+        }
+        p.note="Connection failed. Scan again.";
+        cancel_tray_scan(p.owner,p.epoch);p.owner=0;p.expired=true;
+        wm_taskbar_damage();return;
+    }
+    if(wm_wifi_status.generation!=p.epoch||!wm_wifi_status.busy||
+       wm_wifi_status.state==NET_WIFI_SESSION_DISABLED){
+        p.erase();p.owner=0;p.expired=true;p.note="Scan ended. Find networks again.";
+        if(p.selected<0){p.reset();p.note="Scan ended. Find networks again.";}
+        wm_taskbar_damage();return;
+    }
+    if(p.count&&!p.refreshing)return;
+    NetworkWifiScanQuery q{};q.version=1;q.generation=p.epoch;
+    int rc=wifi::scan_results(p.owner,q);
+    if(rc==-2)return;
+    p.count=p.first=0;
+    if(!rc&&q.state==NET_WIFI_SCAN_READY&&q.count<=32){
+        unsigned count=q.count;
+        for(unsigned i=0;i<count;++i){
+            q.index=i;
+            if(wifi::scan_results(p.owner,q)){wm_picker_close();wm_taskbar_damage();return;}
+            p.entries[i]=q.entry;
+        }
+        p.count=wifi_network_groups(p.entries,count,p.groups,32);
+        p.count=wifi_visible_groups(p.entries,p.groups,p.count);
+    }
+    if(!p.count){wm_picker_close();p.note="No visible networks found";}
+    else if(p.refreshing){p.refreshing=false;p.note="Failed. Check password or choose another";}
+    else p.note=p.count>5?"Choose a network (scroll for more)":"Choose a network";
+    wm_taskbar_damage();
+}
 #include "drivers/intel_gpu.h"
 #if GPU_RENDER && GPU_TRACE
 #include "drivers/gpu_pci_power_trace.h"
@@ -76,6 +150,7 @@ static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
 #include "core/smp_foundation_test.h"
 #include "drivers/power_diag_collect.h"
 #include "drivers/battery_acpi.h"
+#include "drivers/tpm_acpi.h"
 #include "drivers/acpi_s1.h"
 #ifdef NETWORK_IRQ_TEST
 #include "../tests/network_irq_backend.h"
@@ -1357,7 +1432,7 @@ void compositor_thread_main() {
         if (now_refresh - last_clock_tick > tsc_hz / 4) {
             last_clock_tick = now_refresh;
             if (rtc_poll()) wm_clock_damage();
-            {NetworkWifiStatus state{};state.version=1;wifi::public_status(state,&wm_wifi_address_ready);wm_wifi_status=state;wm_wifi_changed();}
+            {NetworkWifiStatus state{};state.version=1;wifi::public_status(state,&wm_wifi_address_ready);wm_wifi_status=state;wm_wifi_changed();refresh_tray_scan();}
             static uint64_t battery_revision=0;
             static bool battery_visible=false;
             if(battery_revision!=battery::revision){
@@ -1377,6 +1452,7 @@ void compositor_thread_main() {
             cursor_window&&cursor_window->visible&&!cursor_window->minimized&&cursor_window->is_system&&cursor_window->type==WIN_TYPE_TERM&&
             wm_client_rect_exposed(cursor_window,g_term_ox+term_x*8,g_term_oy+term_y*10+8,8,2));
         wm_menu_caret_tick();
+        wm_wifi_caret_tick();
         bool fps_only_refresh=false;
         if(now_refresh-fps_sample_begin>=tsc_hz){
             uint64_t elapsed=now_refresh-fps_sample_begin;
@@ -1924,6 +2000,7 @@ extern "C" void kmain(void) {
     boot_splash_stage("[boot] Discovering PCI through ACPI (XSDT/RSDT)...");
     auto* tpm_table=find_acpi_table("TPM2");
     wifi::tpm_interface=tpm_inventory::inspect((const uint8_t*)tpm_table,tpm_table?tpm_table->length:0);
+    if(wifi::tpm_interface==tpm_inventory::acpi)wifi::tpm_probe=tpm_acpi::probe((const uint8_t*)tpm_table);
     volatile struct MCFGHeader *mcfg = (volatile struct MCFGHeader*)find_acpi_table("MCFG");
     if (!mcfg || mcfg->header.length < sizeof(struct ACPISDTHeader) + 8) {
         print((char*)"[boot] ERROR: No valid ACPI MCFG table.");
@@ -2006,6 +2083,7 @@ extern "C" void kmain(void) {
     wm_wifi_present=wifi::found;wm_disconnect_wifi=[](){wifi::disconnect();};
     wm_open_wifi_settings=[](){return desktop_queue_launch("/bin/settings.wiz","wifi");};
     wm_enable_wifi=wifi::set_enabled;
+    wm_scan_begin=begin_tray_scan;wm_scan_cancel=cancel_tray_scan;
     ethernet::wireless_hooks();
     if(ethernet::ready||wifi::found)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
     if(wifi::found)scheduler_add_task(task_create(wifi::service,16,"Wi-Fi driver"));

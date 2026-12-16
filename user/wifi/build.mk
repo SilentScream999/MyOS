@@ -31,6 +31,8 @@ test-wifi-security: $(WIFI_HOST_OBJ)
 	.storage-test/wifi-crypto-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined $(TLS_INC) $(WIFI_CRYPTO_CONFIG) tests/wifi_client_test.cpp $(WIFI_HOST_OBJ) -o .storage-test/wifi-client-test
 	.storage-test/wifi-client-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined $(TLS_INC) $(WIFI_CRYPTO_CONFIG) -DWYZAR_WIFI_UI tests/wifi_client_test.cpp $(WIFI_HOST_OBJ) -o .storage-test/wifi-picker-test
+	.storage-test/wifi-picker-test
 .PHONY: test-wifi-security-qemu
 test-wifi-security-qemu: build/wifi-security-probe.elf
 	python3 tests/qemu_wifi_security_test.py

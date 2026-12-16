@@ -438,7 +438,7 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
     if(!g_current_task)return -1;
     if(action==NET_WIFI_STATUS){
         if(bytes!=sizeof(NetworkWifiStatus)||!user_range(buffer,bytes,true))return -1;
-        NetworkWifiStatus state;net::copy(&state,(void*)buffer,sizeof(state));int status=wifi::public_status(state);
+        NetworkWifiStatus state;net::copy(&state,(void*)buffer,sizeof(state));int status=wifi::public_status(state,nullptr,g_current_task->pid);
         if(!status)net::copy((void*)buffer,&state,sizeof(state));return status;
     }
     if(action==NET_WIFI_DISCONNECT){if(buffer||bytes)return -1;return wifi::disconnect();}
@@ -457,8 +457,8 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
         if(bytes!=sizeof(NetworkWifiConnectRequest)||!user_range(buffer,bytes,false))return -1;
         NetworkWifiConnectRequest request;net::copy(&request,(void*)buffer,sizeof(request));
         if(request.version!=1||request.country[0]!='C'||request.country[1]!='A'||request.reserved[0]||request.reserved[1]||
-           (request.flags&~NET_WIFI_CONNECT_AUTO)||(!request.flags&&request.generation)||(request.flags&&!request.generation))return -1;
-        return wifi::request_firmware(true,true,true,(uint32_t)g_current_task->pid,true,true,true,true,true,request.generation,request.flags&NET_WIFI_CONNECT_AUTO);
+           request.flags>NET_WIFI_CONNECT_REFRESH||(!request.flags&&request.generation)||(request.flags&&!request.generation))return -1;
+        return wifi::request_firmware(true,true,true,(uint32_t)g_current_task->pid,true,true,true,true,true,request.generation,request.flags==NET_WIFI_CONNECT_AUTO);
     }
     if(action==NET_WIFI_RUNTIME||action==NET_WIFI_SCAN||action==NET_WIFI_SURVEY||action==NET_WIFI_ASSOCIATE||action==NET_WIFI_HANDSHAKE||action==NET_WIFI_NETWORK_TRIAL){
         if(bytes!=sizeof(NetworkWifiRuntimeRequest)||!user_range(buffer,bytes,false))return -1;
