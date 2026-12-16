@@ -135,6 +135,10 @@ static bool wm_taskbar_popup_click(int x,int y) {
     auto snapshot=wm_taskbar_snapshot();auto panel=wm_taskbar_panel(snapshot);
     if(x<panel.x||x>=panel.x+panel.w||y<panel.y||y>=panel.y+panel.h){wm_taskbar_close();return false;}
     if(g_taskbar_popup==5){
+        if(y>=panel.y&&y<panel.y+38&&x>=panel.x+panel.w-84&&wm_wifi_status.available){
+            if(wm_enable_wifi)wm_enable_wifi(wm_wifi_status.state==NET_WIFI_SESSION_DISABLED);
+            return true;
+        }
         if(y>=panel.y+78&&y<panel.y+106&&x>=panel.x+8&&x<panel.x+panel.w-8){if(wm_open_wifi_settings)wm_open_wifi_settings();wm_taskbar_close();}
         else if(wm_wifi_status.busy&&y>=panel.y+110&&y<panel.y+138&&x>=panel.x+8&&x<panel.x+panel.w-8){if(wm_disconnect_wifi)wm_disconnect_wifi();wm_taskbar_close();}return true;
     }
@@ -203,13 +207,22 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         for(unsigned i=0;i<state.ssid_length&&i<32;++i){
             unsigned c=state.ssid[i];name[i]=c>=32&&c<=126?(char)c:'?';
         }
-        const char* status=state.selected?(wm_wifi_address_ready?"Connected, secured":"Requesting address..."):state.sleeping?"Sleeping":
+        bool off=state.state==NET_WIFI_SESSION_DISABLED;
+        const char* status=off?(state.busy?"Stopping Wi-Fi...":"Wi-Fi is off"):state.selected?(wm_wifi_address_ready?"Connected, secured":"Requesting address..."):state.sleeping?"Sleeping":
             !state.available?"Adapter unavailable":!state.busy?"Disconnected":
             state.state==NET_WIFI_SESSION_RECONNECTING?"Reconnecting...":
             state.state==NET_WIFI_SESSION_RUNNING?"Connecting...":
             state.state==NET_WIFI_SESSION_NETWORKING?"Requesting address...":"Finding networks...";
         rect(panel.x,panel.y,panel.w,38,0xff303955);
-        label(0,38,name[0]?name:"Wi-Fi",0xffeeeeff,g_font_scale_100);
+        wm_draw_string(panel.x+16,panel.y+(38-(int)wm_text_height(g_font_scale_100))/2,
+                       name[0]?name:"Wi-Fi",0xffeeeeff,g_font_scale_100,panel.w-108);
+        if(state.available){
+            int sx=panel.x+panel.w-50;
+            wm_draw_string(sx-30,panel.y+(38-(int)wm_text_height(wm_clock_scale()))/2,
+                           off?"Off":"On",0xffeeeeff,wm_clock_scale(),28);
+            rect(sx,panel.y+10,36,18,off?0xff626881:0xff5b81d7);
+            rect(sx+(off?3:21),panel.y+13,12,12,0xffffffff);
+        }
         label(38,36,status,0xffbfc9e8,wm_clock_scale());
         rect(panel.x+8,panel.y+78,panel.w-16,28,0xff364366);
         label(78,28,"Network Settings",0xffeeeeff,wm_clock_scale());

@@ -11,8 +11,11 @@
 #include "../net/wifi_data.h"
 #include "../fs/runtime_report.h"
 #include "pci_config.h"
+#include "../arch/tpm_inventory.h"
 
 namespace wifi {
+static tpm_inventory::Interface tpm_interface=tpm_inventory::absent;
+static bool disabled=false;
 namespace fw=net::iwl8265::fw;
 namespace nv=fw::nvm;
 namespace rt=fw::runtime;
@@ -96,6 +99,7 @@ __attribute__((noinline)) static void publish_report(){
     auto hex=[&](uint32_t value,unsigned digits){const char* alphabet="0123456789abcdef";
         for(unsigned i=digits;i;--i){char part[2]={alphabet[(value>>((i-1)*4))&15],0};append(part);}};
     append("Wyzar Wi-Fi bring-up v1\nRegister values are a boot snapshot; connection fields update at checkpoints.\n");
+    append("TPM2 interface: ");append(tpm_inventory::name(tpm_interface));append(" (credentials in RAM only)\n");
     if(!found)append("Controller: no Intel 8265 PCI candidate found.\n");
     else{
         append("Controller: Intel Dual Band Wireless-AC 8265\nPCI\\VEN_");hex(selected.vendor_id,4);append("&DEV_");hex(selected.device_id,4);
@@ -273,6 +277,7 @@ static int64_t public_status(NetworkWifiStatus& output,bool* address_ready=nullp
     output.busy=busy;output.state=connected?NET_WIFI_SESSION_NETWORKING:busy?session.state:session.state==NET_WIFI_SESSION_FAILED?NET_WIFI_SESSION_FAILED:NET_WIFI_SESSION_IDLE;
     if(address_ready)*address_ready=selected_wireless&&(data_pipe.info.flags&NET_WIFI_DATA_DHCP_BOUND);
     output.error=session.error;output.selected=selected_wireless;output.sleeping=sleeping;output.generation=session.generation;
+    if(disabled){output.state=NET_WIFI_SESSION_DISABLED;output.selected=0;return 0;}
     if(connected&&chosen_live_index<scan_cache.table.count){const auto& row=scan_cache.table.entries[chosen_live_index];output.channel=row.channel;output.signal_dbm=row.signal_dbm;output.ssid_length=row.ssid_length;output.security=(unsigned)row.security;net::copy(output.ssid,row.ssid,row.ssid_length);}
     return 0;
 }
@@ -285,7 +290,13 @@ static int64_t disconnect(){IrqSpinGuard guard(boot_lock);
     }else if(!busy)return -3;
     stop_requested=true;return 0;
 }
-static int64_t reconnect(){IrqSpinGuard guard(boot_lock);if(!busy||!requested_connection||!connected)return -3;reconnect_requested=stop_requested=true;return 0;}
+static void set_enabled(bool enabled){
+    IrqSpinGuard guard(boot_lock);
+    if(disabled==!enabled||!found)return;
+    disabled=!enabled;
+    if(disabled)disconnect(); // Recursive boot lock covers cancellation and epoch invalidation.
+}
+static int64_t reconnect(){IrqSpinGuard guard(boot_lock);if(disabled||!busy||!requested_connection||!connected)return -3;reconnect_requested=stop_requested=true;return 0;}
 static int64_t stop_association(uint32_t pid){IrqSpinGuard guard(boot_lock);
     if(!requested_association||!busy)return -3;if(scan_cache.owner!=pid)return -2;stop_requested=true;return 0;
 }
@@ -336,6 +347,7 @@ __attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bo
     with_runtime|=with_scan;with_nvm|=with_runtime;
     {IrqSpinGuard guard(boot_lock);
         if(automatic&&(!requested_connection||session.owner!=owner||session.generation!=expected_generation))return -6;
+        if(disabled)return -8;
         if(!found||!result.complete||!result.restored)return -3;
         if(firmware_error!=fw::valid||(with_runtime&&!runtime_valid))return -5;
         if(with_scan&&(!owner||runtime_metadata.scan_version!=7||runtime_metadata.scan_config_version!=2||runtime_metadata.scan_channels<15||runtime_metadata.scan_channels>64))return -5;

@@ -1,5 +1,32 @@
 # Wi-Fi bring-up
 
+## Hardware-backed storage groundwork
+
+The target is unattended connection at boot on an enrolled machine. The
+portable image still keeps credentials in RAM. The kernel reads only the
+[ACPI TPM2 table](https://raw.githubusercontent.com/torvalds/linux/master/include/acpi/actbl3.h)
+at boot. Run `net wifi` and report just the TPM2 interface line. This
+identifies the firmware transport hint. It cannot establish TPM readiness,
+Secure Boot status or which images the loader measured. Leave firmware
+settings unchanged.
+
+The next hardware step is to validate the reported transport and read
+capabilities without provisioning the TPM. Before persisting any network
+key, establish how to authenticate the loader, kernel, recovery modules and
+credential consumers, verify the measurements, and handle image updates.
+Until then there is no automatic release or disk fallback.
+
+For offline testing, `python3 tests/wifi_tpm_policy_test.py` uses swtpm and
+tpm2-tools with a private Unix socket and random test input. It checks
+reboot, alternate TPM, and changed-policy cases. PCR 16 is a synthetic
+test register only. `python3 tests/qemu_tpm_inventory_test.py` boots the
+ISO with two emulated transports. Run these separately from other QEMU tests.
+
+The tray switch applies for this boot. Off cancels pending connection
+attempts, requests driver shutdown and blocks new firmware requests.
+Turning it back on allows manual discovery. Settings hides unnamed results
+and places its controls directly below the visible rows.
+
 ## Wi-Fi service (ABI 41)
 
 Settings owns discovery and password entry. Network action 44 checks the

@@ -9,6 +9,8 @@ test-wifi:
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_probe_test.cpp -o .storage-test/iwl8265-probe-test
 	.storage-test/iwl8265-probe-test
 	python3 tools/vendor_iwl8265.py
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/tpm_inventory_test.cpp -o .storage-test/tpm-inventory-test
+	.storage-test/tpm-inventory-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_firmware_test.cpp -o .storage-test/iwl8265-firmware-test
 	.storage-test/iwl8265-firmware-test third_party/iwl8265/iwlwifi-8265-36.ucode
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_nvm_test.cpp -o .storage-test/iwl8265-nvm-test

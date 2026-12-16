@@ -72,6 +72,18 @@ def main():
         write(k['wifi::selected_wireless'],b'\x00')
         write(k['wifi::connected'],b'\x00')
         write(table+o['ScanTable_count'],bytes(4))
+        # The disposable VM has no NIC. Seed only the availability snapshot.
+        write(k['wifi::found'],bytes([1]))
+        write(k['wifi::result']+2,bytes([1,1]))
+        time.sleep(.75)
+        for disabled in (1,0):
+            click(left+290,top+19)
+            time.sleep(.45)
+            assert number(k['wifi::disabled'],1)==disabled
+            assert number(k['g_taskbar_popup'],4)==5
+            if disabled:q.capture('wifi-tray-off')
+        write(k['wifi::found'],bytes([0]))
+        write(k['wifi::result']+2,bytes(2))
         click(left+40,top+90)
         task=wait_task(number,read,k,o['task_next'],o['task_exec'],'/bin/settings.wiz')
         cr3=number(task+o['task_cr3'],8)&~4095

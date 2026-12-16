@@ -3,10 +3,11 @@
 Current Wi-Fi implementation: ABI 41 moves connection ownership to wifi-service and supports
 pairwise/group renewal, bounded reconnects, explicit shared-interface selection,
 Network Settings and a taskbar status popup. The standalone bring-up entry is
-retired. Physical acceptance of this combined candidate is pending; the preceding
-bounded encrypted DHCP/gateway-ARP trial passed on the E470. After acceptance,
-implement saved credentials immediately after Settings integration, as requested
-by the owner, then broaden reliability, channel and hardware support.
+retired. The E470 owner reported that the latest service build works.
+Next, confirm the TPM2 interface and establish a trusted boot and key release
+path for unattended cold boot. Keep credentials in RAM until that is ready.
+Then add saved profiles, automatic connection, Forget, and direct network
+selection in the popup. See [Wi-Fi](WIFI.md) for scope and testing.
 
 Updated 2026-12-14. These are options, not a committed execution order or delivery
 schedule. Implemented behavior belongs in the feature guides linked from

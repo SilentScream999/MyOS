@@ -179,7 +179,9 @@ static void step(){
         if(result<0||query.state!=NET_WIFI_SCAN_READY){if(!retry_discovery())fail("Wi-Fi discovery failed. See net wifi for status metadata.");return;}
         if(!query.count){if(!retry_discovery())fail("No nearby compatible networks were found.");return;}generation=query.generation;
         for(unsigned i=0;i<query.count&&i<32;++i){query.index=i;if(call(NET_WIFI_SCAN_GET,&query,sizeof(query))<0){fail("Wi-Fi results changed. Restart before another check.");return;}rows[i]=query.entry;}
-        group_count=wifi_network_groups(rows,query.count,groups,32);bool found=false;
+        group_count=wifi_network_groups(rows,query.count,groups,32);
+        if(persistent_mode)group_count=wifi_visible_groups(rows,groups,group_count);
+        bool found=false;
         for(unsigned i=0;i<group_count;++i)if(groups[i].connection_candidate!=UINT32_MAX){selected=i;page=i/8;found=true;break;}
         if(!found){fail("No permitted 2.4 GHz WPA2-Personal network is available.");return;}
         stage=Selecting;focus=1;

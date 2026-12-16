@@ -12,6 +12,9 @@ int main(){
     rows[1].security=NET_WIFI_SECURITY_OPEN;rows[2].security=NET_WIFI_SECURITY_OTHER_RSN;
     rows[3].flags=NET_WIFI_BSS_HIDDEN;rows[4].ssid_length=0;rows[5].ssid[0]='s';
     assert(wifi_network_groups(rows,6,groups,32)==6);
+    assert(wifi_visible_groups(rows,groups,6)==4&&groups[3].representative==5);
+    rows[5].ssid_length=1;rows[5].ssid[0]=' ';
+    assert(wifi_visible_groups(rows,groups,4)==3);
     rows[1]=rows[0];rows[1].signal_dbm=-10;rows[0].ssid[4]=0;rows[1].ssid[4]=0;
     assert(wifi_network_groups(rows,2,groups,32)==1&&groups[0].representative==1);
     rows[1].ssid[5]='X';assert(wifi_network_groups(rows,2,groups,32)==2);

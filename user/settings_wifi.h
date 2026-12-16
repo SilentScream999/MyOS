@@ -6,6 +6,16 @@
 namespace wifi_view {
 namespace c=wifi_client;
 static unsigned visible_rows=8;
+static unsigned displayed_rows(){
+    unsigned first=c::page*visible_rows;
+    if(c::stage!=c::Selecting||first>=c::group_count)return 0;
+    unsigned count=c::group_count-first;
+    return count<visible_rows?count:visible_rows;
+}
+static int controls_y(int y){
+    if(c::stage!=c::Selecting)return y+96-106;
+    return y+96+displayed_rows()*25-(c::group_count>visible_rows?0:40);
+}
 static void initialize(native_wifi::Handshake& handshake,native_wifi::Frames& frames,native_wifi::Passphrase& password){
     c::handshake=&handshake;c::frames=&frames;c::password=&password;c::persistent_mode=true;
     c::crypto_ready=psa_crypto_init()==PSA_SUCCESS;
@@ -15,6 +25,7 @@ static bool active(){return c::background_active();}
 static bool tick(){if(!c::password)return false;c::step();bool changed=c::dirty;c::dirty=false;return changed;}
 static void stop(){if(c::password){if(!c::delegated)c::cancel();c::forget();}}
 static void action(unsigned id,const NetworkWifiStatus& status){
+    if(status.state==NET_WIFI_SESSION_DISABLED)return;
     if(id==0){if(c::stage==c::Selecting)c::start_check();else if(!status.busy&&c::crypto_ready){c::clear_private();c::forget();c::scan();}}
     else if(id==1){c::call(NET_WIFI_DISCONNECT);c::clear_private();c::forget();c::stage=c::Idle;c::message="Disconnecting Wi-Fi...";}
     else if(id==2){if(c::page)--c::page;}
@@ -22,14 +33,20 @@ static void action(unsigned id,const NetworkWifiStatus& status){
     c::dirty=true;
 }
 static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& status,unsigned dhcp){
-    visible_rows=s.h<620?5:8;
+    unsigned capacity=s.h<620?5:8;
+    if(visible_rows!=capacity){visible_rows=capacity;c::page=c::selected/visible_rows;}
+    bool off=status.state==NET_WIFI_SESSION_DISABLED;
     s.text(x+16,y+12,"Wi-Fi",0xffeeebf8,x+w-16,18);
     s.text(x+16,y+40,"Canada  |  WPA2-Personal  |  2.4 GHz",0xffb9aecb,x+w-16,12);
+    if(off){
+        s.text(x+16,y+62,"Wi-Fi is off. Turn it on from the taskbar.",0xffb9aecb,x+w-16,12);
+        return;
+    }
     if(status.selected&&status.ssid_length){NetworkWifiScanEntry row{};row.ssid_length=status.ssid_length>32?32:status.ssid_length;
         for(unsigned i=0;i<row.ssid_length;++i)row.ssid[i]=status.ssid[i];char name[129];c::label(row,name);
         s.text(x+16,y+62,name,0xff99d5b7,x+w-16,12);
     }else s.text(x+16,y+62,c::stage==c::Selecting?"Choose a network":c::stage==c::Scanning?"Finding networks...":status.busy?"Connecting...":status.available?"Disconnected":"No supported wireless adapter",0xffb9aecb,x+w-16,12);
-    for(unsigned slot=0;slot<visible_rows;++slot){unsigned i=c::page*visible_rows+slot;if(i>=c::group_count)break;
+    for(unsigned slot=0;slot<displayed_rows();++slot){unsigned i=c::page*visible_rows+slot;if(i>=c::group_count)break;
         if(c::stage==c::Selecting&&i==c::selected)s.rounded(x+12,y+88+slot*25,w-24,24,4,0xff403451);
         char name[129];c::label(c::rows[c::groups[i].representative],name);bool allowed=c::groups[i].connection_candidate!=UINT32_MAX;
         s.text(x+20,y+93+slot*25,name,allowed?0xffeeebf8:0xff82788f,x+w-180,12);
@@ -37,11 +54,14 @@ static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& sta
         char signal[24]="-";int level=c::rows[c::groups[i].representative].signal_dbm;native_number(level<0?-level:level,signal+1);unsigned end=native_length(signal);native_copy(signal+end,sizeof(signal)-end," dBm");
         s.text(x+w-88,y+93+slot*25,allowed?signal:"Unsupported",0xffb9aecb,x+w-12,12);
     }
-    int controls=y+88+visible_rows*25+8;
+    int controls=controls_y(y);
     auto ring=[&](unsigned focus,int bx,int by,int bw){if(c::keyboard_focus&&c::focus==focus)s.rounded(bx-2,by-2,bw+4,34,6,0xffb69bd9);};
+    if(c::stage==c::Selecting){
+    if(c::group_count>visible_rows){
     ring(4,x+16,controls,86);ring(5,x+110,controls,70);
     tool_button(s,x+16,controls,86,"Previous",c::stage==c::Selecting&&c::page);
     tool_button(s,x+110,controls,70,"Next",c::stage==c::Selecting&&(c::page+1)*visible_rows<c::group_count);
+    }
     char mask[64];c::password->mask(mask);c::password_view.position=c::password->position();c::password_view.anchor=c::password->anchor();
     // Native text helpers use the full surface width; keep the field within
     // the Settings content area with explicit drawing and masked text only.
@@ -49,7 +69,8 @@ static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& sta
     s.rounded(x+16,controls+64,w-32,30,5,c::focus==1?0xff6a537d:0xff302a3a);
     if(c::stage==c::Selecting&&c::focus==1)c::password_view.draw(s,x+26,controls+72,x+w-26,mask,false,12,0xffeeebf8,0xff6a537d);
     else s.text(x+26,controls+72,mask,0xffeeebf8,x+w-26,12);native_wifi::erase(mask,sizeof(mask));
-    bool can_connect=c::crypto_ready&&((!status.busy&&(c::stage==c::Idle||c::stage==c::Finished||c::stage==c::Failed))||c::stage==c::Selecting);
+    }
+    bool can_connect=status.available&&c::crypto_ready&&((!status.busy&&(c::stage==c::Idle||c::stage==c::Finished||c::stage==c::Failed))||c::stage==c::Selecting);
     ring(2,x+16,controls+106,126);ring(3,x+154,controls+106,104);ring(6,x+270,controls+106,112);
     tool_button(s,x+16,controls+106,126,c::stage==c::Selecting?"Connect":"Find networks",can_connect);
     tool_button(s,x+154,controls+106,104,"Disconnect",status.busy);
@@ -68,15 +89,16 @@ static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& sta
 }
 static void click(int px,int py,int x,int y,int w,const NetworkWifiStatus& status){
     c::keyboard_focus=false;
-    int controls=y+88+visible_rows*25+8;
-    if(c::stage==c::Selecting&&py>=y+88&&py<y+88+(int)visible_rows*25){unsigned i=c::page*visible_rows+(py-y-88)/25;
-        if(i<c::group_count&&c::groups[i].connection_candidate!=UINT32_MAX){c::selected=i;c::focus=0;}}
-    else if(tool_hit(px,py,x+16,controls+64,w-32,30))c::focus=1;
+    if(status.state==NET_WIFI_SESSION_DISABLED||px<x||px>=x+w)return;
+    int controls=controls_y(y);
+    if(c::stage==c::Selecting&&py>=y+88&&py<y+88+(int)displayed_rows()*25){unsigned i=c::page*visible_rows+(py-y-88)/25;
+        if(i<c::group_count&&c::groups[i].connection_candidate!=UINT32_MAX){if(c::selected!=i)c::password->clear();c::selected=i;c::focus=0;}}
+    else if(c::stage==c::Selecting&&tool_hit(px,py,x+16,controls+64,w-32,30))c::focus=1;
     else if(tool_hit(px,py,x+16,controls+106,126,30))action(0,status);
     else if(tool_hit(px,py,x+154,controls+106,104,30))action(1,status);
     else if(tool_hit(px,py,x+270,controls+106,112,30)&&status.selected){NetworkInterfaceRequest request{1,NET_INTERFACE_ETHERNET,{0,0}};c::call(NET_INTERFACE_SELECT,&request,sizeof(request));c::forget();}
-    else if(tool_hit(px,py,x+16,controls,86,30))action(2,status);
-    else if(tool_hit(px,py,x+110,controls,70,30))action(3,status);
+    else if(c::stage==c::Selecting&&c::group_count>visible_rows&&tool_hit(px,py,x+16,controls,86,30))action(2,status);
+    else if(c::stage==c::Selecting&&c::group_count>visible_rows&&tool_hit(px,py,x+110,controls,70,30))action(3,status);
 }
 static bool key(const NativeEvent& e,const NetworkWifiStatus& status){
     c::keyboard_focus=true;
@@ -89,8 +111,10 @@ static bool key(const NativeEvent& e,const NetworkWifiStatus& status){
     }
     if(c::stage==c::Selecting&&c::focus==1){c::password->key(e.key,e.mods);c::password_view.cursor.reset(c::frame++);return true;}
     if(c::stage==c::Selecting&&(e.key==0x1041||e.key==0x1042)){
+        unsigned previous=c::selected;
         unsigned step=e.key==0x1041?c::group_count-1:1;
         for(unsigned i=0;i<c::group_count;++i){c::selected=(c::selected+step)%c::group_count;if(c::groups[c::selected].connection_candidate!=UINT32_MAX)break;}
+        if(previous!=c::selected)c::password->clear();
         c::page=c::selected/visible_rows;return true;
     }return false;
 }

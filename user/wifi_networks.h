@@ -25,4 +25,16 @@ static inline unsigned wifi_network_groups(const NetworkWifiScanEntry* rows,unsi
     }
     return used;
 }
+// Compact the presentation only. Group indices still address the original scan.
+static inline unsigned wifi_visible_groups(const NetworkWifiScanEntry* rows,WifiNetworkGroup* groups,unsigned count){
+    unsigned shown=0;
+    for(unsigned i=0;i<count;++i){
+        const NetworkWifiScanEntry* row=&rows[groups[i].representative];
+        if(row->flags&NET_WIFI_BSS_HIDDEN)continue;
+        unsigned j=0;
+        while(j<row->ssid_length&&row->ssid[j]==' ')++j;
+        if(j<row->ssid_length)groups[shown++]=groups[i];
+    }
+    return shown;
+}
 #endif

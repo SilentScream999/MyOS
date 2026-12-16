@@ -1579,6 +1579,7 @@ static inline int32_t wm_fps_width() {
 static bool wm_wifi_present=false,wm_wifi_address_ready=false;
 static NetworkWifiStatus wm_wifi_status{};
 static void (*wm_disconnect_wifi)()=nullptr;
+static void (*wm_enable_wifi)(bool)=nullptr;
 static inline int32_t wm_tray_w() {
     return wm_clock_width()+wm_fps_width()+g_taskbar_h*((battery::value.detected?2:1)+(wm_wifi_present?1:0));
 }
@@ -1593,7 +1594,7 @@ static unsigned wm_wifi_strength(){
 }
 static void wm_draw_wifi_icon(int x,int y,int size,bool connected,int min_y,int max_y){
     const unsigned strength=wm_wifi_strength();
-    const bool idle=!connected&&!wm_wifi_status.busy;
+    const bool idle=!connected&&(!wm_wifi_status.busy||wm_wifi_status.state==NET_WIFI_SESSION_DISABLED);
     // Sample a 24 px glyph in quarter-pixel units. Keep all arcs concentric.
     for(int py=0;py<size;++py){
         int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;

@@ -1922,6 +1922,8 @@ extern "C" void kmain(void) {
 
 
     boot_splash_stage("[boot] Discovering PCI through ACPI (XSDT/RSDT)...");
+    auto* tpm_table=find_acpi_table("TPM2");
+    wifi::tpm_interface=tpm_inventory::inspect((const uint8_t*)tpm_table,tpm_table?tpm_table->length:0);
     volatile struct MCFGHeader *mcfg = (volatile struct MCFGHeader*)find_acpi_table("MCFG");
     if (!mcfg || mcfg->header.length < sizeof(struct ACPISDTHeader) + 8) {
         print((char*)"[boot] ERROR: No valid ACPI MCFG table.");
@@ -2003,6 +2005,7 @@ extern "C" void kmain(void) {
 #endif
     wm_wifi_present=wifi::found;wm_disconnect_wifi=[](){wifi::disconnect();};
     wm_open_wifi_settings=[](){return desktop_queue_launch("/bin/settings.wiz","wifi");};
+    wm_enable_wifi=wifi::set_enabled;
     ethernet::wireless_hooks();
     if(ethernet::ready||wifi::found)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
     if(wifi::found)scheduler_add_task(task_create(wifi::service,16,"Wi-Fi driver"));

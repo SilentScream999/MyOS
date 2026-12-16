@@ -71,6 +71,7 @@ typedef struct NetworkWifiStatus {
 } NetworkWifiStatus;
 #define NET_WIFI_SESSION_NETWORKING 5u
 #define NET_WIFI_SESSION_RECONNECTING 6u
+#define NET_WIFI_SESSION_DISABLED 7u
 typedef struct NetworkWifiData {
     uint32_t version,generation,length,reserved;
     uint8_t data[1600];
