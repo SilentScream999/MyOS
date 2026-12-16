@@ -38,6 +38,8 @@ int main(int argc,char** argv){
             unsigned records=mode==17?8:4;
             assert(summary.records==records&&summary.replay_commands==records&&summary.operational_alive&&summary.replayed&&summary.regulatory_ready);
             assert(summary.scannable==15&&summary.active==(mode==5||mode==19?0u:15u));
+            assert(summary.valid_mask==0x7fff&&summary.firmware_active_mask==0x7fff&&summary.nvm_active_mask==0x7fff);
+            assert(summary.width20_mask==0&&summary.restricted_mask==(mode==19?0x7fffu:0u));
             assert(io.replay_count==records&&checkpoint.nvm.address_from_factory&&checkpoint.nvm.optional_status==0x100);
             assert(summary.commands==io.host_commands+io.extra_commands);
         }else{

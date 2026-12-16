@@ -4,7 +4,7 @@ struct NetworkLayout {
     static NetworkLayout current(){auto l=SettingsLayout::current();int h=surface.h>=620?136:96;
         return {l.left,l.width,{l.left,146,l.width,h},{l.left,158+h,l.width,196}};}
     NativeDialogRect control(int id)const{
-        if(id==13||id==14)return {x+(id-13)*132,102,124,30};
+        if(id>=13&&id<=15)return {x+(id-13)*132,102,124,30};
         if(id==4)return {x+16,card.y+78,w-32,32};
         if(id>=0&&id<4){int field=(w-48)/2;return {x+16+(id%2)*(field+16),card.y+70+(id/2)*62,field,30};}
         if(id==5||id==6)return {x+w-238+(id-5)*118,card.y+10,110,30};
@@ -15,7 +15,8 @@ struct NetworkLayout {
     }
 };
 static bool settings_network_enabled(int id){auto& n=network_settings;
-    if(id==13||id==14)return true;
+    if(id>=13&&id<=15)return true;
+    if(n.wifi.selected&&(id<4||id==5||id==6||id==7||id==9))return false;
     if(id>=0&&id<4)return n.available&&!n.automatic;
     if(id==4)return n.available&&!n.active;
     if(id==5||id==6||id==8)return n.available;
@@ -25,7 +26,7 @@ static bool settings_network_enabled(int id){auto& n=network_settings;
     return id==12&&n.active;
 }
 static void settings_network_action(int id){auto& n=network_settings;n.focus=id;
-    if(id==13||id==14){n.diagnostics=id==14;n.focus=-1;}
+    if(id>=13&&id<=15){n.diagnostics=id==14;n.wireless=id==15;n.focus=-1;}
     else if(id==5||id==6)n.mode(id==5);
     else if(id==7)n.apply();
     else if(id==8){n.refresh();n.load_draft();}
@@ -35,8 +36,9 @@ static void settings_network_action(int id){auto& n=network_settings;n.focus=id;
     dirty=true;
 }
 static int settings_network_hit(int x,int y){auto l=NetworkLayout::current();auto& n=network_settings;
-    const int profile_ids[]={13,14,0,1,2,3,5,6,7,8,9};const int check_ids[]={13,14,4,10,11,12};
-    const int* ids=n.diagnostics?check_ids:profile_ids;unsigned count=n.diagnostics?6:11;
+    if(n.wireless){for(int id=13;id<=15;++id)if(l.control(id).contains(x,y))return id;return -1;}
+    const int profile_ids[]={13,14,15,0,1,2,3,5,6,7,8,9};const int check_ids[]={13,14,15,4,10,11,12};
+    const int* ids=n.diagnostics?check_ids:profile_ids;unsigned count=n.diagnostics?7:12;
     for(unsigned i=0;i<count;++i)if(settings_network_enabled(ids[i])&&l.control(ids[i]).contains(x,y))return ids[i];return -1;
 }
 static void settings_network_button(const NetworkLayout& l,int id,const char* label,bool primary=false,bool selected=false){
@@ -55,10 +57,11 @@ static void settings_network_field(const NetworkLayout& l,int id,const char* lab
 static void settings_network_value(int x,int y,int right,const char* label,uint32_t ip){char line[64];native_copy(line,sizeof(line),label);
     unsigned at=native_length(line);if(ip)net::format_ip(ip,line+at);else native_copy(line+at,sizeof(line)-at,"Not assigned");surface.text(x,y,line,muted,right,12);}
 static void settings_draw_network(){auto l=NetworkLayout::current();auto& n=network_settings;
-    settings_network_button(l,13,"Connection",false,!n.diagnostics);settings_network_button(l,14,"Diagnostics",false,n.diagnostics);
+    settings_network_button(l,13,"Ethernet",false,!n.diagnostics&&!n.wireless);settings_network_button(l,14,"Diagnostics",false,n.diagnostics);settings_network_button(l,15,"Wi-Fi",false,n.wireless);
+    if(n.wireless){wifi_view::draw(surface,l.x,l.summary.y,l.w,n.wifi,n.details.dhcp_state);return;}
     settings_card(l.summary);uint32_t color=!n.info.available?0xff998ca9:!n.info.link?0xffe5b47c:n.info.address?0xff99d5b7:0xffd3b77b;
     native_draw_icon(surface,NativeIcon::Network,l.x+17,l.summary.y+17,24,color);
-    const char* state=!n.info.available?"Ethernet unavailable":!n.info.link?"Ethernet disconnected":n.info.address?"Ethernet connected":"Waiting for an address";
+    const char* state=n.wifi.selected?(n.info.address?"Wi-Fi connected":"Wi-Fi requesting address"):!n.info.available?"Ethernet unavailable":!n.info.link?"Ethernet disconnected":n.info.address?"Ethernet connected":"Waiting for an address";
     surface.text(l.x+54,l.summary.y+17,state,ink,l.x+l.w-92,18);
     NativeDialogRect badge={l.x+l.w-82,l.summary.y+16,66,24};surface.rounded(badge.x,badge.y,badge.w,badge.h,12,0xff40354f);
     surface.centered_text(badge.x,badge.y,badge.w,badge.h,(n.info.available?n.details.automatic:n.profile.automatic)?"DHCP":"Static",muted,12);
@@ -99,9 +102,20 @@ static void settings_draw_network(){auto l=NetworkLayout::current();auto& n=netw
     native_dialog_wrap(n.diagnostics?n.check_message:n.message,l.w,&surface,l.x,l.card.y+l.card.h+(n.diagnostics?14:56),0,2,n.error_field!=-1&&!n.diagnostics?0xffedb3b3:muted);
 }
 static bool settings_network_key(const NativeEvent& e){auto& n=network_settings;
+    if(n.wireless){
+#ifndef NATIVE_HOST_TEST
+        if((e.key=='\r'||e.key=='\n'||e.key==' ')&&wifi_client::focus>=7){settings_network_action(wifi_client::focus+6);return true;}
+#endif
+        if(wifi_view::key(e,n.wifi)){
+#ifndef NATIVE_HOST_TEST
+            n.focus=wifi_client::focus>=7?wifi_client::focus+6:-1;
+#endif
+            dirty=true;return true;
+        }return false;
+    }
     if(e.key==9){
-        const int profile_ids[]={13,14,5,6,0,1,2,3,9,8,7};const int check_ids[]={13,14,4,10,11,12};
-        const int* ids=n.diagnostics?check_ids:profile_ids;int count=n.diagnostics?6:11,at=-1;
+        const int profile_ids[]={13,14,15,5,6,0,1,2,3,9,8,7};const int check_ids[]={13,14,15,4,10,11,12};
+        const int* ids=n.diagnostics?check_ids:profile_ids;int count=n.diagnostics?7:12,at=-1;
         for(int i=0;i<count;++i)if(ids[i]==n.focus)at=i;
         if(at<0&&(e.mods&2))at=0;
         for(int i=0;i<count;++i){at=(at+((e.mods&2)?count-1:1)+count)%count;if(settings_network_enabled(ids[at])){n.focus=ids[at];break;}}
@@ -115,6 +129,7 @@ static bool settings_network_key(const NativeEvent& e){auto& n=network_settings;
     if(n.focus>=0&&n.focus<5&&settings_network_enabled(n.focus)){n.edit(n.focus,e.key,e.mods);dirty=true;return true;}return false;
 }
 static void settings_network_click(int x,int y,uint32_t mods){auto& n=network_settings;int id=settings_network_hit(x,y);
+    if(n.wireless&&id<0){auto l=NetworkLayout::current();wifi_view::click(x,y,l.x,l.summary.y,l.w,n.wifi);dirty=true;return;}
     if(id<0){n.focus=-1;dirty=true;return;}if(id>=5){settings_network_action(id);return;}
     auto r=NetworkLayout::current().control(id);n.inputs[id].click(n.fields[id],n.replace[id],x-r.x-9,14,n.frame,n.focus==id,mods);n.focus=id;dirty=true;
 }

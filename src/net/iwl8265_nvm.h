@@ -38,12 +38,14 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
     using Base::io;using Base::pci;using Base::result;using Base::image;using Base::memory;using Base::physical;using Base::rx_current;
     using Base::error;using Base::read;using Base::update;using Base::wait;using Base::deadline;
     using Base::lock_mac;using Base::prph_read;using Base::prph_write;using Base::prph_update;
-    Summary summary{};unsigned capacity=0,command_index=0,response_length=0;
+    Summary summary{};unsigned capacity=0,command_index=0,response_length=0,response_flags=0;
     unsigned reply_limit=chunk_size+8;
     void* notification_context=nullptr;
     // -1 rejects a known malformed notification, 0 leaves a command reply,
     // 1 consumes a known asynchronous notification (as upstream dispatch does).
     int (*notification_handler)(void*,unsigned,unsigned,const uint8_t*,unsigned)=nullptr;
+    int (*packet_handler)(void*,unsigned,unsigned,unsigned,unsigned,const uint8_t*,unsigned)=nullptr;
+    void* packet_context=nullptr;
     unsigned section_lengths[5]{};
     Readout(Pci& pci,Io& io,const NetworkDevice& device,const Image& image,uint8_t* bytes,uint64_t physical,unsigned size):
         Base(pci,io,device,image,bytes,physical),capacity(size){}
@@ -71,9 +73,13 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
         for(unsigned slot=0;slot<rx_current;++slot)clear(rx_buffers+slot*4096,4096);
         refill();return true;
     }
-    bool receive(unsigned opcode,unsigned group,unsigned index,bool* complete=nullptr,unsigned timeout=1000000,unsigned timeout_error=command_timeout){
+    bool receive(unsigned opcode,unsigned group,unsigned index,bool* complete=nullptr,unsigned timeout=1000000,unsigned timeout_error=command_timeout,bool single_pass=false){
         if(complete&&*complete)return true;
-        for(unsigned elapsed=0;elapsed<timeout;elapsed+=50){
+        const uint64_t started=io.now_us();
+        // Bound iterations even if the clock stalls. Measure the actual wait
+        // because scheduler ticks can resume us early or late.
+        for(unsigned budget=0;budget<timeout;budget+=50){
+            if(budget&&io.now_us()-started>=timeout)break;
             if(!deadline()||!Base::events())return false;io.acquire();
             unsigned producer=*(volatile uint16_t*)(memory+rx_status)&0xfff;
             if(producer>=rx_count)return error(bad_notification);
@@ -82,7 +88,8 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
                 for(unsigned at=0;at+8<=4096;){
                     uint32_t status=le32(bytes+at);if(!status||status==0x55550000)break;
                     unsigned length=status&0x3fff;if(length<4||length>4096-at-4)return error(bad_notification);
-                    int notification=notification_handler?notification_handler(notification_context,bytes[at+4],bytes[at+5]&0x3f,bytes+at+8,length-4):0;
+                    int notification=packet_handler?packet_handler(packet_context,bytes[at+4],bytes[at+5]&0x3f,bytes[at+7],bytes[at+6],bytes+at+8,length-4):0;
+                    if(!notification&&notification_handler)notification=notification_handler(notification_context,bytes[at+4],bytes[at+5]&0x3f,bytes+at+8,length-4);
                     if(notification<0)return false;
                     if(!notification&&!complete&&bytes[at+7]==9&&bytes[at+6]==index){
                         unsigned reply_group=bytes[at+5]&0x3f;
@@ -90,7 +97,8 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
                         // narrow acknowledgement. Other groups stay exact.
                         bool same_group=reply_group==group||(group==1&&reply_group==0);
                         if(matched||bytes[at+4]!=opcode||!same_group||length-4>reply_limit)return error(bad_notification);
-                        if(bytes[at+5]&0x40)return error(command_rejected);
+                        response_flags=bytes[at+5];
+                        if(response_flags&0x40)return error(command_rejected);
                         response_length=length-4;
                         for(unsigned i=0;i<response_length;++i)memory[reply_buffer+i]=bytes[at+8+i];
                         matched=true;
@@ -101,9 +109,18 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
                 if(matched){++summary.commands;return true;}
                 if(complete&&*complete)return true;
             }
-            io.delay_us(50);
-        }return error(timeout_error);
+            if(single_pass)return true;
+            // Fast command acknowledgements get two short retries. Scans,
+            // calibration and other asynchronous notifications can sleep immediately.
+            if(!complete&&budget<100)io.delay_us(50);
+            else io.sleep_tick();
+        }return timeout_error?error(timeout_error):true;
     }
+    // Bounded notification processing without treating normal idle as failure.
+    bool listen(unsigned usec){bool complete=false;return receive(0,0,0,&complete,usec,boot_ok);}
+    // Drain one producer snapshot. The connected worker sleeps between polls
+    // so idle radio time never spins with the kernel gate held.
+    bool poll_notifications(){bool complete=false;return receive(0,0,0,&complete,1,boot_ok,true);}
     bool command(unsigned opcode,unsigned group,const uint8_t* payload,unsigned length){
         // Keep this bring-up path read-only and incapable of issuing RF commands.
         if(!payload||!((opcode==0x4f&&group==1&&length==144)||(opcode==0x88&&!group&&length==8&&payload[0]==0&&payload[1]==0)))return error(command_rejected);
@@ -115,7 +132,7 @@ template<class Pci,class Io> struct Readout:Bootstrap<Pci,Io> {
         unsigned header=group?8:4;
         if(!payload||length>4095-header||reply_limit>4088)return error(command_rejected);
         if(!deadline()||!lock_mac())return false;
-        clear(command_buffer,4096);response_length=0;
+        clear(command_buffer,4096);response_length=response_flags=0;
         uint8_t* bytes=memory+command_buffer;bytes[0]=opcode;bytes[1]=group;bytes[2]=command_index;bytes[3]=9;
         if(group)store16(bytes+4,(uint16_t)length);
         for(unsigned i=0;i<length;++i)bytes[header+i]=payload[i];

@@ -19,6 +19,14 @@ test-wifi:
 	.storage-test/wifi-scan-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_scan_test.cpp -o .storage-test/iwl8265-scan-test
 	.storage-test/iwl8265-scan-test third_party/iwl8265/iwlwifi-8265-36.ucode
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/wifi_networks_test.cpp -o .storage-test/wifi-networks-test
+	.storage-test/wifi-networks-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/wifi_session_test.cpp -o .storage-test/wifi-session-test
+	.storage-test/wifi-session-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/wifi_data_test.cpp -o .storage-test/wifi-data-test
+	.storage-test/wifi-data-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/iwl8265_association_test.cpp -o .storage-test/iwl8265-association-test
+	.storage-test/iwl8265-association-test third_party/iwl8265/iwlwifi-8265-36.ucode
 
 .PHONY: test-boot-timing test-boot-timing-qemu
 test-boot-timing:
@@ -189,7 +197,7 @@ SRC=src/kernel.cpp
 OBJ=$(SRC:.cpp=.o) src/gui/image.o src/gui/overlay_renderer.o src/gui/window_shadow.o src/gui/title_bar.o src/gui/window_glass.o src/gui/alpha_renderer.o src/gui/gpu_opaque_coverage.o
 UACPI_SRC = $(wildcard third_party/uacpi/source/*.c)
 UACPI_OBJ = $(UACPI_SRC:.c=.o)
-OBJ += $(UACPI_OBJ) src/drivers/acpi_lock.o build/iwl8265-firmware.o
+OBJ += $(UACPI_OBJ) src/drivers/acpi_lock.o build/iwl8265-firmware.o build/wifi-service-image.o
 
 IWL8265_ASSETS := third_party/iwl8265/iwlwifi-8265-36.ucode third_party/iwl8265/LICENCE.iwlwifi_firmware third_party/iwl8265/UPSTREAM.json third_party/iwl8265/DRIVER-NOTICES.txt
 .storage-test/iwl8265-firmware.ok: $(IWL8265_ASSETS) tools/vendor_iwl8265.py
@@ -256,7 +264,7 @@ APP_ELFS := $(addprefix build/,archive_manager.elf bundle_demo.elf console.elf c
              doom.elf explorer.elf extract.elf file_search.elf fn_diag.elf fn_special_diag.elf \
              glass_test.elf gpu_test.elf https.elf image_viewer.elf init.elf mp3_player.elf music_player.elf \
              notepad.elf power_diag.elf screenshot.elf settings.elf task_manager.elf \
-             video_player.elf win_test.elf)
+             video_player.elf wifi_check.elf win_test.elf)
 $(APP_ELFS): | build
 build:
 	@mkdir -p $@
@@ -442,6 +450,15 @@ USER_CFLAGS = $(USER_OPT) -g -ffreestanding -fno-stack-protector -fno-pic -fno-p
 include user/doom/doom.mk
 include user/video/video.mk
 include user/tls/build.mk
+include user/wifi/build.mk
+build/wifi/service.o: user/wifi_service.cpp user/wifi_client.h user/wifi/build.mk .storage-test/user-config
+	@mkdir -p $(@D)
+	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -nostdlibinc -Iuser/tls/libc $(TLS_INC) $(WIFI_CRYPTO_CONFIG) -MMD -MP -c $< -o $@
+-include build/wifi/service.d
+build/wifi-service.elf: build/wifi/service.o build/wifi/platform.o build/tls/runtime.o build/wifi/libcrypto.a
+	$(LD) -nostdlib -s -z max-page-size=0x1000 -Ttext=0x400000 $^ -o $@
+build/wifi-service-image.o: src/drivers/wifi_service.S build/wifi-service.elf
+	$(CC) -target x86_64-elf -c $< -o $@
 
 user/console.o user/explorer.o user/notepad.o user/settings.o user/screenshot.o \
 user/image_viewer.o user/music_player.o user/file_search.o user/archive_manager.o \
@@ -631,7 +648,9 @@ user/init.o: user/network_devices.h
 user/init.o: user/time_shell.h user/native_platform.h src/core/platform_abi.h src/core/utc_time.h
 user/explorer.o: src/gui/wiz_icon.h
 
-build/settings.elf: user/settings.o user/image_codec.o
+user/settings.o: user/settings_wifi.h user/wifi_client.h user/wifi/handshake.h user/wifi/frames.h user/native_platform.h src/core/platform_abi.h
+user/settings.o: USER_CFLAGS += $(TLS_INC) $(WIFI_CRYPTO_CONFIG) -nostdlibinc -Iuser/tls/libc
+build/settings.elf: user/settings.o user/image_codec.o build/wifi/platform.o build/tls/runtime.o build/wifi/libcrypto.a
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
 user/screenshot.o: user/screenshot.cpp user/native_desktop.h src/gui/desktop_protocol.h user/png_stream.h user/zip_deflate.h user/native_ui.h user/native_file_dialog.h user/native_text.h user/native_controls.h user/native_dialog.h src/gui/ui_font.h src/gui/ui_font_data.h .storage-test/user-config

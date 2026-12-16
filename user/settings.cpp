@@ -3,10 +3,12 @@
 #include "native_file_dialog.h"
 #include "native_desktop.h"
 #include "native_dialog.h"
+#define NATIVE_RUNTIME_MEMORY
 #include "native_image_heap.h"
 #include "src/gui/wallpaper.h"
 #include "src/gui/start_button_visuals.h"
 #include "settings_network.h"
+#include "settings_wifi.h"
 
 namespace {
 constexpr uint32_t background=0xff1a1925,panel=0xff2b273b,ink=0xffeeebf8,muted=0xffb9aecb;
@@ -113,14 +115,25 @@ void work(){
 }
 #ifndef NATIVE_HOST_TEST
 extern "C" void _start(){
+    native_wifi::Handshake live_handshake;native_wifi::Frames live_frames;native_wifi::Passphrase live_password;
+    wifi_view::initialize(live_handshake,live_frames,live_password);
     window=native_call(200,(uint64_t)"Settings",140,70,860,660);
     if(window)surface={(uint32_t*)native_call(203,window),860,660};
     if(!surface.pixels){native_call(60,1);for(;;){}}
     native_enable_resize(window,720,560,surface);native_desktop_info(window,desktop);candidate=desktop.wallpaper;refresh();
     char document[256]{};
-    if((int64_t)native_call(215,(uint64_t)document,sizeof(document))>0)begin_load(document);
+    if((int64_t)native_call(215,(uint64_t)document,sizeof(document))>0){
+        if(NetworkSettings::text_equal(document,"network")||NetworkSettings::text_equal(document,"wifi")){settings_page(NETWORK_PAGE);network_settings.wireless=NetworkSettings::text_equal(document,"wifi");}
+        else begin_load(document);
+    }
     unsigned frame=0;
+    uint64_t next_ui=0;
     while(!exiting){NativeEvent e{};
+        // Keep the packet pump responsive without advancing UI timers at 1 kHz.
+        if(wifi_view::tick())dirty=true;
+        uint64_t now=wifi_client::now();
+        if(now<next_ui&&!dirty&&wifi_view::active()){native_call(35,wifi_client::poll_delay_ms());continue;}
+        next_ui=now+16;
         for(int n=0;n<64&&native_call(205,window,(uint64_t)&e);++n)if(!event(e))exiting=true;
         for(int n=0;n<64&&picker.window&&native_call(205,picker.window,(uint64_t)&e);++n){
             auto r=picker.event(e,frame);if(r==NativeFileDialog::ACCEPT){begin_load(picker.result);picker.hide();}else if(r==NativeFileDialog::CANCEL)picker.hide();}
@@ -128,8 +141,10 @@ extern "C" void _start(){
         work();preview_work();if(network_settings.tick(frame))dirty=true;if(frame%30==0)refresh();
         settings_network_animate(frame);if(dirty)draw();
         if(picker.window){picker.tick(frame);if(picker.dirty)picker.render();}
-        ++frame;native_call(35,job==IDLE&&(!preview_pending||page!=WALLPAPER_PAGE)?16:2);
+        ++frame;native_call(35,wifi_view::active()?wifi_client::poll_delay_ms():job==IDLE&&(!preview_pending||page!=WALLPAPER_PAGE)?16:2);
     }
-    picker.hide();network_settings.cancel_check();cancel();image_free(&picture);native_call(60,0);for(;;){}
+    picker.hide();network_settings.cancel_check();cancel();image_free(&picture);
+    native_call(202,window);window=0;
+    wifi_view::stop();native_call(60,0);for(;;){}
 }
 #endif

@@ -2,6 +2,7 @@
 #define WYZAR_NETWORK_SHELL_H
 #include "src/core/network_abi.h"
 #include "network_devices.h"
+#include "wifi_networks.h"
 static int64_t network_call(uint64_t action,void* buffer,uint64_t bytes){
     int64_t result;__asm__ volatile("syscall":"=a"(result):"a"((uint64_t)SYS_NETWORK),"D"(action),"S"(buffer),"d"(bytes):"rcx","r11","memory");return result;
 }
@@ -76,15 +77,24 @@ static void net_devices_command(char* cursor){
     sys_write(1,report,(uint64_t)bytes);
     if(path)print(sys_replace(path,report,(uint64_t)bytes)==0?"Inventory report saved.\n":"Could not save the inventory report.\n");
 }
+static unsigned net_wifi_choice_map[32],net_wifi_choice_count,net_wifi_choice_generation;
 static void net_wifi_networks(void){
+    net_wifi_choice_count=net_wifi_choice_generation=0;
     NetworkWifiScanQuery query;net_zero(&query,sizeof(query));query.version=NET_WIFI_SCAN_VERSION;
     int64_t status=network_call(NET_WIFI_SCAN_GET,&query,sizeof(query));
     if(status<0){print(status==-2?"Scan results are busy or belong to another process.\n":"No scan results for this terminal. Run net wifi scan CA on a fresh boot.\n");return;}
     if(query.state==NET_WIFI_SCAN_FAILED){print("Passive scan failed; run net wifi for stage details.\n");return;}
     if(!query.count){print("No networks found in the supported passive channel subset.\n");return;}
     print("Private passive results (this terminal only):\n");
+    static NetworkWifiScanEntry rows[32];net_zero(rows,sizeof(rows));WifiNetworkGroup groups[32];
     for(unsigned i=0;i<query.count&&i<32;++i){
-        if(i){query.index=i;if(network_call(NET_WIFI_SCAN_GET,&query,sizeof(query))<0){print("Scan results changed or became unavailable.\n");return;}}
+        if(i){query.index=i;if(network_call(NET_WIFI_SCAN_GET,&query,sizeof(query))<0){net_zero(rows,sizeof(rows));print("Scan results changed or became unavailable.\n");return;}}
+        rows[i]=query.entry;
+    }
+    unsigned count=wifi_network_groups(rows,query.count,groups,32);
+    net_wifi_choice_count=count;net_wifi_choice_generation=query.generation;
+    for(unsigned i=0;i<count;++i)net_wifi_choice_map[i]=groups[i].connection_candidate;
+    for(unsigned i=0;i<count;++i){query.entry=rows[groups[i].representative];
         print_dec(i+1);print(". ");
         if(query.entry.flags&NET_WIFI_BSS_HIDDEN)print("[hidden]");
         else{char label[129];unsigned used=0;const char* hex="0123456789abcdef";
@@ -98,11 +108,14 @@ static void net_wifi_networks(void){
         print(query.entry.security==NET_WIFI_SECURITY_WPA2_CCMP?"WPA2-Personal AES/CCMP":
             query.entry.security==NET_WIFI_SECURITY_OPEN?"open (unsupported)":
             query.entry.security==NET_WIFI_SECURITY_MFP_REQUIRED?"required management protection (unsupported)":
-            query.entry.security==NET_WIFI_SECURITY_LEGACY?"legacy security (unsupported)":"other RSN security (unsupported)");print("\n");
+            query.entry.security==NET_WIFI_SECURITY_LEGACY?"legacy security (unsupported)":"other RSN security (unsupported)");
+        if(groups[i].members>1){print("  (");print_dec(groups[i].members);print(" access points)");}print("\n");
+        if(groups[i].connection_candidate!=UINT32_MAX)print("   Permitted 2.4 GHz candidate for the association trial.\n");
     }
+    net_zero(rows,sizeof(rows));net_zero(&query,sizeof(query));
 }
 static void net_help(void){
-    print("net wifi\nnet wifi firmware\nnet wifi nvm\nnet wifi runtime CA\nnet wifi scan CA\nnet wifi networks  (same terminal; one Wi-Fi job per boot)\n");
+    print("net wifi\nnet wifi firmware\nnet wifi nvm\nnet wifi runtime CA\nnet wifi scan CA\nnet wifi survey CA\nnet wifi associate CA\nnet wifi networks\nnet wifi choose <number>\nnet wifi stop  (same terminal; one Wi-Fi job per boot)\n");
     print("net status\nnet devices [report path]\nnet reset\nnet dhcp\nnet config <IPv4> <mask> <gateway|0.0.0.0> [DNS]\nnet dns <server IPv4>\nnet resolve <hostname>\nnet ping <host>\nnet tcp <host> <port> <text>\nnet get <host> <port> </path>\nnet udp <host> <port> <text>\nnet cancel\n");
 }
 static void net_command(const char* input){
@@ -114,21 +127,34 @@ static void net_command(const char* input){
     if(verb&&net_equal(verb,"wifi")){
         char* option=net_word(&cursor);
         if(option){
+            if(net_equal(option,"stop")){
+                if(net_word(&cursor)){print("net wifi stop\n");return;}
+                int64_t status=network_call(NET_WIFI_STOP,0,0);print(status==0?"Association trial cancellation queued.\n":status==-2?"The trial belongs to another process.\n":"No active association trial.\n");return;
+            }
+            if(net_equal(option,"choose")){
+                unsigned number=0;
+                if(!net_decimal(net_word(&cursor),32,&number)||!number||net_word(&cursor)){print("net wifi choose <number>\n");return;}
+                if(!net_wifi_choice_count||number>net_wifi_choice_count){print("Run net wifi networks in this terminal first.\n");return;}
+                if(net_wifi_choice_map[number-1]==UINT32_MAX){print("This group has no permitted 2.4 GHz WPA2 candidate for the initial trial.\n");return;}
+                NetworkWifiSelection request;net_zero(&request,sizeof(request));request.version=1;request.index=net_wifi_choice_map[number-1];request.generation=net_wifi_choice_generation;
+                int64_t status=network_call(NET_WIFI_CHOOSE,&request,sizeof(request));
+                print(status==0?"Association target selected. Wait a few seconds, then run net wifi.\n":status==-6?"Results changed; run net wifi networks again.\n":status==-2?"Selection is unavailable or already in progress.\n":"No active compatible trial. On a fresh boot, run net wifi associate CA first.\n");return;
+            }
             if(net_equal(option,"networks")){
                 if(net_word(&cursor)){print("net wifi networks\n");return;}net_wifi_networks();return;
             }
-            if(net_equal(option,"runtime")||net_equal(option,"scan")){
-                int scan=net_equal(option,"scan");
+            if(net_equal(option,"runtime")||net_equal(option,"scan")||net_equal(option,"survey")||net_equal(option,"associate")){
+                int association=net_equal(option,"associate"),survey=net_equal(option,"survey"),scan=association||survey||net_equal(option,"scan");
                 char* country=net_word(&cursor);
-                if(!country||!net_equal(country,"CA")||net_word(&cursor)){print("net wifi runtime CA\nnet wifi scan CA\n");return;}
+                if(!country||!net_equal(country,"CA")||net_word(&cursor)){print("net wifi runtime CA\nnet wifi scan CA\nnet wifi survey CA\nnet wifi associate CA\n");return;}
                 NetworkWifiRuntimeRequest request;net_zero(&request,sizeof(request));request.version=NET_WIFI_RUNTIME_VERSION;
                 request.country[0]='C';request.country[1]='A';
-                int64_t status=network_call(scan?NET_WIFI_SCAN:NET_WIFI_RUNTIME,&request,sizeof(request));
-                print(status==0?(scan?"Passive scan queued. Wait several seconds; use net wifi for metadata or net wifi networks in this terminal for private results.\n":"Wi-Fi runtime checkpoint queued. Wait several seconds, then run net wifi.\n"):
+                int64_t status=network_call(association?NET_WIFI_ASSOCIATE:survey?NET_WIFI_SURVEY:scan?NET_WIFI_SCAN:NET_WIFI_RUNTIME,&request,sizeof(request));
+                print(status==0?(association?"Association trial queued. Wait about 15 seconds, then use net wifi networks and net wifi choose <number> in this terminal. Selection expires after 60 seconds.\n":survey?"Passive survey queued. Wait about 15 seconds; then use net wifi and net wifi networks in this terminal.\n":scan?"Passive scan queued. Wait several seconds; use net wifi for metadata or net wifi networks in this terminal for private results.\n":"Wi-Fi runtime checkpoint queued. Wait several seconds, then run net wifi.\n"):
                     status==-2?"Wi-Fi test is busy, sleeping or already attempted; reboot before retrying.\n":
                     status==-5?"Bundled operational Wi-Fi firmware did not validate.\n":"No verified Intel 8265 is available for the runtime test.\n");return;
             }
-            if((!net_equal(option,"firmware")&&!net_equal(option,"nvm"))||net_word(&cursor)){print("net wifi [firmware|nvm|runtime CA|scan CA|networks]\n");return;}
+            if((!net_equal(option,"firmware")&&!net_equal(option,"nvm"))||net_word(&cursor)){print("net wifi [firmware|nvm|runtime CA|scan CA|survey CA|associate CA|networks|choose <number>|stop]\n");return;}
             int64_t status=network_call(net_equal(option,"nvm")?NET_WIFI_NVM:NET_WIFI_FIRMWARE,0,0);
             print(status==0?"Wi-Fi checkpoint queued. Wait a few seconds, then run net wifi.\n":
                 status==-2?"Wi-Fi test is busy, sleeping or already attempted; reboot before retrying.\n":
@@ -137,7 +163,7 @@ static void net_command(const char* input){
         int64_t fd=(int64_t)sys_open("/run/wifi.txt",0);
         if(fd<0){print("Wi-Fi probe report is unavailable.\n");return;}
         char text[256];unsigned total=0;
-        while(total<3072){uint64_t bytes=sys_read((uint64_t)fd,text,sizeof(text));
+        while(total<4096){uint64_t bytes=sys_read((uint64_t)fd,text,sizeof(text));
             if(bytes>sizeof(text)){print("Could not read the Wi-Fi probe report.\n");break;}
             if(!bytes)break;sys_write(1,text,bytes);total+=(unsigned)bytes;}
         sys_close((uint64_t)fd);return;
@@ -163,7 +189,7 @@ static void net_command(const char* input){
             print("Service: ");print(net_interrupt_name(runtime.interrupt_mode));print("; interrupts ");print_dec(runtime.interrupts);
             print("; recoveries ");print_dec(runtime.recoveries);print("\n");
         }
-        print(detailed&&adapter.backend==NET_BACKEND_RTL8168?"RTL8168GU: ":"RTL8139: ");print(info.link?"link up\n":"link down\n");
+        print(detailed&&adapter.backend==NET_BACKEND_IWL8265?"Intel 8265 Wi-Fi: ":detailed&&adapter.backend==NET_BACKEND_RTL8168?"RTL8168GU: ":"RTL8139: ");print(info.link?"link up\n":"link down\n");
         if(detailed&&info.link&&adapter.speed_mbps){print("Speed ");print_dec(adapter.speed_mbps);print(" Mbps\n");}print("MAC ");
         const char* hex="0123456789abcdef";for(unsigned i=0;i<6;++i){char pair[3]={hex[info.mac[i]>>4],hex[info.mac[i]&15],0};print(pair);if(i<5)print(":");}
         print("\nIPv4 ");net_print_ip(info.address);print(" mask ");net_print_ip(info.mask);print(" gateway ");net_print_ip(info.gateway);

@@ -9,7 +9,7 @@ void* image_allocate(uint64_t size){
 void image_deallocate(void* pointer){
     native_image_heap.release(pointer);
 }
-#ifndef NATIVE_HOST_TEST
+#if !defined(NATIVE_HOST_TEST) && !defined(NATIVE_RUNTIME_MEMORY)
 extern "C" int memcmp(const void* a,const void* b,unsigned long n){auto* x=(const uint8_t*)a;auto* y=(const uint8_t*)b;for(unsigned long i=0;i<n;++i)if(x[i]!=y[i])return x[i]<y[i]?-1:1;return 0;}
 extern "C" void* memmove(void* dst,const void* src,unsigned long n){auto* d=(uint8_t*)dst;auto* s=(const uint8_t*)src;if(d<s){for(unsigned long i=0;i<n;++i)d[i]=s[i];}else for(unsigned long i=n;i;--i)d[i-1]=s[i-1];return dst;}
 #endif

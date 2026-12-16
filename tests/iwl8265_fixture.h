@@ -48,7 +48,7 @@ static NetworkDevice device(){NetworkDevice d{};d.vendor_id=0x8086;d.device_id=0
     d.pm_cap=0x40;d.msi_cap=0x50;d.msix_cap=0x60;d.pcie_cap=0x70;return d;}
 struct Io {
     Pci& pci;const fw::Image& image;const fw::Image* current_image;std::vector<uint8_t>& memory;uint64_t physical,clock=0;
-    std::array<uint32_t,2048> registers{};unsigned maps=0,writes=0,resets=0,prph_address=0;
+    std::array<uint32_t,2048> registers{};unsigned maps=0,writes=0,resets=0,prph_address=0;uint64_t clock_limit=12000000;
     unsigned section_index=0,section_offset=0,chunk_count=0;uint32_t extended=0;
     bool no_clock=false,blocked=false,bad_revision=false,rx_busy=false,dma_stall=false,no_alive=false;
     bool bad_alive=false,reject_alive=false,firmware_error=false,disappear=false,unavailable=false;
@@ -56,7 +56,9 @@ struct Io {
         registers[hw_rev/4]=0x230;registers[gp/4]=radio_enabled;registers[0x1c44/4]=0x1000000;
     }
     uint64_t now_us(){return clock;}
-    void delay_us(unsigned usec){clock+=usec;assert(clock<=12000000);}
+    uint64_t slept_us=0;
+    void sleep_tick(){clock+=1000;slept_us+=1000;assert(clock<=clock_limit);}
+    void delay_us(unsigned usec){clock+=usec;assert(clock<=clock_limit);}
     bool map(uint64_t address){++maps;assert(address==0xf2000000);return true;}
     uint32_t read(unsigned at){assert(!(at&3)&&at<8192);if(unavailable||pci.missing)return 0xffffffff;
         if(at==hw_rev&&bad_revision)return 0x240;

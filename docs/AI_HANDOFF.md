@@ -1,6 +1,60 @@
 # Project handoff
 
-Updated 2026-12-14. Start with the current status below.
+## Latest implementation: Wi-Fi service, ABI 41
+
+The owner confirmed physical ABI 39 encrypted DHCP/gateway ARP, associated
+MAC/quota/protection release, key installation and verified shutdown. Raw
+reports stay outside Git. The owner authorized persistent/rekey/reconnect,
+OS-wide networking and Settings together, then clarified that the standalone
+Wi-Fi Setup entry should be replaced by Settings/taskbar controls.
+
+The new candidate implements those paths; E470 acceptance is pending. See
+[Wi-Fi](WIFI.md). Actions 40-43 start a persistent connection, query local UI
+status (84 bytes), disconnect, and explicitly select an interface (16 bytes).
+They validate versions/reserved fields/pages. The session/data ABI is preserved.
+Connection start uses a 16-byte `NetworkWifiConnectRequest`. Automatic retry
+supplies its previous epoch; the kernel checks owner/epoch atomically before
+starting. Explicit disconnect/Ethernet selection invalidates delayed retries,
+so an previous owner cannot replace a newer user choice. `net reset`
+requests clean stop and a RAM-only reconnect through session state 6.
+`wifi_client.h` is the shared private userspace owner; Settings links the isolated
+Wi-Fi crypto runtime and public notices. Action 44 hands the selected
+session and a one-use stack record to the embedded userspace wifi-service.
+Settings exits normally. Any Settings window can inspect or disconnect. The standalone app
+is unbundled; the image updater retires only its two reserved system paths.
+
+`iwl8265.h` bounds each radio operation, checks beacon loss/radio/owner activity,
+stops before Sleep, and reuses DMA only after verified stop. Shared callbacks
+enter `rtl8139.h` outside boot_lock; lock order is network -> boot. The ordinary
+network worker consumes authenticated Ethernet and runs the one existing
+Stack/Services/SocketTable. Wi-Fi selects volatile DHCP; Ethernet profile/MAC
+are retained and restored on return. Existing transports fail across selection.
+WM reads a cached status snapshot and uses callbacks for its Wi-Fi popup.
+
+Keys/PMK remain in userspace RAM. AP pairwise/GTK renewal has MIC/replay/wrap
+validation and explicit installation; same-key renewal preserves CCMP PNs.
+Reconnect is bounded and reselects the same SSID/security from fresh permitted
+results. Seamless roaming is pending. The native synthetic peer checks actual
+Settings/owner/syscalls and shared encrypted networking; it is not RF emulation.
+
+Software validation passed on 2026-12-15: host sanitizers/security and owner
+lifecycle tests; native Settings connection with GTK renewal/retry and replay
+rejection; shared encrypted DHCP/DNS/ping/TCP HTTP/UDP after closing Settings;
+Ethernet return/profile preservation; taskbar popup/Settings navigation; Ethernet
+profile persistence; existing three-NIC and socket/service regressions; ext4 app
+retirement/user-data preservation; syscall stack limits; stock ISO/USB boots.
+Production Settings/package/firmware/notices and USB archive CRC were verified,
+including the preserved +360-minute clock correction. These software checks do
+not replace physical Intel radio, rekey, reconnect and Sleep/wake acceptance.
+
+Next physical gate: Settings -> Network -> Wi-Fi, connect with Ethernet unplugged,
+DNS/ping/HTTPS, close/reopen Settings, disconnect/reconnect, select Ethernet,
+then Sleep/wake/radio. Preserve confirmed +360; never FRESH=1. Saved credentials
+come immediately AFTER Settings integration, as explicitly requested by the
+owner, before broader reliability/hardware expansion. No credentials are saved
+by this candidate. All work after e3ba63a is still local and uncommitted.
+
+Updated 2026-12-15. Start with the current status below.
 
 Publication privacy requirement: keep raw hardware/network reports, boot logs,
 packet captures, screenshots and disk images local. Use ignored
@@ -105,41 +159,125 @@ fields/rejection reason, optional error status and the address source.
 The user authorized the remaining path through scanning and secure joining and
 confirmed Canada and WPA2-Personal/AES-CCMP as the first target. Do not ask for
 SSID/passphrase in chat. Baseline platform/HTTPS/NVM work and privacy cleanup
-were pushed to main as `0d5aa9c`. ABI 34 runtime work is local and physically accepted on
-2026-12-15: calibration, operational ALIVE/paging, replay, regulatory discovery
-and verified DMA shutdown. Firmware domain was world, with 15 passive and zero
-active candidates; no raw report or device address is retained in the repository. It collects bounded INIT calibration notifications, verifies stop,
-reboots the separate operational image, sets up paging, replays the private
-PHY database and queries the firmware regulatory domain. Host CA is an added
-restricted channel subset, not a forged firmware location or a global default.
-World-domain results allow passive candidates only; no scan/join/data command
-is implemented in this checkpoint. Runtime pages remain owned across the
-internal restart and quarantined until reboot, with private contents cleared
-after verified final shutdown. Radio disable is checked during both phases.
-Scanning/secure joining and shared IPv4 integration remain authorized follow-ups
-after each physical gate; do not describe wireless connectivity as done.
-An independent bounded beacon/RSN parser and private 32-entry BSS table are now
-in `src/net/wifi_scan.h`, with sanitizer tests and synthetic addresses/SSIDs.
-ABI 35 now connects it to passive UMAC scanning and validated legacy RX status,
-CRC and trusted channel metadata (`src/net/iwl8265_scan.h`). The owner confirmed
-physical scan acceptance on 2026-12-15: ready setup/auxiliary, completion, valid
-beacons/private local results, no checkpoint error and verified DMA shutdown.
-Reproduction: fresh boot, `net wifi scan CA` directly, wait, `net wifi`.
-`net wifi networks` in the same Terminal displays a process-owned RAM snapshot.
-No scan rows enter reports/files; failures/Sleep/departed-owner detection clear
-them, and queries enforce ownership and generation. Passive flags/dwell/SSID
-masks disable probes and passive-to-active conversion. Firmware-origin MCC
-hints use their actual source, never forged AP/BIOS/test location. Joining is
-still unimplemented. These ABI 34/35 changes remain local after `0d5aa9c`.
-The ABI 35 ISO, existing USB and USB ZIP are refreshed; confirmed +360 clock
-correction is preserved. Sanitizer, package, stack-budget, three QEMU network
-cases and stock ISO/USB boot checks pass. Exact artifacts/notices/HTTPS and
-ZIP CRC were verified. Next: resolve the firmware regulatory TX gate, then
-continue the authorized secure-association work and shared interface integration.
-The accepted scan still selected world/zero active candidates after a firmware
-country notification. Do not force a firmware country or transmit on this
-result. Keep a local masked passphrase prompt/RAM-only credentials as the first
-join UI; never ask for SSID/password in chat or import actual identifiers.
+were pushed to main as `0d5aa9c`. Validated runtime and passive scanning were
+pushed as `e3ba63a`. ABI 36 survey/grouping and ABI 37 management association
+work are subsequent local changes. Runtime calibration, operational ALIVE,
+paging/replay, private passive results and verified DMA shutdown passed on the
+physical E470. The owner also confirmed the three-pass survey selected CA from
+the actual firmware Wi-Fi location source, with matching firmware/NVM active
+permission on channels 1–11 and 20 MHz support. The initial 5 GHz subset remains
+restricted. AP Country IE observations never grant permission themselves.
+
+On a fresh boot, `net wifi survey CA` performs three passive passes with distinct
+UIDs and notification settling. `net wifi networks` in the same Terminal reads
+process-owned RAM results. Compatible exact SSIDs are grouped for display, with
+AP count and the strongest eligible 2.4 GHz candidate kept separately from the
+strongest display row. No raw network identifiers enter metadata reports/files.
+Unknown/hidden networks are not merged. These diagnostic jobs still share one
+attempt per boot. Runtime pages are retained until reboot and cleared only after
+verified stop; uncertain shutdown blocks Sleep and quarantines DMA.
+
+ABI 37 adds `net wifi associate CA`, followed after about 15 seconds by
+`net wifi networks` and `net wifi choose <number>` in the same Terminal.
+Selection expires after 60 seconds; `net wifi stop` cancels it. A frozen private
+snapshot is deliberately published while firmware remains running for this
+trial. Only actual CA, joint NVM/FW VALID/ACTIVE/20 MHz, unrestricted channel
+1–11 and supported PSK/CCMP candidates are eligible. The worker configures
+MAC/PHY/binding/AP station/time event, sends open authentication and RSN
+association, validates AP status/AID, then deauthenticates and verifies stop.
+Physical association acceptance is pending. No EAPOL, keys or network data are
+submitted; this does not establish a usable wireless link or change Ethernet.
+
+`user/wifi/` supplies an isolated TF-PSA crypto configuration, PMK/PTK/MIC,
+RFC 3394 unwrap, an initial WPA2 four-way state machine and software CCMP frame
+adapter. Synthetic known-answer/simulated-AP/replay/key-install tests pass under
+sanitizers. A private native QEMU probe passes and refuses missing hardware
+entropy. Components are not connected to the radio yet. Next: accept management
+association on hardware, connect the persistent owned service, local masked
+credential prompt and rekey handling, then reuse IPv4/DHCP/DNS with explicit
+interface/profile ownership and add Network Settings controls. Never request
+SSID/password in chat. The ABI 37 ISO, existing USB and CRC-checked USB ZIP are
+refreshed. Wi-Fi/security sanitizers, native build, package tests, syscall stack
+budgets, all three QEMU network cases and stock ISO/USB boots pass. Exact boot
+contents, public notices, production HTTPS and the saved +360 clock correction
+were verified. Do not use FRESH=1 on the production USB image. The next required
+measurement is the E470 association trial above; share metadata only.
+
+The first physical ABI 37 association attempt completed MAC setup and binding
+but failed the session-protection reply checks before any management TX. DMA
+shutdown was verified. The report lacks the exact rejected reply field: generic
+command-rejected is also used by local validation. The revised candidate accepts
+acknowledgement status 0 or 1, rejects explicit error bits and still requires a
+matching successful start notification before TX. It also validates MAC context
+and reports reply size/flags/status/type/context/local rejection reason. Tests
+include early/failed/missing starts and malformed/rejected acknowledgements.
+The owner subsequently confirmed this candidate passed the full management
+trial on the E470: session protection, authentication, association, all three
+management TX completions, deauthentication and verified DMA shutdown. The
+reply status is zero, confirming the compatibility difference. Record only
+these sanitized technical results; raw reports and AP-specific data stay local.
+The revised 25-case association model and complete Wi-Fi sanitizer suite pass,
+as do the native build, syscall stack budgets and stock ISO/USB boots. Images
+and CRC-checked USB ZIP are refreshed; exact contents, notices, HTTPS and +360
+remain verified. No new public ABI is required. The supplied raw report stays
+on the external drive and was not copied into the checkout.
+
+ABI 38 now adds the local **Wi-Fi Setup** app (`wifi_check.wiz`, bundled with
+its own seven-size icon and public crypto/protocol notices) and actions 29-33:
+start a handshake trial, get private owner session information, RX/TX bounded
+EAPOL and confirm completion after M4's controller acknowledgement. Credentials
+never enter the command line, clipboard/history, kernel or files. A masked
+8-63-byte ASCII editor clears deleted tails; PMK derivation precedes selection,
+then the password/temporary PMK are erased. The owner app validates M3 MIC,
+ANonce/replay/RSN/GTK, installs software CCMP contexts and confirms before M4.
+The worker stays inside a five-second budget starting before the 5000-TU
+protection event, then deauthenticates and verifies stop. It deliberately uses
+temporary data reception plus strict kernel AP/channel/CRC/LLC/frame/EAPOL
+filters; it does not promote a persistent associated MAC context or carry IP.
+
+The 33 host association/EAPOL models, private queue/password-editor sanitizers,
+real-crypto suite and native build/stack checks pass. The actual native app and
+owner syscalls passed two independent synthetic-AP QEMU cases: Python verifies
+M2/M4 MICs and wraps GTK; the bad-MIC case sends no M4, stops and clears secrets.
+That fixture seeds only a disposable private session with the debugger; no
+product backdoor or Intel RF emulation exists. The owner subsequently confirmed
+the full WPA2 exchange, key-install confirmation, deauthentication and verified
+DMA shutdown passed on the physical E470. Reproduce on fresh boot: Start -> Wi-Fi Setup -> Find networks,
+select a permitted network, type its password locally, Check password. Complete
+selection within 60 seconds. Expected: Password verified. Disconnected safely.
+Read `net wifi` afterward for metadata only. Never ask for credentials in chat.
+ABI 39 implements associated-MAC timing from a fresh trusted beacon, quota v2,
+protection removal and a bounded encrypted DHCP/gateway-ARP trial. The app owns
+CCMP keys; actions 34-39 carry owner/generation-bound Ethernet/ciphertext and
+metadata. The kernel uses private instances of the existing Stack/Services,
+preserving the saved Ethernet profile and public adapter selection. The data
+phase allows 20 seconds, requires a conflict-checked lease and gateway ARP,
+then deauthenticates and verifies DMA stop. Rekey aborts. Unsupported padded
+legacy RX is counted separately and rejected. The physical E470 report confirms
+the encrypted DHCP/gateway-ARP trial passed, including associated MAC/quota/
+protection release, key-install confirmation and verified shutdown. Retain no
+raw report or AP-specific values. Reproduce: fresh boot, Wi-Fi Setup -> Find networks -> select -> local password
+-> Check Wi-Fi. Expected encrypted DHCP check passed/disconnected; check
+metadata MAC/quota/protection yes, DHCP bound, flags 0f and DMA disabled.
+Next: persistent service, rekey/lifecycle, explicit interface/profile ownership
+and shared DHCP/DNS/HTTPS, then Settings UI. The owner explicitly requested
+credential saving immediately after Network Settings integration, before the
+broader reliability/hardware expansion stages. Include Connect automatically
+and Forget network; establish credential storage/protection before saving.
+The ABI 39 candidate passes 41 association models plus the private data/protocol
+tests under sanitizers, real security/package tests, native CCMP owner-syscall
+fixtures, stack budgets, three QEMU network configurations and stock ISO/USB
+boots. Refreshed images/ZIP have exact boot/app contents and notices, no fixture
+credentials or private probe programs, and preserve confirmed +360. Physical
+encrypted DHCP/gateway-ARP acceptance is now recorded; persistent connection
+and rekey support are the next milestone.
+The final ABI 38 build and package/stack checks, all three QEMU network cases
+and stock ISO/USB boots pass. ISO/USB and the CRC-checked ZIP are refreshed;
+exact boot contents, Wi-Fi icons/public notices, HTTPS and +360 are verified.
+No fixture app or synthetic AP credential is shipped. The local additions
+review found only public license author emails and the loopback debugger
+address. All subsequent work after `e3ba63a` remains local and uncommitted.
+
 The first passive E470 attempt then failed at auxiliary ADD_STA 18 with a
 firmware fault, before scan setup/RX; runtime still passed and final DMA stop
 was verified. Corrected a definite protocol mismatch: STA_TYPE API bit 30 is
@@ -148,7 +286,7 @@ version 10 requires 48 bytes and AUX_ACTIVITY at byte 35; the old candidate
 sent the 44-byte v7 form. The new candidate validates metadata, selects v10 or
 legacy v7 from STA_TYPE, and adds auxiliary API/size/status diagnostics. Models
 exercise both versions and reject mismatches. The owner subsequently confirmed
-the corrected candidate passed passive scanning on the E470; joining remains
+the corrected candidate passed passive scanning on the E470; secure joining remains
 unimplemented and unvalidated.
 The station-format candidate and USB ZIP are refreshed, with sanitizer and
 same-step firmware-fault cleanup tests, offline layout checks, stack budgets,

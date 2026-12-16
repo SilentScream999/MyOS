@@ -26,6 +26,16 @@ int main(){
         if(mode==4||mode==5)assert(!valid);
         else{assert(valid);assert(security==(mode==1||mode>=6?Security::other_rsn:mode==3?Security::management_protection_required:Security::wpa2_ccmp));}
     }
+    for(unsigned mode=0;mode<6;++mode){auto country=frame;std::vector<uint8_t> info={'C','A','I',1,11,20};
+        if(mode==1)info[0]='c';
+        if(mode==2)info.resize(2);
+        if(mode==3)info.push_back(0);
+        if(mode==4)info.push_back(1);
+        ie(country,7,info);if(mode==5)ie(country,7,info);
+        assert(parse_beacon(country.data(),country.size(),6,-40,bss));
+        assert(bss.advertised_country==((mode==0||mode==3)?0x4341:0));
+        assert(bss.security==Security::wpa2_ccmp); // diagnostic IE never changes security.
+    }
     ScanTable table;frame=beacon();assert(table.observe(frame.data(),frame.size(),6,-40,10)&&table.count==1);
     auto hidden=frame;hidden[37]=0;hidden.erase(hidden.begin()+38,hidden.begin()+45);
     assert(table.observe(hidden.data(),hidden.size(),6,-50,20)&&table.count==1&&!table.entries[0].hidden&&table.entries[0].ssid_length==7);

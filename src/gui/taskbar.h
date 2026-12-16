@@ -40,9 +40,10 @@ struct TaskbarPopup {
 };
 static TaskbarPopup wm_taskbar_panel(const TaskbarSnapshot& snapshot) {
     TaskbarPopup panel{};
-    if(g_taskbar_popup==3||g_taskbar_popup==4){
+    if(g_taskbar_popup>=3){
         auto volume=volume_popup_layout(fb->width,fb->height,g_taskbar_h,g_taskbar_anchor);
         panel.x=volume.x;panel.y=volume.y;panel.w=volume.w;panel.h=volume.h;
+        if(g_taskbar_popup==5){panel.y-=24;panel.h+=24;}
         panel.count=1;return panel; // Nonempty opaque panel participates in retained cutouts.
     }
     const auto& layout=snapshot.layout;
@@ -93,6 +94,9 @@ static void wm_taskbar_activate(int id) {
 }
 static void wm_taskbar_click_bar(int x) {
     TtyIrqGuard guard;
+    if(wm_wifi_present&&x>=wm_wifi_tray_x()&&x<wm_wifi_tray_x()+(int)g_taskbar_h){
+        if(g_taskbar_popup==5)wm_taskbar_close();else wm_taskbar_open(5,0,wm_wifi_tray_x());return;
+    }
     if(battery::value.detected&&x>=wm_battery_tray_x()&&x<wm_battery_tray_x()+(int)g_taskbar_h){
         if(g_taskbar_popup==4)wm_taskbar_close();else wm_taskbar_open(4,0,wm_battery_tray_x());
         return;
@@ -130,6 +134,10 @@ static bool wm_taskbar_popup_click(int x,int y) {
     TtyIrqGuard guard;
     auto snapshot=wm_taskbar_snapshot();auto panel=wm_taskbar_panel(snapshot);
     if(x<panel.x||x>=panel.x+panel.w||y<panel.y||y>=panel.y+panel.h){wm_taskbar_close();return false;}
+    if(g_taskbar_popup==5){
+        if(y>=panel.y+78&&y<panel.y+106&&x>=panel.x+8&&x<panel.x+panel.w-8){if(wm_open_wifi_settings)wm_open_wifi_settings();wm_taskbar_close();}
+        else if(wm_wifi_status.busy&&y>=panel.y+110&&y<panel.y+138&&x>=panel.x+8&&x<panel.x+panel.w-8){if(wm_disconnect_wifi)wm_disconnect_wifi();wm_taskbar_close();}return true;
+    }
     if(g_taskbar_popup==4)return true;
     if(g_taskbar_popup==3){
         VolumePopupLayout volume{panel.x,panel.y,panel.w,panel.h};
@@ -153,7 +161,7 @@ static bool wm_taskbar_popup_click(int x,int y) {
     wm_taskbar_close();wm_taskbar_activate(id);return true;
 }
 static void wm_taskbar_scroll(int delta) {
-    if(g_taskbar_popup==4)return;
+    if(g_taskbar_popup==4||g_taskbar_popup==5)return;
     if(g_taskbar_popup==3){
         TtyIrqGuard guard;
         int next=(int)g_audio_mixer.value.percent-delta*5;
@@ -185,6 +193,29 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         }
     };
     rect(panel.x,panel.y,panel.w,panel.h,0xff151b2e);
+    if(g_taskbar_popup==5){
+        const auto& state=wm_wifi_status;
+        auto label=[&](int top,int height,const char* text,uint32_t color,unsigned scale){
+            int baseline=panel.y+top+(height-(int)wm_text_height(scale))/2;
+            wm_draw_string(panel.x+16,baseline,text,color,scale,panel.w-32);
+        };
+        char name[33]{};
+        for(unsigned i=0;i<state.ssid_length&&i<32;++i){
+            unsigned c=state.ssid[i];name[i]=c>=32&&c<=126?(char)c:'?';
+        }
+        const char* status=state.selected?(wm_wifi_address_ready?"Connected, secured":"Requesting address..."):state.sleeping?"Sleeping":
+            !state.available?"Adapter unavailable":!state.busy?"Disconnected":
+            state.state==NET_WIFI_SESSION_RECONNECTING?"Reconnecting...":
+            state.state==NET_WIFI_SESSION_RUNNING?"Connecting...":
+            state.state==NET_WIFI_SESSION_NETWORKING?"Requesting address...":"Finding networks...";
+        rect(panel.x,panel.y,panel.w,38,0xff303955);
+        label(0,38,name[0]?name:"Wi-Fi",0xffeeeeff,g_font_scale_100);
+        label(38,36,status,0xffbfc9e8,wm_clock_scale());
+        rect(panel.x+8,panel.y+78,panel.w-16,28,0xff364366);
+        label(78,28,"Network Settings",0xffeeeeff,wm_clock_scale());
+        label(110,28,state.selected||!state.busy?"Disconnect":"Cancel",state.busy?0xffeeeeff:0xff77819d,wm_clock_scale());
+        return;
+    }
     if(g_taskbar_popup==4){
         const auto& s=battery::value;
         rect(panel.x,panel.y,panel.w,32,0xff303955);
@@ -264,6 +295,7 @@ static void wm_taskbar_render_popup(int min_y,int max_y) {
     // during a client update without a pointer or popup input event.
     hash(g_audio_mixer.value.percent);hash(g_audio_mixer.value.muted);
     hash(battery::revision);
+    if(g_taskbar_popup==5){auto state=wm_wifi_status;hash(wm_wifi_address_ready);hash(state.busy);hash(state.selected);hash(state.state);hash(state.error);hash(state.generation);hash(state.sleeping);hash(state.available);for(unsigned i=0;i<state.ssid_length&&i<32;++i)hash(state.ssid[i]);}
     for(int i=0;i<panel.rows;++i){
         auto* win=wm_find_window(panel.ids[g_taskbar_first+i]);
         hash(win?win->id:0);
@@ -280,6 +312,14 @@ static bool wm_volume_pointer(bool held){
     auto panel=wm_taskbar_panel(wm_taskbar_snapshot());
     VolumePopupLayout volume{panel.x,panel.y,panel.w,panel.h};
     g_audio_mixer.percent(volume.percent(g_mouse_x));g_audio_mixer.mute(0);return true;
+}
+static void wm_wifi_changed(){
+    if(!wm_wifi_present||!fb)return;static uint32_t previous=0xffffffff;
+    auto state=wm_wifi_status;uint32_t revision=state.state|(state.busy<<8)|(state.selected<<9)|
+        (wm_wifi_strength()<<10)|(state.sleeping<<12)|(state.available<<13)|(wm_wifi_address_ready<<14);
+    revision^=state.generation*16777619u;
+    for(unsigned i=0;i<state.ssid_length&&i<32;++i)revision=(revision^state.ssid[i])*16777619u;
+    if(revision!=previous){previous=revision;int x=wm_wifi_tray_x();wm_dirty_add(x,x+g_taskbar_h-1,fb->height-g_taskbar_h,fb->height-1);g_needs_refresh=true;if(g_taskbar_popup==5)wm_taskbar_damage(false);}
 }
 static void wm_audio_changed(){
     TtyIrqGuard guard;

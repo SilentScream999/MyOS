@@ -1,5 +1,13 @@
 # Possible next moves
 
+Current Wi-Fi implementation: ABI 41 moves connection ownership to wifi-service and supports
+pairwise/group renewal, bounded reconnects, explicit shared-interface selection,
+Network Settings and a taskbar status popup. The standalone bring-up entry is
+retired. Physical acceptance of this combined candidate is pending; the preceding
+bounded encrypted DHCP/gateway-ARP trial passed on the E470. After acceptance,
+implement saved credentials immediately after Settings integration, as requested
+by the owner, then broaden reliability, channel and hardware support.
+
 Updated 2026-12-14. These are options, not a committed execution order or delivery
 schedule. Implemented behavior belongs in the feature guides linked from
 [README](../README.md); current architecture is in [AI_HANDOFF](AI_HANDOFF.md).
@@ -35,8 +43,14 @@ schedule. Implemented behavior belongs in the feature guides linked from
   to factory registers and final metadata validation. The combined ABI 34
   calibration/operational/regulatory checkpoint passed on the physical E470 on
   2026-12-15. ABI 35 passive scanning, local results and final DMA shutdown also
-  passed on the E470. The firmware still reports world/zero active candidates:
-  resolve the regulatory TX gate before secure joining. Keep network names
+  passed on the E470. The ABI 36 survey now selects actual firmware CA with
+  matching firmware/NVM active permission on channels 1–11 and 20 MHz support.
+  The ABI 37 management and ABI 38 masked local WPA2 trials passed on hardware.
+  The ABI 39 encrypted DHCP/gateway-ARP trial also passed on the physical E470,
+  including associated-MAC/quota setup and verified shutdown. Next integrate the
+  persistent link, rekey and explicit shared-interface selection. Add credential
+  saving immediately after Network Settings integration, as requested by the
+  owner, before broader reliability testing/hardware expansion. Keep network names
   private. The user authorized
   continuing through scanning and secure association, with Canada and
   WPA2-Personal/AES-CCMP as the initial target.
@@ -124,7 +138,7 @@ owner-confirmed; relative capture and larger-video measurements remain follow-up
 | Doom follow-up | Retest relative mouse capture on ThinkPad | Click during a level captures; Esc, focus loss and desktop menus release. Owner accepts fullscreen play, sampled GM music, concurrent loading and shared audio. See [Doom](DOOM.md). |
 | MP4 playback follow-up | Measure larger sources and plan higher-resolution decoding | Owner confirms smooth external-drive playback and flawless resized/fullscreen UI on ThinkPad. H.264/AAC playback is capped at 1920x1080; measure 1080p bitrate/frame-rate limits before increasing resolution. Stop/close writes `/home/video-status.txt`. Other codecs, subtitles and hardware decoding remain separate. See [Video Player](VIDEO_PLAYER.md). |
 | Hardware video decoding | Verify real Baseline MP4 playback on the E470 | Synthetic 720p and 1080p I/P sequences passed on hardware. The first runtime backend checks initial pictures against software and falls back automatically. Measure actual GPU use and timing in video-status.txt before expanding to CABAC, multiple references and B frames. |
-| Expand networking | Resolve Intel 8265 regulatory TX permission, then implement WPA2-Personal | The E470 wake/access, INIT ALIVE, paging, essential NVM, factory-address fallback, metadata validation and DMA-shutdown checks passed on hardware. ABI 34 calibration, operational firmware and regulatory discovery passed on the E470 on 2026-12-15. ABI 35 passive scanning and private local results passed on the E470. Firmware still selects world/zero active candidates; resolve that TX gate before secure association and shared IPv4 integration. Canada and AES/CCMP are the agreed initial target. Basic wired MSI/reset/Sleep-wake, UTC/persistence and HTTPS/UI are owner-accepted. See [Wi-Fi bring-up](WIFI.md), [HTTPS Download](HTTPS.md) and [Networking](NETWORKING.md). |
+| Expand networking | Keep Intel 8265 connected, then integrate it OS-wide | The E470 wake/access, INIT ALIVE, paging, essential NVM, factory-address fallback, metadata validation and DMA-shutdown checks passed on hardware. ABI 34 calibration, operational firmware and regulatory discovery passed on the E470 on 2026-12-15. ABI 35 passive scanning and private local results passed on the E470. The ABI 36 survey passed the CA regulatory gate on channels 1–11/20 MHz. ABI 37 management association passed on hardware. ABI 38 WPA2, key installation and clean shutdown passed on the E470. The ABI 39 private encrypted DHCP/gateway-ARP trial passed on the physical E470. Persistent-link/rekey and shared-interface integration are next, followed by Network Settings and then saved credentials, in the owner-requested order. Canada and AES/CCMP are the agreed initial target. Basic wired MSI/reset/Sleep-wake, UTC/persistence and HTTPS/UI are owner-accepted. See [Wi-Fi bring-up](WIFI.md), [HTTPS Download](HTTPS.md) and [Networking](NETWORKING.md). |
 | Add Bluetooth | Discover and pair a device through one supported USB Bluetooth adapter, then support a keyboard or mouse | Large hardware/protocol project: USB HCI transport, controller initialization, discovery, pairing/bond storage, L2CAP and the selected HID profile. Bluetooth audio and broader Classic/BLE profile coverage are separate milestones. |
 | Add SAM/SSAM support | Identify supported Surface Aggregator Module hardware and establish controller communication, then expose one useful device function | Owner-requested backlog item, 2026-12-07. Stage transport, protocol/event handling and device enumeration before battery, keyboard/touchpad or other model-specific integrations. Battery/AC should feed the shared battery model and tray, avoiding duplicate packs. Confirm hardware/model coverage before implementation. |
 | Explore accelerated Mesa | An Intel Iris-rendered textured scene presented in a native window | Large, uncertain port. Start with a bounded feasibility sprint, not a fixed delivery promise. Pin a Mesa version and inventory the runtime/kernel interfaces it actually needs. |

@@ -16,14 +16,16 @@ enum BootError : unsigned {boot_ok,bad_firmware,bad_pci,bad_dma,mmio_lost,nic_ti
     wake_timeout,radio_blocked,wrong_silicon,rx_stop_timeout,dma_timeout,firmware_fault,
     alive_timeout,bad_notification,alive_rejected,stop_failed,total_timeout,
     command_timeout,command_rejected,nvm_reply,nvm_limit,nvm_invalid,scheduler_invalid,
-    calibration_timeout,calibration_invalid,runtime_metadata,regulatory_invalid,scan_invalid,scan_timeout,scan_failed};
+    calibration_timeout,calibration_invalid,runtime_metadata,regulatory_invalid,scan_invalid,scan_timeout,scan_failed,
+    association_target,association_cancelled,association_transmit,association_rejected,association_timeout,wireless_data_timeout,wireless_rekey};
 enum BootStage : unsigned {idle,queued,validating,preparing,cpu1,cpu2,alive_wait,passed,failed,stopping,command_queue,paging_setup,nvm_read,
-    calibration_start,calibration_wait,operational_start,calibration_replay,regulatory_setup,scan_setup,scan_wait};
+    calibration_start,calibration_wait,operational_start,calibration_replay,regulatory_setup,scan_setup,scan_wait,association_setup,association_auth,association_wait,wireless_data_setup,wireless_data_wait};
 struct BootResult {
     unsigned stage=idle,last_stage=idle,error=boot_ok,section=0,chunks=0,loaded=0;
     uint32_t interrupt=0,fh_interrupt=0,hw_revision=0,silicon=0;
     bool alive=false,dma_exposed=false,dma_disabled=false;
     Alive notification{};
+    bool safe_to_retry()const{return dma_disabled||(!dma_exposed&&error!=stop_failed);}
 };
 inline const char* boot_error_text(unsigned error){
     const char* names[]={"none","firmware container rejected","PCI identity/configuration changed",
@@ -35,18 +37,50 @@ inline const char* boot_error_text(unsigned error){
         "firmware command timed out","firmware command rejected","invalid NVM response",
         "NVM section/aggregate bound exceeded","NVM configuration incomplete or invalid","invalid scheduler configuration",
         "INIT calibration timed out","invalid or incomplete calibration data","unsupported operational firmware metadata","invalid regulatory response",
-        "invalid scan protocol data","passive scan timed out","passive scan failed or was aborted"};
+        "invalid scan protocol data","passive scan timed out","passive scan failed or was aborted",
+        "no compatible permitted association target","association cancelled or owner exited","frame transmission failed","AP rejected authentication or association","association response timed out","encrypted DHCP/gateway check timed out","rekey unsupported during bounded trial"};
     return error<sizeof(names)/sizeof(names[0])?names[error]:"unknown";
+}
+// S3 may leave the controller in D3 or clear its BAR. Reclaim only the
+// boot-reserved mapping for the verified function, before publishing any DMA.
+template<class Pci,class Io> bool resume_pci(const NetworkDevice& device,Pci& pci,Io& io){
+    uint64_t address=0;
+    auto identity=[&](){return pci.r32(0)==0x24fd8086&&pci.r32(8)==0x02800088&&pci.r32(0x2c)==0x11308086;};
+    if(!matches(device)||!bar_address(device,address)||(device.header_type&127)||
+       (device.flags&NET_DEVICE_CAP_INVALID)||!identity())return false;
+    auto disable=[&](){
+        pci.w16(4,(pci.r16(4)|0x400u)&~7u);
+        return (pci.r16(4)&0x407u)==0x400u;
+    };
+    if(!disable())return false;
+    if(device.pm_cap){
+        unsigned reg=device.pm_cap+4;
+        uint16_t pm=pci.r16(reg);
+        if(pm==0xffff)return false;
+        if(pm&3){
+            pci.w16(reg,pm&~0x8003u);
+            for(unsigned i=0;i<12;++i)io.sleep_tick();
+            if(!identity()||(pci.r16(reg)&3)||!disable())return false;
+        }
+    }
+    bool wide=(device.bars[0]&6)==4;
+    if(pci.r32(0x10)!=device.bars[0]||(wide&&pci.r32(0x14)!=device.bars[1])){
+        // Never overwrite a different, assigned resource.
+        if((pci.r32(0x10)&~15u)||(wide&&pci.r32(0x14)))return false;
+        if(wide)pci.w32(0x14,device.bars[1]);
+        pci.w32(0x10,device.bars[0]);
+    }
+    return identity()&&pci.r32(0x10)==device.bars[0]&&(!wide||pci.r32(0x14)==device.bars[1]);
 }
 template<class Pci,class Io> struct Bootstrap {
     Pci& pci;Io& io;const NetworkDevice& device;const Image& image;uint8_t* memory;uint64_t physical;
-    BootResult result{};uint64_t began=0;bool touched=false,mapped=false,reset_owned=false;
+    BootResult result{};uint64_t began=0;unsigned deadline_us=10000000;bool touched=false,mapped=false,reset_owned=false;
     bool enforce_radio=false;
     uint16_t original_command=0,msi=0,msix=0;unsigned rx_current=0;
     Bootstrap(Pci& p,Io& access,const NetworkDevice& d,const Image& fw,uint8_t* data,uint64_t address):
         pci(p),io(access),device(d),image(fw),memory(data),physical(address){}
     bool error(unsigned value){if(!result.error){result.error=value;result.last_stage=result.stage;}return false;}
-    bool deadline(){return io.now_us()-began<=10000000ull?true:error(total_timeout);}
+    bool deadline(){return io.now_us()-began<=deadline_us?true:error(total_timeout);}
     bool read(unsigned reg,uint32_t& value){value=io.read(reg);return value!=0xffffffffu?true:error(mmio_lost);}
     bool update(unsigned reg,uint32_t clear,uint32_t set){uint32_t value;
         if(!read(reg,value))return false;io.write(reg,(value&~clear)|set);return true;}
@@ -138,10 +172,11 @@ template<class Pci,class Io> struct Bootstrap {
             io.write(0x1948,(uint32_t)physical);io.write(0x194c,(uint32_t)((physical>>32)<<28)|size);
             io.write(0x1e28,(1u<<20)|(1u<<12)|3);io.write(0x1e20,0x80100000);
             bool done=false;
-            for(unsigned elapsed=0;elapsed<1000000;elapsed+=50){
+            uint64_t started=io.now_us();
+            for(unsigned elapsed=0;elapsed<1000000&&io.now_us()-started<1000000;elapsed+=50){
                 if(!deadline()||!events())return false;
                 if((result.interrupt&(1u<<27))||(result.fh_interrupt&3)){done=true;break;}
-                io.delay_us(50);
+                if(elapsed<100)io.delay_us(50);else io.sleep_tick();
             }
             io.write(0x1e20,0);if(!prph_update(0xa01ff8,1,0))return false;
             if(!done)return error(dma_timeout);
@@ -159,7 +194,8 @@ template<class Pci,class Io> struct Bootstrap {
     }
     bool receive_alive(){
         result.stage=alive_wait;if(!update(gp,access_request,0))return false;
-        for(unsigned elapsed=0;elapsed<2000000;elapsed+=50){
+        uint64_t started=io.now_us();
+        for(unsigned elapsed=0;elapsed<2000000&&io.now_us()-started<2000000;elapsed+=50){
             if(!deadline()||!events())return false;io.acquire();
             unsigned producer=*(volatile uint16_t*)(memory+rx_status)&0xfff;
             if(producer>=rx_count)return error(bad_notification);
@@ -170,7 +206,7 @@ template<class Pci,class Io> struct Bootstrap {
                 if(found==alive_ok){result.notification=alive;result.alive=true;rx_current=(rx_current+1)&255;return true;}
                 rx_current=(rx_current+1)&255;
             }
-            io.delay_us(50);
+            io.sleep_tick();
         }return error(alive_timeout);
     }
     void stop(){

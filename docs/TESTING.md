@@ -1,5 +1,49 @@
 # Verification guide
 
+## ABI 41 Wi-Fi service
+
+On the E470 connect, close Settings and verify its process exits. Check for
+wifi-service during network use, then reopen Settings and try Sleep/wake,
+Disconnect and Use Ethernet. Compare signal arcs with reception, check the
+address status, and verify that an idle popup cannot cancel a new connection.
+Keep names, keys and raw reports private. Record only frame type, status
+and retry loss count if the first attempt fails again.
+
+The E470 accepted the earlier bounded encrypted DHCP/gateway-ARP trial. The
+ongoing connection, rekey/reconnect, shared interface and Settings candidate
+still needs physical testing. Security host tests cover pairwise renewal,
+GTK-only encrypted updates, bad MIC, stale/duplicate counters, explicit install,
+unchanged-key PN continuity, GTK overlap and rejection of previous PTK reuse.
+Private EAPOL tests cover persistent owner/generation access and group updates.
+The security target also runs the actual shared owner under host sanitizers
+with a synthetic clock/network ABI. It checks same-network RAM-only retry,
+backoff, Sleep/busy deferral, wake, reset, manual disconnect, exhausted retries
+and secret clearing. Superseding another window's epoch and losing the race
+at connection start both discard the older owner's cached PMK. A full 1514-byte
+Ethernet frame is encrypted/decrypted without truncation; oversize is rejected.
+
+`tests/qemu_wifi_connection_test.py` drives the real Settings password UI and
+CCMP owner, seeds only private association state with the debugger, and uses an
+independent Python CCMP/Ethernet peer through the owner syscalls. It exercises
+the actual shared DHCP/DNS/diagnostic/socket path, Settings exit after transfer to a distinct
+service PID and explicit Ethernet/profile restoration. The private retired UI fixture
+is injected only into the disposable ISO; it is excluded from production.
+No fixture emulates the Intel radio or establishes physical renewal/Sleep claims.
+`tests/qemu_wifi_settings_test.py` exposes only the tray presentation through
+the debugger and clicks the actual popup and desktop launcher into the Settings
+Wi-Fi page. Existing Settings profile tests still cover static apply/save,
+cold-boot restoration, DHCP, malformed-profile fallback and no-NIC editing.
+
+Software validation passed on 2026-12-15: host sanitizers/security and owner
+lifecycle tests; native Settings connection with GTK renewal/retry and replay
+rejection; shared encrypted DHCP/DNS/ping/TCP HTTP/UDP after closing Settings;
+Ethernet return/profile preservation; taskbar popup/Settings navigation; Ethernet
+profile persistence; existing three-NIC and socket/service regressions; ext4 app
+retirement/user-data preservation; syscall stack limits; stock ISO/USB boots.
+Production Settings/package/firmware/notices and USB archive CRC were verified,
+including the preserved +360-minute clock correction. These software checks do
+not replace physical Intel radio, rekey, reconnect and Sleep/wake acceptance.
+
 Updated 2026-12-14. Run commands from the repository root in WSL/Linux.
 Use current build artifacts, clang sanitizers, QEMU, OVMF and e2fsprogs as needed.
 Build/setup instructions are in [README](../README.md).
@@ -164,13 +208,104 @@ it requires the extended 48-byte body and AUX_ACTIVITY type. Models check
 v10, the separate v7 branch and inconsistent/unsupported versions; the offline
 upstream-layout oracle checks both sizes and the station-type offset. The revised
 candidate subsequently passed on the physical E470. Raw diagnostic files remain
-outside Git. The firmware still selected the world domain with zero active
-candidates, so regulatory TX validation remains a separate gate before joining.
+outside Git. That single-pass result still selected world with zero active
+candidates. The subsequent ABI 36 three-pass survey resolved this gate: the
+owner confirmed actual firmware Wi-Fi-source CA, matching NVM/FW active
+permission on channels 1–11 and 20 MHz support. The initial 5 GHz subset remains
+restricted. Country IE metadata does not grant permission.
 The station-format candidate passes the complete Wi-Fi sanitizer suite and an
 additional same-step firmware-fault cleanup regression, independent v7/v10
 layout checks, stack budgets and stock ISO/USB boots. Images and the CRC-checked
 USB ZIP are refreshed; exact notices, HTTPS package and confirmed +360 RTC
 correction remain verified. No public ABI or app minimum changed for this fix.
+
+## Intel 8265 survey, association and WPA2 components
+
+ABI 36 survey models check three unique scan UIDs, bounded notification
+settling, firmware-source MCC updates and shrinking channel permissions. Local
+network grouping tests preserve raw SSID boundaries and select an eligible
+2.4 GHz candidate independently of the strongest displayed access point.
+
+ABI 37 association sanitizer models validate pinned command layouts, exact
+queue/index TX completion, early RX/time-event delivery, AP rejection,
+cancellation, owner/timeout handling, radio disable and verified DMA cleanup.
+On fresh physical boot run `net wifi associate CA`, wait about 15 seconds,
+then `net wifi networks` and `net wifi choose <number>` in the same Terminal.
+Choose an eligible candidate within 60 seconds; `net wifi stop` cancels.
+Check `net wifi` for authentication/association yes, completed trial, no error
+and DMA disabled. No password is needed: the trial deauthenticates before keys
+or data. The owner confirmed this full management trial passed on the E470,
+including authentication/association, all three TX completions and shutdown.
+Do not share the network list.
+
+The ABI 37 candidate passes Wi-Fi/security sanitizers, the native build, package
+tests, syscall stack budgets, wired/unsupported/no-NIC QEMU network cases and
+stock ISO/USB boots. Exact boot contents, firmware notices, production HTTPS,
+the confirmed +360 RTC correction and refreshed USB ZIP CRC were verified.
+
+The first physical association trial passed MAC/binding but stopped at the
+time-event reply checks, before management TX; verified DMA shutdown passed.
+The revised session tests cover a zero-status acknowledgement with successful
+start, early start delivery, failed/missing starts, explicit acknowledgement
+error bits, wrong event type/MAC context, short response and transport failure.
+Only a matching successful start enables TX. The added diagnostic line has
+bounded status/context metadata and no identifiers. The subsequent physical
+retry passed with acknowledgement status zero, confirming the compatibility
+change while retaining the successful event-start gate.
+
+ABI 38 adds the bounded native Wi-Fi Setup password-check trial and owned EAPOL
+transport. The 33 association/EAPOL models cover ordinary/QoS RX, AP binding,
+encrypted/fragment/A-MSDU/CRC/malformed rejection, typed M2/M4 TX and cleanup.
+Session/editor sanitizers exercise ownership/generation, queue bounds, exact RSN
+allowlists, completed-TX confirmation, masked editing without clipboard export,
+deleted tails and credential clearing. `tests/qemu_wifi_handshake_test.py` seeds
+only a private synthetic owner session through the debugger, then drives the
+actual native app, syscalls and crypto. Independent Python HMAC/AES wrap verifies
+M2/M4, GTK/install confirmation and the completed-TX gate. The bad-MIC case
+sends no M4, requests stop and clears credentials. Both native cases passed.
+The fixture adds no product backdoor and does not emulate Intel RF behavior.
+The owner subsequently confirmed full WPA2, key-install confirmation, M4 and
+verified DMA shutdown on the physical E470. Persistent association/rekey and
+public wireless interface integration remain pending.
+The ABI 38 candidate also passes package verification, syscall stack budgets,
+all three wired/unsupported/no-NIC QEMU cases and stock ISO/USB boot checks.
+The refreshed images contain the exact Wi-Fi package, all seven icon sizes and
+public notices, with no synthetic fixture credentials/probe programs included.
+Production HTTPS, the confirmed +360 clock correction and USB ZIP CRC remain
+verified. Use `python3 tests/qemu_wifi_handshake_test.py` for the native fixture;
+it requires the existing WSL QEMU/GDB tools and Python `cryptography`.
+
+`make test-wifi-security` runs real-crypto synthetic PMK/PTK/MIC/unwrap/CCMP
+vectors, simulated four-way exchanges, nonce/replay/GTK validation, explicit
+key-install confirmation, duplicate-M3 handling and encrypted frame adaptation
+under ASan/UBSan. `make test-wifi-security-qemu` uses a private probe ISO for
+native crypto/entropy/private-heap checks and missing-entropy failure. Both
+passed during component development. Rekey, persistent radio transport and
+shared interface selection remain subsequent stages.
+
+ABI 39 adds eight association promotion models for fresh trusted beacon timing,
+associated-MAC modify, quota API v2 and protection-event removal, including
+missing beacon, rejected quota, firmware fault, radio disable, missing removal
+acknowledgement, wrong quota API and stale beacon timing. The complete 41-model suite passes with
+ASan/UBSan. `wifi_data_test.cpp` drives the real private IPv4/DHCP services
+against a synthetic peer through lease conflict probes and gateway ARP, then
+checks clearing. Data-pipe tests cover ownership/generation, bounded queues and
+protected AP-bound frames. The native handshake fixture also independently
+checks app CCMP TX, pairwise and QoS group RX, and replay rejection through the
+actual owner syscalls. The physical E470 report also confirms encrypted DHCP
+and gateway ARP passed, with associated-MAC/quota/protection release, key-install
+confirmation, clean deauthentication and verified DMA shutdown. The raw report
+remains outside Git; persistent links, rekey and broader reliability testing
+remain separate gates.
+Unsupported padded legacy RX frames are counted separately and rejected; no
+guessed padding adjustment exposes them to protocol parsers.
+The final ABI 39 build passes the security and package suites, syscall stack
+budgets, native encrypted-frame fixture, all three QEMU network configurations
+and stock ISO/USB boot checks. Exact boot files, production Wi-Fi/HTTPS packages,
+icons/notices, the confirmed +360 correction and USB ZIP CRC are verified.
+Raw hardware reports remain outside the checkout. The production Wi-Fi app
+contains no synthetic AP credential, and private probe programs are excluded
+from the recovery archive.
 
 ## Boot clock, splash pacing and wallpaper regression
 

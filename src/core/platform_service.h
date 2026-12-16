@@ -28,6 +28,8 @@ static PlatformClockInfo snapshot(){
 }
 __attribute__((noinline)) static int64_t clock_control(uint64_t action,uint64_t buffer,uint64_t size){
     if(!g_current_task)return -1;
+    // Elapsed-time callers need no CMOS access or wall-clock validation.
+    if(action==PLATFORM_CLOCK_MONOTONIC_MS)return buffer||size?-1:(int64_t)g_tick_count;
     if(action==PLATFORM_CLOCK_GET){
         if(size!=sizeof(PlatformClockInfo)||!user_memory::user_range(buffer,size,true))return -1;
         uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=1)return -1;

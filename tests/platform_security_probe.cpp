@@ -44,6 +44,7 @@ extern "C" void _start(){
     bad={1,0,2,0};check(native_platform_call(SYS_PLATFORM_CLOCK,1,(uint64_t)&bad,sizeof(bad))==-1,36);
     bad={1,0,1,1};check(native_platform_call(SYS_PLATFORM_CLOCK,1,(uint64_t)&bad,sizeof(bad))==-1,37);
     check(native_platform_call(SYS_PLATFORM_CLOCK,2,(uint64_t)&clock_info,sizeof(clock_info))==-1,38);
+    check(native_platform_call(SYS_PLATFORM_CLOCK,PLATFORM_CLOCK_MONOTONIC_MS,0,0)>=(int64_t)clock_info.monotonic_ms,80);
     check(native_secure_random((void*)0xffff800000000000ull,32)==-1,40);
     check(native_secure_random(random_bytes,0)==-1&&native_secure_random(random_bytes,257)==-1,41);
     check(native_platform_call(SYS_SECURE_RANDOM,(uint64_t)&random_info,sizeof(random_info)-1,1)==-1,42);

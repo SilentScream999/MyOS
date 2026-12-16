@@ -8,7 +8,8 @@ namespace net::iwl8265::fw::runtime {
 namespace nv=net::iwl8265::fw::nvm;
 struct Metadata {
     uint32_t flow[2]{},event[2]{},api[4]{},capability[4]{};
-    unsigned scan_channels=0,scan_version=0,scan_config_version=0,station_version=0;
+    unsigned scan_channels=0,scan_version=0,scan_config_version=0,station_version=0,quota_version=0;
+    unsigned association_versions[7]{}; // PHY, TX, SCD, MAC, time event, binding, Smart FIFO.
     bool has_api(unsigned bit)const{return bit<128&&(api[bit/32]&(1u<<(bit%32)));}
     bool has_capability(unsigned bit)const{return bit<128&&(capability[bit/32]&(1u<<(bit%32)));}
 };
@@ -33,6 +34,9 @@ inline bool parse(const uint8_t* bytes,size_t size,Image& operational,Metadata& 
                 if(p[i]==0x0c)metadata.scan_config_version=p[i+2];
                 if(p[i]==0x0d)metadata.scan_version=p[i+2];
                 if(p[i]==0x18)metadata.station_version=p[i+2];
+                if(p[i]==0x2c)metadata.quota_version=p[i+2];
+                const uint8_t association_commands[7]={8,0x1c,0x1d,0x28,0x29,0x2b,0xd1};
+                for(unsigned j=0;j<7;++j)if(p[i]==association_commands[j])metadata.association_versions[j]=p[i+2];
             }
         }
     }
@@ -50,6 +54,8 @@ struct Summary {
     unsigned records=0,bytes=0,replay_commands=0,commands=0,phase=0,scannable=0,active=0,regulatory_status=0;
     unsigned last_command=0,last_db_type=0,last_db_size=0,last_db_group=0,regulatory_bytes=0,regulatory_channels=0;
     uint16_t firmware_country=0;
+    unsigned firmware_source=0,firmware_capabilities=0;
+    uint16_t valid_mask=0,firmware_active_mask=0,nvm_active_mask=0,width20_mask=0,nvm_width20_mask=0,restricted_mask=0;
 };
 struct Database {
     uint8_t* memory;uint16_t sizes[database_slots]{};unsigned records=0,bytes=0;
@@ -140,12 +146,14 @@ template<class Pci,class Io> struct Checkpoint {
             source=source_hint;
         }else if(country_hint!=0x5a5a)return transport.error(regulatory_invalid);
         summary.scannable=summary.active=0;summary.regulatory_ready=false;
+        summary.valid_mask=summary.firmware_active_mask=summary.nvm_active_mask=summary.width20_mask=summary.nvm_width20_mask=summary.restricted_mask=0;
         nv::store16(request,country_hint);request[2]=source;
         if(!send(transport,0xc8,request,sizeof(request)))return false;
         const uint8_t* p=memory+nv::reply_buffer;unsigned length=transport.response_length;
         summary.regulatory_bytes=length;
         if(length<16)return transport.error(regulatory_invalid);
         summary.regulatory_status=le32(p);summary.firmware_country=le16(p+4);unsigned count=le32(p+12);summary.regulatory_channels=count;
+        summary.firmware_capabilities=p[6];summary.firmware_source=p[7];
         unsigned first=summary.firmware_country>>8,second=summary.firmware_country&255;
         bool world=summary.firmware_country==0||summary.firmware_country==0x3030;
         if(summary.regulatory_status>1||(!world&&(!(first>='A'&&first<='Z')||!(second>='A'&&second<='Z')))||
@@ -153,6 +161,15 @@ template<class Pci,class Io> struct Checkpoint {
         for(unsigned i=0;i<count;++i){
             uint32_t flags=le32(p+16+i*4);if(flags>65535)return transport.error(regulatory_invalid);
             regulatory_flags[i]=(uint16_t)flags;
+            if(host_channel(channels[i])){
+                unsigned bit=channels[i]<=11?channels[i]-1:11+(channels[i]-36)/4;
+                if(flags&1)summary.valid_mask|=1u<<bit;
+                if(flags&8)summary.firmware_active_mask|=1u<<bit;
+                if(nvm_flags[i]&8)summary.nvm_active_mask|=1u<<bit;
+                if(flags&256)summary.width20_mask|=1u<<bit;
+                if(nvm_flags[i]&256)summary.nvm_width20_mask|=1u<<bit;
+                if((flags|nvm_flags[i])&(16|32|128))summary.restricted_mask|=1u<<bit;
+            }
             bool band=channels[i]<=14?nvm.band24:nvm.band5;
             if(band&&host_channel(channels[i])&&(nvm_flags[i]&1)&&(flags&1)){
                 ++summary.scannable;

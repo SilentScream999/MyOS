@@ -1,5 +1,18 @@
 # Networking
 
+## Shared wireless interface service (ABI 41)
+
+Settings -> Network now includes Wi-Fi discovery, masked local password entry,
+connect/disconnect and Use Ethernet; the taskbar has Wi-Fi status and controls.
+The standalone Wi-Fi Setup entry is retired. The dedicated userspace Wi-Fi service handles
+CCMP, rekey and bounded reconnects independently of Settings. The kernel
+selects the shared IPv4/DHCP/DNS/socket services only after authentication.
+Wi-Fi uses volatile DHCP and preserves the saved Ethernet profile. Switching
+back restores Ethernet and invalidates older transports. Passwords/PMKs are
+RAM-only; saved credentials are the agreed next stage after this integration.
+The bounded E470 encrypted-data trial passed; this combined persistent candidate
+still needs E470 DNS/HTTPS, reconnect, radio and Sleep/wake validation.
+
 Networking selects one Ethernet adapter: RTL8139 in QEMU or the experimental
 RTL8168GU backend (PCI `10ec:8168`, runtime XID `509` / MAC version 42) for the E470.
 Physical initialization and a 1000 Mbps full-duplex link are confirmed, and basic
@@ -76,10 +89,12 @@ firmware/paging, replay, regulatory discovery and DMA shutdown on the physical
 E470 on 2026-12-15. ABI 35 adds `net wifi scan CA`, one bounded passive scan
 including those accepted startup steps. The owner confirmed passive scanning,
 local results and DMA shutdown passed on the E470 on 2026-12-15. The firmware
-still reports world/zero active candidates; resolve the regulatory TX gate
-before attempting secure joining.
+now selects CA through the ABI 36 three-pass passive survey, using the actual
+firmware Wi-Fi location source. Joint firmware/NVM active permission and 20 MHz
+support were confirmed for channels 1–11. ABI 37 adds a bounded authentication/
+association/deauthentication trial; the owner confirmed it passed on the E470, including session protection, all management TX completions and verified shutdown. The owner also confirmed the ABI 38 WPA2 trial passed, including key-install confirmation, M4 and shutdown. ABI 39 adds a bounded encrypted DHCP/gateway-ARP check through the native Wi-Fi Setup app. It reuses private instances of the existing IPv4 stack and services, without selecting a public wireless interface or changing Ethernet profiles. The physical E470 report confirms encrypted DHCP/gateway ARP passed, including associated-MAC/quota/protection release and verified shutdown. Persistent connections and rekey remain pending. Selection uses a frozen owner-only snapshot; credentials and keys stay in app RAM.
 `net wifi networks` reads the private snapshot in the requesting Terminal;
-`net wifi` contains metadata only. Joining and network traffic remain pending.
+`net wifi` contains metadata only. Persistent connections, rekey and public wireless interface selection remain pending.
 Other adapters retain wired selection. See [Wi-Fi bring-up](WIFI.md) for scope and physical validation.
 
 `net reset` queues a bounded hardware reconnect while preserving the current

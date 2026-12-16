@@ -104,6 +104,9 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
         lines = []
         for directory in ('bin', 'apps', 'etc', 'home', 'share', 'share/fonts', 'share/icons', 'share/samples', 'share/system', 'home/Applications', 'tmp', 'run', 'dev', 'mnt'):
             lines.append('mkdir /' + directory)
+        # Wi-Fi controls now live in Settings. Retire only the two reserved
+        # installation paths; never enumerate or remove user applications.
+        lines.extend(('retire /bin/wifi_check.wiz', 'retire /share/samples/wifi_check.wiz'))
 
         def put(target, content, default=False):
             source = work / ('asset-' + str(len(lines)))

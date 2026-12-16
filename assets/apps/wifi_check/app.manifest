@@ -1,0 +1,7 @@
+id=wifi_check
+name=Wi-Fi Setup
+version=1.0.0
+abi=39
+type=gui
+icon=wifi_check
+description=Check WPA2-Personal authentication and encrypted DHCP on supported Intel Wi-Fi.

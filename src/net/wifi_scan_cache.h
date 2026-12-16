@@ -4,7 +4,8 @@
 #include "../core/network_abi.h"
 namespace net::wifi {
 // The caller serializes access. Worker writes occur only while state is BUSY;
-// results are released only after verified hardware shutdown.
+// Pure scan jobs release results after verified shutdown. A managed trial may
+// publish a frozen snapshot for private selection while firmware is running.
 struct ScanCache {
     ScanTable table;
     uint32_t owner=0,generation=1,state=NET_WIFI_SCAN_IDLE;
@@ -25,7 +26,7 @@ struct ScanCache {
             for(unsigned i=0;i<6;++i)response.entry.bssid[i]=bss.bssid[i];
             response.entry.ssid_length=bss.ssid_length;response.entry.security=(uint8_t)bss.security;
             response.entry.channel=bss.channel;response.entry.signal_dbm=bss.signal_dbm;
-            response.entry.flags=bss.hidden?NET_WIFI_BSS_HIDDEN:0;
+            response.entry.flags=(bss.hidden?NET_WIFI_BSS_HIDDEN:0)|(bss.initial_join_allowed?NET_WIFI_BSS_INITIAL_JOIN:0);
         }
         request=response;return 0;
     }

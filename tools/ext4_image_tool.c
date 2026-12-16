@@ -69,6 +69,14 @@ int main(int argc, char **argv) {
             if (exists == EOK) rc = (mode & 0170000) == 0040000 ? EOK : EINVAL;
             else if (exists == ENOENT) rc = ext4_dir_mk(path);
             else rc = exists;
+        } else if (fields == 2 && !strcmp(op, "retire") &&
+                   (!strcmp(path, "/bin/wifi_check.wiz") || !strcmp(path, "/share/samples/wifi_check.wiz"))) {
+            uint32_t mode;
+            int exists = ext4_mode_get(path, &mode);
+            if (exists == ENOENT) rc = EOK;
+            else if (exists != EOK) rc = exists;
+            else if ((mode & 0170000) != 0100000) rc = EINVAL;
+            else rc = ext4_fremove(path);
         } else if (fields == 3 && (!strcmp(op, "put") || !strcmp(op, "seed"))) {
             rc = put(path, source, !strcmp(op, "seed"));
         } else rc = EINVAL;

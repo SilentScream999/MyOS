@@ -10,7 +10,9 @@ enum class Security:uint8_t {open,legacy,other_rsn,wpa2_ccmp,management_protecti
 struct Bss {
     uint8_t bssid[6]{},ssid[32]{};unsigned ssid_length=0,channel=0;
     int signal_dbm=0;uint16_t capabilities=0;Security security=Security::open;
-    bool hidden=true;uint64_t seen_ms=0;
+    bool hidden=true;uint64_t seen_ms=0;uint16_t advertised_country=0,beacon_interval=0;
+    uint8_t rates[12]{},rate_count=0,dtim_period=0,dtim_count=0,rsn_ie[258]{};unsigned rsn_bytes=0;
+    bool unsupported_basic_rate=false,initial_join_allowed=false;
 };
 inline bool suite(const uint8_t* p,unsigned type){return p[0]==0&&p[1]==15&&p[2]==172&&p[3]==type;}
 inline bool rsn(const uint8_t* p,unsigned bytes,Security& security){
@@ -42,7 +44,8 @@ inline bool parse_beacon(const uint8_t* frame,unsigned bytes,unsigned radio_chan
     unsigned any=0;for(unsigned i=0;i<6;++i){any|=frame[16+i];if(frame[10+i]!=frame[16+i])return false;}
     if(!any||(frame[16]&1)||!word(frame+32))return false;
     unsigned capabilities=word(frame+34);if(!(capabilities&1)||(capabilities&2))return false;
-    bool ssid=false,rsn_seen=false,ds=false,ht=false;unsigned channel=radio_channel,ies=0;
+    result.beacon_interval=word(frame+32);
+    bool ssid=false,rsn_seen=false,ds=false,ht=false,country_seen=false;unsigned channel=radio_channel,ies=0;
     result.security=capabilities&16?Security::legacy:Security::open;
     for(unsigned at=36;at<bytes;){
         if(++ies>128||bytes-at<2)return false;
@@ -53,8 +56,27 @@ inline bool parse_beacon(const uint8_t* frame,unsigned bytes,unsigned radio_chan
             for(unsigned i=0;i<length;++i){result.ssid[i]=p[i];if(p[i])result.hidden=false;}
         }else if(kind==48){
             if(rsn_seen||!(capabilities&16)||!rsn(p,length,result.security))return false;rsn_seen=true;
+            result.rsn_ie[0]=48;result.rsn_ie[1]=length;for(unsigned i=0;i<length;++i)result.rsn_ie[2+i]=p[i];result.rsn_bytes=length+2;
+        }else if(kind==1||kind==50){
+            const uint8_t known[12]={2,4,11,22,12,18,24,36,48,72,96,108};
+            if(!length||(kind==1&&length>8))result.unsupported_basic_rate=true;
+            for(unsigned i=0;i<length;++i){bool supported=false;for(unsigned j=0;j<12;++j)supported|=(p[i]&127)==known[j];
+                if(!supported){if(p[i]&128)result.unsupported_basic_rate=true;continue;}
+                unsigned at=0;while(at<result.rate_count&&(result.rates[at]&127)!=(p[i]&127))++at;
+                if(at<result.rate_count)result.rates[at]|=p[i]&128;
+                else if(result.rate_count<12)result.rates[result.rate_count++]=p[i];
+            }
+        }else if(kind==5){
+            if(length>=4&&p[1]&&p[0]<p[1]){result.dtim_count=p[0];result.dtim_period=p[1];}
         }else if(kind==3){
             if(ds||length!=1||!p[0]||p[0]>14||p[0]!=radio_channel)return false;ds=true;channel=p[0];
+        }else if(kind==7){
+            // Diagnostic only: an AP's unauthenticated Country IE never grants
+            // transmission permission or becomes a firmware MCC source.
+            if(country_seen){result.advertised_country=0;continue;}country_seen=true;
+            bool letters=length>=6&&p[0]>='A'&&p[0]<='Z'&&p[1]>='A'&&p[1]<='Z';
+            bool padding=length>=6&&((length-3)%3==0||((length-3)%3==1&&!p[length-1]));
+            if(letters&&padding&&(p[2]==' '||p[2]=='I'||p[2]=='O')&&!(p[0]=='Z'&&p[1]=='Z'))result.advertised_country=(uint16_t)((p[0]<<8)|p[1]);
         }else if(kind==61){
             if(ht||length<22||p[0]!=radio_channel)return false;ht=true;channel=p[0];
         }

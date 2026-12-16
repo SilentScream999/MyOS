@@ -5,7 +5,9 @@
 #include "dhcp.h"
 #include "dns.h"
 namespace net {
+struct DhcpCounts {unsigned replies=0,offers=0,acks=0,naks=0,conflicts=0;};
 struct Services {
+    DhcpCounts dhcp_counts{};
     Stack* network=nullptr;UdpEndpoints udp;
     void* neighbor_context=nullptr;bool (*neighbor_wanted)(void*,uint32_t)=nullptr;
     struct Neighbor {uint32_t address=0;uint8_t mac[6]{};uint64_t until=0;} neighbors[8];
@@ -14,6 +16,7 @@ struct Services {
     struct Cache {char name[254]{};uint32_t address=0;uint64_t until=0;} cache[8];
     unsigned next_cache=0,next_neighbor=0;uint32_t rng=1,generation=0,dns_server=0,dns_queries=0,dns_hits=0,tx_dropped=0;
     bool automatic=false,connected=false;DhcpState dhcp_state=DhcpOff;
+    bool wireless=false,unicast_offer=false;
     uint32_t xid=0,dhcp_server=0;unsigned dhcp_attempts=0,probes=0;
     uint64_t now=0,dhcp_next=0,lease_started=0,expires=0,renew_at=0,rebind_at=0;
     DhcpOptions offered;
@@ -38,9 +41,9 @@ struct Services {
         clear_routes();++generation;
     }
     void discover(){
-        dhcp_state=DhcpSelecting;xid=random();offered={};dhcp_attempts=0;dhcp_next=now;send_dhcp();
+        dhcp_state=DhcpSelecting;xid=random();offered={};unicast_offer=false;dhcp_attempts=0;dhcp_next=now;send_dhcp();
     }
-    void enable_dhcp(uint64_t clock){now=clock;automatic=true;clear_configuration(ConfigurationChanged);
+    void enable_dhcp(uint64_t clock){now=clock;automatic=true;dhcp_counts={};clear_configuration(ConfigurationChanged);
         if(connected)discover();else dhcp_state=DhcpLinkWait;
     }
     bool configure(uint32_t address,uint32_t mask,uint32_t gateway){
@@ -83,6 +86,7 @@ struct Services {
         now=network->now;
         if(dhcp_state==DhcpProbing&&!same(hardware,network->mac,6)&&
            (source==offered.offered||(!source&&target==offered.offered))){
+            ++dhcp_counts.conflicts;
             unsigned length=dhcp_message(scratch,4,xid,network->mac,0,offered.offered,offered.server);
             clear_configuration(ConfigurationChanged);queue(0,0xffffffff,68,67,scratch,length,1);
             dhcp_state=DhcpBackoff;dhcp_next=now+10000;return;
@@ -108,6 +112,9 @@ struct Services {
         bool renewing=dhcp_state==DhcpRenewing||dhcp_state==DhcpRebinding;
         unsigned length=dhcp_message(scratch,dhcp_state==DhcpSelecting?1:3,xid,network->mac,
             renewing?network->address:0,dhcp_state==DhcpRequesting?offered.offered:0,dhcp_state==DhcpRequesting?offered.server:0);
+        // Keep DISCOVER/REQUEST broadcast, but alternate the reply preference
+        // on Wi-Fi retries. Start REQUEST with the mode that got an offer.
+        if(wireless&&!renewing&&((dhcp_attempts&1u)!=unicast_offer))put16(scratch+10,0);
         queue(renewing?network->address:0,dhcp_state==DhcpRenewing?dhcp_server:0xffffffff,68,67,scratch,length,1);
         ++dhcp_attempts;unsigned shift=dhcp_attempts>4?4:dhcp_attempts-1;dhcp_next=now+(1000ull<<shift);
         if(renewing){uint64_t boundary=dhcp_state==DhcpRenewing?rebind_at:expires;
@@ -127,16 +134,18 @@ struct Services {
     }
     void dhcp_receive(uint32_t source,const uint8_t* data,unsigned length){
         if(!automatic||!connected||dhcp_state==DhcpOff||dhcp_state==DhcpBound||dhcp_state==DhcpProbing||dhcp_state==DhcpBackoff||dhcp_state==DhcpLinkWait)return;
+        ++dhcp_counts.replies;
         auto options=dhcp_options(data,length,xid,network->mac);
         if(!options.valid||(!get32(data+24)&&source!=options.server))return;
         if(dhcp_state==DhcpSelecting){
             if(options.type!=2||!unicast(options.offered)||!valid_config(options.offered,options.mask,options.router))return;
+            ++dhcp_counts.offers;unicast_offer=wireless&&dhcp_attempts&&!(dhcp_attempts&1u);
             offered=options;dhcp_state=DhcpRequesting;dhcp_attempts=0;send_dhcp();return;
         }
         if(dhcp_state!=DhcpRequesting&&dhcp_state!=DhcpRenewing&&dhcp_state!=DhcpRebinding)return;
         uint32_t expected=dhcp_state==DhcpRequesting?offered.server:dhcp_server;
         if(dhcp_state!=DhcpRebinding&&options.server!=expected)return;
-        if(options.type==6){clear_configuration(ConfigurationChanged);dhcp_state=DhcpBackoff;dhcp_next=now+1000;return;}
+        if(options.type==6){++dhcp_counts.naks;clear_configuration(ConfigurationChanged);dhcp_state=DhcpBackoff;dhcp_next=now+1000;return;}
         if(options.type!=5||!options.lease)return;
         if(!options.offered)options.offered=network->address;
         if(dhcp_state==DhcpRequesting&&options.offered!=offered.offered)return;
@@ -145,7 +154,7 @@ struct Services {
         // Router omission on renew retains the existing route.
         if(!options.router)options.router=dhcp_state==DhcpRequesting?offered.router:network->gateway;
         if(!valid_config(options.offered,options.mask,options.router)||(options.dns&&!unicast(options.dns)))return;
-        offered=options;lease_started=now;cancel_kind(1);
+        ++dhcp_counts.acks;offered=options;lease_started=now;cancel_kind(1);
         if(network->address==offered.offered){apply_lease();return;}
         clear_configuration(ConfigurationChanged);dhcp_state=DhcpProbing;probes=0;dhcp_next=now;
     }
@@ -197,7 +206,7 @@ struct Services {
             }else if(now>=dhcp_next){
                 if(dhcp_state==DhcpBackoff)discover();
                 else if(dhcp_state==DhcpSelecting||dhcp_state==DhcpRequesting){
-                    if(dhcp_attempts>=4){cancel_kind(1);dhcp_state=DhcpBackoff;dhcp_next=now+30000;}else send_dhcp();
+                    if(dhcp_attempts>=4){cancel_kind(1);dhcp_state=DhcpBackoff;dhcp_next=now+(wireless?5000:30000);}else send_dhcp();
                 }else if(dhcp_state==DhcpRenewing||dhcp_state==DhcpRebinding)send_dhcp();
             }
         }

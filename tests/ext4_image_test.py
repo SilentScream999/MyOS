@@ -50,6 +50,8 @@ def main():
             ('/home/custom.raw', b'personal wallpaper'),
             ('/etc/icons.cfg', b'personal-theme\n'),
             ('/share/icons/hicolor/32x32/apps/terminal.png', b'personal PNG replacement'),
+            ('/bin/wifi_check.wiz', b'retired system Wi-Fi trial'),
+            ('/share/samples/wifi_check.wiz', b'retired system Wi-Fi sample'),
         )):
             asset = work / f'personal-{i}'
             asset.write_bytes(content)
@@ -98,6 +100,9 @@ def main():
         (doom_data / 'freedoom1.wad').write_bytes(b'updated optional IWAD')
 
         partition.write_bytes(install_ext4(data, root))
+        for retired in ('/bin/wifi_check.wiz', '/share/samples/wifi_check.wiz'):
+            status=subprocess.check_output(['debugfs','-R','stat '+retired,str(partition)],stderr=subprocess.STDOUT,text=True)
+            assert 'File not found' in status,('retired system app retained',retired)
         assert timestamps('/home/saved.txt')==personal_times
         assert read('/bin/init.elf') == b'new shell'
         assert read('/share/doom/freedoom1.wad') == b'updated optional IWAD'

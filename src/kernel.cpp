@@ -29,6 +29,39 @@ extern "C" void* wyzar_ext4_realloc(void* p, size_t n) { return krealloc(p, n); 
 extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "fs/tar.h"
 #include "core/exec.h"
+
+extern "C" const uint8_t wifi_service_image[];
+static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
+    if(size!=sizeof(NetworkWifiStart)||!user_memory::user_range(buffer,size,false))return -1;
+    auto* request=(const NetworkWifiStart*)buffer;
+    const unsigned pid=g_current_task->pid;
+    auto valid=[&](){
+        return request->version==1&&!request->reserved&&wifi::busy&&wifi::requested_connection&&
+            !wifi::stop_requested&&wifi::session.owner==pid&&wifi::scan_cache.owner==pid&&
+            wifi::session.state==NET_WIFI_SESSION_SELECTING&&wifi::chosen_index==-2&&
+            wifi::scan_cache.state==NET_WIFI_SCAN_READY&&request->generation==wifi::session.generation&&
+            request->generation==wifi::scan_cache.generation&&
+            request->index<wifi::scan_cache.table.count&&wifi::scan_cache.table.entries[request->index].initial_join_allowed;
+    };
+    {IrqSpinGuard guard(wifi::boot_lock);if(!valid())return -3;}
+    NetworkWifiStart* slot=nullptr;
+    Task* service=execve_memory(wifi_service_image,&slot);
+    if(!service)return -4;
+    strcpy(service->executable,"/share/system/wifi-service");
+    service->gui_app=true;
+    bool accepted=false;
+    // Loading the image can yield. Recheck the epoch before moving ownership.
+    // A cancelled launch receives an empty slot and exits immediately.
+    {IrqSpinGuard guard(wifi::boot_lock);
+        if(valid()){
+            net::copy(slot,request,sizeof(*slot));
+            wifi::session.owner=wifi::scan_cache.owner=service->pid;
+            accepted=true;
+        }
+        scheduler_add_task(service);
+    }
+    return accepted?0:-3;
+}
 #include "gui/graphics.h"
 #include "gui/wm.h"
 #include "drivers/intel_gpu.h"
@@ -426,6 +459,7 @@ static void process_exit_ui(pid_t pid) {
 }
 
 static char desktop_launch_paths[8][256];
+static char desktop_launch_documents[8][256];
 static unsigned desktop_launch_head=0,desktop_launch_tail=0;
 static Task* desktop_launcher_tasks[3]{};
 static bool desktop_launcher_waiting[3]{};
@@ -444,10 +478,11 @@ static void desktop_menu_power(int action){
     wm_menu_close();
     desktop_queue_power(action);
 }
-static bool desktop_queue_launch(const char* path) {
+static bool desktop_queue_launch(const char* path,const char* document=nullptr) {
     TtyIrqGuard guard;unsigned next=(desktop_launch_head+1)%8;
     if(next==desktop_launch_tail||!path||strlen(path)>=256)return false;
-    strcpy(desktop_launch_paths[desktop_launch_head],path);desktop_launch_head=next;
+    strcpy(desktop_launch_paths[desktop_launch_head],path);
+    if(document&&strlen(document)<256)strcpy(desktop_launch_documents[desktop_launch_head],document);else desktop_launch_documents[desktop_launch_head][0]=0;desktop_launch_head=next;
     desktop_wake_launchers();
     return true;
 }
@@ -523,13 +558,13 @@ static void desktop_launch_worker() {
     // USB reads must be preemptible, including the first queued launch.
     __asm__ volatile("sti" ::: "memory");
     unsigned worker=0;while(worker<3&&desktop_launcher_tasks[worker]!=g_current_task)++worker;
-    for(;;){char path[256];int power=0;
+    for(;;){char path[256],document[256];int power=0;
         {TtyIrqGuard guard;
             while(desktop_launch_head==desktop_launch_tail&&!desktop_power_action){desktop_launcher_waiting[worker]=true;g_current_task->state=TaskState::BLOCKED;g_current_task->wake_at_tick=0;
                 schedule();if(g_current_task->state==TaskState::BLOCKED)scheduler_idle_halt();}
             desktop_launcher_waiting[worker]=false;
             power=desktop_power_action;desktop_power_action=0;
-            if(!power){strcpy(path,desktop_launch_paths[desktop_launch_tail]);desktop_launch_tail=(desktop_launch_tail+1)%8;}
+            if(!power){strcpy(path,desktop_launch_paths[desktop_launch_tail]);strcpy(document,desktop_launch_documents[desktop_launch_tail]);desktop_launch_tail=(desktop_launch_tail+1)%8;}
         }
         // Filesystem shutdown may sleep; never run it in the pointer handler.
         if(power==MENU_SHUTDOWN){sys_shutdown();continue;}
@@ -541,7 +576,7 @@ static void desktop_launch_worker() {
             acpi_s1::sleep();
             continue;
         }
-        bool gui=false;if(launch_program(path,true,&gui)<0)print((char*)"[launcher] App launch failed.");
+        bool gui=false;if(launch_program(path,true,&gui,document[0]?document:nullptr)<0)print((char*)"[launcher] App launch failed.");
     }
 }
 
@@ -1322,6 +1357,7 @@ void compositor_thread_main() {
         if (now_refresh - last_clock_tick > tsc_hz / 4) {
             last_clock_tick = now_refresh;
             if (rtc_poll()) wm_clock_damage();
+            {NetworkWifiStatus state{};state.version=1;wifi::public_status(state,&wm_wifi_address_ready);wm_wifi_status=state;wm_wifi_changed();}
             static uint64_t battery_revision=0;
             static bool battery_visible=false;
             if(battery_revision!=battery::revision){
@@ -1965,8 +2001,11 @@ extern "C" void kmain(void) {
 #if GPU_RENDER && GPU_TRACE
     trace_nvidia_power("GPU PCI power snapshot: boot");
 #endif
-    if(ethernet::ready)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
-    if(wifi::found)scheduler_add_task(task_create(wifi::service,16,"Wi-Fi firmware test"));
+    wm_wifi_present=wifi::found;wm_disconnect_wifi=[](){wifi::disconnect();};
+    wm_open_wifi_settings=[](){return desktop_queue_launch("/bin/settings.wiz","wifi");};
+    ethernet::wireless_hooks();
+    if(ethernet::ready||wifi::found)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
+    if(wifi::found)scheduler_add_task(task_create(wifi::service,16,"Wi-Fi driver"));
 #ifdef NETWORK_IRQ_TEST
     scheduler_add_task(task_create(network_irq_test::run,16,"Network IRQ test"));
 #endif

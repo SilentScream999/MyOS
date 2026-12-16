@@ -1,0 +1,107 @@
+#ifndef WYZAR_SETTINGS_WIFI_H
+#define WYZAR_SETTINGS_WIFI_H
+#ifndef NATIVE_HOST_TEST
+#define WYZAR_WIFI_UI
+#include "wifi_client.h"
+namespace wifi_view {
+namespace c=wifi_client;
+static unsigned visible_rows=8;
+static void initialize(native_wifi::Handshake& handshake,native_wifi::Frames& frames,native_wifi::Passphrase& password){
+    c::handshake=&handshake;c::frames=&frames;c::password=&password;c::persistent_mode=true;
+    c::crypto_ready=psa_crypto_init()==PSA_SUCCESS;
+    c::message=c::crypto_ready?"Find a network, then connect with its WPA2 password.":"Secure randomness is unavailable. Wi-Fi is disabled.";
+}
+static bool active(){return c::background_active();}
+static bool tick(){if(!c::password)return false;c::step();bool changed=c::dirty;c::dirty=false;return changed;}
+static void stop(){if(c::password){if(!c::delegated)c::cancel();c::forget();}}
+static void action(unsigned id,const NetworkWifiStatus& status){
+    if(id==0){if(c::stage==c::Selecting)c::start_check();else if(!status.busy&&c::crypto_ready){c::clear_private();c::forget();c::scan();}}
+    else if(id==1){c::call(NET_WIFI_DISCONNECT);c::clear_private();c::forget();c::stage=c::Idle;c::message="Disconnecting Wi-Fi...";}
+    else if(id==2){if(c::page)--c::page;}
+    else if(id==3){if((c::page+1)*visible_rows<c::group_count)++c::page;}
+    c::dirty=true;
+}
+static void draw(NativeSurface& s,int x,int y,int w,const NetworkWifiStatus& status,unsigned dhcp){
+    visible_rows=s.h<620?5:8;
+    s.text(x+16,y+12,"Wi-Fi",0xffeeebf8,x+w-16,18);
+    s.text(x+16,y+40,"Canada  |  WPA2-Personal  |  2.4 GHz",0xffb9aecb,x+w-16,12);
+    if(status.selected&&status.ssid_length){NetworkWifiScanEntry row{};row.ssid_length=status.ssid_length>32?32:status.ssid_length;
+        for(unsigned i=0;i<row.ssid_length;++i)row.ssid[i]=status.ssid[i];char name[129];c::label(row,name);
+        s.text(x+16,y+62,name,0xff99d5b7,x+w-16,12);
+    }else s.text(x+16,y+62,c::stage==c::Selecting?"Choose a network":c::stage==c::Scanning?"Finding networks...":status.busy?"Connecting...":status.available?"Disconnected":"No supported wireless adapter",0xffb9aecb,x+w-16,12);
+    for(unsigned slot=0;slot<visible_rows;++slot){unsigned i=c::page*visible_rows+slot;if(i>=c::group_count)break;
+        if(c::stage==c::Selecting&&i==c::selected)s.rounded(x+12,y+88+slot*25,w-24,24,4,0xff403451);
+        char name[129];c::label(c::rows[c::groups[i].representative],name);bool allowed=c::groups[i].connection_candidate!=UINT32_MAX;
+        s.text(x+20,y+93+slot*25,name,allowed?0xffeeebf8:0xff82788f,x+w-180,12);
+        if(c::groups[i].members>1)s.text(x+w-174,y+93+slot*25,"Multiple APs",0xffb9aecb,x+w-94,12);
+        char signal[24]="-";int level=c::rows[c::groups[i].representative].signal_dbm;native_number(level<0?-level:level,signal+1);unsigned end=native_length(signal);native_copy(signal+end,sizeof(signal)-end," dBm");
+        s.text(x+w-88,y+93+slot*25,allowed?signal:"Unsupported",0xffb9aecb,x+w-12,12);
+    }
+    int controls=y+88+visible_rows*25+8;
+    auto ring=[&](unsigned focus,int bx,int by,int bw){if(c::keyboard_focus&&c::focus==focus)s.rounded(bx-2,by-2,bw+4,34,6,0xffb69bd9);};
+    ring(4,x+16,controls,86);ring(5,x+110,controls,70);
+    tool_button(s,x+16,controls,86,"Previous",c::stage==c::Selecting&&c::page);
+    tool_button(s,x+110,controls,70,"Next",c::stage==c::Selecting&&(c::page+1)*visible_rows<c::group_count);
+    char mask[64];c::password->mask(mask);c::password_view.position=c::password->position();c::password_view.anchor=c::password->anchor();
+    // Native text helpers use the full surface width; keep the field within
+    // the Settings content area with explicit drawing and masked text only.
+    s.text(x+16,controls+46,"Password",0xffb9aecb,x+w-16,12);
+    s.rounded(x+16,controls+64,w-32,30,5,c::focus==1?0xff6a537d:0xff302a3a);
+    if(c::stage==c::Selecting&&c::focus==1)c::password_view.draw(s,x+26,controls+72,x+w-26,mask,false,12,0xffeeebf8,0xff6a537d);
+    else s.text(x+26,controls+72,mask,0xffeeebf8,x+w-26,12);native_wifi::erase(mask,sizeof(mask));
+    bool can_connect=c::crypto_ready&&((!status.busy&&(c::stage==c::Idle||c::stage==c::Finished||c::stage==c::Failed))||c::stage==c::Selecting);
+    ring(2,x+16,controls+106,126);ring(3,x+154,controls+106,104);ring(6,x+270,controls+106,112);
+    tool_button(s,x+16,controls+106,126,c::stage==c::Selecting?"Connect":"Find networks",can_connect);
+    tool_button(s,x+154,controls+106,104,"Disconnect",status.busy);
+    tool_button(s,x+270,controls+106,112,"Use Ethernet",status.selected);
+    const char* detail=c::message;
+    if(status.selected){
+        c::delegated=true;
+        NetworkWifiDataInfo data{};data.dhcp_state=dhcp;
+        if(dhcp==net::DhcpBound)data.flags=NET_WIFI_DATA_DHCP_BOUND;
+        c::address_progress(data);detail=c::message;
+    }else if(c::delegated){
+        detail=status.busy?"Connecting...":status.error?"Connection failed. Find networks to try again.":"Disconnected.";
+    }
+    s.text(x+16,controls+150,detail,0xffb9aecb,x+w-16,12);
+    s.text(x+16,controls+172,"Passwords stay in memory for this session.",0xffb9aecb,x+w-16,12);
+}
+static void click(int px,int py,int x,int y,int w,const NetworkWifiStatus& status){
+    c::keyboard_focus=false;
+    int controls=y+88+visible_rows*25+8;
+    if(c::stage==c::Selecting&&py>=y+88&&py<y+88+(int)visible_rows*25){unsigned i=c::page*visible_rows+(py-y-88)/25;
+        if(i<c::group_count&&c::groups[i].connection_candidate!=UINT32_MAX){c::selected=i;c::focus=0;}}
+    else if(tool_hit(px,py,x+16,controls+64,w-32,30))c::focus=1;
+    else if(tool_hit(px,py,x+16,controls+106,126,30))action(0,status);
+    else if(tool_hit(px,py,x+154,controls+106,104,30))action(1,status);
+    else if(tool_hit(px,py,x+270,controls+106,112,30)&&status.selected){NetworkInterfaceRequest request{1,NET_INTERFACE_ETHERNET,{0,0}};c::call(NET_INTERFACE_SELECT,&request,sizeof(request));c::forget();}
+    else if(tool_hit(px,py,x+16,controls,86,30))action(2,status);
+    else if(tool_hit(px,py,x+110,controls,70,30))action(3,status);
+}
+static bool key(const NativeEvent& e,const NetworkWifiStatus& status){
+    c::keyboard_focus=true;
+    if(e.key==9){c::focus=(c::focus+((e.mods&2)?9:1))%10;return true;}
+    if(e.key==27){if(c::stage==c::Selecting||c::stage==c::Scanning)action(1,status);return true;}
+    if(e.key=='\r'||e.key=='\n'||(e.key==' '&&c::focus!=1)){
+        if(c::focus>=7)return false;
+        if(c::focus==6){NetworkInterfaceRequest request{1,NET_INTERFACE_ETHERNET,{0,0}};c::call(NET_INTERFACE_SELECT,&request,sizeof(request));c::forget();}
+        else action(c::focus==3?1:c::focus==4?2:c::focus==5?3:0,status);return true;
+    }
+    if(c::stage==c::Selecting&&c::focus==1){c::password->key(e.key,e.mods);c::password_view.cursor.reset(c::frame++);return true;}
+    if(c::stage==c::Selecting&&(e.key==0x1041||e.key==0x1042)){
+        unsigned step=e.key==0x1041?c::group_count-1:1;
+        for(unsigned i=0;i<c::group_count;++i){c::selected=(c::selected+step)%c::group_count;if(c::groups[c::selected].connection_candidate!=UINT32_MAX)break;}
+        c::page=c::selected/visible_rows;return true;
+    }return false;
+}
+}
+#else
+namespace wifi_view {
+static bool active(){return false;}
+static bool tick(){return false;}
+static void draw(NativeSurface&,int,int,int,const NetworkWifiStatus&,unsigned){}
+static void click(int,int,int,int,int,const NetworkWifiStatus&){}
+static bool key(const NativeEvent&,const NetworkWifiStatus&){return false;}
+}
+#endif
+#endif

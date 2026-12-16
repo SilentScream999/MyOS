@@ -15,7 +15,7 @@ static void net_device_entry(NetDeviceWriter* w,const NetworkDevice* d){
     net_device_text(w,"&SUBSYS_");net_device_hex(w,((uint32_t)d->subsystem_device<<16)|d->subsystem_vendor,8);net_device_text(w,"&REV_");net_device_hex(w,d->revision,2);
     net_device_text(w,"\n  Class ");net_device_hex(w,d->base_class,2);net_device_hex(w,d->subclass,2);net_device_hex(w,d->prog_if,2);
     net_device_text(w," header ");net_device_hex(w,d->header_type,2);net_device_text(w," command ");net_device_hex(w,d->command,4);net_device_text(w," status ");net_device_hex(w,d->status,4);
-    net_device_text(w,"\n  Driver: ");net_device_text(w,d->driver==NET_BACKEND_RTL8139?"RTL8139":d->driver==NET_BACKEND_RTL8168?"RTL8168GU":"unbound");
+    net_device_text(w,"\n  Driver: ");net_device_text(w,d->driver==NET_BACKEND_RTL8139?"RTL8139":d->driver==NET_BACKEND_RTL8168?"RTL8168GU":d->driver==NET_BACKEND_IWL8265?"Intel 8265":"unbound");
     net_device_text(w,d->flags&NET_DEVICE_ACTIVE?" (selected)\n":" (not selected)\n");
     net_device_text(w,"  IRQ line ");net_device_number(w,d->interrupt_line);net_device_text(w," pin ");net_device_number(w,d->interrupt_pin);
     net_device_text(w,"; PM ");if(d->pm_cap){net_device_text(w,"D");net_device_number(w,d->pm_state);net_device_text(w," @");net_device_hex(w,d->pm_cap,2);
@@ -34,7 +34,7 @@ static void net_device_entry(NetDeviceWriter* w,const NetworkDevice* d){
     }net_device_text(w,"\n");
 }
 typedef int64_t (*NetDeviceRead)(NetworkDeviceQuery*);
-static const char* net_adapter_name(unsigned backend){return backend==NET_BACKEND_RTL8139?"RTL8139":backend==NET_BACKEND_RTL8168?"RTL8168":"none";}
+static const char* net_adapter_name(unsigned backend){return backend==NET_BACKEND_RTL8139?"RTL8139":backend==NET_BACKEND_RTL8168?"RTL8168":backend==NET_BACKEND_IWL8265?"Intel 8265":"none";}
 static const char* net_interrupt_name(unsigned mode){return mode==NET_IRQ_MSI?"MSI":mode==NET_IRQ_PIC?"PIC":"polling";}
 static int net_device_runtime_append(char* output,unsigned capacity,unsigned length,const NetworkRuntimeInfo* info){
     if(!output||length>=capacity)return -2;if(!info||info->version!=NET_RUNTIME_VERSION)return -1;

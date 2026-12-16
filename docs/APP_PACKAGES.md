@@ -1,5 +1,11 @@
 # App packages (`.wiz`)
 
+Settings now requires ABI 41 and includes Wi-Fi controls and its isolated
+userspace security runtime, with TF-PSA/Mbed TLS/protocol notices in package data.
+The Wi-Fi Setup catalog entry is retired; its code/package serves private
+integration fixtures only. Production image refresh removes the old reserved
+installation paths while preserving user files and settings.
+
 A `.wiz` is **one file that is a complete app**: the program, its name, version,
 icons and any bundled data. Copy it anywhere and it runs. Optionally install it
 so it lives in the Start menu permanently.
@@ -117,12 +123,25 @@ ABI 34 adds `NET_WIFI_RUNTIME` for the explicit calibration/operational firmware
 checkpoint; apps using action 22 should declare `abi=34`.
 ABI 35 adds `NET_WIFI_SCAN` and `NET_WIFI_SCAN_GET` for a bounded passive scan
 and process-owned RAM results. Existing app minimums remain unchanged.
+ABI 36 adds `NET_WIFI_SURVEY` (action 25), reusing the 8-byte version-1 CA request.
+ABI 37 adds `NET_WIFI_ASSOCIATE` (26), the 16-byte version-1 generation/index
+selection `NET_WIFI_CHOOSE` (27), and no-buffer `NET_WIFI_STOP` (28). Association
+selection uses a frozen process-owned snapshot while firmware remains running.
+It is a management-only trial, not a connected network interface.
+ABI 38 adds owner-only WPA2 trial actions 29-33 and the native `wifi_check.wiz`
+(**Wi-Fi Setup**) package. Its masked local password entry and crypto contexts
+are RAM-only. Protocol and TF-PSA/Mbed TLS public notices ship inside the package.
+ABI 39 adds actions 34-39 for an encrypted DHCP/gateway-ARP trial: start,
+48-byte metadata, and four owner/generation-bound 1616-byte frame transfers.
+Wi-Fi Setup now requires ABI 39 and disconnects after this bounded check.
+Keys remain in app RAM; the kernel receives encrypted radio frames and verified
+Ethernet frames. ABI 40 adds persistent links and shared interface selection through Settings. ABI 41 adds the private Wi-Fi service handoff.
 HTTPS Download (`https.wiz`) declares ABI 31 and links its userspace TLS runtime.
 Its embedded public trust bundle is checksum-pinned; upstream TLS and Mozilla
 CA licenses/provenance are included as package data. No test CA/private keys or
 build-host trust settings are shipped. See [HTTPS Download](HTTPS.md).
-Settings requires ABI 28 for saved Ethernet profiles and also uses ABI 25 private
-image allocation. Its Network page shares live status and diagnostics with the
+Settings first required ABI 28 for saved Ethernet profiles and also uses ABI 25
+private image allocation. The current Wi-Fi-enabled package requires ABI 41. Its Network page shares live status and diagnostics with the
 terminal controls.
 Syscall 237 provides owned-window
 wallpaper staging/publication and bounded desktop capture/read/release; image

@@ -1,12 +1,148 @@
 # Wi-Fi bring-up
 
-Updated 2026-12-15. Wi-Fi is the active next networking project, authorized after
-the owner's successful physical E470 HTTPS/UI test. Wireless connectivity is
-not implemented yet. The inventory photo confirms Intel Dual Band Wireless-AC
+## Wi-Fi service (ABI 41)
+
+Settings owns discovery and password entry. Network action 44 checks the
+selecting PID, scan generation and eligible row before and after loading a
+fixed embedded userspace ELF. A 48-byte launch record transfers a derived
+PMK directly to the service stack. Both processes erase their handoff buffers.
+The service owns the scan and session until disconnect or final failure.
+Settings can exit while authentication, CCMP, renewal and reconnect continue.
+Nothing saves the PMK across a reboot.
+
+For live encrypted data, completed short/long retry-limit failures (0x82
+and 0x83 in the [Intel TX status table](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/fw/api/tx.h.html#363))
+count as lost packets. A successful completion clears the streak. The third
+consecutive loss ends the attempt and uses existing recovery after verified
+shutdown. No protected frame is resubmitted. Authentication, association,
+EAPOL, disconnect, malformed responses, timeouts and other errors stay strict.
+Check the failed frame type and status in the local report after recovery.
+
+The tray shows a slash when disconnected and fills arcs using the current
+signal sample. The popup displays a local network name and distinguishes
+address acquisition from a bound lease. Use Network Settings to choose a network.
+
+## Persistent connection history (ABI 40)
+
+The E470 owner confirmed a working ABI 40 connection and reported about 50%
+load on Core 0 and 50% compositor load on Core 1 while connected. Disconnecting
+or switching to Ethernet cleared both. The connected worker now drains one
+receive snapshot and sleeps without spinning for a millisecond first. Settings
+also paces routine UI updates independently of the packet loop. Compare idle
+load on the E470 with Settings open and closed, then check an HTTPS transfer.
+Find Networks separately drove the firmware worker to 97% CPU on the E470.
+Scan completion and the three 500 ms country notification windows now sleep
+between receive checks, using elapsed time for the deadlines. Waiting for
+network selection, the WPA2 exchange and the bounded data trial also use a
+single receive snapshot before sleeping. Measure the worker and compositor
+during discovery, while the list is open and after connecting. These changes
+still need physical CPU measurements.
+
+Settings uses the kernel monotonic tick for UI pacing and WPA2 deadlines.
+Clock action `PLATFORM_CLOCK_MONOTONIC_MS` takes zero buffer and size and
+returns elapsed milliseconds without reading the RTC. Older kernels fall back
+to the full clock query. Discovery and selection poll every 16 ms. Once the
+queues are idle for eight polls, the connection owner sleeps 8 ms between
+checks. Pending frames and authentication use the fast 1 ms loop.
+Once networking is established, a valid queue snapshot also confirms the
+session owner and generation. This avoids fetching session details on each
+idle wake. An invalid snapshot falls back to the session query immediately.
+For E470 comparisons, allow 30 seconds per sample with Settings closed and
+traffic quiet. Compare Rainbow open, closed, then open again. Note whether
+the change lasts beyond the first Task Manager refresh.
+
+The persistent driver publishes NETWORKING only after the interface is ready.
+After a retry, `net wifi` retains the last driver failure for this boot,
+including stage, command and EAPOL counts. This excludes explicit cancellations
+and cannot distinguish every userspace failure. Record the Settings message
+if a connection fails. Keep network names, addresses and credentials private.
+
+The E470 also reached DHCP backoff after WPA2 completed. Settings now shows
+offer, confirmation, conflict checking and retry states. Wi-Fi alternates the
+DHCP broadcast reply flag on retries and begins REQUEST with the latest
+DISCOVER preference. Exhausted Wi-Fi attempts wait five seconds before a new
+transaction. Ethernet retains its existing retry policy. The report counts
+replies reaching the client, accepted offers, ACKs, NAKs and conflicts since
+DHCP was enabled. Initial frame transmission failure allows one fresh attempt
+after verified shutdown. Firmware DMA and ALIVE waits yield during startup.
+Check scan responsiveness and address acquisition on the physical adapter.
+
+ABI 41 moves background work to the separate Wi-Fi service.
+The owner reads queue readiness through DATA_INFO before requesting frames.
+The radio worker polls every 6 ms when quiet, and the shared network service
+can sleep for 10 ms until incoming Ethernet data wakes it. Active traffic
+returns to shorter intervals. Measure idle CPU with the window closed.
+
+Sleep records a reconnect request before stopping the radio. The owner stays
+alive through automatic discovery even with no window. On the first request
+after wake the worker checks PCI identity, restores D0 and reclaims a cleared
+BAR only at its original address with decoding and bus mastering disabled.
+Failed preflight before DMA exposure permits a later attempt. Unverified DMA
+shutdown still blocks reuse. Test Sleep with Settings closed, wait for
+automatic reconnection and verify a download, then disconnect and rescan.
+
+Open **Settings -> Network -> Wi-Fi**, find networks, select an eligible row,
+enter the password locally and Connect. The taskbar Wi-Fi popup shows connection
+status and opens these Settings controls or disconnects. The separate Wi-Fi
+Setup catalog entry is retired. The historical trial app remains only a private
+test harness; image refresh removes its two reserved installation paths.
+
+Settings owns the private userspace security service. Closing its window keeps
+encryption, key renewal and reconnect processing alive. Another Settings window
+can inspect/disconnect the connection. Initial and renewed key installation
+precede acknowledgement; duplicate messages never reset CCMP packet numbers.
+The supplicant handles AP-initiated pairwise four-way renewal and encrypted
+GTK updates, with separate old/new receive state during transitions. It retains
+the PMK in private RAM only for renewal and bounded reconnect attempts. Manual
+disconnect/final failure clears it. Nothing saves a password or PMK to disk.
+
+Connecting explicitly selects Wi-Fi after authentication. The existing
+`Stack`/`Services`/`SocketTable` provide DHCP, DNS, diagnostics and native sockets;
+there is no second DHCP/TCP implementation. Switching interfaces invalidates
+old transports. Wi-Fi uses a volatile DHCP configuration; the saved Ethernet
+profile is preserved. **Use Ethernet** restores that profile and disconnects
+wireless. Ethernet profile editing is disabled while Wi-Fi is selected.
+Explicit disconnect or interface selection supersedes delayed retries from an
+older connection owner. Automatic starts check both owner and epoch atomically.
+`net reset` requests a clean RAM-only reconnect. `net wifi` updates connection
+fields at checkpoints; register fields remain a boot snapshot.
+
+The radio worker bounds individual operations while permitting an ongoing
+session, checks radio state, beacon loss and owner responsiveness, and verifies
+DMA stop on exit. Reconnect reuses owned DMA only after verified shutdown;
+uncertain shutdown blocks another attempt. Sleep requests stop before parking;
+the RAM-only owner can retry after wake. RF loss retries are bounded and rescan
+the same network for a permitted candidate; seamless roaming is not implemented.
+
+Validate on the E470: connect with Ethernet unplugged, acquire an address, use
+DNS/ping and HTTPS Download, close Settings and repeat, reopen Settings, then
+disconnect/reconnect and use Ethernet. Test Sleep/wake and a radio toggle with
+metadata-only reporting. Do not run a diagnostic firmware job before connecting
+on that boot. Pairwise/group renewal, persistent radio operation, reconnect and
+Sleep/wake still require physical evidence. Current support remains CA,
+WPA2-Personal/AES-CCMP and permitted 2.4 GHz channels 1-11 at 20 MHz.
+
+Software validation passed on 2026-12-15: host sanitizers/security and owner
+lifecycle tests; native Settings connection with GTK renewal/retry and replay
+rejection; shared encrypted DHCP/DNS/ping/TCP HTTP/UDP after closing Settings;
+Ethernet return/profile preservation; taskbar popup/Settings navigation; Ethernet
+profile persistence; existing three-NIC and socket/service regressions; ext4 app
+retirement/user-data preservation; syscall stack limits; stock ISO/USB boots.
+Production Settings/package/firmware/notices and USB archive CRC were verified,
+including the preserved +360-minute clock correction. These software checks do
+not replace physical Intel radio, rekey, reconnect and Sleep/wake acceptance.
+
+The owner requested saved credentials immediately after this Settings milestone,
+including Connect automatically and Forget network, with a deliberate storage
+and protection design. Broader reliability/hardware expansion follows that.
+
+Updated 2026-12-15. The checkpoints below record the earlier bring-up work.
+The ABI 40 candidate above extends the hardware-accepted initial trials.
+The inventory photo confirms Intel Dual Band Wireless-AC
 8265: `8086:24fd`, subsystem `8086:1130`, PCI revision `88` (hex). The photo stays
 outside the repository; only these model-level identifiers are retained.
 
-## Current checkpoint
+## Earlier controller checkpoints
 
 The existing `net devices` command in Start's Terminal reports the E470 WLAN
 controller's confirmed identity:
@@ -219,7 +355,8 @@ In the same Terminal, `net wifi networks` displays the private snapshot with
 escaped names, channel, signal and security classification. At most 32 rows
 remain in kernel RAM; another process cannot retrieve them. Rows are cleared
 on failed scans, Sleep, a new job, or when a departed owner is detected. Results
-are published only after verified DMA shutdown. The metadata report contains
+for standalone scans are published only after verified DMA shutdown. The
+association trial below publishes a frozen snapshot during selection. The metadata report contains
 counts/status only and never SSIDs, BSSIDs or credentials. Do not share the
 network-list output or use actual networks as public fixtures.
 
@@ -239,18 +376,158 @@ appear in the metadata report, without any station address.
 Zero results after a completed scan can also mean no visible AP in the subset.
 Secure joining and continuous wireless networking remain subsequent stages.
 
-The accepted scan still returned the world firmware domain and zero active
-channel candidates, including after a firmware-origin country notification.
-Before authentication/association or network TX, implement and validate the
-remaining location-aware regulatory flow and require a permitted channel from
-the NVM/firmware/host intersection. Do not force CA through a forged firmware
-location, test API or an unchecked AP Country IE. This result establishes
-passive discovery, not transmission permission or a working connection.
+The single-pass scan returned the world firmware domain and zero host active
+candidates. ABI 36 adds `net wifi survey CA`: three passive scans with distinct
+UIDs, a 500 ms notification interval after each, and a 14-second survey-phase
+deadline. The owner confirmed on the E470 that this flow selected firmware
+domain CA from its actual Wi-Fi source and yielded matching firmware/NVM
+active permission on channels 1–11 with 20 MHz support. The initial 5 GHz
+subset remained restricted. No country, BIOS/cellular source or test API was
+forged. This validates the regulatory discovery gate, not a wireless link.
 
-The diagnostic list keeps one row per BSSID. Repeated names across different
-access points/radios are therefore retained. A later user-facing list can group
-by raw SSID and compatible security while preserving individual candidates for
-selection; a shared name alone is not proof of a shared trusted network.
+Metadata now separates the conservative host candidate count from raw firmware
+valid/active, NVM active, firmware/NVM 20 MHz and restricted channel masks. Bits
+0–10 correspond to channels 1–11 and bits 11–14 to 36/40/44/48. Restricted is
+the union of radar, indoor-only and uniform-spreading flags. Country IE
+CA/other/absent counts are diagnostic only and never grant TX permission.
+
+The private cache keeps one row per BSSID. The terminal now groups exact raw
+SSID bytes with the supported WPA2 classification, shows the strongest signal
+and access-point count, and separately retains the strongest permitted initial
+2.4 GHz candidate for selection. Hidden/unsupported entries stay separate.
+Grouping does not prove a shared trusted network or implement roaming.
+
+## Managed association trial
+
+ABI 37 adds an explicit management-frame trial on a fresh boot:
+
+```text
+net wifi associate CA
+```
+
+After about 15 seconds, use `net wifi networks` in the same Terminal and then
+`net wifi choose <number>` for a permitted candidate. Do not run another Wi-Fi
+job first. Selection expires after 60 seconds; `net wifi stop` cancels it.
+This mode publishes a frozen, process-owned scan snapshot while firmware stays
+running for selection. Sleep is excluded until the worker stops. No identifier
+or passphrase is added to the metadata report.
+
+The selected candidate must satisfy the actual CA firmware map, both NVM and
+firmware VALID/ACTIVE/20 MHz flags, channel 1–11, and no radar/indoor/uniform
+requirements. It also needs supported PSK/CCMP RSN, a known legacy basic-rate
+set, a beacon interval of at least 16 TU and valid DTIM metadata. The worker
+initializes Smart FIFO, MAC/PHY/binding, an AP queue/station and bounded session
+protection. Three-segment management TX is matched to its exact queue/index
+before reusing the DMA buffer. Radio changes, AP status failures, malformed
+responses, timeouts, cancellation and owner departure stop the trial.
+
+The trial sends open 802.11 authentication and RSN association, validates AP
+identity/status/AID, then sends deauthentication and verifies DMA shutdown.
+It submits no WPA2 keys, EAPOL or network data and does not change the wired
+backend. Expected metadata includes authentication/association yes, completed
+management trial, no checkpoint error and DMA disabled. The owner confirmed
+this full management trial passed on the E470: session protection, open
+authentication, RSN association, three successful management transmissions,
+deauthentication and verified DMA shutdown. This is not a usable wireless
+connection yet.
+
+The first physical trial completed MAC setup and binding, then failed the
+session-protection reply checks before any management TX. DMA shutdown was
+verified. The revised candidate accepts a zero-status time-event acknowledgement,
+as upstream iwm does not use that field as scheduling proof, but still requires
+a matching, successful event-start notification before TX. Explicit error bits,
+wrong type/context, malformed replies, missing/failed starts and header failures
+remain rejected. New metadata reports only reply size, flags, status, event type,
+MAC context ID and a local rejection reason; no network identity is included.
+The subsequent physical run confirms the acknowledgement status is zero;
+the matching successful start and completed association validate this
+compatibility change. Raw reports and AP identifiers remain outside Git.
+
+## Historical WPA2 security foundation (ABI 38)
+
+The standalone UI described here is retired; use the ABI 41 Settings controls above.
+
+ABI 38 adds an owner-only, bounded WPA2 handshake trial. On a fresh boot, open
+**Wi-Fi Setup** from Start, choose **Find networks**, select a compatible network,
+enter its password locally and choose **Check password**. Finish selection
+within 60 seconds. Do not run a terminal firmware/scan job first. The initial
+target remains Canada, permitted 2.4 GHz channels 1-11 and WPA2-PSK/CCMP.
+The password editor accepts 8-63 ASCII characters, masks every character and
+has no clipboard export/history. Deleted tails, cancellation, failure and exit
+clear its buffer. PMK derivation happens before association; the password and
+temporary PMK are cleared before the radio starts authentication.
+
+The new actions are `NET_WIFI_HANDSHAKE` (29), `NET_WIFI_SESSION_GET` (30),
+`NET_WIFI_EAPOL_RECV` (31), `NET_WIFI_EAPOL_SEND` (32) and
+`NET_WIFI_HANDSHAKE_DONE` (33). Private session metadata is 300 bytes and the
+bounded EAPOL transfer is 1040 bytes; versions and reserved fields are checked.
+Rows, RSN and the station address remain process-owned RAM. Eight RX slots and
+one pending TX slot enforce ownership/generation and bounded data. The kernel
+accepts only exact M2/M4 PSK/CCMP payloads from the owner, constructs the AP-bound
+802.11/LLC frame itself and waits for the matching hardware TX completion.
+RX checks CRC, trusted channel, AP/source/destination, direction, fragmentation,
+encryption state, QoS/A-MSDU, LLC and bounded EAPOL-Key headers. The short trial
+temporarily enables data reception before a persistent associated MAC context;
+these strict kernel checks prevent other frames from reaching the owner.
+
+The app checks M3 MIC/ANonce/replay, unwraps and validates GTK/RSN, installs its
+private software CCMP contexts, confirms installation and sends M4. Completion
+requires M4's controller TX acknowledgement. The worker then deauthenticates
+and verifies DMA shutdown. Its five-second budget starts before setup and fits
+inside the 5000-TU protection event. It sends no IPv4 data, saves no credentials
+and does not change Ethernet profiles or interface selection. Expected UI result
+is **Password verified. Disconnected safely.**, with no checkpoint error,
+owner-confirmed key installation and DMA disabled in `net wifi`.
+
+The owner confirmed this WPA2 trial passed on the physical E470: the full
+M1-M4 exchange, owner-confirmed key installation, clean deauthentication and
+verified DMA shutdown. No raw report, credential or AP-specific value is
+retained in Git. The native QEMU synthetic-AP fixture checks
+the real app, password UI, owner syscalls and independent Python M2/M4 MIC/GTK
+crypto, with no Intel radio emulation. A usable persistent link still needs
+associated-MAC timing/quota setup, rekey, lifecycle/reconnect handling and shared
+IPv4/interface integration. Keep all actual names/passwords/reports out of Git.
+
+`user/wifi/` contains a separate TF-PSA configuration, PMK/PTK/MIC/unwrap/CCMP
+helpers, an initial four-way handshake and managed-station software CCMP frame
+adapter. Known-answer, simulated-AP, replay, key-install and cleanup tests pass
+under ASan/UBSan. A private native probe also passes under WyzarOS/QEMU and
+refuses missing hardware entropy. The bounded ABI 38 app now connects these
+components to the EAPOL transport for physical verification. Rekey handling,
+persistent driver service, IPv4/interface selection and Network Settings
+integration remain.
+See [the component notes](../user/wifi/README.md). No real credential or capture
+is a test fixture; keys remain private RAM and are never diagnostic output.
+
+## Encrypted IPv4 trial (ABI 39)
+
+The native Wi-Fi Setup app now runs a bounded encrypted DHCP/gateway-ARP check
+after the accepted WPA2 exchange. It promotes the associated MAC using a fresh
+trusted beacon, programs the firmware airtime quota and removes the temporary
+protection event before network traffic. Passwords and software CCMP keys stay
+in app RAM. Owner/generation-bound queues carry plaintext Ethernet to the app
+and ciphertext to the adapter, with the reverse path authenticated by the app.
+IPv4 and ARP use private instances of the existing `Stack` and `Services`; no
+DHCP implementation is duplicated and the saved Ethernet profile is untouched.
+A lease must pass conflict detection and any offered gateway must answer ARP.
+The data phase is bounded to 20 seconds, then deauthenticates and verifies DMA
+shutdown. Rekey requests abort; persistent service/reconnect remains later work.
+
+The physical E470 report confirms this data path passed: associated MAC/quota/
+protection release, WPA2 key installation, a conflict-checked DHCP lease,
+gateway ARP, clean deauthentication and verified DMA shutdown. This validates
+the bounded trial; persistent connections and OS-wide wireless remain pending.
+Only this model-level outcome is retained; the raw report stays outside Git.
+To reproduce, flash the refreshed image, boot
+fresh and open Start -> Wi-Fi Setup. Use Find networks, select a permitted row,
+type the password locally and choose Check Wi-Fi within the selection window.
+Do not start a terminal firmware/scan trial first: one firmware job is allowed
+per boot. Expected: **Encrypted DHCP check passed. Disconnected safely.**
+Then read `net wifi`: no checkpoint error, associated MAC/quota/protection
+released all yes, data phase 03, DHCP bound, flags 0f and DMA disabled yes.
+Share metadata only, never the password or raw scan identities. This check
+does not make wireless available to other apps. Host/native fixtures and the
+physical encrypted DHCP/gateway-ARP trial pass.
 
 ## Implementation stages
 
@@ -260,17 +537,20 @@ selection; a shared name alone is not proof of a shared trusted network.
    validation also passed on the physical E470. Bounded INIT calibration,
    operational-firmware bring-up and regulatory discovery passed in the runtime
    checkpoint on the physical E470 on 2026-12-15.
-3. Passive scanning and bounded local results passed on the E470. Resolve the
-   remaining firmware regulatory/TX gate, then implement secure association
-   for WPA2-Personal/AES-CCMP, with a local masked passphrase prompt and RAM-only
-   credentials initially. Report unsupported modes and failed
+3. Passive scanning, regulatory survey and bounded local results passed on the
+   E470. Management authentication/association/deauthentication also passed.
+   The ABI 38 local masked WPA2 and ABI 39 encrypted DHCP/gateway-ARP trials
+   also passed on hardware. Next keep the link with RAM-only credentials,
+   rekey support and disconnect/reconnect handling. Report unsupported modes and failed
    authentication; never silently downgrade to an open network.
 4. Integrate the working wireless link with existing IPv4, DHCP, DNS, sockets
    and HTTPS. Define explicit wired/wireless interface selection and profile
    ownership before enabling a second usable adapter; the current service owns
    only one adapter and one saved Ethernet addressing profile.
-5. Add Network Settings scanning/join/disconnect controls and a deliberate
-   credential-persistence design. Reuse shared focus conventions. Keep passphrases,
+5. Add Network Settings scanning/join/disconnect controls. Reuse shared focus
+   conventions, then add saved credentials immediately after this integration,
+   as requested by the owner. Include Connect automatically and Forget network,
+   with an explicit storage/protection design. Keep passphrases,
    keys and raw scan results out of public source, tests and diagnostics.
 6. Validate disconnect/reconnect, wrong credentials, unavailable APs, radio
    disable, sleep/wake and sustained transfers on the physical E470. Preserve

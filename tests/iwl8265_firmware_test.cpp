@@ -26,12 +26,34 @@ int main(int argc,char** argv){
         bytes[8]=0xad;bytes[9]=0xde;assert(fw::notification(bytes.data(),bytes.size(),alive)==fw::alive_error);
         put(bytes,0,3);assert(fw::notification(bytes.data(),bytes.size(),alive)==fw::malformed);}
     for(unsigned i=0;i<3000;++i){auto bytes=alive_buffer();seed=seed*1664525+1013904223;put(bytes,0,seed);fw::Alive alive{};fw::notification(bytes.data(),bytes.size(),alive);}
+    {
+        struct WakePci:Pci {
+            void w16(unsigned at,uint16_t value){
+                if(at==0x44){assert(!(r16(4)&7)&&!(value&0x8003));words[at/2]=value;}
+                else Pci::w16(at,value);
+            }
+            void w32(unsigned at,uint32_t value){assert(!(r16(4)&7)&&(at==0x10||at==0x14));seed32(at,value);}
+        } pci;
+        std::vector<uint8_t> memory(fw::dma_bytes);Io io(pci,image,memory,0x20000000);
+        auto selected=device();pci.missing=true;
+        assert(!fw::resume_pci(selected,pci,io)&&!pci.writes);
+        pci.missing=false;pci.words[0x44/2]=0x8003;pci.seed32(0x10,4);
+        assert(fw::resume_pci(selected,pci,io)&&io.slept_us>=10000&&!(pci.r16(4)&7));
+        assert(pci.r32(0x10)==selected.bars[0]&&!(pci.r16(0x44)&3));
+        pci.seed32(0x10,0xe0000004);
+        assert(!fw::resume_pci(selected,pci,io)&&pci.r32(0x10)==0xe0000004);
+        pci.reject_stop=pci.master_seen=true;
+        assert(!fw::resume_pci(selected,pci,io));
+    }
     for(unsigned mode=0;mode<14;++mode){Pci pci;std::vector<uint8_t> memory(fw::dma_bytes);uint64_t physical=mode==13?0x120000000ull:0x20000000ull;Io io(pci,image,memory,physical);
         if(mode==1)io.no_clock=true;if(mode==2)io.blocked=true;if(mode==3)io.bad_revision=true;
         if(mode==4)io.rx_busy=true;if(mode==5)io.dma_stall=true;if(mode==6)io.no_alive=true;
         if(mode==7)io.bad_alive=true;if(mode==8)io.reject_alive=true;if(mode==9)io.firmware_error=true;
         if(mode==10)io.disappear=true;if(mode==11)pci.reject_master=true;if(mode==12)pci.reject_stop=true;
         auto selected=device();fw::Bootstrap<Pci,Io> boot(pci,io,selected,image,memory.data(),physical);auto result=boot.run();
+        assert(result.safe_to_retry()==(mode!=10&&mode!=12));
+        if(!mode){fw::BootResult early{};early.error=fw::bad_pci;assert(early.safe_to_retry());
+            early.error=fw::stop_failed;assert(!early.safe_to_retry());}
         if(mode==0||mode==13){assert(result.stage==fw::passed&&result.alive&&result.dma_exposed&&result.dma_disabled&&result.error==fw::boot_ok);
             assert(io.section_index==image.paging_split&&result.chunks==io.chunk_count&&result.chunks>9);}
         else{assert(result.stage==fw::failed&&result.error!=fw::boot_ok);
@@ -39,9 +61,9 @@ int main(int argc,char** argv){
         if(mode==2||mode==3)assert(!io.resets&&!result.dma_exposed);
         if(mode==4)assert(result.error==fw::rx_stop_timeout&&!result.dma_exposed);
         if(mode==5)assert(result.error==fw::dma_timeout&&result.dma_exposed);
-        if(mode==5)assert(result.last_stage==fw::cpu1);
+        if(mode==5)assert(result.last_stage==fw::cpu1&&io.slept_us>=999000);
         if(mode==6)assert(result.error==fw::alive_timeout);
-        if(mode==6)assert(result.last_stage==fw::alive_wait);
+        if(mode==6)assert(result.last_stage==fw::alive_wait&&io.slept_us>=2000000);
         if(mode==7)assert(result.error==fw::bad_notification);
         if(mode==8)assert(result.error==fw::alive_rejected);
         if(mode==9)assert(result.error==fw::firmware_fault);

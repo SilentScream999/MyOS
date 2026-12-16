@@ -3,6 +3,7 @@
 #include "native_text.h"
 #include "src/net/profile.h"
 struct NetworkSettings {
+    NetworkWifiStatus wifi{};bool wireless=false;
     NetworkInfo info{};NetworkDetails details{};NetworkProfile profile=net::default_profile();
     char fields[5][254]{};NativeTextInput inputs[5];bool replace[5]{};
     bool initialized=false,available=false,automatic=true,edited=false,diagnostics=false,active=false,ping_after_dns=false;
@@ -21,10 +22,12 @@ struct NetworkSettings {
         else note(profile.flags&NET_PROFILE_VOLATILE?"Recovery mode: profiles apply for this session.":"Current configuration is not saved. Apply a profile to restore it at boot.");
     }
     bool refresh(){
+        NetworkWifiStatus wifi_next{};wifi_next.version=1;call(NET_WIFI_STATUS,&wifi_next,sizeof(wifi_next));
+        bool wireless_changed=!equal(&wifi,&wifi_next,sizeof(wifi));wifi=wifi_next;
         NetworkInfo next{};NetworkDetails state{};NetworkProfile policy{};
         bool ok=call(NET_INFO,&next,sizeof(next))==0&&call(NET_DETAILS,&state,sizeof(state))==0;
         bool supported=call(NET_PROFILE_GET,&policy,sizeof(policy))==0;
-        bool changed=!equal(&info,&next,sizeof(next))||!equal(&details,&state,sizeof(state))||available!=(ok&&supported);
+        bool changed=wireless_changed||!equal(&info,&next,sizeof(next))||!equal(&details,&state,sizeof(state))||available!=(ok&&supported);
         info=next;details=state;available=ok&&supported;
         if(supported){bool external=!net::same_profile(profile,policy),storage_changed=profile.flags!=policy.flags;changed|=external||storage_changed;profile=policy;
             if(!initialized||(!edited&&(external||storage_changed)))load_draft();initialized=true;

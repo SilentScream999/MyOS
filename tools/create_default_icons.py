@@ -39,6 +39,14 @@ def inside(x, y, points):
 def desktop_symbol(name, x, y):
     """Full-size desktop silhouettes, without a padded background tile."""
     color = None
+    if name == 'wifi_check':
+        radius = math.hypot(x-32, y-54)
+        if y < 49 and abs(x-32) <= (54-y)*1.15 and any(abs(radius-r) < 3.2 for r in (18,31,44)):
+            t = max(0,min(1,(y-8)/42))
+            color = (round(102+29*t),round(206-89*t),round(229-31*t))
+        if math.hypot(x-32,y-54) < 4.5:
+            color = (164,137,213)
+        return color
     if name == 'https':
         # Download tray and a broad arrow, with a gold lock for verified HTTPS.
         # Match the native app set's shaded silhouettes and transparent margin.
@@ -225,7 +233,7 @@ def icon(name, size):
             for sy in range(4):
                 for sx in range(4):
                     x, y = (px+(sx+.5)/4)*64/size, (py+(sy+.5)/4)*64/size
-                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https'):
+                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https', 'wifi_check'):
                         color = desktop_symbol(name, x, y)
                         if color is not None:
                             for i in range(3): sums[i] += color[i]
@@ -267,7 +275,7 @@ def icon(name, size):
 
 
 def main():
-    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https')
+    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https', 'wifi_check')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=names, help='Regenerate one icon family')
     args = parser.parse_args()

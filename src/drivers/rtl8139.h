@@ -27,6 +27,11 @@ static uint16_t io;
 static uint64_t dma;
 static unsigned rx_offset,tx_slot;
 static bool ready,link;
+static bool wireless_selected=false,wired_ready=false;static uint8_t wired_mac[6]{};
+static uint64_t next_wireless_keepalive=0;
+static void wireless_hooks();
+static void wireless_pump();
+static bool wireless_link(bool,const uint8_t*);
 static unsigned backend=NET_BACKEND_NONE;
 static NetworkRuntimeInfo runtime={NET_RUNTIME_VERSION};
 static net::Recovery recovery;
@@ -53,7 +58,7 @@ static bool profile_loaded,profile_saved,profile_invalid,profile_persistent,prof
 static constexpr const char* profile_path="/etc/network.cfg";
 static uint8_t packet[1514];
 static void apply_profile(){
-    if(!ready)return;
+    if(!ready||wireless_selected)return;
     if(profile.automatic)services.enable_dhcp(g_tick_count);
     else{services.configure(profile.address,profile.mask,profile.gateway);services.dns_server=profile.dns_server;}
     sockets.tick(g_tick_count);owner=0;wake_service();
@@ -84,7 +89,9 @@ static void w8(unsigned reg,uint8_t v){uint16_t port=io+reg;__asm__ volatile("ou
 static void w16(unsigned reg,uint16_t v){uint16_t port=io+reg;__asm__ volatile("outw %0,%1"::"a"(v),"Nd"(port):"memory");}
 static void w32(unsigned reg,uint32_t v){uint16_t port=io+reg;__asm__ volatile("outl %0,%1"::"a"(v),"Nd"(port):"memory");}
 static bool transmit(void*,const uint8_t* data,unsigned length){
-    if(!ready||!link||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended||length>1514||length<14)return false;
+    if(length>1514||length<14||!ready||!link)return false;
+    if(wireless_selected){IrqSpinGuard guard(wifi::boot_lock);return wifi::data_pipe.emit(data,length);}
+    if(hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended)return false;
     if(backend==NET_BACKEND_RTL8168)return rtl8168_driver::controller.send(data,length);
     unsigned slot=tx_slot;
     if(!(r32(0x10+slot*4)&0x2000))return false;
@@ -95,7 +102,7 @@ static bool transmit(void*,const uint8_t* data,unsigned length){
     w32(0x10+slot*4,(32u<<16)|padded);tx_slot=(slot+1)%4;return true;
 }
 static void start_services(){
-    stack.send=transmit;
+    stack.send=transmit;wired_ready=ready;net::copy(wired_mac,stack.mac,6);wireless_hooks();
     uint32_t seed,high;__asm__ volatile("rdtsc":"=a"(seed),"=d"(high));
     services.initialize(stack,seed^high^((uint32_t)stack.mac[4]<<8)^stack.mac[5]);
     sockets.initialize(services,seed^high^0x8139c0de);
@@ -146,11 +153,11 @@ static void interrupt_mask(uint16_t value){
     else{w16(0x3c,value);(void)r16(0x3c);}
 }
 static bool receive_pending(){
-    if(!ready||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended)return false;
+    if(wireless_selected||!ready||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended)return false;
     return backend==NET_BACKEND_RTL8168?rtl8168_driver::controller.pending():!(r8(0x37)&1);
 }
 static void interrupt(){
-    if(!ready||device_parked||recovery.busy||recovery.suspended||hardware_failed)return;
+    if(wireless_selected||!ready||device_parked||recovery.busy||recovery.suspended||hardware_failed)return;
     uint16_t status=interrupt_status();if(!status){
         // An unclaimed shared INTx line must not starve its polling owner.
         if(runtime.interrupt_mode==NET_IRQ_PIC&&interrupt_health.stray())use_polling();return;
@@ -186,7 +193,7 @@ static void setup_interrupts(){
     wake_service();
 }
 static void arm_interrupts(){
-    if(!runtime.interrupt_mode||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended)return;
+    if(wireless_selected||!runtime.interrupt_mode||hardware_failed||device_parked||recovery.requested||recovery.busy||recovery.suspended)return;
     if(receive_pending()){service_pending=true;return;}
     interrupt_mask(interrupt_events);
     // An MSI is an edge: close the race between the final drain and unmasking.
@@ -248,7 +255,7 @@ static bool restart_legacy(){
 }
 static void recover_if_due(){
     {IrqSpinGuard guard(lock);
-        if(profile_saving||!recovery.begin(g_tick_count))return;
+        if(wireless_selected||profile_saving||!recovery.begin(g_tick_count))return;
         // After firmware sleep, old MMIO may no longer decode. Suppress PCI
         // delivery first; the backend restores/verifies BARs before MAC access.
         disable_interrupts(false);link=false;services.link_event(false,g_tick_count);sockets.tick(g_tick_count);owner=0;
@@ -281,11 +288,12 @@ static void service(){
         IrqSpinGuard guard(lock);bool notified=service_pending;service_pending=false;
         if(interrupt_fallback_report){interrupt_fallback_report=false;print((char*)"Network: interrupt delivery unavailable/shared; using polling");}
         if(!notified)++runtime.watchdog_polls;
-        if(!notified&&runtime.interrupt_mode&&!recovery.requested&&!recovery.suspended&&!recovery.busy&&!hardware_failed){
+        if(!wireless_selected&&!notified&&runtime.interrupt_mode&&!recovery.requested&&!recovery.suspended&&!recovery.busy&&!hardware_failed){
             bool arrived=(interrupt_status()&interrupt_events)||receive_pending();
             if(interrupt_health.watchdog(arrived,runtime.interrupts))use_polling();
         }
-        if(!recovery.requested&&!recovery.suspended&&!recovery.busy&&!hardware_failed){poll();runtime.last_service_tick=g_tick_count;}
+        if(wired_ready&&!wireless_selected&&!recovery.requested&&!recovery.suspended&&!recovery.busy&&!hardware_failed){poll();runtime.last_service_tick=g_tick_count;}
+        if(wireless_selected){wireless_pump();services.tick(g_tick_count);stack.tick(g_tick_count);}
         sockets.tick(g_tick_count);
         bool pending=receive_pending();if(pending)++runtime.rx_budget_exhausted;
         active=!recovery.suspended&&(services.fast()||sockets.tcp.fast()||pending);
@@ -301,7 +309,7 @@ static void service(){
         recover_if_due();
         {TtyIrqGuard guard;
             arm_interrupts();if(service_pending){yield();continue;}
-            uint64_t deadline=g_tick_count+(active?10:runtime.interrupt_mode?1000:100);
+            uint64_t deadline=g_tick_count+(wireless_selected?(active?1:10):active?10:runtime.interrupt_mode?1000:100);
             if(recovery.requested&&!recovery.suspended&&!profile_saving&&recovery.retry_at<deadline)deadline=recovery.retry_at;
             if(deadline<=g_tick_count)continue;
             service_thread->wake_at_tick=deadline;service_thread->state=TaskState::BLOCKED;service_waiting=true;
@@ -309,6 +317,51 @@ static void service(){
             service_waiting=false;
         }
     }
+}
+// One shared IPv4/socket stack, with an explicit, volatile Wi-Fi selection.
+// The saved profile continues to describe Ethernet only. No lock is held by
+// the Wi-Fi worker when entering these hooks.
+static bool wireless_link(bool up,const uint8_t* mac){
+    IrqSpinGuard guard(lock);
+    if(up){
+        if(profile_saving||recovery.busy||recovery.suspended||wireless_selected)return false;
+        if(wired_ready)disable_interrupts();
+        services.link_event(false,g_tick_count);services.clear_configuration(net::ConfigurationChanged);sockets.tick(g_tick_count);owner=0;
+        wireless_selected=true;ready=link=true;net::copy(stack.mac,mac,6);stack.send=transmit;
+        if(!services.network){services.initialize(stack,(uint32_t)g_tick_count^0x8265c0de);sockets.initialize(services,(uint32_t)g_tick_count);}
+        services.wireless=true;services.enable_dhcp(g_tick_count);services.link_event(true,g_tick_count);next_wireless_keepalive=g_tick_count+20000;
+    }else{
+        if(!wireless_selected)return true;
+        services.link_event(false,g_tick_count);services.clear_configuration(net::LinkLost);sockets.tick(g_tick_count);owner=0;
+        services.wireless=false;wireless_selected=false;ready=wired_ready;link=false;net::copy(stack.mac,wired_mac,6);
+        if(wired_ready){link=backend==NET_BACKEND_RTL8168?rtl8168_driver::controller.link_up():(r16(0x64)&4)!=0;
+            services.link_event(link,g_tick_count);if(profile_loaded)apply_profile();setup_interrupts();}
+    }
+    for(unsigned i=0;i<inventory.count;++i){auto& device=inventory.devices[i];device.flags&=~NET_DEVICE_ACTIVE;
+        bool wlan=device.vendor_id==0x8086&&device.device_id==0x24fd&&device.bus==wifi::selected.bus&&device.slot==wifi::selected.slot&&device.function==wifi::selected.function;
+        if(wlan){device.driver=NET_BACKEND_IWL8265;if(wireless_selected)device.flags|=NET_DEVICE_ACTIVE;}
+        if(!wireless_selected&&(int)i==selected_index&&wired_ready)device.flags|=NET_DEVICE_ACTIVE;
+    }
+    {IrqSpinGuard wifi_guard(wifi::boot_lock);wifi::selected_wireless=wireless_selected;}wake_service();return true;
+}
+static void wireless_receive(const uint8_t* p,unsigned bytes){IrqSpinGuard guard(lock);if(wireless_selected)stack.receive(p,bytes,g_tick_count);}
+static void wireless_pump(){
+    unsigned bytes=0;{IrqSpinGuard guard(wifi::boot_lock);bytes=wifi::data_pipe.ethernet_in.bytes;
+        if(bytes){net::copy(packet,wifi::data_pipe.ethernet_in.data,bytes);net::wifi::private_clear(&wifi::data_pipe.ethernet_in,sizeof(wifi::data_pipe.ethernet_in));++wifi::data_pipe.info.ethernet_rx;}}
+    if(bytes)stack.receive(packet,bytes,g_tick_count);
+}
+static void wireless_tick(NetworkWifiDataInfo& status,net::DhcpCounts& counts){
+    IrqSpinGuard guard(lock);if(!wireless_selected)return;
+    status.dhcp_state=services.dhcp_state;counts=services.dhcp_counts;
+    if(stack.address&&services.dhcp_state==net::DhcpBound)status.flags|=NET_WIFI_DATA_DHCP_BOUND;
+    if(!stack.address)return;
+    if(!stack.gateway)status.flags|=NET_WIFI_DATA_GATEWAY_READY;
+    else for(const auto& n:services.neighbors)if(n.address==stack.gateway&&n.until>g_tick_count)status.flags|=NET_WIFI_DATA_GATEWAY_READY;
+    if(stack.address&&stack.gateway&&g_tick_count>=next_wireless_keepalive){const uint8_t all[6]={255,255,255,255,255,255};stack.arp(1,all,stack.gateway);next_wireless_keepalive=g_tick_count+20000;}
+}
+static void wireless_hooks(){
+    wifi::link_hook=wireless_link;wifi::receive_hook=wireless_receive;wifi::tick_hook=wireless_tick;
+    if(!services.network){stack.send=transmit;services.initialize(stack,(uint32_t)g_tick_count^0x8265c0de);sockets.initialize(services,(uint32_t)g_tick_count);}
 }
 using user_memory::user_range;
 __attribute__((noinline)) static int64_t socket_control(uint64_t action,uint64_t buffer,uint64_t bytes){
@@ -327,8 +380,8 @@ __attribute__((noinline)) static int64_t socket_control(uint64_t action,uint64_t
     }
     if(action==WSOCK_INFO&&(request.length!=sizeof(SocketInfo)||!user_range(request.buffer,sizeof(SocketInfo),true)))return WSOCK_FAULT;
     IrqSpinGuard guard(lock);if(!ready)return WSOCK_NET_DOWN;
-    if(hardware_failed&&recovery.exhausted&&(action==WSOCK_BIND||action==WSOCK_CONNECT||action==WSOCK_LISTEN||action==WSOCK_SEND))return WSOCK_NET_DOWN;
-    if((profile_saving||recovery.requested||recovery.busy||recovery.suspended||hardware_failed)&&(action==WSOCK_BIND||action==WSOCK_CONNECT||action==WSOCK_LISTEN||action==WSOCK_SEND))return WSOCK_AGAIN;
+    if(!wireless_selected&&hardware_failed&&recovery.exhausted&&(action==WSOCK_BIND||action==WSOCK_CONNECT||action==WSOCK_LISTEN||action==WSOCK_SEND))return WSOCK_NET_DOWN;
+    if((profile_saving||(!wireless_selected&&(recovery.requested||recovery.busy||recovery.suspended||hardware_failed)))&&(action==WSOCK_BIND||action==WSOCK_CONNECT||action==WSOCK_LISTEN||action==WSOCK_SEND))return WSOCK_AGAIN;
     if(action==WSOCK_CONNECT||action==WSOCK_SEND||action==WSOCK_SHUTDOWN||action==WSOCK_CLOSE)wake_service();
     uint32_t pid=(uint32_t)g_current_task->pid;
     if(action==WSOCK_CREATE)return sockets.create(pid,request.type);
@@ -383,13 +436,55 @@ __attribute__((noinline)) static int64_t profile_control(uint64_t action,uint64_
 }
 __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer,uint64_t bytes){
     if(!g_current_task)return -1;
+    if(action==NET_WIFI_STATUS){
+        if(bytes!=sizeof(NetworkWifiStatus)||!user_range(buffer,bytes,true))return -1;
+        NetworkWifiStatus state;net::copy(&state,(void*)buffer,sizeof(state));int status=wifi::public_status(state);
+        if(!status)net::copy((void*)buffer,&state,sizeof(state));return status;
+    }
+    if(action==NET_WIFI_DISCONNECT){if(buffer||bytes)return -1;return wifi::disconnect();}
+    if(action==NET_INTERFACE_SELECT){
+        if(bytes!=sizeof(NetworkInterfaceRequest)||!user_range(buffer,bytes,false))return -1;
+        NetworkInterfaceRequest request;net::copy(&request,(void*)buffer,sizeof(request));
+        if(request.version!=1||request.interface_id>1||request.reserved[0]||request.reserved[1])return -1;
+        if(request.interface_id==NET_INTERFACE_WIFI){
+            uint8_t mac[6];{IrqSpinGuard guard(wifi::boot_lock);if(!wifi::requested_connection||!wifi::connected||!wifi::session.confirmed||!wifi::data_pipe.ready)return -3;net::copy(mac,wifi::session.local_address,6);}
+            IrqSpinGuard guard(lock);return wireless_selected?0:wireless_link(true,mac)?0:-2;
+        }
+        wifi::disconnect();return wireless_link(false,nullptr)?0:-2;
+    }
     if(action==NET_WIFI_FIRMWARE||action==NET_WIFI_NVM){if(buffer||bytes)return -1;return wifi::request_firmware(action==NET_WIFI_NVM);}
-    if(action==NET_WIFI_RUNTIME||action==NET_WIFI_SCAN){
+    if(action==NET_WIFI_CONNECT){
+        if(bytes!=sizeof(NetworkWifiConnectRequest)||!user_range(buffer,bytes,false))return -1;
+        NetworkWifiConnectRequest request;net::copy(&request,(void*)buffer,sizeof(request));
+        if(request.version!=1||request.country[0]!='C'||request.country[1]!='A'||request.reserved[0]||request.reserved[1]||
+           (request.flags&~NET_WIFI_CONNECT_AUTO)||(!request.flags&&request.generation)||(request.flags&&!request.generation))return -1;
+        return wifi::request_firmware(true,true,true,(uint32_t)g_current_task->pid,true,true,true,true,true,request.generation,request.flags&NET_WIFI_CONNECT_AUTO);
+    }
+    if(action==NET_WIFI_RUNTIME||action==NET_WIFI_SCAN||action==NET_WIFI_SURVEY||action==NET_WIFI_ASSOCIATE||action==NET_WIFI_HANDSHAKE||action==NET_WIFI_NETWORK_TRIAL){
         if(bytes!=sizeof(NetworkWifiRuntimeRequest)||!user_range(buffer,bytes,false))return -1;
         NetworkWifiRuntimeRequest request;net::copy(&request,(void*)buffer,sizeof(request));
         if(request.version!=NET_WIFI_RUNTIME_VERSION||request.country[0]!='C'||request.country[1]!='A'||request.reserved[0]||request.reserved[1])return -1;
-        return wifi::request_firmware(true,true,action==NET_WIFI_SCAN,(uint32_t)g_current_task->pid);
+        return wifi::request_firmware(true,true,action!=NET_WIFI_RUNTIME,(uint32_t)g_current_task->pid,action==NET_WIFI_SURVEY,action==NET_WIFI_ASSOCIATE,action==NET_WIFI_HANDSHAKE,action==NET_WIFI_NETWORK_TRIAL,action==NET_WIFI_CONNECT);
     }
+    if(action>=NET_WIFI_DATA_INFO&&action<=NET_WIFI_ETH_SEND){
+        unsigned size=action==NET_WIFI_DATA_INFO?sizeof(NetworkWifiDataInfo):sizeof(NetworkWifiData);
+        bool output=action==NET_WIFI_DATA_INFO||action==NET_WIFI_ETH_GET||action==NET_WIFI_AIR_GET;
+        if(bytes!=size||!user_range(buffer,bytes,output))return -1;
+        auto result=wifi::data_control((uint32_t)g_current_task->pid,action,(void*)buffer);
+        if(!result&&action==NET_WIFI_ETH_SEND&&wireless_selected)wake_service();
+        return result;
+    }
+    if(action==NET_WIFI_HANDSHAKE_DONE){if(buffer||bytes)return -1;return wifi::session_control((uint32_t)g_current_task->pid,action,nullptr);}
+    if(action==NET_WIFI_SESSION_GET||action==NET_WIFI_EAPOL_RECV||action==NET_WIFI_EAPOL_SEND){
+        unsigned size=action==NET_WIFI_SESSION_GET?sizeof(NetworkWifiSessionInfo):sizeof(NetworkWifiEapol);
+        if(bytes!=size||!user_range(buffer,bytes,action!=NET_WIFI_EAPOL_SEND))return -1;
+        return wifi::session_control((uint32_t)g_current_task->pid,action,(void*)buffer);
+    }
+    if(action==NET_WIFI_CHOOSE){
+        if(bytes!=sizeof(NetworkWifiSelection)||!user_range(buffer,bytes,false))return -1;
+        NetworkWifiSelection request;net::copy(&request,(void*)buffer,sizeof(request));return wifi::choose_target((uint32_t)g_current_task->pid,request);
+    }
+    if(action==NET_WIFI_STOP){if(buffer||bytes)return -1;return wifi::stop_association((uint32_t)g_current_task->pid);}
     if(action==NET_WIFI_SCAN_GET){
         if(bytes!=sizeof(NetworkWifiScanQuery)||!user_range(buffer,bytes,true))return -1;
         NetworkWifiScanQuery query;net::copy(&query,(void*)buffer,sizeof(query));
@@ -401,10 +496,12 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
         uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=NET_RUNTIME_VERSION)return -1;
         NetworkRuntimeInfo info;{IrqSpinGuard guard(lock);info=runtime;info.recoveries=recovery.successes;info.recovery_failures=recovery.failures;
             info.flags=(recovery.suspended?NET_RUNTIME_SUSPENDED:0)|((recovery.requested||recovery.busy)?NET_RUNTIME_RECOVERING:0)|(hardware_failed?NET_RUNTIME_FAILED:0);
+            if(wireless_selected){info.interrupt_mode=NET_IRQ_POLL;info.vector=0;info.flags=0;}
         }net::copy((void*)buffer,&info,sizeof(info));return 0;
     }
     if(action==NET_RESET){
         if(buffer||bytes)return -1;IrqSpinGuard guard(lock);if(!ready)return -3;
+        if(wireless_selected)return profile_saving?-2:wifi::reconnect();
         if(profile_saving||recovery.busy||recovery.suspended||recovery.requested||stack.active())return -2;
         ++runtime.reset_requests;recovery.request();wake_service();return 0;
     }
@@ -412,7 +509,8 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
         if(bytes!=sizeof(NetworkAdapterInfo)||!user_range(buffer,bytes,true))return -1;
         uint32_t version;net::copy(&version,(void*)buffer,4);if(version!=NET_ADAPTER_VERSION)return -1;
         NetworkAdapterInfo info;{IrqSpinGuard guard(lock);
-            if(backend==NET_BACKEND_RTL8139){info={};info.version=NET_ADAPTER_VERSION;info.backend=backend;
+            if(wireless_selected){info={};info.version=NET_ADAPTER_VERSION;info.backend=NET_BACKEND_IWL8265;info.state=NET_ADAPTER_READY;}
+            else if(backend==NET_BACKEND_RTL8139){info={};info.version=NET_ADAPTER_VERSION;info.backend=backend;
                 info.state=recovery.busy?NET_ADAPTER_PROBING:hardware_failed?NET_ADAPTER_FAILED:NET_ADAPTER_READY;info.error=legacy_error;}
             else info=rtl8168_driver::snapshot();
         }net::copy((void*)buffer,&info,sizeof(info));return 0;
@@ -439,13 +537,13 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
     }
     if(action==NET_CANCEL){IrqSpinGuard guard(lock);if(owner&&owner!=(uint32_t)g_current_task->pid)return -2;stack.cancel();services.cancel_kind(2);owner=0;return 0;}
     if(!ready)return -3;
-    if(hardware_failed&&recovery.exhausted&&action!=NET_READ)return -3;
-    if((recovery.requested||recovery.busy||recovery.suspended||hardware_failed)&&action!=NET_READ)return -2;
+    if(!wireless_selected&&hardware_failed&&recovery.exhausted&&action!=NET_READ)return -3;
+    if(!wireless_selected&&(recovery.requested||recovery.busy||recovery.suspended||hardware_failed)&&action!=NET_READ)return -2;
     if(action==NET_DHCP||action==NET_CONFIG||action==NET_PING||action==NET_TCP||action==NET_RESOLVE||action==NET_UDP_SEND)wake_service();
     if(action>=NET_UDP_OPEN&&action<=NET_UDP_CLOSE)return udp_control(action,buffer,bytes);
     if(action==NET_DHCP){
         if(buffer||bytes)return -1;IrqSpinGuard guard(lock);if(profile_saving||stack.active()||(owner&&owner!=(uint32_t)g_current_task->pid))return -2;
-        services.enable_dhcp(g_tick_count);profile.automatic=1;profile_override=false;sockets.tick(g_tick_count);owner=0;return 0;
+        services.enable_dhcp(g_tick_count);if(!wireless_selected){profile.automatic=1;profile_override=false;}sockets.tick(g_tick_count);owner=0;return 0;
     }
     if(action==NET_READ){
         if(!bytes||bytes>NET_RESPONSE_MAX||!user_range(buffer,bytes,true))return -1;
@@ -457,6 +555,7 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
     NetworkRequest request;net::copy(&request,(void*)buffer,sizeof(request));if(request.reserved)return -1;
     IrqSpinGuard guard(lock);
     if(profile_saving||stack.active()||(owner&&owner!=(uint32_t)g_current_task->pid))return -2;
+    if(wireless_selected&&(action==NET_CONFIG||action==NET_DNS_SERVER))return -2;
     if(action==NET_CONFIG){bool ok=services.configure(request.address,request.mask,request.gateway);
         if(ok){owner=0;profile={NET_PROFILE_VERSION,0,request.address,request.mask,request.gateway,0,0};profile_override=false;sockets.tick(g_tick_count);}return ok?0:-1;}
     if(action==NET_DNS_SERVER){bool ok=services.set_dns(request.destination);if(ok){profile.dns_server=request.destination;profile_override=profile.automatic;}return ok?0:-1;}

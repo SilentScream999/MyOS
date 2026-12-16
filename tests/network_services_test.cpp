@@ -87,6 +87,18 @@ static void dhcp_checks(){
     assert(r->services.expires==UINT64_MAX);r->services.tick(1000000000);assert(r->services.dhcp_state==net::DhcpBound);
     r=std::make_unique<Rig>();r->services.enable_dhcp(0);for(uint64_t clock:{0ull,1000ull,3000ull,7000ull,15000ull})r->services.tick(clock);
     assert(r->services.dhcp_state==net::DhcpBackoff);r->services.tick(45000);assert(r->services.dhcp_state==net::DhcpSelecting);
+    // A wireless server that only returns unicast replies before address assignment.
+    r=std::make_unique<Rig>();r->services.wireless=true;r->services.enable_dhcp(0);
+    for(uint64_t clock:{0ull,1000ull,3000ull,7000ull,15000ull})r->services.tick(clock);
+    assert(r->services.dhcp_state==net::DhcpBackoff&&r->services.dhcp_next==20000);
+    r->services.tick(20000);assert(net::get16(r->a.frames.back().data()+52)==0x8000);
+    r->services.tick(21000);assert(!net::get16(r->a.frames.back().data()+52));
+    r->reply(67,68,lease(*r,2),21100,0x0a00020f);r->services.tick(21100);
+    assert(r->services.dhcp_state==net::DhcpRequesting&&!net::get16(r->a.frames.back().data()+52));
+    r->reply(67,68,lease(*r,5),21200,0x0a00020f);
+    for(uint64_t clock:{21200ull,21700ull,22200ull})r->services.tick(clock);
+    assert(r->services.dhcp_state==net::DhcpBound&&r->client.address==0x0a00020f);
+    assert(r->services.dhcp_counts.replies==2&&r->services.dhcp_counts.offers==1&&r->services.dhcp_counts.acks==1);
     puts("PASS: DHCP DORA/probes, renew/rebind/expiry, NAK, conflict DECLINE, retry backoff, infinite lease, link loss and static override");
 }
 static Frame dns_packet(Rig& r,const char* name,unsigned records=1,uint16_t flags=0x8180){

@@ -27,6 +27,84 @@
 #define NET_WIFI_RUNTIME 22u
 #define NET_WIFI_SCAN 23u
 #define NET_WIFI_SCAN_GET 24u
+#define NET_WIFI_SURVEY 25u
+#define NET_WIFI_ASSOCIATE 26u
+#define NET_WIFI_CHOOSE 27u
+#define NET_WIFI_STOP 28u
+#define NET_WIFI_HANDSHAKE 29u
+#define NET_WIFI_SESSION_GET 30u
+#define NET_WIFI_EAPOL_RECV 31u
+#define NET_WIFI_EAPOL_SEND 32u
+#define NET_WIFI_HANDSHAKE_DONE 33u
+#define NET_WIFI_NETWORK_TRIAL 34u
+#define NET_WIFI_DATA_INFO 35u
+#define NET_WIFI_ETH_GET 36u
+#define NET_WIFI_AIR_SEND 37u
+#define NET_WIFI_AIR_GET 38u
+#define NET_WIFI_ETH_SEND 39u
+#define NET_WIFI_CONNECT 40u
+#define NET_WIFI_STATUS 41u
+#define NET_WIFI_DISCONNECT 42u
+#define NET_INTERFACE_SELECT 43u
+#define NET_WIFI_START_SERVICE 44u
+// Copied directly from the selecting task to the new service's private stack.
+typedef struct NetworkWifiStart {
+    uint32_t version,index,generation,reserved;
+    uint8_t pmk[32];
+} NetworkWifiStart;
+#define WIFI_START_ADDRESS (0x00007fff00000000ull-sizeof(NetworkWifiStart))
+#define NET_INTERFACE_ETHERNET 0u
+#define NET_INTERFACE_WIFI 1u
+#define NET_WIFI_CONNECT_AUTO 1u
+typedef struct NetworkWifiConnectRequest {
+    uint32_t version;
+    uint8_t country[2],reserved[2];
+    uint32_t generation,flags;
+} NetworkWifiConnectRequest;
+typedef struct NetworkInterfaceRequest {uint32_t version,interface_id,reserved[2];} NetworkInterfaceRequest;
+// Local UI status only. No keys, passphrase or unique hardware address.
+typedef struct NetworkWifiStatus {
+    uint32_t version,available,busy,state,error,selected,generation,channel;
+    int32_t signal_dbm;
+    uint32_t ssid_length,security,sleeping,reserved;
+    uint8_t ssid[32];
+} NetworkWifiStatus;
+#define NET_WIFI_SESSION_NETWORKING 5u
+#define NET_WIFI_SESSION_RECONNECTING 6u
+typedef struct NetworkWifiData {
+    uint32_t version,generation,length,reserved;
+    uint8_t data[1600];
+} NetworkWifiData;
+// Status only: deliberately omits network names, addresses and derived keys.
+typedef struct NetworkWifiDataInfo {
+    uint32_t version,generation,phase,dhcp_state,flags,ethernet_tx,air_tx,air_rx,ethernet_rx,dropped,error,reserved;
+} NetworkWifiDataInfo;
+#define NET_WIFI_DATA_MAC_READY 1u
+#define NET_WIFI_DATA_QUOTA_READY 2u
+#define NET_WIFI_DATA_DHCP_BOUND 4u
+#define NET_WIFI_DATA_GATEWAY_READY 8u
+// Owner-only readiness snapshot. Older kernels omit VALID and require polling.
+#define NET_WIFI_DATA_QUEUE_VALID 16u
+#define NET_WIFI_DATA_QUEUE_PENDING 32u
+#define NET_WIFI_SESSION_VERSION 1u
+#define NET_WIFI_SESSION_IDLE 0u
+#define NET_WIFI_SESSION_SELECTING 1u
+#define NET_WIFI_SESSION_RUNNING 2u
+#define NET_WIFI_SESSION_FINISHED 3u
+#define NET_WIFI_SESSION_FAILED 4u
+// Owner-only ephemeral authentication data. Never exported to a report/file.
+typedef struct NetworkWifiSessionInfo {
+    uint32_t version,index,generation,state,tx_acked,rx_packets,error,reserved;
+    uint8_t local_address[6];
+    uint16_t rsn_bytes;
+    uint8_t rsn_ie[258],padding[2];
+} NetworkWifiSessionInfo;
+typedef struct NetworkWifiEapol {
+    uint32_t version,generation,length,reserved;
+    uint8_t data[1024];
+} NetworkWifiEapol;
+#define NET_WIFI_BSS_INITIAL_JOIN 2u
+typedef struct NetworkWifiSelection {uint32_t version,index,generation,reserved;} NetworkWifiSelection;
 #define NET_WIFI_SCAN_VERSION 1u
 #define NET_WIFI_SCAN_IDLE 0u
 #define NET_WIFI_SCAN_BUSY 1u
@@ -74,6 +152,7 @@ typedef struct NetworkWifiRuntimeRequest {
 #define NET_BACKEND_NONE 0u
 #define NET_BACKEND_RTL8139 1u
 #define NET_BACKEND_RTL8168 2u
+#define NET_BACKEND_IWL8265 3u
 #define NET_PROFILE_VERSION 1u
 #define NET_PROFILE_SAVED 1u
 #define NET_PROFILE_INVALID 2u

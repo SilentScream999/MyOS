@@ -156,7 +156,7 @@ void draw(){
     }
     surface.text(22,surface.h-44,"WyzarOS",muted,l.side-12,12);
     surface.text(l.left,24,page_names[page],ink,surface.w-28,28);
-    const char* descriptions[]={"Choose the backdrop for your desktop.","Manage your system's audio output.","Choose how Start appears on the taskbar.","Manage Ethernet and check your connection."};
+    const char* descriptions[]={"Choose the backdrop for your desktop.","Manage your system's audio output.","Choose how Start appears on the taskbar.","Manage Ethernet, Wi-Fi, and connection checks."};
     surface.text(l.left,65,descriptions[page],muted,surface.w-28,14);
     if(page==WALLPAPER_PAGE){
         settings_card(l.preview);

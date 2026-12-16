@@ -1,3 +1,4 @@
+#include "../core/network_abi.h"
 #ifndef WM_H
 #define WM_H
 
@@ -1575,11 +1576,52 @@ static inline int32_t wm_clock_width() {
 static inline int32_t wm_fps_width() {
     return wm_text_width("888 FPS",wm_clock_scale())+16;
 }
+static bool wm_wifi_present=false,wm_wifi_address_ready=false;
+static NetworkWifiStatus wm_wifi_status{};
+static void (*wm_disconnect_wifi)()=nullptr;
 static inline int32_t wm_tray_w() {
-    return wm_clock_width()+wm_fps_width()+g_taskbar_h*(battery::value.detected?2:1);
+    return wm_clock_width()+wm_fps_width()+g_taskbar_h*((battery::value.detected?2:1)+(wm_wifi_present?1:0));
 }
 static int wm_volume_tray_x(){return (int)fb->width-6-wm_clock_width()-g_taskbar_h;}
 static int wm_battery_tray_x(){return wm_volume_tray_x()-g_taskbar_h;}
+static int wm_wifi_tray_x(){return wm_volume_tray_x()-g_taskbar_h*(battery::value.detected?2:1);}
+static bool (*wm_open_wifi_settings)()=nullptr;
+static unsigned wm_wifi_strength(){
+    if(!wm_wifi_status.selected)return 0;
+    int signal=wm_wifi_status.signal_dbm;
+    return signal>=0?0:signal>=-60?3:signal>=-72?2:1;
+}
+static void wm_draw_wifi_icon(int x,int y,int size,bool connected,int min_y,int max_y){
+    const unsigned strength=wm_wifi_strength();
+    const bool idle=!connected&&!wm_wifi_status.busy;
+    // Sample a 24 px glyph in quarter-pixel units. Keep all arcs concentric.
+    for(int py=0;py<size;++py){
+        int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;
+        for(int px=0;px<size;++px){
+            int xx=x+px;if(xx<g_ui_clip_left||xx>=g_ui_clip_right||xx<0||xx>=(int)fb->width)continue;
+            unsigned alpha=0;
+            for(int j=0;j<4;++j)for(int i=0;i<4;++i){
+                int dx=(px*8+i*2+1)*12/size-48,dy=76-(py*8+j*2+1)*12/size;
+                int d=dx*dx+dy*dy,slash=dx+dy-28;
+                if(idle&&slash>=-10&&slash<=10){
+                    if(dx>=-34&&dx<=34&&slash>=-5&&slash<=5)alpha+=4;
+                    continue;
+                }
+                if(d<=49){alpha+=4;continue;}
+                // Extend the fan from 90 to 106 degrees without clipping the tips.
+                if(4*dy<3*(dx<0?-dx:dx))continue;
+                unsigned arc=d>=16*16&&d<=24*24?1:d>=33*33&&d<=41*41?2:d>=50*50&&d<=58*58?3:0;
+                if(arc)alpha+=arc<=strength?4:idle?2:1;
+            }
+            if(!alpha)continue;
+            auto* pixel=(uint32_t*)(g_master_backbuffer+(uint64_t)yy*fb->pitch)+xx;
+            uint32_t color=0xff000000;
+            for(unsigned shift=0;shift<24;shift+=8)
+                color|=(((((*pixel>>shift)&255)*(64-alpha)+0xee*alpha+32)/64)<<shift);
+            *pixel=color;
+        }
+    }
+}
 static void wm_draw_volume_icon(int x,int y,int size,unsigned percent,bool muted,int min_y,int max_y){
     for(int py=0;py<size;++py){
         int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;
@@ -3605,6 +3647,9 @@ static void wm_draw_taskbar_tray(VisibleRect clip,bool background=true){
         int size=volume_tray_icon_size((int)g_taskbar_h);
         int icon_x=wm_volume_tray_x()+(g_taskbar_h-size)/2;
         wm_draw_volume_icon(icon_x,tray_y+(tray_h-size)/2,size,g_audio_mixer.value.percent,g_audio_mixer.value.muted,min_y,max_y);
+        if(wm_wifi_present){
+            int wifi_size=size+(size+5)/10;
+            wm_draw_wifi_icon(wm_wifi_tray_x()+(g_taskbar_h-wifi_size)/2,tray_y+(tray_h-wifi_size)/2,wifi_size,wm_wifi_status.selected,min_y,max_y);}
         char fps[16];to_str(g_desktop_fps,fps);
         resources::append(fps,sizeof(fps)," FPS");
         int32_t ch = wm_text_height(clock_scale);
