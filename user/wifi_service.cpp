@@ -11,6 +11,31 @@ extern "C" void _start(){
     const unsigned index=start->index;
     generation=start->generation;
     bool derived=start->length==0;
+    if(start->version==2){
+        bool valid=generation&&start->ssid_length&&start->ssid_length<=32&&
+            (derived||(start->length>=8&&start->length<=63))&&psa_crypto_init()==PSA_SUCCESS;
+        if(valid){
+            cached_length=start->ssid_length;
+            for(unsigned i=0;i<cached_length;++i)cached_ssid[i]=start->ssid[i];
+            if(derived)for(unsigned i=0;i<32;++i)cached_pmk[i]=start->secret[i];
+            else valid=derive_pmk(start->secret,start->length,cached_ssid,cached_length,cached_pmk);
+        }
+        erase(start,sizeof(*start));
+        if(valid){
+            crypto_ready=reconnecting=true;
+            NetworkWifiConnectRequest request{1,{'C','A'},{0,0},generation,NET_WIFI_CONNECT_AUTO};
+            // The driver accepts this token only after the old DMA job stops.
+            for(unsigned wait=0;wait<200;++wait){
+                int result=call(NET_WIFI_CONNECT,&request,sizeof(request));
+                if(!result){stage=Scanning;break;}
+                if(result!=-2)break;
+                native_call(35,20);
+            }
+            while(keep_background()){step();native_call(35,poll_delay_ms());}
+        }
+        call(NET_WIFI_STOP);clear_private();forget();erase(rows,sizeof(rows));
+        native_call(60,0);for(;;){}
+    }
     bool valid=start->version==1&&generation&&index<32&&(derived||(start->length>=8&&start->length<=63));
     if(valid&&derived)for(unsigned i=0;i<32;++i)cached_pmk[i]=start->secret[i];
     if(valid&&!derived)for(unsigned i=0;i<start->length;++i)

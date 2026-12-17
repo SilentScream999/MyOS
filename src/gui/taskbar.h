@@ -79,7 +79,7 @@ static void wm_taskbar_damage(bool full=true) {
 }
 static void wm_taskbar_close() {
     if(!g_taskbar_popup)return;
-    if(g_taskbar_popup==5)wm_picker_close();
+    if(g_taskbar_popup==5)wm_picker.dismiss(g_tick_count);
     g_taskbar_popup=0;g_taskbar_first=0;g_volume_drag=false;wm_taskbar_damage();
 }
 static bool wm_wifi_key(char c,uint32_t mods){
@@ -95,9 +95,16 @@ static bool wm_taskbar_escape(char c,uint32_t mods) {
     wm_taskbar_close();return true;
 }
 static void wm_taskbar_open(int mode,int id,int x) {
-    if(g_taskbar_popup==5)wm_picker_close();
+    if(g_taskbar_popup==5)wm_picker.dismiss(g_tick_count);
     wm_menu_close();wm_clipboard_close();
     g_taskbar_popup=mode;g_taskbar_group_id=id;g_taskbar_anchor=x;g_taskbar_first=0;
+    if(mode==5){
+        auto& p=wm_picker;
+        if(!p.owner&&!p.awaiting&&!p.submit&&!wm_wifi_status.selected){
+            if(!p.scan_pending)p.retried=false;
+            p.preview=p.count!=0;p.expired=false;p.scan_pending=true;p.note=nullptr;
+        }
+    }
     wm_taskbar_damage();
 }
 static void wm_taskbar_activate(int id) {
@@ -146,14 +153,23 @@ static bool wm_taskbar_popup_click(int x,int y) {
     auto snapshot=wm_taskbar_snapshot();auto panel=wm_taskbar_panel(snapshot);
     if(x<panel.x||x>=panel.x+panel.w||y<panel.y||y>=panel.y+panel.h){wm_taskbar_close();return false;}
     if(g_taskbar_popup==5){
-        if(wm_picker.submit)return true;
+        if(wm_picker.submit&&!wm_picker.preview)return true;
         if(y>=panel.y&&y<panel.y+38&&x>=panel.x+panel.w-84&&wm_wifi_status.available){
             wm_picker_close();wm_taskbar_damage();
-            if(wm_enable_wifi)wm_enable_wifi(wm_wifi_status.state==NET_WIFI_SESSION_DISABLED);
+            wm_picker.scan_pending=wm_wifi_status.state==NET_WIFI_SESSION_DISABLED;
+            if(wm_enable_wifi)wm_enable_wifi(wm_picker.scan_pending);
+            return true;
+        }
+        if(wm_picker.submit){
+            int cancel_y=panel.y+wm_picker.extra()+78;
+            if(y>=cancel_y&&y<cancel_y+28&&x>=panel.x+8&&x<panel.x+panel.w-8){
+                wm_picker_close();wm_taskbar_close();
+            }
             return true;
         }
         int top=panel.y+74;
         if(y>=top&&y<top+(int)wm_picker.rows()*32){
+            if(wm_picker.scan_pending&&wm_wifi_status.busy)return true;
             wm_picker.choose(wm_picker.first+(y-top)/32,g_tick_count);wm_taskbar_damage();return true;
         }
         int bottom=panel.y+wm_picker.extra();
@@ -162,14 +178,16 @@ static bool wm_taskbar_popup_click(int x,int y) {
             else {wm_picker.erase();wm_picker.selected=-1;wm_picker.note="Choose a network";}
             wm_taskbar_damage();return true;
         }
-        if(y>=bottom+78&&y<bottom+106&&x>=panel.x+8&&x<panel.x+panel.w-8){if(wm_open_wifi_settings)wm_open_wifi_settings();wm_taskbar_close();}
-        else if(y>=bottom+110&&y<bottom+138&&x>=panel.x+8&&x<panel.x+panel.w-8){
-            if(wm_wifi_status.busy||wm_picker.owner){
+        if(y>=bottom+110&&y<bottom+138&&x>=panel.x+8&&x<panel.x+panel.w-8){if(wm_picker.owner)wm_picker_close();if(wm_open_wifi_settings)wm_open_wifi_settings();wm_taskbar_close();}
+        else if(y>=bottom+78&&y<bottom+106&&x>=panel.x+8&&x<panel.x+panel.w-8){
+            if(!wm_wifi_status.available||wm_wifi_status.state==NET_WIFI_SESSION_DISABLED)return true;
+            if(wm_picker.owner&&wm_picker.count&&!wm_picker.refreshing&&!wm_picker.preview){
+                wm_picker_close();wm_picker.scan_pending=true;wm_taskbar_damage();
+            }else if(wm_wifi_status.busy||wm_picker.owner||wm_wifi_status.selected){
                 if(!wm_picker.owner&&wm_disconnect_wifi)wm_disconnect_wifi();
-                wm_taskbar_close();
-            }else if(wm_wifi_status.available&&wm_wifi_status.state!=NET_WIFI_SESSION_DISABLED&&wm_scan_begin){
-                wm_picker.reset();
-                wm_picker.note=wm_scan_begin(wm_picker)?"Finding networks...":"Could not start scan";
+                wm_picker_close();wm_taskbar_close();
+            }else{
+                wm_picker.reset();wm_picker.scan_pending=true;
                 wm_taskbar_damage();
             }
         }
@@ -268,17 +286,22 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         for(unsigned row=0;row<wm_picker.rows();++row){
             unsigned i=wm_picker.first+row;
             auto& group=wm_picker.groups[i];auto& entry=wm_picker.entries[wifi_display_index(&group)];
-            bool allowed=group.connection_candidate!=UINT32_MAX;
+            bool allowed=wm_picker.selectable(i);
             int y=panel.y+74+32*row,ty=y+(32-(int)wm_text_height(wm_clock_scale()))/2;
-            if((int)i==wm_picker.selected)rect(panel.x+8,y,panel.w-16,31,0xff485482);
+            bool current=wm_picker.linked&&i==0;
+            if(current){
+                rect(panel.x+8,y,panel.w-16,31,0xff29476a);
+                rect(panel.x+8,y+4,3,23,0xff80ceff);
+            }else if((int)i==wm_picker.selected)rect(panel.x+8,y,panel.w-16,31,0xff485482);
             char title[33]{};
             for(unsigned k=0;k<entry.ssid_length&&k<32;++k){
                 unsigned c=entry.ssid[k];title[k]=c>=32&&c<127?(char)c:'?';
             }
-            int bars=entry.signal_dbm>=-60?3:entry.signal_dbm>=-72?2:1;
+            int signal=current?state.signal_dbm:entry.signal_dbm;
+            int bars=signal>=-60?3:signal>=-72?2:1;
             for(int b=0;b<3;++b)rect(panel.x+16+5*b,y+20-4*b,3,4+4*b,b<bars?0xffd4dbff:0xff58607c);
             wm_draw_string(panel.x+40,ty,title,allowed?0xffeeeeff:0xff939ab3,wm_clock_scale(),panel.w-147);
-            wm_draw_string(panel.x+panel.w-98,ty,allowed?(wifi_indoor_only(entry.channel)?"Indoor only":wifi_band_label(entry.channel)):"Unavailable",0xffacb7d9,wm_clock_scale(),85);
+            wm_draw_string(panel.x+panel.w-98,ty,current?(wm_wifi_address_ready?"Connected":"Linking..."):allowed?(wifi_indoor_only(entry.channel)?"Indoor only":wifi_band_label(entry.channel)):"Unavailable",current?0xff94efcc:0xffacb7d9,wm_clock_scale(),85);
         }
         int offset=wm_picker.extra();
         if(wm_picker.selected>=0){
@@ -294,14 +317,15 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
                 rect(panel.x+16+wm_text_width(visible,scale),panel.y+offset+(31-height)/2,
                      text_caret_width,height,text_caret_color);
             }
-            label(offset+36,34,"Back",0xffbfc9e8,wm_clock_scale());
+            label(offset+36,34,wm_picker.submit?"":"Back",0xffbfc9e8,wm_clock_scale());
             rect(panel.x+panel.w/2,panel.y+offset+36,panel.w/2-12,34,0xff4466a2);
             wm_draw_string(panel.x+panel.w/2+16,panel.y+offset+36+(34-(int)wm_text_height(wm_clock_scale()))/2,
-                           "Connect",0xffeeeeff,wm_clock_scale(),panel.w/2-30);
+                           wm_picker.submit?"Connecting...":"Connect",0xffeeeeff,wm_clock_scale(),panel.w/2-30);
         }
         rect(panel.x+8,panel.y+offset+78,panel.w-16,28,0xff364366);
-        label(offset+78,28,"Network Settings",0xffeeeeff,wm_clock_scale());
-        label(offset+110,28,state.selected?"Disconnect":state.busy||wm_picker.owner?"Cancel":"Find networks",
+        label(offset+110,28,"Network Settings",0xffeeeeff,wm_clock_scale());
+        bool scanning=wm_picker.submit||(wm_picker.owner?(!wm_picker.count||wm_picker.refreshing||wm_picker.preview):state.busy);
+        label(offset+78,28,state.selected?"Disconnect":scanning?"Cancel":"Find networks",
               state.available&&!off?0xffeeeeff:0xff77819d,wm_clock_scale());
         return;
     }
@@ -419,7 +443,7 @@ static void wm_wifi_changed(){
         (wm_wifi_strength()<<10)|(state.sleeping<<12)|(state.available<<13)|(wm_wifi_address_ready<<14);
     bool connecting=state.available&&!state.sleeping&&state.busy&&
         (state.state==NET_WIFI_SESSION_RUNNING||state.state==NET_WIFI_SESSION_RECONNECTING||
-         (state.state==NET_WIFI_SESSION_NETWORKING&&!wm_wifi_address_ready)||wm_picker.awaiting)&&
+         (state.state==NET_WIFI_SESSION_NETWORKING&&!wm_wifi_address_ready))&&
         state.state!=NET_WIFI_SESSION_DISABLED&&!wm_wifi_address_ready;
     unsigned phase=connecting?1+(g_tick_count/250)%4:0;
     if(phase!=wm_wifi_phase){

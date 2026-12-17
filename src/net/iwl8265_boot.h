@@ -17,7 +17,7 @@ enum BootError : unsigned {boot_ok,bad_firmware,bad_pci,bad_dma,mmio_lost,nic_ti
     alive_timeout,bad_notification,alive_rejected,stop_failed,total_timeout,
     command_timeout,command_rejected,nvm_reply,nvm_limit,nvm_invalid,scheduler_invalid,
     calibration_timeout,calibration_invalid,runtime_metadata,regulatory_invalid,scan_invalid,scan_timeout,scan_failed,
-    association_target,association_cancelled,association_transmit,association_rejected,association_timeout,wireless_data_timeout,wireless_rekey};
+    association_target,association_cancelled,association_transmit,association_rejected,association_timeout,wireless_data_timeout,wireless_rekey,peer_deauthenticated,peer_disassociated,live_tx_timeout,beacon_timeout,country_mismatch,auth_declined};
 enum BootStage : unsigned {idle,queued,validating,preparing,cpu1,cpu2,alive_wait,passed,failed,stopping,command_queue,paging_setup,nvm_read,
     calibration_start,calibration_wait,operational_start,calibration_replay,regulatory_setup,scan_setup,scan_wait,association_setup,association_auth,association_wait,wireless_data_setup,wireless_data_wait};
 struct BootResult {
@@ -38,7 +38,8 @@ inline const char* boot_error_text(unsigned error){
         "NVM section/aggregate bound exceeded","NVM configuration incomplete or invalid","invalid scheduler configuration",
         "INIT calibration timed out","invalid or incomplete calibration data","unsupported operational firmware metadata","invalid regulatory response",
         "invalid scan protocol data","passive scan timed out","passive scan failed or was aborted",
-        "no compatible permitted association target","association cancelled or owner exited","frame transmission failed","AP rejected authentication or association","association response timed out","encrypted DHCP/gateway check timed out","rekey unsupported during bounded trial"};
+        "no compatible permitted association target","association cancelled or owner exited","frame transmission failed","AP rejected authentication or association","association response timed out","encrypted DHCP/gateway check timed out","rekey unsupported during bounded trial",
+        "received deauthentication","received disassociation","encrypted TX completion timed out","connected beacon timeout","Wi-Fi country differs from CA","AP declined authentication (37)"};
     return error<sizeof(names)/sizeof(names[0])?names[error]:"unknown";
 }
 // S3 may leave the controller in D3 or clear its BAR. Reclaim only the

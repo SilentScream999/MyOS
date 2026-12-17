@@ -31,9 +31,12 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "core/exec.h"
 
 extern "C" const uint8_t wifi_service_image[];
-static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,const uint8_t* secret,unsigned length){
+static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,const uint8_t* secret,unsigned length,bool switching=false){
     if(!pid||!secret||(length&&(length<8||length>63)))return -1;
     auto valid=[&](){
+        if(switching)return wifi::connected&&wifi::selected_wireless&&!wifi::disabled&&
+            !wifi::sleeping&&!wifi::stop_requested&&!wifi::switch_pid&&
+            wifi::session.generation==epoch&&wifi::linked_rows.can_switch(index);
         return !wifi::disabled&&wifi::busy&&wifi::requested_connection&&
             !wifi::stop_requested&&wifi::session.owner==pid&&wifi::scan_cache.owner==pid&&
             wifi::session.state==NET_WIFI_SESSION_SELECTING&&wifi::chosen_index==-2&&
@@ -54,8 +57,17 @@ static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,cons
         if(valid()){
             slot->version=1;slot->index=index;slot->generation=epoch;slot->length=length;
             net::copy(slot->secret,secret,length?length:32);
+            if(switching){
+                // Only drop the existing link after allocating and revalidating
+                // the new owner. Invalidate the old owner's retry generation.
+                wifi::disconnect();
+                const auto& row=wifi::linked_rows.rows[index];
+                wifi::target_hint=row;wifi::switch_pid=service->pid;
+                slot->version=2;slot->ssid_length=row.ssid_length;
+                net::copy(slot->ssid,row.ssid,row.ssid_length);
+                slot->generation=wifi::session.generation;
+            }else wifi::session.owner=wifi::scan_cache.owner=service->pid;
             wifi::picker_epoch=epoch;wifi::picker_pid=pid;
-            wifi::session.owner=wifi::scan_cache.owner=service->pid;
             accepted=true;
         }
         scheduler_add_task(service);
@@ -65,17 +77,25 @@ static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,cons
 static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
     if(size!=sizeof(NetworkWifiStart)||!user_memory::user_range(buffer,size,false))return -1;
     auto* request=(const NetworkWifiStart*)buffer;
-    if(request->version!=1||request->reserved)return -1;
-    return launch_wifi_owner(g_current_task->pid,request->index,request->generation,request->pmk,0);
+    bool switching=request->version==2;
+    if((request->version!=1&&!switching)||request->reserved)return -1;
+    if(switching&&strcmp(g_current_task->executable,"/bin/settings.wiz"))return -1;
+    return launch_wifi_owner(g_current_task->pid,request->index,request->generation,request->pmk,0,switching);
 }
 #include "gui/graphics.h"
 #include "gui/wm.h"
 // A tray scan uses the radio worker as its provisional owner. Matching both
 // the owner and epoch keeps stale popup actions away from Settings sessions.
 static bool begin_tray_scan(WifiPicker& picker){
-    if(!wifi::service_thread)return false;
-    unsigned pid=wifi::service_thread->pid;
-    if(!pid||wifi::request_firmware(true,true,true,pid,true,true,true,true,true,picker.refreshing?picker.epoch:0))return false;
+    unsigned pid=wifi::service_thread?wifi::service_thread->pid:0;
+    if(!pid){picker.note="Wi-Fi driver not ready";return false;}
+    auto rc=wifi::request_firmware(true,true,true,pid,true,true,true,true,true,picker.refreshing?picker.epoch:0);
+    if(rc){
+        picker.note=rc==-2?"Wi-Fi is busy":rc==-3?"Adapter unavailable":
+            rc==-5?"Incompatible Wi-Fi firmware":rc==-6?"Scan session changed":
+            rc==-7?"Wi-Fi needs a restart":rc==-8?"Wi-Fi is off":"Could not start scan";
+        return false;
+    }
     IrqSpinGuard guard(wifi::boot_lock);
     picker.owner=pid;picker.epoch=wifi::session.generation;return true;
 }
@@ -83,22 +103,106 @@ static void cancel_tray_scan(unsigned owner,unsigned epoch){
     IrqSpinGuard guard(wifi::boot_lock);
     if(wifi::session.owner==owner&&wifi::session.generation==epoch)wifi::stop_association(owner);
 }
+// Read the frozen survey without taking ownership of the live link.
+// Group the actual AP first, even when the service retried on another band.
+static unsigned copy_linked_survey(WifiPicker& p,unsigned epoch){
+    IrqSpinGuard guard(wifi::boot_lock);
+    const auto& cache=wifi::scan_cache;
+    if(!wifi::connected||cache.state!=NET_WIFI_SCAN_READY||cache.generation!=epoch||
+       !cache.owner||cache.owner!=wifi::session.owner)return 0;
+    if(wifi::linked_rows.count){
+        for(unsigned i=0;i<wifi::linked_rows.count;++i)p.entries[i]=wifi::linked_rows.rows[i];
+        return wifi::linked_rows.count;
+    }
+    unsigned active=wifi::chosen_live_index,n=cache.table.count;
+    if(active>=n||n>32)return 0;
+    NetworkWifiScanQuery q{};q.version=NET_WIFI_SCAN_VERSION;q.generation=epoch;
+    for(unsigned i=0;i<n;++i){
+        q.index=i==0?active:i==active?0:i;
+        if(cache.query(cache.owner,q))return 0;
+        p.entries[i]=q.entry;
+    }
+    return n;
+}
 static void refresh_tray_scan(){
     auto& p=wm_picker;
-    if(p.awaiting){
-        if(wm_wifi_status.selected||wm_wifi_status.sleeping||wm_wifi_status.state==NET_WIFI_SESSION_DISABLED){
+    if(wm_wifi_status.sleeping||wm_wifi_status.state==NET_WIFI_SESSION_DISABLED||!wm_wifi_status.available){
+        if(p.owner||p.count||p.scan_pending||p.awaiting){
+            wm_picker_close();if(g_taskbar_popup==5)wm_taskbar_damage();
+        }
+        return;
+    }
+    if(g_taskbar_popup!=5&&!p.submit){
+        // Release a hidden scan after a short reopen window. Keep only
+        // display rows after release, never a usable index from the old job.
+        auto elapsed=g_tick_count-p.hidden_at;
+        if(p.owner&&elapsed>=5000){
+            cancel_tray_scan(p.owner,p.epoch);
+            p.owner=0;p.preview=p.count!=0;p.refreshing=false;
+        }
+        if(elapsed>=60000&&(p.count||p.awaiting||p.scan_pending))p.reset();
+        return;
+    }
+    if(wm_wifi_status.selected){
+        if(p.linked&&p.epoch==wm_wifi_status.generation){
+            if(p.submit&&p.selected>0&&(unsigned)p.selected<p.count){
+                unsigned epoch=p.epoch;
+                int rc=launch_wifi_owner(wifi::service_thread?wifi::service_thread->pid:0,p.groups[p.selected].connection_candidate,
+                                         epoch,p.secret,p.length,true);
+                if(epoch!=p.epoch)return;
+                p.erase();p.selected=-1;
+                if(!rc){p.linked=false;p.awaiting=true;p.note="Switching networks...";}
+                else p.note="Could not switch networks";
+                wm_taskbar_damage();
+            }
+            return;
+        }
+        p.reset();
+        unsigned n=copy_linked_survey(p,wm_wifi_status.generation);
+        if(n){
+            p.epoch=wm_wifi_status.generation;p.linked=true;
+            p.count=wifi_network_groups(p.entries,n,p.groups,32);
+            p.count=wifi_visible_groups(p.entries,p.groups,p.count);
+            if(p.count)p.groups[0].connection_candidate=0;
+        }
+        wm_taskbar_damage();return;
+    }
+    if(p.linked){
+        // Only the service may drive recovery. Keep the last survey read-only.
+        p.erase();p.selected=-1;p.linked=false;p.expired=!p.scan_pending;p.note=nullptr;
+        wm_taskbar_damage();
+    }
+    if(p.scan_pending){
+        if(p.retried&&p.epoch!=wm_wifi_status.generation){
             p.reset();wm_taskbar_damage();return;
         }
         if(wm_wifi_status.busy)return;
+        p.scan_pending=false;
+        if(begin_tray_scan(p)){
+            if(p.selected<0)p.note="Finding networks...";
+        }else{
+            p.erase();p.selected=-1;p.expired=true;
+        }
+        wm_taskbar_damage();return;
+    }
+    if(p.awaiting){
+        if(wm_wifi_status.busy)return;
         p.awaiting=false;
         if(wm_wifi_status.state!=NET_WIFI_SESSION_FAILED){p.reset();wm_taskbar_damage();return;}
+        p.declined=wm_wifi_status.error==NET_WIFI_ERROR_AUTH_DECLINED;
         p.refreshing=true;
-        if(!begin_tray_scan(p)){p.reset();p.note="Could not refresh networks";}
-        else p.note="Connection failed. Refreshing...";
+        if(!begin_tray_scan(p)){p.refreshing=false;p.expired=true;}
+        else p.note=p.declined?"AP declined. Refreshing...":"Connection failed. Refreshing...";
         wm_taskbar_damage();return;
     }
     if(!p.owner)return;
-    if(p.submit){
+    if(p.submit&&p.preview&&p.selected>=0&&(unsigned)p.selected<p.count){
+        IrqSpinGuard guard(wifi::boot_lock);
+        if(wifi::scan_cache.owner==p.owner&&wifi::scan_cache.generation==p.epoch&&
+           wifi::scan_cache.state==NET_WIFI_SCAN_BUSY)
+            wifi::scan_cache.prefer(p.entries[wifi_display_index(&p.groups[p.selected])]);
+    }
+    if(p.submit&&!p.preview&&wm_wifi_status.busy&&wm_wifi_status.generation==p.epoch){
         if(p.selected<0||(unsigned)p.selected>=p.count||p.length<8){wm_picker_close();wm_taskbar_damage();return;}
         const unsigned epoch=p.epoch;
         int rc=launch_wifi_owner(p.owner,p.groups[p.selected].connection_candidate,epoch,p.secret,p.length);
@@ -114,27 +218,64 @@ static void refresh_tray_scan(){
     }
     if(wm_wifi_status.generation!=p.epoch||!wm_wifi_status.busy||
        wm_wifi_status.state==NET_WIFI_SESSION_DISABLED){
-        p.erase();p.owner=0;p.expired=true;p.note="Scan ended. Find networks again.";
-        if(p.selected<0){p.reset();p.note="Scan ended. Find networks again.";}
+        const char* reason="Scan ended. Find networks again.";
+        if(wm_wifi_status.generation==p.epoch&&wm_wifi_status.state==NET_WIFI_SESSION_FAILED){
+            unsigned error=wm_wifi_status.error;
+            // Retry a transient failure once, before any network is chosen.
+            // request_firmware still checks idle state and verified DMA teardown.
+            if(!p.retried&&(!p.count||p.preview)&&!p.refreshing&&
+               (error==wifi::fw::scan_timeout||error==wifi::fw::scan_failed||
+                error==wifi::fw::command_timeout||error==wifi::fw::calibration_timeout||
+                error==wifi::fw::alive_timeout||error==wifi::fw::country_mismatch||error==wifi::fw::association_target)){
+                // Keep first-pass results visible while the retry runs.
+                p.retry_scan();wm_taskbar_damage();return;
+            }
+            if(error==wifi::fw::association_timeout)reason="Selection timed out. Scan again.";
+            else if(error)reason=wifi::fw::boot_error_text(error);
+        }
+        // Keep the last survey visible, but never submit expired indices.
+        if(!p.count)p.reset();
+        else {p.erase();p.owner=0;p.expired=true;p.refreshing=p.preview=false;p.selected=-1;}
+        p.note=reason;
         wm_taskbar_damage();return;
     }
-    if(p.count&&!p.refreshing)return;
-    NetworkWifiScanQuery q{};q.version=1;q.generation=p.epoch;
+    if(p.count&&!p.refreshing&&!p.preview)return;
+    NetworkWifiScanQuery q{};q.generation=p.epoch;
+    q.version=p.refreshing||p.preview?NET_WIFI_SCAN_VERSION:NET_WIFI_SCAN_PREVIEW_VERSION;
     int rc=wifi::scan_results(p.owner,q);
     if(rc==-2)return;
-    p.count=p.first=0;
-    if(!rc&&q.state==NET_WIFI_SCAN_READY&&q.count<=32){
+    unsigned state=q.state;
+    if(!rc&&(state==NET_WIFI_SCAN_BUSY||state==NET_WIFI_SCAN_READY)&&q.count<=32){
         unsigned count=q.count;
+        bool choosing=p.preview&&p.selected>=0&&(unsigned)p.selected<p.count;
+        NetworkWifiScanEntry wanted{};
+        if(choosing)wanted=p.entries[wifi_display_index(&p.groups[p.selected])];
+        // A partial refresh must never replace the selected preview identity.
+        NetworkWifiScanEntry fresh[32];
         for(unsigned i=0;i<count;++i){
             q.index=i;
-            if(wifi::scan_results(p.owner,q)){wm_picker_close();wm_taskbar_damage();return;}
-            p.entries[i]=q.entry;
+            // Finish may race a preview read. Restart at row zero next tick.
+            if(wifi::scan_results(p.owner,q)||q.count!=count||q.state!=state)return;
+            fresh[i]=q.entry;
         }
+        for(unsigned i=0;i<count;++i)p.entries[i]=fresh[i];
+        p.first=0;p.preview=state==NET_WIFI_SCAN_BUSY;
         p.count=wifi_network_groups(p.entries,count,p.groups,32);
         p.count=wifi_visible_groups(p.entries,p.groups,p.count);
-    }
+        if(p.preview){p.note="Choose a network while scanning";wm_taskbar_damage();return;}
+        if(choosing&&p.count){
+            p.selected=p.match(wanted);
+            if(p.selected<0){
+                p.erase();p.note="Selected network unavailable";
+            }else{
+                if((unsigned)p.selected>=p.rows())p.first=p.selected+1-p.rows();
+                if(p.submit)p.note="Connecting...";
+            }
+            wm_taskbar_damage();return;
+        }
+    }else p.count=0;
     if(!p.count){wm_picker_close();p.note="No visible networks found";}
-    else if(p.refreshing){p.refreshing=false;p.note="Failed. Check password or choose another";}
+    else if(p.refreshing){p.refreshing=false;p.note=p.declined?"Access point declined authentication":"Connection failed. Choose a network";}
     else p.note=p.count>5?"Choose a network (scroll for more)":"Choose a network";
     wm_taskbar_damage();
 }
@@ -703,10 +844,10 @@ static volatile LIMINE_REQUESTS_END_MARKER;
 
 struct limine_framebuffer *fb = nullptr;
 
-// ── TSC helpers ───────────────────────────────────────────────────────────────
+// â”€â”€ TSC helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
 // We use the invariant TSC as a wall-clock substitute before any timer driver
-// is available — the same technique Linux uses in early boot
+// is available â€” the same technique Linux uses in early boot
 // (arch/x86/kernel/tsc.c, tsc_early_delay_calibrate).
 //
 // rdtsc() returns raw TSC ticks.  get_tsc_freq_hz() figures out how many ticks
@@ -719,7 +860,7 @@ static inline uint64_t rdtsc() {
 	return ((uint64_t)hi << 32) | lo;
 }
 
-// ── Boot splash (loading screen) ─────────────────────────────────────────────
+// â”€â”€ Boot splash (loading screen) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Direct framebuffer helpers also serve the early loading ring and panic UI.
 static inline void vram_putpx(uint32_t x, uint32_t y, uint32_t argb) {
 	if (!fb || !fb->address) return;
@@ -793,7 +934,7 @@ static void storage_setup_progress(const char* message) {
     vram_fence();
 }
 
-// ── Syscall globals ───────────────────────────────────────────────────────────
+// â”€â”€ Syscall globals â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 alignas(16) static uint8_t g_boot_kstack[4096];
 extern "C" { __attribute__((used)) CpuLocal g_bsp_cpu{}; }
 // Preserve BSP-only diagnostic symbols used by existing QEMU tests. Runtime
@@ -810,7 +951,7 @@ __asm__(".globl g_current_task\n.set g_current_task,g_bsp_cpu+24\n"
         ".globl g_cpu_test_nmis\n.set g_cpu_test_nmis,g_bsp_cpu+224\n"
         ".globl g_scheduler_ready\n.set g_scheduler_ready,g_bsp_cpu+232\n");
 
-// ── klog globals ──────────────────────────────────────────────────────────────
+// â”€â”€ klog globals â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #include "core/klog.h"
 char     g_klog_buffer[KLOG_BUFFER_SIZE];
 uint64_t g_klog_pos = 0;
@@ -1005,7 +1146,7 @@ static void init_boot_timer() {
     hcf();
 }
 
-// ── PAT / Write-Combining Setup ──────────────────────────────────────────────
+// â”€â”€ PAT / Write-Combining Setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 static void setup_pat() {
     uint64_t pat = rdmsr(0x277);
     // Entry 2 (PWT=0, PCD=1, PAT=0) -> value 0x01 (Write-Combining)
@@ -1808,14 +1949,14 @@ extern "C" void kmain(void) {
         boot_framebuffer->pitch>UINT64_MAX/boot_framebuffer->height) hcf();
 	print((char*)"[boot] Kernel entered. Limine handoff complete.");
 
-	// ── NEW ──────────────────────────────────────
+	// â”€â”€ NEW â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	init_gdt();
     init_cpu_local(g_bsp_cpu,0,&g_tss,(uint64_t)(g_boot_kstack+sizeof(g_boot_kstack)));
 	syscall_init();
 	print((char*)"GDT loaded.");
 	init_idt();
 	init_cpu_power();
-	// ── END NEW ──────────────────────────────────────
+	// â”€â”€ END NEW â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 	print((char*)"Stack size req response:");
 	if (stack_size_req.response == NULL) {
@@ -2083,7 +2224,7 @@ extern "C" void kmain(void) {
     wm_wifi_present=wifi::found;wm_disconnect_wifi=[](){wifi::disconnect();};
     wm_open_wifi_settings=[](){return desktop_queue_launch("/bin/settings.wiz","wifi");};
     wm_enable_wifi=wifi::set_enabled;
-    wm_scan_begin=begin_tray_scan;wm_scan_cancel=cancel_tray_scan;
+    wm_scan_cancel=cancel_tray_scan;
     ethernet::wireless_hooks();
     if(ethernet::ready||wifi::found)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
     if(wifi::found)scheduler_add_task(task_create(wifi::service,16,"Wi-Fi driver"));
@@ -2129,7 +2270,7 @@ extern "C" void kmain(void) {
 
 	char str[64];
 
-	// ── Outer restart loop ───────────────────────────────────────────────────
+	// â”€â”€ Outer restart loop â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	// When the main loop detects a disconnect or Port Status Change, it sets
 	// needsResetting=true and breaks.  We jump back here, re-run setupUSB to
 	// re-enumerate all ports, reinitialise per-keyboard state, re-queue TRBs,
@@ -2346,23 +2487,23 @@ extern "C" void kmain(void) {
 		}
 	}
 
-	// ── Queue hub status-change TRBs BEFORE the keyboard_count == 0 check ───
+	// â”€â”€ Queue hub status-change TRBs BEFORE the keyboard_count == 0 check â”€â”€â”€
 	//
 	// CRITICAL ORDER: hub TRBs must be queued here, before the empty-keyboard
 	// wait loop below, not after it.
 	//
 	// The old code queued hub TRBs after the keyboard TRB loop, which is only
 	// reached when keyboard_count > 0.  When an empty hub is plugged in,
-	// keyboard_count == 0 so the wait loop fires first — hub TRBs are never
+	// keyboard_count == 0 so the wait loop fires first â€” hub TRBs are never
 	// queued, the interrupt IN pipe is never armed, and the hub is completely
 	// invisible.  It cannot signal downstream connect, disconnect, or anything
 	// else, because there is no pending TRB for the xHCI to complete.
 	//
 	// With hub TRBs queued here:
-	//   - Empty hub plug/unplug → Transfer Event on hub slot → wait loop
-	//     catches it → goto restart → keyboard found on next pass.
-	//   - Hub with keyboard already attached → same path, works identically.
-	//   - No hub at all → hub_count == 0, loop body never runs, no cost.
+	//   - Empty hub plug/unplug â†’ Transfer Event on hub slot â†’ wait loop
+	//     catches it â†’ goto restart â†’ keyboard found on next pass.
+	//   - Hub with keyboard already attached â†’ same path, works identically.
+	//   - No hub at all â†’ hub_count == 0, loop body never runs, no cost.
 	for (int h = 0; h < hub_count; h++) {
 		USBDevice* hd = hubs[h];
 		if (hub_watch[h].armed || !hub_watch[h].ready || hub_watch[h].pipe_failed) continue;
@@ -2418,7 +2559,7 @@ extern "C" void kmain(void) {
 			g_pre_flip_hook = nullptr; // Phase 18: handled by wm_compose_full
 			g_post_flip_hook = nullptr;
 
-			// Re-enable the shell task — it now runs "inside" the WM window
+			// Re-enable the shell task â€” it now runs "inside" the WM window
 			scheduler_add_task(init_task);
             scheduler_add_task(console_host);
 			init_started = true;
@@ -2436,13 +2577,13 @@ extern "C" void kmain(void) {
         external_storage_started = true;
         scheduler_add_task(task_create(fat_mount_worker,16,"External drives"));
     }
-	// ── Wait for a keyboard ONLY if we need to enumerate first pass ─────────
+	// â”€â”€ Wait for a keyboard ONLY if we need to enumerate first pass â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	// We no longer block indefinitely here. The main loop will handle hotplug.
 	if (keyboard_count == 0) {
 		print((char*)"No keyboard found yet. Proceeding to background polling...");
 	}
 
-	// ── TSC-based repeat thresholds ───────────────────────────────────────────
+	// â”€â”€ TSC-based repeat thresholds â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	//
 	// Linux defaults (same values used in drivers/tty/vt/keyboard.c):
 	//   repeat_delay  = 250 ms
@@ -2457,7 +2598,7 @@ extern "C" void kmain(void) {
 	const uint64_t REPEAT_DELAY  = tsc_hz * 250 / 1000;   // 250 ms in ticks
 	const uint64_t REPEAT_PERIOD = tsc_hz *  40 / 1000;   //  40 ms in ticks
 
-	// ── Per-keyboard state ────────────────────────────────────────────────────
+	// â”€â”€ Per-keyboard state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	auto media_key=[](unsigned key){TtyIrqGuard guard;++g_usb_media_key_events;g_audio_hotkeys.queue(key);};
 
 	uint8_t  last_keys[MAX_KEYBOARDS][6];
@@ -2508,7 +2649,7 @@ extern "C" void kmain(void) {
 		}
 	}
 
-	// ── Queue one initial TRB per mouse ──────────────────────────────────────
+	// â”€â”€ Queue one initial TRB per mouse â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	for (int m = 0; m < mouse_count; m++) {
 		USBDevice* md = mice[m];
 		for (int i = 0; i < md->interface_count; i++) {
@@ -2538,7 +2679,7 @@ extern "C" void kmain(void) {
 	}
 
 	// NOTE: Hub TRBs were already queued before the keyboard_count == 0 block
-	// above.  Do NOT queue them again here — doing so would advance enq/pcs
+	// above.  Do NOT queue them again here â€” doing so would advance enq/pcs
 	// and ring the doorbell on an already-armed pipe, producing a duplicate
 	// or corrupt TRB that confuses the xHCI.
 
@@ -2592,7 +2733,7 @@ extern "C" void kmain(void) {
                 if (usb_storage_dispatch_completion(&xhci_hc[ctrl_idx], resp)) continue;
                 if (hub_dispatch_control(&xhci_hc[ctrl_idx], resp)) continue;
 
-			// ── Port Status Change (type 34) ─────────────────────────────────
+			// â”€â”€ Port Status Change (type 34) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 			// Reset completion and link power changes also generate PSC. Acknowledge
 			// them here; the nonblocking sampler decides if presence changed.
 			if (resp.type == 34) {
@@ -2611,7 +2752,7 @@ extern "C" void kmain(void) {
 				uint64_t trb_ptr = resp.parameter;
 				uint32_t slot_from_event = (resp.ctrl >> 24) & 0xFF;
 
-				// ── Hub status-change interrupt ───────────────────────────────
+				// â”€â”€ Hub status-change interrupt â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 				//
 				// Notifications only schedule status reads. Latched reset/enable
 				// changes must be cleared, not treated as a controller failure.
@@ -2718,7 +2859,7 @@ extern "C" void kmain(void) {
 						// (Razer dongles flood the interface during mouse movement).
 						keyboards[k]->is_dongle = true;
 
-						// ── Mark released keys ────────────────────────────────
+						// â”€â”€ Mark released keys â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 						for (int j = 0; j < 6; j++) {
 							uint8_t old = last_keys[k][j];
 							if (old == 0) continue;
@@ -2732,7 +2873,7 @@ extern "C" void kmain(void) {
 							}
 						}
 
-						// ── Emit and timestamp newly-pressed keys ─────────────
+						// â”€â”€ Emit and timestamp newly-pressed keys â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 						// Razer dongles (4 interfaces) send Battery/DPI data over 
 						// the keyboard channel. We suppress terminal typing for them.
 						if (!legacy_receiver) {
@@ -2795,7 +2936,7 @@ extern "C" void kmain(void) {
 						last_mods[k] = modifiers;
 						}
 
-						// ── Re-queue transfer TRB ──────────────────────────────
+						// â”€â”€ Re-queue transfer TRB â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 						volatile TRB* new_trb = &k_hi->ring->trb[k_hi->ring->enq];
 						new_trb->parameter = report_phys;
 						new_trb->status    = (uint32_t)k_hi->mps;
@@ -2892,7 +3033,7 @@ extern "C" void kmain(void) {
 						}
 						mice[m]->hc->doorbell32[slot_from_event] = dci_from_event;
 					} else {
-						// ── Transfer error on a keyboard slot → device disconnected ──
+						// â”€â”€ Transfer error on a keyboard slot â†’ device disconnected â”€â”€
 						uint32_t err_slot = slot_from_event;
 						for (int k = 0; k < keyboard_count; k++) {
 							if (keyboards[k]->slot_id == err_slot && keyboards[k]->hc == &xhci_hc[ctrl_idx]) {
@@ -2942,7 +3083,7 @@ extern "C" void kmain(void) {
         }
         }
 
-		// ── Software Typematic Repeat ─────────────────────────────────────────────
+		// â”€â”€ Software Typematic Repeat â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 		// USB keyboards do not repeat keys in hardware when SET_IDLE is configured
 		// to 0. We implement standard 500ms delay + 30ms repeat rate in software.
         { KernelCpuScope cpu_scope(KCPU_KEY_REPEAT);

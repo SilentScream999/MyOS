@@ -52,6 +52,9 @@ int main(int argc,char** argv){
             }
             assert(cache.table.count==(mode==2||mode==8?0u:1u));
             assert(checkpoint.summary.active==(mode==10||mode==18?20u:0u));
+            assert(collector.summary.domains[0]==0x3030);
+            assert(collector.summary.domains[io.scans]==checkpoint.summary.firmware_country);
+            assert(collector.summary.domain_matches==(mode==10||mode==18?1u:0u));
             assert(collector.summary.country_match==cache.table.count&&collector.summary.country_other==0);
         }else assert(result.stage==fw::failed&&result.error&&!cache.table.count);
         if(mode==1||mode==4||mode==20)assert(result.error==fw::scan_timeout);
@@ -66,7 +69,16 @@ int main(int argc,char** argv){
     {
         net::wifi::ScanCache cache;NetworkWifiScanQuery query{};query.version=NET_WIFI_SCAN_VERSION;
         assert(cache.query(7,query)==-3);cache.begin(7);assert(cache.query(7,query)==-2);
-        auto frame=beacon();assert(cache.table.observe(frame.data(),frame.size(),6,-45,1));cache.finish(true);
+        auto frame=beacon();assert(cache.table.observe(frame.data(),frame.size(),6,-45,1));
+        cache.table.entries[0].initial_join_allowed=true;cache.snapshot();
+        NetworkWifiScanQuery early{};early.version=NET_WIFI_SCAN_PREVIEW_VERSION;
+        assert(cache.query(7,query)==-2&&cache.query(8,early)==-2);
+        cache.table.entries[0].signal_dbm=-60;
+        assert(!cache.query(7,early)&&early.state==NET_WIFI_SCAN_BUSY&&early.entry.signal_dbm==-45);
+        assert(!(early.entry.flags&NET_WIFI_BSS_INITIAL_JOIN));
+        cache.finish(true);assert(!cache.preview_count&&!cache.preview[0].ssid_length);
+        assert(!cache.query(7,early)&&early.state==NET_WIFI_SCAN_READY&&early.entry.signal_dbm==-60);
+        assert(early.entry.flags&NET_WIFI_BSS_INITIAL_JOIN);
         assert(cache.query(8,query)==-2&&query.count==0);
         assert(cache.query(7,query)==0&&query.count==1&&query.entry.security==NET_WIFI_SECURITY_WPA2_CCMP);
         ++query.generation;assert(cache.query(7,query)==-6);query.generation=0;query.index=32;assert(cache.query(7,query)==-1);

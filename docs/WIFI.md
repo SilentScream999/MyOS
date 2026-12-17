@@ -28,7 +28,23 @@ See [ISED RSS-247 sections 7.3.1 and 7.3.6](https://ised-isde.canada.ca/site/spe
 and [Intel channel flags](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.h.html).
 
 Both pickers, the shell and the reconnect service group exact WPA2 SSIDs.
-At join or reconnect a 5 GHz candidate at −67 dBm or better wins if it is
+The driver keeps the last AP with a bound DHCP lease for each of up to
+four networks in RAM. Each preference expires after ten minutes of uptime
+since the last successful sample.
+The popup, Settings and reconnect service prefer that AP only if its exact
+SSID, BSSID and WPA2 security match, it remains eligible, and its signal is
+at least −72 dBm and within 4 dB of the strongest eligible peer. A proven
+5 GHz peer at −70 dBm or better can trail by up to 9 dB. A previous 2.4 GHz
+fallback yields to a 5 GHz peer at −67 dBm or better within 6 dB of the
+strongest eligible signal. A failed link clears its own preference.
+The driver lowers the priority of up to four individual APs for 60 seconds
+after a link loss, transmit failure, authentication decline or reason 8
+disconnect during authentication. A new lease clears that peer's penalty.
+Radio disable and reboot clear both histories.
+An early popup selection waits for further passes if the remembered AP
+has not appeared. No access point identities are written to disk or reports.
+
+Without that preference, a 5 GHz candidate at −67 dBm or better wins if it is
 within 6 dB of the strongest eligible 2.4 GHz AP. Otherwise signal strength
 wins. On a transmit failure the retry can choose another eligible BSSID
 for the same SSID and security. There is no periodic background roaming.
@@ -52,6 +68,24 @@ scan probes. On 5 GHz it checks the selected AP's beacon, including BSSID,
 SSID, RSN, timing and radio channel, before sending authentication.
 An indoor Country IE hint is optional. The beacon identifies the AP and
 does not establish the location of the laptop.
+
+An authentication response with status 37 means the AP declined the
+request before the WPA2 handshake. After verified DMA shutdown, the
+service can make one fresh scan and try a different eligible BSSID with
+the same exact SSID and WPA2-CCMP security. After loss of a working
+connection this is permitted even when the first reconnection attempt
+used part of the three-retry budget. Only one decline can trigger this
+search per recovery. A second refusal, an exhausted budget or a survey
+with only the declining AP ends recovery and clears the cached key.
+
+For 60 seconds after a decline, lost link or transmission failure, a fresh manual scan ranks the declining
+AP behind other eligible peers of the same network. It stays selectable
+if it is the only option. Turning Wi-Fi off clears this RAM-only preference.
+The decline line records the attempt number, eligible alternatives in its
+survey, automatic retry number, other matching WPA2 peers seen and eligible
+in the retry survey, and selected retry channel. A zero retry number means
+no automatic retry started. A zero channel means no retry target was chosen.
+These counters contain no network names or device addresses.
 
 ### Location signals and diagnostic counts
 
@@ -91,6 +125,25 @@ validity, width, radar, indoor and fresh 5 GHz beacon checks still apply.
 The 2.4 GHz line reports total observations, channel approvals and the
 number of entries with any metadata failure. For zero channel approvals
 check the firmware domain and channel masks first.
+
+If the firmware still reports a different country after three passive
+passes, the driver waits up to 500 ms for a late country notification.
+It uses the new notification if available or queries the current domain
+once more. A persistent mismatch blocks association and appears in the
+Wi-Fi popup and Settings. The world domain (`00`) remains unconfirmed.
+Nearby AP country counts never override the firmware decision.
+
+The firmware domain history shows the initial code and the code after
+each completed pass in hexadecimal. Compare the last entry with
+`Firmware domain` to see whether the final recheck changed it.
+The matching AP count includes only entries advertising the final
+firmware country. A match cannot identify which AP influenced firmware.
+
+The last mismatch line survives later connection attempts until reboot.
+It lists the count of completed three-pass connection scans ending in
+a conflicting domain, the latest such attempt number, its initial domain,
+three pass results, final domain after recheck, firmware source and count
+of APs advertising that final domain. All values are hexadecimal.
 
 The failures line counts hidden names, incompatible security, missing or
 invalid beacon timing, and unsupported or missing rates independently.
@@ -170,16 +223,82 @@ and places its controls directly below the visible rows.
 
 ## Wi-Fi service (ABI 41)
 
-Use Find networks in the taskbar popup while disconnected, click a compatible
-row, and enter the WPA2 password. Enter or Connect submits. Back clears the
-field and Escape dismisses the popup. The list groups matching WPA2 access
+Opening the taskbar Wi-Fi popup starts discovery when the adapter is idle.
+The popup and Settings can show the first passive pass during discovery.
+In the popup, select a WPA2 network and press Connect during a scan.
+The driver can finish at the next pass boundary if the network meets the
+channel and security checks. It matches the exact SSID bytes and security
+type against the final results before handing off the password. Settings
+waits for final results before accepting a selection.
+
+Closing the popup clears unsubmitted passwords. Quick reopenings reuse
+the active scan for five seconds. After that the popup keeps display rows
+in RAM for up to one minute from dismissal and validates selections with a
+fresh scan. An already submitted connection continues in the background.
+
+The owner can request a preview with NET_WIFI_SCAN_PREVIEW_VERSION. Version
+one continues to wait for final results. A full 32-entry survey prioritizes
+visible, usable WPA2 entries over hidden and unsupported ones.
+
+The tray animation follows the service handoff from either interface.
+Sleep releases the private survey table while the service retains ownership
+of its pending reconnect. Opening the popup during wake waits for that
+reconnect. Explicit disconnect or switching Wi-Fi off cancels it.
+
+Find networks above Network Settings repeats the scan. The popup retries
+a transient survey failure once. If the selection period expires, existing
+rows stay visible but require a new scan before joining. While connected, the
+popup shows the last survey with the active network first and its live signal.
+To switch from either picker, click a different eligible row and enter
+its WPA2 password. Enter or Connect submits. The existing connection
+continues while editing. The driver reserves a replacement service,
+invalidates the previous reconnect generation and waits for verified
+shutdown before giving the new service the radio. The switch briefly
+interrupts traffic. A failed switch leaves the adapter disconnected.
+
+During an explicit switch from a confirmed connection, the worker can
+carry validated INIT calibration and NVM data in RAM across a verified
+shutdown. Only the designated replacement service can use it within five
+seconds on the same device and firmware images. The driver restarts
+operational firmware with fresh queues and checks the country again.
+If this startup fails before regulatory approval and shutdown is verified,
+the driver retries once with full initialization.
+
+The first passive pass on a switch or automatic reconnect prioritizes
+channels previously observed for the target network, starting with its last
+successful AP when available. Channels with frequent Canadian country
+beacons fill remaining slots. The first pass covers up to eight prioritized
+channels. If the firmware still reports the world domain, the second pass
+widens to up to twelve channels. The final fallback covers the full allowed
+survey set. Every pass respects current firmware and NVM maps. A cached
+country observation only influences listening order.
+The connected network list retains earlier rows after a short pass. A cached index
+never authorizes a transmission. Settings reads display rows through
+action 45, which omits BSSIDs and checks the linked generation.
+
+The timing line in `net wifi` gives elapsed milliseconds for firmware
+startup and scanning, selection including user input, authentication
+and association, WPA2, and network activation through DHCP binding.
+A dash indicates an incomplete stage. The first channel count is hex.
+The next line shows time through the first and final scan passes, then
+time to the first DHCP ACK and from that ACK to binding. These times
+describe the current attempt only. The second pass channel count is decimal.
+`Automatic retries` counts service retries in this recovery, excluding a
+manual switch. The band line compares the original channel with the latest
+selection. Recovery time runs from verified shutdown through a new DHCP
+lease, including backoff and subsequent retries. A dash means the lease has
+yet to be observed. A new manual scan or switch resets these fields.
+
+Back clears the field and Escape dismisses the popup. The list groups matching WPA2 access
 points and scrolls beyond five entries. The radio worker owns this discovery
 until handoff. Cancelling a popup scan checks the owner and generation.
 
 Settings still sends a 48-byte request through action 44 with a derived PMK.
 Both entry points check owner, scan generation and eligibility before and
-after loading a fixed embedded userspace ELF. The internal 80-byte stack
-record carries either the Settings PMK or the popup passphrase. The service
+after loading a fixed embedded userspace ELF. The internal 128-byte stack
+record carries either the Settings PMK or the popup passphrase. A switch
+also includes the target SSID so the replacement service can match the
+fresh survey by exact name and security. The service
 derives the key for tray connections. The sender and service clear the
 temporary secret buffers.
 The service owns the scan and session until disconnect or final failure.
@@ -202,7 +321,9 @@ SSID appears again. The popup requires selecting a fresh row.
    Confirm the field is empty. Repeat with a test AP switched off during join.
 2. Connect successfully, close Settings and run a sustained download. Verify
    the tray settles at signal strength after DHCP and the transfer completes.
-3. Disconnect, reconnect and switch to Ethernet. Check that no background
+3. While connected, choose a different network. Cancel once and verify
+   the first link survives. Submit from the popup, switch back from Settings,
+   and check the timing line. Disconnect, reconnect and switch to Ethernet. Check that no background
    survey overrides the change. Turn Wi-Fi off mid-attempt and verify the
    slashed icon. Turn it on again and check for dim bars while disconnected.
 4. Sleep and wake while connected. Verify session reconnect, then disconnect
@@ -210,11 +331,63 @@ SSID appears again. The popup requires selecting a fresh row.
 
 For live encrypted data, completed short/long retry-limit failures (0x82
 and 0x83 in the [Intel TX status table](https://codebrowser.dev/linux/linux/drivers/net/wireless/intel/iwlwifi/fw/api/tx.h.html#363))
-count as lost packets. A successful completion clears the streak. The third
-consecutive loss ends the attempt and uses existing recovery after verified
+count as lost packets. After a loss the next encrypted data frame uses
+another enabled TX antenna when available. A successful completion clears
+the streak. The fourth consecutive loss ends the attempt and uses existing recovery after verified
 shutdown. No protected frame is resubmitted. Authentication, association,
 EAPOL, disconnect, malformed responses, timeouts and other errors stay strict.
-Check the failed frame type and status in the local report after recovery.
+A live encrypted data transmission waits up to two seconds for its original
+completion. The driver counts completions received after the first second
+under `Late data TX completions`. Missing completions and loss of connected
+beacons have separate timeout messages. Recovery still requires verified
+DMA shutdown.
+
+After successful association, a received deauthentication or disassociation
+frame is reported separately from an authentication rejection. Check
+`Disconnect reason (hex)` in `net wifi` for the reason from that frame.
+For a failure during WPA2 setup, `net wifi` keeps numeric details from
+the first and latest failed joins across automatic recovery. When the retry
+also fails, the earlier record appears under `Initial failure before retry`.
+Its channel is decimal. The latest failure channel and both attempt numbers
+are hexadecimal. A new manual scan or switch starts a separate recovery
+history. A link loss after a lease also starts a new history. The latest
+failure and total count remain available until reboot.
+
+M1 and M3 count incoming
+key messages accepted into the driver queue. M2 counts successful firmware
+transmit completions. Neither event confirms that the other endpoint
+accepted a message's contents. Filtered counts EAPOL frames that reached
+the session filter and failed its format checks. Source mismatch counts
+EAPOL frames addressed to this station from the selected transmitter with
+a different source address. These frames remain excluded. Earlier radio
+and frame checks can also discard traffic.
+
+Intervals use local observation times for the latest messages, rounded
+down to milliseconds. A dash means missing or out-of-order observations.
+The signal line compares the selected scan entry, the strongest eligible
+same-network candidate on the other band, M1 and the disconnect frame.
+No peer identifiers, key material or frame contents appear in this trace.
+Reason 1 alone does not explain why the peer disconnected.
+
+If a link drops after obtaining an address, the failure record shows the
+last matching beacon's signal and age at detection plus the consecutive
+transmit losses. The taskbar samples beacon strength for the current AP.
+Two bars correspond to −72 through −61 dBm. A last sample may remain
+visible when new beacons stop arriving. The driver checks for more than
+five seconds without a matching beacon at half-second intervals. These
+measurements describe the original link even when the recovery attempt
+fails during authentication on a different band.
+
+The first failover delay is 200 ms. Before the first DHCP lease the
+service allows one recovery attempt for a transmit failure, a peer
+disconnect after association, or a reason 8 disassociation during
+authentication. That early disconnect ends the attempt before WPA2.
+The service waits for verified DMA shutdown and prefers another eligible
+access point for the same network. It can retry the original access point
+if no alternative is available.
+After a usable lease, the service can reconnect up to three times. A new
+lease must stay usable for 30 seconds before that budget resets. The popup
+keeps its list read-only during recovery and leaves reconnects to the service.
 
 The tray shows a slash when disconnected and fills arcs using the current
 signal sample. The popup displays a local network name and distinguishes
@@ -250,17 +423,23 @@ traffic quiet. Compare Rainbow open, closed, then open again. Note whether
 the change lasts beyond the first Task Manager refresh.
 
 The persistent driver publishes NETWORKING only after the interface is ready.
-After a retry, `net wifi` retains the last driver failure for this boot,
-including stage, command and EAPOL counts. This excludes explicit cancellations
+After a retry, `net wifi` retains the latest driver failure for this boot,
+including stage, command, EAPOL counts and channel when known. If another
+failure triggered the retry, its details follow the latest failure. The current
+attempt number marks the start of the separate session snapshot. DHCP and
+traffic counters from an older data session are excluded. A successful
+shortened scan is marked `passed (early selection)`.
+The failure count excludes explicit cancellations
 and cannot distinguish every userspace failure. Record the Settings message
 if a connection fails. Keep network names, addresses and credentials private.
 
 The E470 also reached DHCP backoff after WPA2 completed. Settings now shows
-offer, confirmation, conflict checking and retry states. Wi-Fi alternates the
-DHCP broadcast reply flag on retries and begins REQUEST with the latest
-DISCOVER preference. Exhausted Wi-Fi attempts wait five seconds before a new
+offer, confirmation, conflict checking and retry states. Wi-Fi broadcasts DISCOVER with a preference
+for unicast replies, alternates the broadcast reply flag on retries and
+begins REQUEST with the latest DISCOVER preference. Both 500 ms address
+conflict checks still run before binding. Exhausted Wi-Fi attempts wait five seconds before a new
 transaction. Ethernet retains its existing retry policy. The report counts
-replies reaching the client, accepted offers, ACKs, NAKs and conflicts since
+DISCOVER and REQUEST attempts, replies reaching the client, accepted offers, ACKs, NAKs and conflicts since
 DHCP was enabled. Initial frame transmission failure allows one fresh attempt
 after verified shutdown. Firmware DMA and ALIVE waits yield during startup.
 Check scan responsiveness and address acquisition on the physical adapter.
@@ -285,9 +464,9 @@ status and opens these Settings controls or disconnects. The separate Wi-Fi
 Setup catalog entry is retired. The historical trial app remains only a private
 test harness; image refresh removes its two reserved installation paths.
 
-Settings owns the private userspace security service. Closing its window keeps
-encryption, key renewal and reconnect processing alive. Another Settings window
-can inspect/disconnect the connection. Initial and renewed key installation
+A dedicated userspace service handles encryption, key renewal and reconnect
+after the picker exits. Another Settings window can inspect the connection,
+switch networks or disconnect. Initial and renewed key installation
 precede acknowledgement; duplicate messages never reset CCMP packet numbers.
 The supplicant handles AP-initiated pairwise four-way renewal and encrypted
 GTK updates, with separate old/new receive state during transitions. It retains

@@ -22,8 +22,13 @@ typedef struct WifiNetworkGroup {unsigned representative,members,connection_cand
 // Compare only joinable candidates. Favor 5 GHz within 6 dB of the
 // strongest AP when its own signal is good. Avoid overflow on untrusted RSSI.
 static inline int wifi_candidate_score(const NetworkWifiScanEntry* row){
+    // Keep a declined AP available for manual selection when it stands alone.
+    if(row->flags&NET_WIFI_BSS_DECLINED)return -512;
     int dbm=row->signal_dbm;
     if(dbm>0||dbm< -127)return -256;
+    // The driver marks at most one eligible AP, already checked against
+    // the strongest current signal. Do not stack the band bonus on it.
+    if((row->flags&NET_WIFI_BSS_RECENT)&&dbm>=-72&&dbm<0)return 32;
     return 2*dbm+(row->channel>14&&dbm>=-67?13:0);
 }
 static inline unsigned wifi_display_index(const WifiNetworkGroup* group){
@@ -54,7 +59,7 @@ static inline unsigned wifi_network_groups(const NetworkWifiScanEntry* rows,unsi
 // A transient transmit failure gets one opportunity on another BSSID.
 // Indices cannot be reused across surveys, so match the exact SSID and suite.
 static inline unsigned wifi_retry_candidate(const NetworkWifiScanEntry* rows,unsigned count,
-                                             unsigned chosen,const uint8_t* previous){
+                                             unsigned chosen,const uint8_t* previous,int require_other){
     if(chosen>=count||count>32)return UINT32_MAX;
     const NetworkWifiScanEntry* target=&rows[chosen];
     if(target->ssid_length>32||!target->ssid_length||target->security!=NET_WIFI_SECURITY_WPA2_CCMP)return UINT32_MAX;
@@ -71,7 +76,7 @@ static inline unsigned wifi_retry_candidate(const NetworkWifiScanEntry* rows,uns
         if(j==6)continue;
         if(best==UINT32_MAX||wifi_candidate_score(row)>wifi_candidate_score(&rows[best]))best=i;
     }
-    return best==UINT32_MAX?chosen:best;
+    return best==UINT32_MAX&&!require_other?chosen:best;
 }
 // Compact the presentation only. Group indices still address the original scan.
 static inline unsigned wifi_visible_groups(const NetworkWifiScanEntry* rows,WifiNetworkGroup* groups,unsigned count){

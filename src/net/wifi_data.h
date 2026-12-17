@@ -15,6 +15,10 @@ struct DataFifo {
 struct DataPipe {
     DataFifo ethernet_out,air_in;DataPacket air_out,ethernet_in;
     NetworkWifiDataInfo info{};uint32_t owner=0;uint8_t local[6]{},peer[6]{};bool ready=false,closed=false;
+    // A new survey begins before the service opens its next data pipe.
+    NetworkWifiDataInfo report_for(unsigned generation)const{
+        return generation&&info.generation==generation?info:NetworkWifiDataInfo{};
+    }
     void wipe(){ethernet_out.clear();air_in.clear();private_clear(&air_out,sizeof(air_out));private_clear(&ethernet_in,sizeof(ethernet_in));private_clear(local,6);private_clear(peer,6);ready=false;}
     void begin(uint32_t pid,unsigned generation,const uint8_t station[6],const uint8_t ap[6]){
         wipe();owner=pid;closed=false;info={};info.version=1;info.generation=generation;info.phase=1;copy(local,station,6);copy(peer,ap,6);

@@ -5,7 +5,7 @@
 #include "dhcp.h"
 #include "dns.h"
 namespace net {
-struct DhcpCounts {unsigned replies=0,offers=0,acks=0,naks=0,conflicts=0;};
+struct DhcpCounts {unsigned replies=0,offers=0,acks=0,naks=0,conflicts=0,discovers=0,requests=0;};
 struct Services {
     DhcpCounts dhcp_counts{};
     Stack* network=nullptr;UdpEndpoints udp;
@@ -41,7 +41,7 @@ struct Services {
         clear_routes();++generation;
     }
     void discover(){
-        dhcp_state=DhcpSelecting;xid=random();offered={};unicast_offer=false;dhcp_attempts=0;dhcp_next=now;send_dhcp();
+        dhcp_state=DhcpSelecting;xid=random();offered={};unicast_offer=wireless;dhcp_attempts=0;dhcp_next=now;send_dhcp();
     }
     void enable_dhcp(uint64_t clock){now=clock;automatic=true;dhcp_counts={};clear_configuration(ConfigurationChanged);
         if(connected)discover();else dhcp_state=DhcpLinkWait;
@@ -112,8 +112,10 @@ struct Services {
         bool renewing=dhcp_state==DhcpRenewing||dhcp_state==DhcpRebinding;
         unsigned length=dhcp_message(scratch,dhcp_state==DhcpSelecting?1:3,xid,network->mac,
             renewing?network->address:0,dhcp_state==DhcpRequesting?offered.offered:0,dhcp_state==DhcpRequesting?offered.server:0);
-        // Keep DISCOVER/REQUEST broadcast, but alternate the reply preference
-        // on Wi-Fi retries. Start REQUEST with the mode that got an offer.
+        // Broadcast both requests. Wi-Fi accepts a unicast reply before
+        // binding. Alternate on timeout and reuse the offer's reply mode.
+        if(dhcp_state==DhcpSelecting)++dhcp_counts.discovers;
+        if(dhcp_state==DhcpRequesting)++dhcp_counts.requests;
         if(wireless&&!renewing&&((dhcp_attempts&1u)!=unicast_offer))put16(scratch+10,0);
         queue(renewing?network->address:0,dhcp_state==DhcpRenewing?dhcp_server:0xffffffff,68,67,scratch,length,1);
         ++dhcp_attempts;unsigned shift=dhcp_attempts>4?4:dhcp_attempts-1;dhcp_next=now+(1000ull<<shift);
@@ -139,7 +141,7 @@ struct Services {
         if(!options.valid||(!get32(data+24)&&source!=options.server))return;
         if(dhcp_state==DhcpSelecting){
             if(options.type!=2||!unicast(options.offered)||!valid_config(options.offered,options.mask,options.router))return;
-            ++dhcp_counts.offers;unicast_offer=wireless&&dhcp_attempts&&!(dhcp_attempts&1u);
+            ++dhcp_counts.offers;unicast_offer=wireless&&(dhcp_attempts&1u);
             offered=options;dhcp_state=DhcpRequesting;dhcp_attempts=0;send_dhcp();return;
         }
         if(dhcp_state!=DhcpRequesting&&dhcp_state!=DhcpRenewing&&dhcp_state!=DhcpRebinding)return;

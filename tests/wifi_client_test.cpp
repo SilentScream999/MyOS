@@ -16,7 +16,7 @@ extern "C" int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags
     if(flags||getrandom(output,bytes,0)!=(long)bytes)return PSA_ERROR_INSUFFICIENT_ENTROPY;*estimate=bytes*8;return 0;
 }
 static unsigned fake_state=NET_WIFI_SESSION_FAILED,fake_error=34,starts=0,choices=0;
-static bool sleeping=false,busy=false;
+static bool sleeping=false,busy=false,first_pass=false;
 static unsigned queue_reads=0,session_reads=0;
 static unsigned other_generation=0;static bool stale_at_start=false;
 static uint64_t native_call(uint64_t syscall,uint64_t action,uint64_t output,uint64_t,uint64_t,uint64_t){
@@ -45,8 +45,11 @@ static uint64_t native_call(uint64_t syscall,uint64_t action,uint64_t output,uin
     if(action==NET_WIFI_STATUS){auto& status=*(NetworkWifiStatus*)output;status={};status.version=1;status.available=1;status.state=fake_state;status.sleeping=sleeping;status.busy=busy;status.generation=other_generation?other_generation:wifi_client::generation;return 0;}
     if(action==NET_WIFI_SESSION_GET){auto& info=*(NetworkWifiSessionInfo*)output;unsigned generation=info.generation;info={};info.version=1;info.generation=generation;info.state=fake_state;info.error=fake_error;
         const uint8_t rsn[22]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};info.rsn_bytes=22;memcpy(info.rsn_ie,rsn,22);const uint8_t mac[6]={2,6,7,8,9,10};memcpy(info.local_address,mac,6);return 0;}
-    if(action==NET_WIFI_SCAN_GET){auto& query=*(NetworkWifiScanQuery*)output;query={};query.version=1;query.generation=10;query.state=NET_WIFI_SCAN_READY;query.count=1;
-        memcpy(query.entry.ssid,"TestNet",7);query.entry.ssid_length=7;query.entry.security=NET_WIFI_SECURITY_WPA2_CCMP;query.entry.flags=NET_WIFI_BSS_INITIAL_JOIN;
+    if(action==NET_WIFI_SCAN_GET){auto& query=*(NetworkWifiScanQuery*)output;
+        auto version=query.version;
+        if(first_pass&&version!=NET_WIFI_SCAN_PREVIEW_VERSION)return (uint64_t)-2;
+        query={};query.version=version;query.generation=10;query.state=first_pass?NET_WIFI_SCAN_BUSY:NET_WIFI_SCAN_READY;query.count=1;
+        memcpy(query.entry.ssid,"TestNet",7);query.entry.ssid_length=7;query.entry.security=NET_WIFI_SECURITY_WPA2_CCMP;query.entry.flags=first_pass?0:NET_WIFI_BSS_INITIAL_JOIN;
         const uint8_t ap[6]={2,1,2,3,4,5};memcpy(query.entry.bssid,ap,6);return 0;}
     return (uint64_t)-1;
 }
@@ -56,10 +59,18 @@ int main(){
     NetworkWifiDataInfo status{};status.dhcp_state=net::DhcpBackoff;c::address_progress(status);
     assert(strstr(c::message,"retry"));c::dirty=false;c::address_progress(status);assert(!c::dirty);
     status.dhcp_state=net::DhcpBound;status.flags=NET_WIFI_DATA_DHCP_BOUND;c::address_progress(status);
-    assert(c::message==c::connected_message&&c::dirty);
+    assert(c::message==c::connected_message&&c::dirty&&c::ever_connected);
+    c::retries=2;c::address_progress(status);clock_ms+=29999;c::address_progress(status);
+    assert(c::retries==2);++clock_ms;c::address_progress(status);assert(!c::retries);
+    clock_ms-=30000;
 #ifdef WYZAR_WIFI_UI
     c::handshake=&handshake;c::frames=&frames;c::password=&password;c::persistent_mode=c::crypto_ready=true;
     assert(psa_crypto_init()==PSA_SUCCESS);
+    first_pass=true;c::stage=c::Scanning;c::step();
+    assert(c::preview&&c::group_count==1&&c::groups[0].connection_candidate==UINT32_MAX);
+    c::step();assert(c::stage==c::Scanning&&!choices);
+    first_pass=false;c::step();
+    assert(!c::preview&&c::stage==c::Selecting&&c::groups[0].connection_candidate==0);
     c::generation=9;c::group_count=2;c::groups[1]={1,1,1};c::selected=1;
     auto& row=c::rows[1];memcpy(row.ssid,"TestNet",7);row.ssid_length=7;row.security=NET_WIFI_SECURITY_WPA2_CCMP;
     for(int i=0;i<8;++i)password.key('x',0);
@@ -81,12 +92,12 @@ int main(){
     native_wifi::PendingWifiKeys keys{};
     const uint8_t peer[6]={2,1},local[6]={2,2};
     assert(frames.activate(keys,peer,local));
-    c::encrypted_check=true;c::info.state=fake_state=NET_WIFI_SESSION_NETWORKING;
+    c::ever_connected=false;c::encrypted_check=true;c::info.state=fake_state=NET_WIFI_SESSION_NETWORKING;
     for(unsigned i=0;i<16;++i)c::step();
     assert(queue_reads==16&&!session_reads&&c::poll_delay_ms()==8);
-    c::ever_connected=false;fake_state=NET_WIFI_SESSION_RECONNECTING;c::step();
+    assert(!c::ever_connected);fake_state=NET_WIFI_SESSION_RECONNECTING;c::step();
     assert(queue_reads==17&&session_reads==1);
-    assert(c::retry_at==1100&&c::retries==1&&c::cached_length==7);
+    assert(c::retry_at==300&&c::retries==1&&c::cached_length==7);
     c::retry_at=0;c::stage=c::Checking;c::step();assert(c::stage==c::Failed&&!c::cached_length);
     fake_state=NET_WIFI_SESSION_FAILED;c::retries=0;remember();
     c::step();assert(c::stage==c::Idle&&c::retry_at==1100&&c::cached_length==7);
@@ -101,5 +112,23 @@ int main(){
     c::retry_at=0;remember();c::retries=3;fake_state=NET_WIFI_SESSION_FAILED;fake_error=34;c::step();assert(c::stage==c::Failed&&!c::cached_length);for(auto b:c::cached_pmk)assert(!b);
     remember();c::retries=0;c::step();other_generation=10;busy=true;c::step();assert(!c::cached_length&&!c::retry_at&&starts==2);other_generation=0;busy=false;
     remember();c::retries=0;c::step();clock_ms+=2000;stale_at_start=true;c::step();assert(!c::cached_length&&!c::retry_at&&starts==2);
+    stale_at_start=false;fake_state=NET_WIFI_SESSION_RECONNECTING;fake_error=NET_WIFI_ERROR_AUTH_DECLINED;
+    remember();c::ever_connected=false;c::retries=0;
+    const uint8_t rejected[]={2,1,2,3,4,5};memcpy(c::last_peer,rejected,6);
+    unsigned before=choices;c::step();assert(c::declined&&c::retry_at&&c::retries==1);
+    clock_ms+=1100;c::step();fake_state=NET_WIFI_SESSION_SELECTING;c::step();
+    assert(c::stage==c::Failed&&!c::cached_length&&choices==before);
+    remember();c::ever_connected=false;c::retries=0;fake_state=NET_WIFI_SESSION_RECONNECTING;
+    c::last_peer[0]=2;c::step();clock_ms+=1100;c::step();fake_state=NET_WIFI_SESSION_SELECTING;c::step();
+    assert(c::stage==c::Checking&&choices==before+1&&!c::declined);
+    fake_state=NET_WIFI_SESSION_RECONNECTING;c::step();assert(c::stage==c::Failed&&!c::retry_at&&!c::cached_length);
+    // A live link dropped, then the first replacement AP declined.
+    remember();c::retries=1;c::last_peer[0]=2;fake_state=NET_WIFI_SESSION_RECONNECTING;
+    c::step();assert(c::declined&&c::retry_at==clock_ms+2000&&c::retries==2);
+    clock_ms+=2000;c::step();fake_state=NET_WIFI_SESSION_SELECTING;c::step();
+    assert(c::stage==c::Checking&&choices==before+2&&!c::declined);
+    fake_state=NET_WIFI_SESSION_RECONNECTING;c::step();
+    assert(c::stage==c::Failed&&!c::retry_at&&!c::cached_length);
+    remember();c::retries=3;c::step();assert(!c::retry_at&&!c::cached_length);
     puts("PASS: RAM-only reconnect/backoff, same-network selection without retyping, sleep/busy deferral, wake retry, explicit reset, manual disconnect and retry-exhaustion clearing");
 }

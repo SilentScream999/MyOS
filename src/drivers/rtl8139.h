@@ -485,6 +485,20 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
         NetworkWifiSelection request;net::copy(&request,(void*)buffer,sizeof(request));return wifi::choose_target((uint32_t)g_current_task->pid,request);
     }
     if(action==NET_WIFI_STOP){if(buffer||bytes)return -1;return wifi::stop_association((uint32_t)g_current_task->pid);}
+    if(action==NET_WIFI_LINKED_ROW){
+        if(strcmp(g_current_task->executable,"/bin/settings.wiz")||
+           bytes!=sizeof(NetworkWifiScanQuery)||!user_range(buffer,bytes,true))return -1;
+        NetworkWifiScanQuery q;net::copy(&q,(void*)buffer,sizeof(q));
+        if(q.version!=NET_WIFI_SCAN_VERSION||q.reserved)return -1;
+        {IrqSpinGuard guard(wifi::boot_lock);
+            if(!wifi::connected||wifi::stop_requested||wifi::session.generation!=q.generation||
+               q.index>=wifi::linked_rows.count)return -6;
+            q.count=wifi::linked_rows.count;q.state=NET_WIFI_SCAN_READY;
+            q.entry=wifi::linked_rows.rows[q.index];
+            for(auto& byte:q.entry.bssid)byte=0;
+        }
+        net::copy((void*)buffer,&q,sizeof(q));return 0;
+    }
     if(action==NET_WIFI_SCAN_GET){
         if(bytes!=sizeof(NetworkWifiScanQuery)||!user_range(buffer,bytes,true))return -1;
         NetworkWifiScanQuery query;net::copy(&query,(void*)buffer,sizeof(query));

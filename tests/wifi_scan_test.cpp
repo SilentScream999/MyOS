@@ -60,7 +60,11 @@ int main(){
     auto hidden=frame;hidden[37]=0;hidden.erase(hidden.begin()+38,hidden.begin()+45);
     assert(table.observe(hidden.data(),hidden.size(),6,-50,20)&&table.count==1&&!table.entries[0].hidden&&table.entries[0].ssid_length==7);
     for(unsigned i=0;i<40;++i){auto entry=frame;entry[15]=entry[21]=i;assert(table.observe(entry.data(),entry.size(),6,-60,100+i));}
-    assert(table.count==ScanTable::maximum);table.expire(100000);assert(!table.count);
+    assert(table.count==ScanTable::maximum);
+    hidden[15]=hidden[21]=99;
+    assert(table.observe(hidden.data(),hidden.size(),6,-25,500));
+    for(const auto& entry:table.entries)assert(!entry.hidden);
+    table.expire(100000);assert(!table.count);
     assert(table.observe(frame.data(),frame.size(),6,-30,10));table.expire(0);assert(!table.count);
     Bss label;label.ssid_length=3;label.ssid[0]='A';label.ssid[1]=27;label.ssid[2]='B';char display[129];
     assert(display_ssid(label,display,sizeof(display))==6&&!strcmp(display,"A\\x1bB"));

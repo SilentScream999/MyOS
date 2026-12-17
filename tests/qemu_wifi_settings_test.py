@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Taskbar Wi-Fi popup -> actual Settings Wi-Fi page; disposable UI state only."""
 import struct
+import sys
 import time
 import qemu_storage_smoke as smoke
 from qemu_debug_memory import DebugMemory
@@ -50,6 +51,7 @@ def main():
             click(x,height-taskbar//2)
             if number(k['g_taskbar_popup'],4)==5:break
         else:raise AssertionError('Wi-Fi tray icon did not open its popup')
+        tray_x=x
         q.capture('wifi-tray-popup')
         anchor=number(k['g_taskbar_anchor'],4);left=min(anchor,width-326);top=height-taskbar-152
         # Present synthetic samples through the normal status refresh path.
@@ -82,15 +84,45 @@ def main():
             assert number(k['wifi::disabled'],1)==disabled
             assert number(k['g_taskbar_popup'],4)==5
             if disabled:q.capture('wifi-tray-off')
-        # Fixture starts after the hardware survey. Drive the actual popup,
-        # native password handler, private launch and service target selection.
+        # No hardware worker runs in this VM. Supply its identity and the
+        # parsed firmware capabilities, then let the popup queue a real job.
         def put(at,value):write(at,struct.pack('<I',value))
         cache=k['wifi::scan_cache'];session=k['wifi::session'];picker=k['wm_picker']
-        epoch=91;owner=123456
-        for field,value in [('owner',owner),('generation',epoch),('state',1)]:
-            put(session+o['Session_'+field],value)
-        for field,value in [('owner',owner),('generation',epoch),('state',2)]:
-            put(cache+o['ScanCache_'+field],value)
+        click(tray_x,height-taskbar//2)
+        owner=123456
+        stub=k['wifi::data_transfer'] # unused until there is a data session
+        put(stub+o['task_pid'],owner)
+        write(k['wifi::service_thread'],struct.pack('<Q',stub))
+        put(k['wifi::firmware_error'],0)
+        write(k['wifi::runtime_valid'],bytes([1]))
+        write(k['wifi::runtime_metadata']+12*4,struct.pack('<III',36,7,2))
+        click(tray_x,height-taskbar//2)
+        time.sleep(.8)
+        assert number(picker+o['picker_owner'],4)==owner
+        epoch=number(picker+o['picker_epoch'],4)
+        assert epoch and number(session+o['Session_generation'],4)==epoch
+        assert number(cache+o['ScanCache_state'],4)==1 and number(k['wifi::pending'],1)
+        # Simulate a passive scan timeout before any results. The popup
+        # must request a new epoch, without another click.
+        write(k['wifi::pending'],bytes(1))
+        put(session+o['Session_error'],28) # fw::scan_timeout
+        put(session+o['Session_state'],4)
+        put(cache+o['ScanCache_state'],3)
+        write(k['wifi::busy'],bytes(1))
+        for _ in range(30):
+            if number(k['wifi::pending'],1):break
+            time.sleep(.1)
+        else:raise AssertionError('Popup did not retry a timed-out scan')
+        assert number(picker+o['picker_epoch'],4)!=epoch
+        epoch=number(picker+o['picker_epoch'],4)
+        assert number(cache+o['ScanCache_generation'],4)==epoch
+        print('PASS: timed-out survey retried under a new generation',flush=True)
+        write(k['wifi::pending'],bytes(1))
+        write(k['wifi::service_thread'],bytes(8))
+        put(stub+o['task_pid'],0)
+        print('PASS: opening the idle popup submitted a managed survey',flush=True)
+        write(bss+o['Bss_ssid'],b'FixtureNet')
+        put(bss+o['Bss_ssid_length'],10)
         write(session+o['Session_local_address'],bytes([2,6,7,8,9,10]))
         write(bss+o['Bss_bssid'],bytes([2,1,2,3,4,5]))
         rsn=bytes([48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0])
@@ -98,22 +130,40 @@ def main():
         write(bss+o['Bss_hidden'],bytes([0]))
         write(bss+o['Bss_security'],bytes([3]))
         write(bss+o['Bss_initial_join_allowed'],bytes([1]))
-        # One mesh row, two usable bands and one hidden entry. The service
-        # should get index 1 despite the stronger 2.4 GHz representative.
+        # Outside the default 5 GHz boost, a recent success within 4 dB
+        # should still win. The host tests exercise how the driver learns it.
         put(bss+o['Bss_channel'],6)
-        write(bss+o['Bss_signal_dbm'],struct.pack('<i',-56))
+        write(bss+o['Bss_signal_dbm'],struct.pack('<i',-64))
         other=bss+o['Bss_size']
         write(other,read(bss,o['Bss_size']))
         write(other+o['Bss_bssid'],bytes([2,1,2,3,4,6]))
         put(other+o['Bss_channel'],40)
-        write(other+o['Bss_signal_dbm'],struct.pack('<i',-60))
-        put(table+o['ScanTable_count'],3)
-        for key in ('requested_association','requested_handshake','requested_connection','busy'):
-            write(k['wifi::'+key],bytes([1]))
-        put(k['wifi::association_summary'],1);put(k['wifi::chosen_index'],0xfffffffe)
-        put(picker+o['picker_epoch'],epoch);put(picker+o['picker_owner'],owner)
-        time.sleep(.85)
+        write(other+o['Bss_signal_dbm'],struct.pack('<i',-68))
+        nearby=other+o['Bss_size']
+        write(nearby,read(bss,o['Bss_size']))
+        write(nearby+o['Bss_ssid'],b'NearbyWiFi')
+        write(nearby+o['Bss_bssid'],bytes([2,1,2,3,4,7]))
+        early=bytearray(52)
+        early[:10]=b'FixtureNet'
+        early[38:40]=bytes([10,3])
+        struct.pack_into('<IiI',early,40,6,-56,0)
+        write(cache+o['ScanCache_preview'],early)
+        put(cache+o['ScanCache_preview_count'],1)
+        time.sleep(.8)
+        assert number(picker+o['picker_preview'],1) and number(picker+o['picker_count'],4)==1
+        click(left+50,top-32+88)
+        assert number(picker+o['picker_selected'],4)==0
+        q.type('unsubmitted',pause=.2)
+        assert number(picker+o['picker_length'],4)==11
+        click(tray_x,height-taskbar//2)
+        assert not number(k['g_taskbar_popup'],4)
+        assert read(picker+o['picker_secret'],64)==bytes(64)
         assert number(picker+o['picker_count'],4)==1
+        click(tray_x,height-taskbar//2)
+        assert number(picker+o['picker_owner'],4)==owner
+        assert number(picker+o['picker_epoch'],4)==epoch
+        assert number(picker+o['picker_count'],4)==1
+        print('PASS: reopen preserves running scan and wipes unsubmitted password',flush=True)
         click(left+50,top-32+88)
         assert number(picker+o['picker_selected'],4)==0
         q.type('fixturepass',pause=.2)
@@ -121,29 +171,141 @@ def main():
         q.capture('wifi-tray-password')
         def observe(address,size,values):
             seen=set()
-            for _ in range(35):
+            for _ in range(100):
                 seen.add(number(address,size))
                 if values<=seen:return
                 time.sleep(.075)
             raise AssertionError(f'Missing UI phases {values-seen}')
         observe(picker+o['picker_caret_visible'],1,{0,1})
         q.type('\n',pause=.2)
-        service=wait_task(number,read,k,o['task_next'],o['task_exec'],'/share/system/wifi-service')
+        time.sleep(.6)
+        assert number(cache+o['ScanCache_preferred_length'],1)==10
+        assert number(session+o['Session_owner'],4)==owner
+        assert number(k['wifi::chosen_index'],4)==0xfffffffe
+        # Change the order before the final scan. Row zero must not receive
+        # the password just because it replaced our selected preview row.
+        first=read(bss,o['Bss_size'])
+        write(bss,read(nearby,o['Bss_size']))
+        write(nearby,first)
+        put(table+o['ScanTable_count'],4)
+        put(k['wifi::association_summary'],1)
+        put(k['wifi::recent_mask'],1<<1)
+        put(cache+o['ScanCache_state'],2)
+        try:service=wait_task(number,read,k,o['task_next'],o['task_exec'],'/share/system/wifi-service')
+        except AssertionError:
+            q.capture('wifi-handoff-failure')
+            print('Owner/state/choice:',number(session+o['Session_owner'],4),number(session+o['Session_state'],4),number(k['wifi::chosen_index'],4))
+            raise
         assert number(session+o['Session_owner'],4)==number(service+o['task_pid'],4)
         assert read(picker+o['picker_secret'],64)==bytes(64)
         for _ in range(100):
             if number(k['wifi::chosen_index'],4)==1:break
             time.sleep(.1)
         else:raise AssertionError('Popup service did not choose selected network')
-        assert number(picker+o['picker_count'],4)==1
+        assert number(picker+o['picker_count'],4)==2
         assert number(picker+o['picker_awaiting'],1)
-        observe(k['wm_wifi_phase'],4,{1,2,3,4})
+        # The standard UI test checks animation. Move directly to the
+        # synthetic live link in switch mode before the handshake expires.
+        if '--switch' not in sys.argv:observe(k['wm_wifi_phase'],4,{1,2,3,4})
+        write(k['wifi::connected'],bytes([1]))
+        write(k['wifi::selected_wireless'],bytes([1]))
+        for attempt in range(2):
+            time.sleep(.8)
+            assert number(picker+o['picker_linked'],1)
+            assert read(picker+o['picker_entries']+32,6)==bytes([2,1,2,3,4,6])
+            assert number(picker+o['picker_count'],4)==2
+            assert not number(picker+o['picker_owner'],4)
+            assert number(session+o['Session_generation'],4)==epoch
+            if not attempt:
+                q.capture('wifi-tray-connected')
+                click(left+50,top-64+88)
+                assert number(picker+o['picker_selected'],4)==0xffffffff
+                # Editing the second row must leave the running service alone.
+                click(left+50,top-64+120)
+                assert number(picker+o['picker_selected'],4)==1
+                q.type('unsubmitted',pause=.2)
+                assert number(picker+o['picker_length'],4)==11
+                assert number(session+o['Session_generation'],4)==epoch
+                assert number(k['wifi::selected_wireless'],1)
+                click(tray_x,height-taskbar//2)
+                assert read(picker+o['picker_secret'],64)==bytes(64)
+                assert number(picker+o['picker_count'],4)==2
+                click(tray_x,height-taskbar//2)
+        print('PASS: connected mesh row, retained nearby network and safe reopen',flush=True)
+        if '--switch' in sys.argv:
+            # No device exists in this VM. Emulate only radio shutdown and a
+            # reordered survey, leaving both real owner processes and UI live.
+            put(stub+o['task_pid'],owner)
+            write(k['wifi::service_thread'],struct.pack('<Q',stub))
+            next_bss=read(bss,o['Bss_size'])
+            click(left+50,top-64+120)
+            assert number(picker+o['picker_selected'],4)==1
+            q.type('anotherpass',pause=.2)
+            assert number(session+o['Session_generation'],4)==epoch
+            q.type('\n',pause=.1)
+            for _ in range(40):
+                replacement=number(k['wifi::switch_pid'],4)
+                if replacement:break
+                time.sleep(.05)
+            assert replacement and number(k['wifi::stop_requested'],1)
+            assert not number(k['wifi::pending'],1)
+            assert read(picker+o['picker_secret'],64)==bytes(64)
+            write(k['wifi::selected_wireless'],bytes(1))
+            write(k['wifi::connected'],bytes(1))
+            put(session+o['Session_state'],3)
+            write(k['wifi::busy'],bytes(1))
+            for _ in range(80):
+                if number(k['wifi::pending'],1):break
+                time.sleep(.05)
+            else:raise AssertionError('Switch did not queue a new survey')
+            assert number(session+o['Session_owner'],4)==replacement
+            assert number(cache+o['ScanCache_preferred_length'],1)==10
+            assert not number(k['wifi::switch_pid'],4)
+            write(k['wifi::pending'],bytes(1))
+            write(session+o['Session_local_address'],bytes([2,6,7,8,9,10]))
+            write(bss,first)
+            write(other,next_bss)
+            put(table+o['ScanTable_count'],2)
+            put(k['wifi::association_summary'],1)
+            put(cache+o['ScanCache_state'],2)
+            for _ in range(50):
+                if number(k['wifi::chosen_index'],4)==1:break
+                time.sleep(.1)
+            else:raise AssertionError('Switch did not reselect by SSID from fresh results')
+            print('PASS: direct switch, serialized owner replacement and fresh network selection')
+            return
+        write(k['wifi::selected_wireless'],bytes(1))
+        write(k['wifi::connected'],bytes(1))
+        time.sleep(.75)
+        assert not number(picker+o['picker_linked'],1)
+        assert not number(picker+o['picker_scan_pending'],1)
+        assert number(picker+o['picker_count'],4)==2
+        print('PASS: link loss retained the list without scheduling a competing survey',flush=True)
+        # Model S3 after the worker has released the old survey. Keep the
+        # actual service alive and reopen the popup before the wake retry.
+        write(k['wifi::sleeping'],bytes([1]))
+        put(session+o['Session_state'],6)
+        write(k['wifi::busy'],bytes(1))
+        put(cache+o['ScanCache_owner'],0)
+        put(cache+o['ScanCache_state'],0)
+        click(tray_x,height-taskbar//2)
+        click(tray_x,height-taskbar//2)
+        time.sleep(.6)
+        write(k['wifi::sleeping'],bytes(1))
+        for _ in range(50):
+            if number(k['wifi::pending'],1):break
+            time.sleep(.1)
+        else:raise AssertionError('Wake did not queue service reconnect')
+        assert number(session+o['Session_owner'],4)==number(service+o['task_pid'],4)
+        assert not number(picker+o['picker_owner'],4)
+        print('PASS: reopened popup defers to service reconnect after survey release',flush=True)
+        write(k['wifi::pending'],bytes(1))
         put(session+o['Session_state'],3);write(k['wifi::busy'],bytes(1))
         time.sleep(.6)
-        print('PASS: popup dual-band mesh selection, masked input, buffer erasure and service launch',flush=True)
+        print('PASS: popup recent AP preference across a reordered dual-band mesh scan, masked input, buffer erasure and service launch',flush=True)
         write(k['wifi::found'],bytes([0]))
         write(k['wifi::result']+2,bytes(2))
-        click(left+40,top+90)
+        click(left+40,top+124)
         task=wait_task(number,read,k,o['task_next'],o['task_exec'],'/bin/settings.wiz')
         cr3=number(task+o['task_cr3'],8)&~4095
         def user_number(address,size):

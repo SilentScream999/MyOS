@@ -18,6 +18,8 @@ static const char* tpm_probe="unprobed transport";
 static tpm_inventory::Interface tpm_interface=tpm_inventory::absent;
 static bool disabled=false;
 namespace fw=net::iwl8265::fw;
+static_assert(fw::auth_declined==NET_WIFI_ERROR_AUTH_DECLINED);
+static_assert(fw::country_mismatch==NET_WIFI_ERROR_COUNTRY_MISMATCH);
 namespace nv=fw::nvm;
 namespace rt=fw::runtime;
 namespace sc=fw::scan;
@@ -27,7 +29,7 @@ static constexpr uint64_t mmio_base=0xffff8c0000100000ull;
 static NetworkDevice selected{};static PciConfigAccess pci;
 static bool found=false,ran=false;
 static net::iwl8265::Result result;
-static RuntimeReport<4096> report;
+static RuntimeReport<NET_WIFI_REPORT_CAPACITY> report;
 static bool report_attached=false;
 static RecursiveSpinLock boot_lock;
 static fw::Image firmware;
@@ -40,10 +42,20 @@ static nv::Summary nvm_summary;
 static rt::Summary runtime_summary;
 static sc::Summary scan_summary;
 static association::Summary association_summary;
-// Keep only numeric diagnostics across attempts on this boot.
-struct ConnectionFailure {unsigned count,error,stage,command,rx,tx;fw::association::TxKind kind;unsigned status;};
-static ConnectionFailure last_failure{};
+static association::FailureHistory failures{};
+static sc::CountryMismatch last_mismatch{};
 static net::wifi::ScanCache scan_cache;
+static net::wifi::PeerHistory recent_aps,failed_aps;
+static net::wifi::Recovery recovery;
+static net::wifi::LinkedSurvey linked_rows;
+static net::wifi::ConnectionTimes times;
+static NetworkWifiScanEntry target_hint{};
+static unsigned switch_pid=0;
+static bool focused_scan=false,switch_start=false;
+static net::wifi::DeclinedAp declined_ap;
+static net::wifi::DeclineReport last_decline{};
+static bool retry_after_decline=false;
+static unsigned recent_mask=0;
 static net::wifi::Session session;
 static NetworkWifiEapol session_transfer;
 static net::wifi::DataPipe data_pipe;
@@ -93,12 +105,19 @@ struct BootAccess:Access {
 __attribute__((noinline)) static void publish_report(){
     fw::BootResult boot;nv::Summary nvm;rt::Summary runtime;sc::Summary scan;association::Summary assoc;bool with_nvm,with_runtime,with_scan,with_survey,with_association,with_handshake;
     unsigned security_state,security_rx,security_tx;bool security_confirmed;
-    NetworkWifiDataInfo data_status;bool with_network;ConnectionFailure previous;
-    {IrqSpinGuard guard(boot_lock);boot=firmware_result;nvm=nvm_summary;runtime=runtime_summary;scan=scan_summary;assoc=association_summary;with_nvm=requested_nvm;with_runtime=requested_runtime;with_scan=requested_scan;with_survey=requested_survey;with_association=requested_association;}
-    {IrqSpinGuard guard(boot_lock);with_handshake=requested_handshake;security_state=session.state;security_rx=session.received;security_tx=session.acked;security_confirmed=session.confirmed;}
-    net::DhcpCounts counts{};bool with_connection;
-    {IrqSpinGuard guard(boot_lock);data_status=data_pipe.info;with_network=requested_network;previous=last_failure;counts=dhcp_counts;with_connection=requested_connection;}
-    char text[4096]{};unsigned length=0;
+    NetworkWifiDataInfo data_status;bool with_network;association::FailureHistory history;sc::CountryMismatch mismatch;net::wifi::DeclineReport decline;net::wifi::ConnectionTimes timing;net::wifi::Recovery retry;
+    net::DhcpCounts counts{};bool with_connection;unsigned epoch;
+    // Capture a single attempt under one lock, including its DHCP counters.
+    {
+        IrqSpinGuard guard(boot_lock);
+        boot=firmware_result;nvm=nvm_summary;runtime=runtime_summary;scan=scan_summary;assoc=association_summary;
+        with_nvm=requested_nvm;with_runtime=requested_runtime;with_scan=requested_scan;
+        with_survey=requested_survey;with_association=requested_association;with_handshake=requested_handshake;
+        security_state=session.state;security_rx=session.received;security_tx=session.acked;security_confirmed=session.confirmed;
+        epoch=session.generation;data_status=data_pipe.report_for(epoch);with_network=requested_network;
+        history=failures;mismatch=last_mismatch;decline=last_decline;timing=times;retry=recovery;counts=dhcp_counts;with_connection=requested_connection;
+    }
+    char text[NET_WIFI_REPORT_CAPACITY]{};unsigned length=0;
     auto append=[&](const char* value){while(*value&&length+1<sizeof(text))text[length++]=*value++;text[length]=0;};
     auto hex=[&](uint32_t value,unsigned digits){const char* alphabet="0123456789abcdef";
         for(unsigned i=digits;i;--i){char part[2]={alphabet[(value>>((i-1)*4))&15],0};append(part);}};
@@ -117,18 +136,100 @@ __attribute__((noinline)) static void publish_report(){
             append("\nCSR GP control: ");hex(result.control,8);append("\nCSR reset: ");hex(result.reset_state,8);
         }else append("\nCSR registers: not read");
         append("\nRadio switch at probe: ");append(result.complete?(result.control&net::iwl8265::radio_enabled?"enabled":"blocked"):"unknown");
+        const auto& previous=history.latest;
         if(previous.count){
             append("\nLast connection failure this boot: ");append(fw::boot_error_text(previous.error));
+            append("  Attempt (hex): ");hex(previous.attempt,8);
             append("\nFailures/stage/command/EAPOL RX/TX (hex): ");hex(previous.count,4);append("/");hex(previous.stage,2);
             append("/");hex(previous.command,2);append("/");hex(previous.rx,4);append("/");hex(previous.tx,4);
-            if(previous.command==0x1c){
+            if(previous.channel){append("\nLast failure channel (hex): ");hex(previous.channel,2);}
+            if(previous.error==fw::peer_deauthenticated||previous.error==fw::peer_disassociated){
+                append("\nDisconnect reason (hex): ");hex(previous.reason,4);
+            }
+            if(previous.error==fw::association_transmit){
                 append("\nLast failed TX frame/status (hex): ");append(fw::association::tx_name(previous.kind));append("/");hex(previous.status,4);
             }
         }
+        if(with_connection){
+            auto decimal=[&](unsigned ms){
+                char digits[12]{};unsigned pos=11;
+                do{digits[--pos]='0'+ms%10;ms/=10;}while(ms);
+                append(digits+pos);
+            };
+            auto duration=[&](uint64_t start,uint64_t end){
+                if(!start||!end){append("-");return;}
+                decimal(timing.elapsed(start,end));
+            };
+            auto join_trace=[&](const association::ConnectionFailure& failure){
+                const auto& j=failure.join;
+                auto signal=[&](int dbm){
+                    if(dbm>=0||dbm<=-127){append("n/a");return;}
+                    append("-");decimal(-dbm);
+                };
+                if(failure.link.active){
+                    append("\nLive link lost. Last beacon (dBm): ");signal(failure.link.signal);
+                    append("  Age (ms): ");
+                    if(failure.link.beacon_age_ms==UINT32_MAX)append("n/a");
+                    else decimal(failure.link.beacon_age_ms);
+                    append("  Consecutive TX losses: ");decimal(failure.link.tx_losses);
+                    return;
+                }
+                if(!failure.count||!j.associated||(!j.disconnect&&j.m3_count))return;
+                auto interval=[&](uint64_t a,uint64_t b){
+                    if(!a||b<a){append("-");return;}
+                    decimal((unsigned)((b-a)/1000));
+                };
+                append("\nFailed join M1/M2/M3/filtered: ");
+                decimal(j.m1_count);append("/");decimal(j.m2_count);append("/");decimal(j.m3_count);append("/");decimal(j.rejected);
+                append("  Source mismatch: ");decimal(j.other_source);
+                append("  M2 TX (hex): ");hex(j.m2_status,4);
+                append("\nAssoc to M1/M1 to M2/M2 to disconnect (ms): ");
+                interval(j.associated,j.m1);append("/");interval(j.m1,j.m2);append("/");interval(j.m2,j.disconnect);
+                append("\nSignal scan/other band/M1/disconnect (dBm): ");
+                signal(j.scan_signal);append("/");signal(j.other_band);append("/");signal(j.m1_signal);append("/");signal(j.disconnect_signal);
+                if(j.lost_after_m2())append("\nDisconnected after M2 completion, before accepted M3.");
+            };
+            join_trace(previous);
+            if(history.multiple()){
+                const auto& first=history.first;
+                append("\nInitial failure before retry: ");append(fw::boot_error_text(first.error));
+                append("  Attempt (hex): ");hex(first.attempt,8);
+                append("\nInitial channel: ");decimal(first.channel);
+                append("  Stage/reason/EAPOL RX/TX (hex): ");hex(first.stage,2);append("/");
+                hex(first.reason,4);append("/");hex(first.rx,4);append("/");hex(first.tx,4);
+                join_trace(first);
+            }
+            append("\nSetup+scan/selection/auth+assoc/WPA2/DHCP (ms): ");
+            duration(timing.started,timing.scan);append("/");duration(timing.scan,timing.chosen);
+            append("/");duration(timing.chosen,timing.associated);append("/");duration(timing.associated,timing.keys);
+            append("/");duration(timing.keys,timing.bound);append("  First channels (hex): ");hex(scan.first_channels,2);
+            append("\nScan first/total, DHCP to ACK/after ACK (ms): ");
+            decimal(scan.first_ms);append("/");decimal(scan.total_ms);append(", ");
+            duration(timing.keys,timing.ack);append("/");duration(timing.ack,timing.bound);
+            append("  Pass 2 channels: ");decimal(scan.second_channels);
+            append("\nAutomatic retries: ");decimal(retry.retries);
+            if(retry.retries){
+                auto band=[&](unsigned ch){append(!ch?"pending":ch>14?"5 GHz":"2.4 GHz");};
+                append("  Band: ");band(retry.from);append(" -> ");band(retry.to);
+                append("  Recovery to lease (ms): ");duration(retry.since,retry.bound);
+            }
+        }
+        if(decline.attempt){
+            append("\nDecline attempt/alternates/retry/seen/eligible/channel (hex): ");
+            hex(decline.attempt,8);append("/");hex(decline.alternatives,2);append("/");hex(decline.retry,8);
+            append("/");hex(decline.seen,2);append("/");hex(decline.eligible,2);append("/");hex(decline.channel,2);
+        }
+        if(mismatch.count){
+            append("\nLast mismatch count/attempt/start/passes/final/source/APs (hex): ");
+            hex(mismatch.count,4);append("/");hex(mismatch.attempt,8);
+            for(auto domain:mismatch.domains){append("/");hex(domain,4);}
+            append("/");hex(mismatch.final_domain,4);append("/");hex(mismatch.source,2);append("/");hex(mismatch.matches,2);
+        }
+        if(with_connection){append("\nCurrent attempt (hex): ");hex(epoch,8);}
         append("\nRequired firmware: iwlwifi-8265-36.ucode\nFirmware container: ");
         append(firmware_error==fw::valid?"validated (36.ca7b901d.0)":"not validated");
         append("\nFirmware test: ");
-        append((with_runtime?runtime.init_alive:with_nvm&&boot.alive)?"passed (INIT ALIVE)":boot.stage==fw::idle?"not requested; use net wifi firmware, nvm or runtime CA":boot.stage==fw::queued?"queued":
+        append(runtime.reused?"INIT reused for switch":(with_runtime?runtime.init_alive:with_nvm&&boot.alive)?"passed (INIT ALIVE)":boot.stage==fw::idle?"not requested; use net wifi firmware, nvm or runtime CA":boot.stage==fw::queued?"queued":
             boot.stage==fw::passed?"passed (INIT ALIVE)":boot.stage==fw::failed?"failed":"running");
         if(boot.stage!=fw::idle&&boot.stage!=fw::queued){
             append(with_nvm?"\nCheckpoint error: ":"\nFirmware error: ");append(fw::boot_error_text(boot.error));
@@ -163,7 +264,7 @@ __attribute__((noinline)) static void publish_report(){
                 append("\nRuntime checkpoint: ");append(runtime.regulatory_ready&&runtime.replayed&&boot.dma_disabled?"passed":boot.stage==fw::failed?"failed":"running");
                 append("\nRuntime phase: ");append(runtime.phase?"operational firmware":"INIT calibration");
                 append("\nRuntime last command (hex): ");hex(runtime.last_command,2);
-                append("\nINIT calibration: ");append(runtime.calibrated?"passed":"not completed");
+                append("\nINIT calibration: ");append(runtime.reused?"reused for switch":runtime.cold_retry?"full retry after reuse failed":runtime.calibrated?"passed":"not completed");
                 append("\nCalibration records/bytes (hex): ");hex(runtime.records,2);append("/");hex(runtime.bytes,8);
                 if(boot.error==fw::calibration_invalid){append("\nCalibration type/size/group (hex): ");hex(runtime.last_db_type,4);append("/");hex(runtime.last_db_size,4);append("/");hex(runtime.last_db_group,4);}
                 append("\nOperational ALIVE: ");append(runtime.operational_alive?"yes":"no");
@@ -184,7 +285,9 @@ __attribute__((noinline)) static void publish_report(){
                 if(!with_scan)append("\nNo scan, association or network-data command was sent.");
             }
             if(with_scan){
-                append("\nPassive scan: ");append(scan.complete&&scan.passes==(with_survey?3u:1u)?"passed":boot.stage==fw::failed?"failed":"running");
+                append("\nPassive scan: ");append(scan.finished?
+                    (with_survey&&scan.passes<3?"passed (early selection)":"passed"):
+                    boot.stage==fw::failed?"failed":scan.configured?"running":"pending");
                 append("\nScan setup/auxiliary: ");append(scan.configured?"ready":"incomplete");append("/");append(scan.auxiliary?"ready":"incomplete");
                 append("\nScan command/status/channels (hex): ");hex(scan.last_command,2);append("/");hex(scan.status,2);append("/");hex(scan.channels,2);
                 append("\nAux station API/bytes/status (hex): ");hex(scan.station_version,2);append("/");hex(scan.station_bytes,2);append("/");hex(scan.station_status,8);
@@ -199,8 +302,10 @@ __attribute__((noinline)) static void publish_report(){
                 append("\n5 GHz failures hidden/security/timing/rates (hex): ");hex(scan.hidden5,2);append("/");hex(scan.security5,2);append("/");hex(scan.timing5,2);append("/");hex(scan.rates5,2);
                 append("\nIndoor-only candidates / CA indoor hints (hex): ");hex(scan.indoor_only,2);append("/");hex(scan.indoor_ca_hint,2);
                 append("\nAP Country IE CA/other/absent (hex): ");hex(scan.country_match,2);append("/");hex(scan.country_other,2);append("/");hex(scan.country_absent,2);
-                append("\nNetwork names and addresses omitted; results belong to the requesting process.");
-                append(requested_connection?"\nWi-Fi connection; credentials, keys and network addresses omitted.":with_network?"\nEncrypted DHCP trial; credentials, keys and network addresses omitted.":with_handshake?"\nWPA2 handshake trial; credentials/keys stay in owner memory; no IPv4 data.":with_association?"\nAssociation trial management only; no WPA2 keys or network data.":"\nPassive requests only; no association or network-data command was sent.");
+                append("\nFW domains start/passes (hex): ");hex(scan.domains[0],4);
+                for(unsigned i=1;i<=scan.passes&&i<4;++i){append("/");hex(scan.domains[i],4);}
+                append("  APs matching final FW (hex): ");hex(scan.domain_matches,2);
+                append(with_connection?"\nWi-Fi connection; credentials, keys and network addresses omitted.":with_network?"\nEncrypted DHCP trial; credentials, keys and network addresses omitted.":with_handshake?"\nWPA2 handshake trial; credentials/keys stay in owner memory; no IPv4 data.":with_association?"\nAssociation trial management only; no WPA2 keys or network data.":"\nPassive requests only; no association or network-data command was sent.");
             }
             if(with_association){
                 const char* phases[]={"not started","waiting for local selection","configuring MAC/PHY","authenticating","associating","completed (disconnected)","failed","WPA2 handshake","encrypted DHCP/ARP"};
@@ -212,11 +317,13 @@ __attribute__((noinline)) static void publish_report(){
                 append("\nAP auth/assoc status and AID (hex): ");hex(assoc.auth_status,4);append("/");hex(assoc.assoc_status,4);append("/");hex(assoc.aid,4);
                 append("\nManagement TX count/last TX status (hex): ");hex(assoc.tx_packets,4);append("/");hex(assoc.tx_status,4);
                 append("\nData retry losses/last status (hex): ");hex(assoc.data_losses,4);append("/");hex(assoc.last_loss_status,4);
+                if(assoc.late_completions){append("\nLate data TX completions (hex): ");hex(assoc.late_completions,4);}
                 if(with_handshake){append("\nWPA2 session state/EAPOL RX/TX (hex): ");hex(security_state,2);append("/");hex(security_rx,4);append("/");hex(security_tx,4);append("\nOwner confirmed WPA2 key installation: ");append(security_confirmed?"yes":"no");}
                 if(with_network){
                     append("\nAssociated MAC/quota/protection released: ");append(assoc.associated_mac?"yes/":"no/");append(assoc.quota_ready?"yes/":"no/");append(assoc.event_released?"yes":"no");
                     append("\nEncrypted data phase/DHCP/flags (hex): ");hex(data_status.phase,2);append("/");hex(data_status.dhcp_state,2);append("/");hex(data_status.flags,2);
                     if(with_connection){
+                        append("\nDHCP discovers/requests (hex): ");hex(counts.discovers,4);append("/");hex(counts.requests,4);
                         append("\nDHCP replies/offers/ACK/NAK/conflicts (hex): ");hex(counts.replies,4);append("/");hex(counts.offers,4);
                         append("/");hex(counts.acks,4);append("/");hex(counts.naks,4);append("/");hex(counts.conflicts,4);
                     }
@@ -228,12 +335,12 @@ __attribute__((noinline)) static void publish_report(){
         append("\n");
     }
     if(boot.stage==fw::idle)append("No firmware or DMA queues started. ");
-    else if(boot.stage==fw::passed||boot.stage==fw::failed)append(requested_connection?"Connection retries require verified DMA shutdown. ":"One diagnostic firmware attempt per boot; published DMA pages retained until reboot. ");
+    else if(boot.stage==fw::passed||boot.stage==fw::failed)append(with_connection?"Connection retries require verified DMA shutdown. ":"One diagnostic firmware attempt per boot; published DMA pages retained until reboot. ");
     append("Use Settings > Network > Wi-Fi to connect.\n");
     bool published=true;
     {IrqSpinGuard guard(boot_lock);
         // A preempted queued/running render must not replace a newer result.
-        if(boot.stage!=firmware_result.stage)return;
+        if(boot.stage!=firmware_result.stage||epoch!=session.generation)return;
         if(report_attached)published=report.publish(text,length);
     }
     if(!published)print((char*)"Wi-Fi: report publication failed");
@@ -252,7 +359,9 @@ static void boot_probe(){
         "Wi-Fi: Intel 8265 wake/access probe passed; firmware stage pending":"Wi-Fi: Intel 8265 probe incomplete; see /run/wifi.txt"));
 }
 static bool begin_sleep(){
-    {IrqSpinGuard guard(boot_lock);if(sleeping)return false;sleeping=true;picker_epoch=0;
+    {IrqSpinGuard guard(boot_lock);if(sleeping)return false;sleeping=true;
+        // The service owns the reconnect even after the scan table is released.
+        // Keep its handoff identity until explicit disconnect or a new job.
         if(busy&&requested_connection){
             // Latch the reconnect intent even if the owner next runs after wake.
             if(connected&&!stop_requested)reconnect_requested=true;
@@ -265,13 +374,23 @@ static bool begin_sleep(){
     }{IrqSpinGuard guard(boot_lock);sleeping=false;}return false;
 }
 static void end_sleep(){IrqSpinGuard guard(boot_lock);resume_pending=found;sleeping=false;}
-static bool scan_owner_alive(){
-    Task* task=g_task_list;if(task)do{if(task->pid==scan_cache.owner&&task->state!=TaskState::DEAD)return true;task=task->next;}while(task&&task!=g_task_list);return false;
+static bool wifi_owner_alive(unsigned pid){
+    if(!pid)return false;
+    Task* task=g_task_list;if(task)do{if(task->pid==pid&&task->state!=TaskState::DEAD)return true;task=task->next;}while(task&&task!=g_task_list);return false;
+}
+static bool scan_owner_alive(){return wifi_owner_alive(scan_cache.owner);}
+static bool recovery_pending(){
+    return picker_epoch&&!busy&&!connected&&wifi_owner_alive(session.owner);
 }
 static int64_t scan_results(uint32_t pid,NetworkWifiScanQuery& query){
     IrqSpinGuard guard(boot_lock);
     if(scan_cache.owner&&!busy&&!scan_owner_alive())scan_cache.release();
-    return scan_cache.query(pid,query);
+    int rc=scan_cache.query(pid,query);
+    if(!rc&&requested_connection&&query.state==NET_WIFI_SCAN_READY&&query.index<32&&(recent_mask&(1u<<query.index))&&
+       (query.entry.flags&NET_WIFI_BSS_INITIAL_JOIN))query.entry.flags|=NET_WIFI_BSS_RECENT;
+    if(!rc&&requested_connection&&query.state==NET_WIFI_SCAN_READY&&query.index<scan_cache.table.count&&
+       failed_aps.matches(scan_cache.table.entries[query.index]))query.entry.flags|=NET_WIFI_BSS_DECLINED;
+    return rc;
 }
 static int64_t choose_target(uint32_t pid,const NetworkWifiSelection& request){
     if(request.version!=1||request.reserved)return -1;
@@ -280,6 +399,11 @@ static int64_t choose_target(uint32_t pid,const NetworkWifiSelection& request){
     if(scan_cache.owner!=pid||association_summary.phase!=association::waiting_selection||chosen_index>=0)return -2;
     if(request.generation!=scan_cache.generation)return -6;
     if(request.index>=scan_cache.table.count||!scan_cache.table.entries[request.index].initial_join_allowed)return -1;
+    net::wifi::ScanCache::describe(scan_cache.table.entries[request.index],target_hint);
+    linked_rows.update(scan_cache.table,request.index,focused_scan&&(scan_summary.passes==1||
+        (scan_summary.passes==2&&scan_summary.second_channels<scan_summary.channels)));
+    if(recovery.retries)recovery.to=target_hint.channel;
+    if(retry_after_decline)last_decline.channel=scan_cache.table.entries[request.index].channel;
     chosen_index=(int)request.index;chosen_live_index=request.index;return 0;
 }
 static int64_t public_status(NetworkWifiStatus& output,bool* address_ready=nullptr,uint32_t caller=0){
@@ -287,17 +411,24 @@ static int64_t public_status(NetworkWifiStatus& output,bool* address_ready=nullp
     output={};output.version=1;output.available=found&&result.complete&&result.restored;
     output.busy=busy;output.state=connected?NET_WIFI_SESSION_NETWORKING:busy?session.state:session.state==NET_WIFI_SESSION_FAILED?NET_WIFI_SESSION_FAILED:NET_WIFI_SESSION_IDLE;
     if(address_ready)*address_ready=selected_wireless&&(data_pipe.info.flags&NET_WIFI_DATA_DHCP_BOUND);
-    if(picker_epoch&&!busy&&!connected&&caller!=session.owner&&scan_owner_alive()){
+    // Settings and the popup hand off to the same service before the
+    // handshake. Show this phase even while the private session is SELECTING.
+    if(busy&&picker_epoch&&requested_connection&&output.state==NET_WIFI_SESSION_SELECTING)
+        output.state=picker_epoch==session.generation?NET_WIFI_SESSION_RUNNING:NET_WIFI_SESSION_RECONNECTING;
+    if(caller!=session.owner&&recovery_pending()){
         output.busy=1;output.state=NET_WIFI_SESSION_RECONNECTING;
     }else if(picker_epoch&&!busy&&session.state==NET_WIFI_SESSION_RECONNECTING)
         output.state=NET_WIFI_SESSION_FAILED;
-    output.error=session.error;output.selected=selected_wireless;output.sleeping=sleeping;output.generation=session.generation;
+    if(switch_pid&&caller!=switch_pid&&wifi_owner_alive(switch_pid)){
+        output.state=NET_WIFI_SESSION_RECONNECTING;output.busy=1;
+    }
+    output.error=session.error;output.selected=selected_wireless&&!switch_pid;output.sleeping=sleeping;output.generation=session.generation;
     if(disabled){output.state=NET_WIFI_SESSION_DISABLED;output.selected=0;return 0;}
     if(connected&&chosen_live_index<scan_cache.table.count){const auto& row=scan_cache.table.entries[chosen_live_index];output.channel=row.channel;output.signal_dbm=row.signal_dbm;output.ssid_length=row.ssid_length;output.security=(unsigned)row.security;net::copy(output.ssid,row.ssid,row.ssid_length);}
     return 0;
 }
 static int64_t disconnect(){IrqSpinGuard guard(boot_lock);
-    picker_epoch=0;
+    switch_pid=0;picker_epoch=0;target_hint={};
     if(requested_connection){
         // Explicit disconnect/Ethernet intent supersedes both an active job
         // and an owner's delayed RAM-only retry, under the same epoch lock.
@@ -310,10 +441,11 @@ static void set_enabled(bool enabled){
     IrqSpinGuard guard(boot_lock);
     if(disabled==!enabled||!found)return;
     disabled=!enabled;
-    if(disabled)disconnect(); // Recursive boot lock covers cancellation and epoch invalidation.
+    if(disabled){linked_rows={};declined_ap.peer.clear();recent_aps={};failed_aps={};recent_mask=0;disconnect();} // Recursive boot lock covers cancellation and epoch invalidation.
 }
 static int64_t reconnect(){IrqSpinGuard guard(boot_lock);if(disabled||!busy||!requested_connection||!connected)return -3;reconnect_requested=stop_requested=true;return 0;}
 static int64_t stop_association(uint32_t pid){IrqSpinGuard guard(boot_lock);
+    if(pid&&switch_pid==pid){switch_pid=0;target_hint={};return 0;}
     if(!requested_association||!busy)return -3;if(scan_cache.owner!=pid)return -2;stop_requested=true;return 0;
 }
 __attribute__((noinline)) static int64_t session_control(uint32_t pid,uint64_t action,void* buffer){
@@ -362,7 +494,10 @@ __attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bo
     with_scan|=with_survey;
     with_runtime|=with_scan;with_nvm|=with_runtime;
     {IrqSpinGuard guard(boot_lock);
-        if(automatic&&(!requested_connection||session.owner!=owner||session.generation!=expected_generation))return -6;
+        if(switch_pid&&!wifi_owner_alive(switch_pid))switch_pid=0;
+        bool switching=automatic&&switch_pid&&owner==switch_pid;
+        if(switch_pid&&!switching)return -6;
+        if(automatic&&(!requested_connection||(!switching&&session.owner!=owner)||session.generation!=expected_generation))return -6;
         if(expected_generation&&!automatic&&
            (picker_epoch!=expected_generation||picker_pid!=owner||scan_owner_alive()||
             (session.state!=NET_WIFI_SESSION_FAILED&&session.state!=NET_WIFI_SESSION_RECONNECTING)))return -6;
@@ -370,15 +505,27 @@ __attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bo
         if(!found||!result.complete||!result.restored)return -3;
         if(firmware_error!=fw::valid||(with_runtime&&!runtime_valid))return -5;
         if(with_scan&&(!owner||runtime_metadata.scan_version!=7||runtime_metadata.scan_config_version!=2||runtime_metadata.scan_channels<rt::survey_count||runtime_metadata.scan_channels>64))return -5;
-        if(busy||pending||sleeping||(attempted&&!with_connection))return -2;
+        if(busy||pending||sleeping||(attempted&&!with_connection)||(!automatic&&recovery_pending()))return -2;
         if(attempted&&!firmware_result.safe_to_retry())return -7;
         if(!automatic)picker_epoch=0;
         requested_nvm=with_nvm;requested_runtime=with_runtime;requested_scan=with_scan;requested_survey=with_survey;requested_association=with_association;
         requested_handshake=with_handshake;
         requested_network=with_network;requested_connection=with_connection;owner_activity=g_tick_count;dhcp_counts={};
         stop_requested=reconnect_requested=false;chosen_index=-2;nvm_summary={};runtime_summary={};scan_summary={};association_summary={};
+        declined_ap.expire(g_tick_count);
+        recent_aps.expire(g_tick_count,net::wifi::RecentAp::lifetime_ms);
+        failed_aps.expire(g_tick_count,net::wifi::DeclinedAp::lifetime_ms);
+        failures.begin(automatic&&!switching);
+        recovery.begin(automatic&&!switching,target_hint.channel,g_tick_count);
+        recent_mask=0;chosen_live_index=UINT32_MAX;
+        times={};times.started=g_tick_count;
+        switch_start=switching;focused_scan=automatic&&target_hint.ssid_length;
+        retry_after_decline=automatic&&!switching&&session.error==fw::auth_declined;
         if(with_scan)scan_cache.begin(owner);else scan_cache.release();
         if(with_handshake){session.begin(owner,scan_cache.generation);session.persistent=with_connection;}
+        if(focused_scan)scan_cache.prefer(target_hint);
+        if(switching)switch_pid=0;
+        if(retry_after_decline)last_decline.retry=session.generation;
         attempted=pending=busy=true;firmware_result={};firmware_result.stage=fw::queued;
         if(service_thread&&service_thread->state==TaskState::BLOCKED){service_thread->wake_at_tick=0;service_thread->state=TaskState::READY;}
     }
@@ -400,14 +547,32 @@ static bool run_connected(AssociationTrial& trial){
         {IrqSpinGuard guard(boot_lock);cancelled=stop_requested||!scan_owner_alive()||g_tick_count-owner_activity>5000;}
         if(cancelled)return true; // intentional disconnect still deauthenticates and verifies stop
         NetworkWifiDataInfo state{};net::DhcpCounts counts{};tick_hook(state,counts);
-        {IrqSpinGuard guard(boot_lock);dhcp_counts=counts;data_pipe.info.dhcp_state=state.dhcp_state;data_pipe.info.flags=3|state.flags;}
+        {IrqSpinGuard guard(boot_lock);dhcp_counts=counts;
+            if(counts.acks&&!times.ack)times.ack=g_tick_count;
+            data_pipe.info.dhcp_state=state.dhcp_state;data_pipe.info.flags=3|state.flags;}
+        if(state.flags&NET_WIFI_DATA_DHCP_BOUND){IrqSpinGuard guard(boot_lock);if(!times.bound){
+            times.bound=g_tick_count;recovery.leased(g_tick_count);
+            if(!disabled&&!stop_requested&&chosen_live_index<scan_cache.table.count){
+                const auto& ap=scan_cache.table.entries[chosen_live_index];
+                failed_aps.forget(ap);recent_aps.record(ap,g_tick_count,true);
+            }
+        }}
         if(last_flags!=state.flags||last_dhcp!=state.dhcp_state){last_flags=state.flags;last_dhcp=state.dhcp_state;publish_report();}
         // Keep individual hardware operations bounded while the connection has
         // no total lifetime limit. Beacon loss/radio disable abort the session.
         trial.transport->began=trial.runtime->io.now_us();trial.transport->deadline_us=3000000;
         if(g_tick_count-last_gate>=500){last_gate=g_tick_count;if(!trial.gate())return false;
-            {IrqSpinGuard guard(boot_lock);if(chosen_live_index<scan_cache.table.count)scan_cache.table.entries[chosen_live_index].signal_dbm=trial.target.signal_dbm;}
-            if(trial.runtime->io.now_us()-trial.beacon_received_at>5000000)return trial.error(fw::association_timeout);}
+            {IrqSpinGuard guard(boot_lock);
+                if(chosen_live_index<scan_cache.table.count){
+                    auto& ap=scan_cache.table.entries[chosen_live_index];
+                    ap.signal_dbm=trial.target.signal_dbm;
+                    if(!disabled&&!stop_requested&&(state.flags&NET_WIFI_DATA_DHCP_BOUND)){
+                        if(declined_ap.peer.matches(ap))declined_ap.peer.clear();
+                        recent_aps.record(ap,g_tick_count,true);
+                    }
+                }
+            }
+            if(trial.runtime->io.now_us()-trial.beacon_received_at>5000000)return trial.error(fw::beacon_timeout);}
         {IrqSpinGuard guard(boot_lock);air_bytes=data_pipe.air_out.bytes;if(air_bytes){net::copy(trial.frame,data_pipe.air_out.data,air_bytes);net::wifi::private_clear(&data_pipe.air_out,sizeof(data_pipe.air_out));}}
         if(air_bytes){
             trial.frame_bytes=air_bytes;
@@ -431,7 +596,13 @@ static bool run_data(AssociationTrial& trial){
     {IrqSpinGuard guard(boot_lock);data_pipe.ready=true;data_pipe.info.phase=2;data_pipe.info.flags=NET_WIFI_DATA_MAC_READY|NET_WIFI_DATA_QUOTA_READY;
         if(!requested_connection)session.state=NET_WIFI_SESSION_NETWORKING;}
     trial.transport->began=trial.runtime->io.now_us();trial.transport->deadline_us=22000000;trial.transport->result.stage=fw::wireless_data_wait;
-    if(requested_connection)return run_connected(trial);
+    if(requested_connection){
+        bool ok=run_connected(trial);
+        if(!ok&&times.bound)
+            trial.summary.link.capture(trial.target.signal_dbm,trial.beacon_received_at,
+                                       trial.runtime->io.now_us(),trial.consecutive_losses);
+        return ok;
+    }
     data_protocol.begin(trial.runtime->address,nullptr,emit_ethernet,g_tick_count);publish_report();unsigned last_flags=0,last_dhcp=0;
     while(trial.runtime->io.now_us()-trial.transport->began<20000000){
         bool cancelled=false,rekey=false;unsigned plain_bytes=0;
@@ -460,7 +631,7 @@ static bool run_handshake(void*,AssociationTrial& trial){
         bool done=false,pending_tx=false,stopped=false;
         {IrqSpinGuard guard(boot_lock);
             stopped=stop_requested||!scan_owner_alive();
-            done=session.confirmed;pending_tx=session.tx.bytes!=0;
+            done=session.confirmed;if(done)times.keys=g_tick_count;pending_tx=session.tx.bytes!=0;
             if(pending_tx){trial.management(8);trial.frame[1]=1;
                 const uint8_t snap[8]={0xaa,0xaa,3,0,0,0,0x88,0x8e};for(unsigned i=0;i<8;++i)trial.frame[24+i]=snap[i];
                 for(unsigned i=0;i<session.tx.bytes;++i)trial.frame[32+i]=session.tx.data[i];trial.frame_bytes=32+session.tx.bytes;
@@ -474,24 +645,34 @@ static bool run_handshake(void*,AssociationTrial& trial){
 }
 static int association_selection(void*){IrqSpinGuard guard(boot_lock);
     if(stop_requested||!scan_owner_alive())return -1;int index=chosen_index;chosen_index=-2;
-    if(index>=0)association_summary.phase=association::configuring;return index;
+    if(index>=0){times.chosen=g_tick_count;association_summary.phase=association::configuring;}return index;
 }
 static bool association_cancelled(void*){IrqSpinGuard guard(boot_lock);return stop_requested||!scan_owner_alive();}
 static void association_pause(void*){task_sleep_ms(5);}
 static void association_progress(void*,AssociationTrial& trial,rt::Checkpoint<PciConfigAccess,BootAccess>& runtime,nv::Readout<PciConfigAccess,BootAccess>& transport){
     {IrqSpinGuard guard(boot_lock);firmware_result=transport.result;nvm_summary=runtime.nvm;runtime_summary=runtime.summary;scan_summary=trial.scanner.summary;association_summary=trial.summary;
+        if(trial.summary.phase==association::handshaking&&!times.associated)times.associated=g_tick_count;
         if(trial.summary.phase==association::waiting_selection){
+            if(!times.scan)times.scan=g_tick_count;
             if(requested_handshake)for(unsigned i=0;i<6;++i)session.local_address[i]=runtime.address[i];
+            if(retry_after_decline)declined_ap.count(scan_cache.table,last_decline.seen,last_decline.eligible);
+            if(requested_connection)recent_mask=recent_aps.candidates(scan_cache.table,g_tick_count);
             scan_cache.finish(true);}}
     publish_report();
 }
 static void service(){
+    static rt::CalibrationTransfer calibration;
+    static unsigned next_owner=0;
+    static uint64_t saved_at=0;
     {IrqSpinGuard guard(boot_lock);service_thread=g_current_task;}asm volatile("sti":::"memory");
     for(;;){bool work=false;
         {IrqSpinGuard guard(boot_lock);work=pending;pending=false;
             if(!work){service_thread->wake_at_tick=0;service_thread->state=TaskState::BLOCKED;}}
         if(!work){TtyIrqGuard guard;while(service_thread->state==TaskState::BLOCKED){schedule();if(service_thread->state==TaskState::BLOCKED)scheduler_idle_halt();}continue;}
         {IrqSpinGuard guard(boot_lock);firmware_result.stage=fw::preparing;}publish_report();
+        if(!switch_start||resume_pending||session.owner!=next_owner||g_tick_count-saved_at>5000)
+            calibration.clear();
+        next_owner=0;
         BootAccess access;access.cycles_per_us=_usb_tsc_hz()/1000000;if(!access.cycles_per_us)access.cycles_per_us=3000;
         if(resume_pending){
             if(!fw::resume_pci(selected,pci,access)){
@@ -514,9 +695,52 @@ static void service(){
         fw::BootResult next;nv::Summary summary{};rt::Summary runtime{};sc::Summary scanned{};association::Summary associated{};
         if(with_runtime){const char country[2]={'C','A'};
             rt::Checkpoint<PciConfigAccess,BootAccess> boot(pci,access,selected,firmware,operational,runtime_metadata,memory,dma,bytes,country);
+            if(requested_connection){
+                boot.transfer=&calibration;
+                boot.handoff_requested=[](){
+                    IrqSpinGuard guard(boot_lock);
+                    if(!switch_pid||sleeping||disabled||!stop_requested||!session.confirmed)return false;
+                    saved_at=g_tick_count;next_owner=switch_pid;
+                    return true;
+                };
+            }
             sc::Collector<PciConfigAccess,BootAccess> scan(scan_cache.table);
             scan.requested_passes=with_survey?3:1;
             AssociationTrial trial(scan_cache.table);trial.progress=association_progress;trial.selection=association_selection;trial.cancelled=association_cancelled;trial.pause=association_pause;
+            if(requested_connection){
+                IrqSpinGuard guard(boot_lock);
+                auto& plan=trial.scanner;
+                plan.focused=focused_scan;
+                if(focused_scan){
+                    for(const auto& p:recent_aps.slots){
+                        if(!p.length||p.length!=target_hint.ssid_length)continue;
+                        unsigned j=0;while(j<p.length&&p.ssid[j]==target_hint.ssid[j])++j;
+                        if(j==p.length)plan.prioritize(p.channel);
+                    }
+                    plan.prioritize(target_hint.channel);
+                    for(unsigned i=0;i<linked_rows.count;++i){
+                        auto& row=linked_rows.rows[i];
+                        if(row.security!=target_hint.security||row.ssid_length!=target_hint.ssid_length)continue;
+                        unsigned j=0;while(j<row.ssid_length&&row.ssid[j]==target_hint.ssid[j])++j;
+                        if(j==row.ssid_length)plan.prioritize(row.channel);
+                    }
+                    for(unsigned channel:linked_rows.beacon_channels)plan.prioritize(channel);
+                }else for(const auto& p:recent_aps.slots)if(p.length)plan.prioritize(p.channel);
+            }
+            if(requested_connection)trial.scanner.wanted=[](const net::wifi::Bss& b){
+                IrqSpinGuard guard(boot_lock);
+                // Give a recently successful mesh peer the remaining passes
+                // to appear before accepting a different early result.
+                if(stop_requested||failed_aps.matches(b))return false;
+                if(!scan_cache.preferred_length)return recent_aps.matches(b)&&b.signal_dbm>=-72;
+                if(!scan_cache.matches(b))return false;
+                for(const auto& p:recent_aps.slots)if(p.same_network(b))return p.matches(b);
+                return true;
+            };
+            if(requested_connection)trial.scanner.first_pass=[](){
+                IrqSpinGuard guard(boot_lock);
+                if(!stop_requested)scan_cache.snapshot();
+            };
             if(requested_handshake){trial.after_association=run_handshake;trial.eapol_received=receive_eapol;}
             if(requested_network)trial.air_received=receive_air;
             if(with_association){boot.continuation_context=&trial;boot.continuation=AssociationTrial::continue_trial;}
@@ -528,12 +752,42 @@ static void service(){
         if(dma&&!next.dma_exposed){free_phys_pages(dma,pages);dma=0;dma_capacity=0;}
         if(requested_network)data_protocol.clear();
         {IrqSpinGuard guard(boot_lock);firmware_result=next;nvm_summary=summary;runtime_summary=runtime;scan_summary=scanned;association_summary=associated;
-            if(requested_connection&&next.error&&!(stop_requested&&next.error==fw::association_cancelled))
-                last_failure={last_failure.count+1,next.error,next.last_stage,associated.last_command,session.received,session.acked,associated.tx_kind,associated.tx_status};
+            if(requested_connection&&!disabled&&!stop_requested&&next.error==fw::auth_declined&&
+               chosen_live_index<scan_cache.table.count){
+                declined_ap.record(scan_cache.table.entries[chosen_live_index],g_tick_count);
+                if(!retry_after_decline){
+                    last_decline={};last_decline.attempt=session.generation;
+                    unsigned seen;
+                    declined_ap.count(scan_cache.table,seen,last_decline.alternatives);
+                }
+            }
+            if(requested_connection)last_mismatch.observe(session.generation,scanned,runtime);
+            if(requested_connection&&next.error&&!stop_requested&&chosen_live_index<scan_cache.table.count)
+                recent_aps.forget(scan_cache.table.entries[chosen_live_index]);
+            if(requested_connection&&next.error&&!(stop_requested&&next.error==fw::association_cancelled)){
+                if(times.bound)failures.begin(false);
+                failures.record(next,associated,session.generation,session.received,session.acked);
+            }
             if(requested_network)data_pipe.finish(next.stage==fw::passed&&next.dma_disabled,next.error);
             if(requested_handshake)session.finish(next.stage==fw::passed&&session.confirmed&&next.dma_disabled,next.error);
+            // A rescan with no eligible alternative ends before a new AP is chosen.
+            if(retry_after_decline&&stop_requested&&next.error==fw::association_cancelled&&
+               chosen_live_index==UINT32_MAX&&picker_epoch)session.error=fw::auth_declined;
+            bool link_lost=associated.associated&&(next.error==fw::peer_deauthenticated||
+                next.error==fw::peer_disassociated||next.error==fw::live_tx_timeout||next.error==fw::beacon_timeout);
+            if(requested_connection&&!stop_requested&&!disabled&&chosen_live_index<scan_cache.table.count&&
+               (link_lost||next.error==fw::association_transmit||next.error==fw::auth_declined||
+                associated.retry_auth_disconnect(next)))
+                failed_aps.record(scan_cache.table.entries[chosen_live_index],g_tick_count,false);
+            // A disassociation during authentication can precede the first
+            // association response. Let the service retry without blacklisting
+            // the only usable AP on a single-AP network.
             if(requested_connection&&next.dma_disabled&&(reconnect_requested||
-                (!stop_requested&&next.error==fw::association_transmit)))session.state=NET_WIFI_SESSION_RECONNECTING;
+                (!stop_requested&&!disabled&&(next.error==fw::association_transmit||next.error==fw::auth_declined||
+                                             link_lost||associated.retry_auth_disconnect(next))))){
+                recovery.stopped(target_hint.channel,g_tick_count);
+                session.state=NET_WIFI_SESSION_RECONNECTING;
+            }
             if(with_scan){scan_cache.finish(next.stage==fw::passed&&next.dma_disabled&&scanned.complete);if(!scan_owner_alive())scan_cache.release();}
             busy=false;}
         publish_report();print((char*)(next.stage==fw::passed?(requested_connection?"Wi-Fi: connection stopped; deauthenticated; DMA stopped":requested_network?"Wi-Fi: encrypted DHCP/ARP trial passed; deauthenticated; DMA stopped":requested_handshake?"Wi-Fi: WPA2 handshake trial passed; deauthenticated; DMA stopped":with_association?"Wi-Fi: association trial passed; deauthenticated; DMA stopped; WPA2 link not started":with_scan?"Wi-Fi: passive scan complete; DMA stopped; use net wifi networks":with_runtime?"Wi-Fi: runtime checkpoint passed; DMA stopped":with_nvm?"Wi-Fi: NVM checkpoint passed; DMA stopped":"Wi-Fi: INIT firmware ALIVE; DMA stopped"):

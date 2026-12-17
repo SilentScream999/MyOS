@@ -47,6 +47,7 @@
 #define NET_WIFI_DISCONNECT 42u
 #define NET_INTERFACE_SELECT 43u
 #define NET_WIFI_START_SERVICE 44u
+#define NET_WIFI_LINKED_ROW 45u
 // Copied directly from the selecting task to the new service's private stack.
 typedef struct NetworkWifiStart {
     uint32_t version,index,generation,reserved;
@@ -56,6 +57,7 @@ typedef struct NetworkWifiStart {
 typedef struct WifiServiceLaunch {
     uint32_t version,index,generation,length;
     uint8_t secret[64];
+    uint8_t ssid[32];uint32_t ssid_length,padding[3];
 } WifiServiceLaunch;
 #define WIFI_START_ADDRESS (0x00007fff00000000ull-sizeof(WifiServiceLaunch))
 #define NET_INTERFACE_ETHERNET 0u
@@ -99,6 +101,9 @@ typedef struct NetworkWifiDataInfo {
 #define NET_WIFI_SESSION_RUNNING 2u
 #define NET_WIFI_SESSION_FINISHED 3u
 #define NET_WIFI_SESSION_FAILED 4u
+#define NET_WIFI_REPORT_CAPACITY 6144u
+#define NET_WIFI_ERROR_COUNTRY_MISMATCH 41u
+#define NET_WIFI_ERROR_AUTH_DECLINED 42u
 // Owner-only ephemeral authentication data. Never exported to a report/file.
 typedef struct NetworkWifiSessionInfo {
     uint32_t version,index,generation,state,tx_acked,rx_packets,error,reserved;
@@ -111,8 +116,12 @@ typedef struct NetworkWifiEapol {
     uint8_t data[1024];
 } NetworkWifiEapol;
 #define NET_WIFI_BSS_INITIAL_JOIN 2u
+#define NET_WIFI_BSS_DECLINED 8u // temporary ranking hint for this network only
+#define NET_WIFI_BSS_RECENT 4u // advisory only, never grants join permission
 typedef struct NetworkWifiSelection {uint32_t version,index,generation,reserved;} NetworkWifiSelection;
 #define NET_WIFI_SCAN_VERSION 1u
+// Same layout. Opt in to a read-only first pass while state is BUSY.
+#define NET_WIFI_SCAN_PREVIEW_VERSION 2u
 #define NET_WIFI_SCAN_IDLE 0u
 #define NET_WIFI_SCAN_BUSY 1u
 #define NET_WIFI_SCAN_READY 2u

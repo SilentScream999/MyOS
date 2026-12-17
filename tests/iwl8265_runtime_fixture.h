@@ -6,7 +6,7 @@ struct RuntimeIo:NvmIo {
     const fw::Image& operational;bool regular=false;
     unsigned calibration_records=0,replay_count=0,extra_commands=0;
     bool no_complete=false,bad_db=false,incomplete_db=false,bad_regulatory=false,world=false;
-    bool reject_replay=false,early_complete=false,missing_runtime_alive=false,block_runtime=false;
+    bool warm_first=false,reject_replay=false,early_complete=false,missing_runtime_alive=false,block_runtime=false;
     bool stop_runtime_failure=false,block_calibration=false,short_regulatory=false,no_channels=false,bad_country=false;
     unsigned groups=1,notification_queue=0x80;bool large_record=false,dfs=false;
     RuntimeIo(Pci& p,const fw::Image& image,const fw::Image& run,std::vector<uint8_t>& bytes,uint64_t address):
@@ -36,7 +36,11 @@ struct RuntimeIo:NvmIo {
     }
     uint32_t read(unsigned at){return NvmIo::read(at);}
     void write(unsigned at,uint32_t value){
-        if(at==reset&&value==0x80&&resets==2){
+        if(warm_first&&at==reset&&value==0x80&&resets==2){
+            regular=false;current_image=&image;section_index=section_offset=chunk_count=0;
+            produced=1;scheduler_ready=false;reject_replay=false;
+        }
+        if(at==reset&&value==0x80&&resets==(warm_first?4u:2u)){
             regular=true;current_image=&operational;section_index=section_offset=chunk_count=0;produced=1;scheduler_ready=false;
             no_alive=missing_runtime_alive;blocked=block_runtime;
         }

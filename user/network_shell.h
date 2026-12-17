@@ -163,7 +163,7 @@ static void net_command(const char* input){
         int64_t fd=(int64_t)sys_open("/run/wifi.txt",0);
         if(fd<0){print("Wi-Fi probe report is unavailable.\n");return;}
         char text[256];unsigned total=0;
-        while(total<4096){uint64_t bytes=sys_read((uint64_t)fd,text,sizeof(text));
+        while(total<NET_WIFI_REPORT_CAPACITY){uint64_t bytes=sys_read((uint64_t)fd,text,sizeof(text));
             if(bytes>sizeof(text)){print("Could not read the Wi-Fi probe report.\n");break;}
             if(!bytes)break;sys_write(1,text,bytes);total+=(unsigned)bytes;}
         sys_close((uint64_t)fd);return;

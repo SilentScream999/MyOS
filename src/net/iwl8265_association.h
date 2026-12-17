@@ -16,13 +16,57 @@ inline const char* tx_name(TxKind kind){
     default:return "unknown";
     }
 }
+// Only counters, signal levels and local timestamps survive a failed join.
+struct JoinTrace {
+    uint64_t associated=0,m1=0,m2=0,disconnect=0;
+    unsigned m1_count=0,m2_count=0,m3_count=0,rejected=0,other_source=0,m2_status=0;
+    int scan_signal=0,other_band=0,m1_signal=0,disconnect_signal=0;
+    bool lost_after_m2()const{
+        return associated&&m1_count&&m2_count&&!m3_count&&disconnect;
+    }
+};
+struct LinkTrace {
+    int signal=0;
+    unsigned beacon_age_ms=0,tx_losses=0;
+    bool active=false;
+    void capture(int dbm,uint64_t last,uint64_t now,unsigned losses){
+        active=true;signal=dbm;tx_losses=losses;
+        beacon_age_ms=last&&now>=last?(unsigned)((now-last)/1000):UINT32_MAX;
+    }
+};
 struct Summary {
     unsigned phase=not_requested,candidates=0,channel=0,last_command=0,auth_status=0,assoc_status=0,aid=0,tx_status=0,tx_packets=0;
     TxKind tx_kind=none_tx;
-    unsigned data_losses=0,last_loss_status=0;
+    unsigned data_losses=0,last_loss_status=0,late_completions=0,disconnect_reason=0;
     unsigned event_reply_bytes=0,event_reply_flags=0,event_reply_status=0,event_reply_type=0,event_reply_mac=0,event_reply_error=0;
     bool mac_ready=false,binding_ready=false,event_ready=false,authenticated=false,associated=false;
     bool associated_mac=false,quota_ready=false,event_released=false;
+    JoinTrace join{};
+    LinkTrace link{};
+    bool retry_auth_disconnect(const BootResult& result) const {
+        return result.dma_disabled && result.error==peer_disassociated &&
+               result.last_stage==association_auth && tx_kind==auth_tx &&
+               !associated && disconnect_reason==8;
+    }
+};
+// Pin the failure that triggered recovery while later retries update latest.
+// No frame data, addresses, SSIDs or credentials are retained.
+struct ConnectionFailure {
+    unsigned count,error,stage,command,rx,tx;
+    TxKind kind;
+    unsigned status,reason,channel,attempt;
+    JoinTrace join;
+    LinkTrace link;
+};
+struct FailureHistory {
+    ConnectionFailure first{},latest{};
+    void begin(bool retry){if(!retry)first={};}
+    void record(const BootResult& result,const Summary& s,unsigned attempt,unsigned rx,unsigned tx){
+        latest={latest.count+1,result.error,result.last_stage,s.last_command,rx,tx,s.tx_kind,
+                s.tx_status,s.disconnect_reason,s.channel,attempt,s.join,s.link};
+        if(!first.count)first=latest;
+    }
+    bool multiple()const{return first.count&&first.count!=latest.count;}
 };
 template<class Pci,class Io> struct Trial {
     using Runtime=runtime::Checkpoint<Pci,Io>;using Transport=typename Runtime::Transport;
@@ -48,6 +92,7 @@ template<class Pci,class Io> struct Trial {
         if(!closing&&cancelled&&cancelled(context))return error(association_cancelled);
         if(scanner.mcc_valid){unsigned country=scanner.mcc_hint,source=scanner.mcc_source;scanner.mcc_valid=false;
             if(!runtime->regulatory(*transport,country,source))return false;}
+        if(runtime->country_mismatch())return error(country_mismatch);
         unsigned channel=target.channel;if(!runtime->client_allowed(channel)||!target.initial_join_allowed||
            target.security!=net::wifi::Security::wpa2_ccmp||target.hidden||!target.ssid_length||target.ssid_length>32||!target.rate_count||target.rate_count>12||
            target.beacon_interval<16||!target.dtim_period||target.unsupported_basic_rate)return error(association_target);
@@ -157,7 +202,7 @@ template<class Pci,class Io> struct Trial {
     void segment(uint8_t* descriptor,unsigned index,uint64_t address,unsigned length){
         nvm::store32(descriptor+4+index*6,(uint32_t)address);nvm::store16(descriptor+8+index*6,((address>>32)&15)|(length<<4));
     }
-    unsigned consecutive_losses=0;
+    unsigned consecutive_losses=0,data_antenna=0;
     bool transmit(bool live_data=false){
         if(!gate())return false;
         if(target.channel>14&&frame[0]==0xb0&&
@@ -168,7 +213,11 @@ template<class Pci,class Io> struct Trial {
         summary.tx_kind=frame[0]==0xb0?auth_tx:frame[0]==0?assoc_tx:frame[0]==0xc0?deauth_tx:
                         frame[0]==8?(frame[1]&0x40?data_tx:eapol_tx):none_tx;
         transport->clear(0,2048);uint8_t* bytes=runtime->memory;bytes[0]=0x1c;bytes[2]=tx_index;
-        uint8_t* tx=bytes+4;nvm::store16(tx,frame_bytes);nvm::store32(tx+4,8|4096|8192);nvm::store32(tx+12,rate);
+        uint8_t* tx=bytes+4;nvm::store16(tx,frame_bytes);nvm::store32(tx+4,8|4096|8192);// Only change antenna for subsequent protected data frames.
+        unsigned tx_rate=rate;
+        if(live_data&&summary.tx_kind==data_tx&&data_antenna)
+            tx_rate=(rate&~(15u<<14))|(data_antenna<<14);
+        nvm::store32(tx+12,tx_rate);
         nvm::store32(tx+40,0xffffffff);nvm::store32(tx+44,(uint32_t)(runtime->physical+12));tx[48]=(runtime->physical+12)>>32;tx[49]=60;tx[50]=15;
         nvm::store16(tx+52,(frame[0]==0||frame[0]==8)?3:2);
         for(unsigned i=0;i<24;++i)bytes[60+i]=frame[i];for(unsigned i=24;i<frame_bytes;++i)bytes[128+i-24]=frame[i];
@@ -176,13 +225,23 @@ template<class Pci,class Io> struct Trial {
         segment(descriptor,0,runtime->physical,16);segment(descriptor,1,runtime->physical+16,68);segment(descriptor,2,runtime->physical+128,frame_bytes-24);
         waiting_tx_index=tx_index;tx_done=false;tx_pending=true;summary.tx_status=0;summary.last_command=0x1c;if(!live_data)publish();
         transport->io.publish();tx_index=(tx_index+1)&255;transport->io.write(0x460,tx_index);
-        if(!transport->receive(0,0,0,&tx_done,1000000,association_timeout))return false;
+        if(live_data&&summary.tx_kind==data_tx){
+            // Keep the original descriptor pending. Never replay a protected frame.
+            if(!transport->receive(0,0,0,&tx_done,1000000,boot_ok))return false;
+            if(!tx_done){
+                if(!transport->receive(0,0,0,&tx_done,1000000,live_tx_timeout))return false;
+                ++summary.late_completions;
+            }
+        }else if(!transport->receive(0,0,0,&tx_done,1000000,association_timeout))return false;
         unsigned status=summary.tx_status&255;
         // Intel TX_STATUS_FAIL_SHORT_LIMIT / LONG_LIMIT. Only completed
         // protected data may be lost. Never replay a CCMP packet number.
         if(live_data&&summary.tx_kind==data_tx&&(status==0x82||status==0x83)){
             ++summary.data_losses;summary.last_loss_status=summary.tx_status;
-            if(++consecutive_losses<3){publish();return true;}
+            unsigned remaining=runtime->nvm.tx_antennas&~(tx_rate>>14);
+            if(remaining)data_antenna=remaining&(~remaining+1);
+            // Allow all four DHCP discovery attempts before link recovery.
+            if(++consecutive_losses<4){publish();return true;}
         }
         if(status!=1&&status!=2)return error(association_transmit);
         consecutive_losses=0;
@@ -190,7 +249,13 @@ template<class Pci,class Io> struct Trial {
     }
     int packet(unsigned code,unsigned group,unsigned queue,unsigned index,const uint8_t* p,unsigned length){
         if(code==0x1c&&!group&&queue==0&&index==waiting_tx_index&&tx_pending){
-            if(length!=44||p[0]!=1){error(bad_notification);return -1;}summary.tx_status=le16(p+36);tx_done=true;tx_pending=false;return 1;
+            if(length!=44||p[0]!=1){error(bad_notification);return -1;}summary.tx_status=le16(p+36);tx_done=true;tx_pending=false;
+            if(summary.tx_kind==eapol_tx&&frame_bytes>=39&&frame[37]==1&&frame[38]==10){
+                auto& j=summary.join;j.m2_status=summary.tx_status;
+                unsigned status=summary.tx_status&255;
+                if(status==1||status==2){++j.m2_count;j.m2=runtime->io.now_us();}
+            }
+            return 1;
         }
         if(code==0x2a&&!group){
             if(length!=24){error(bad_notification);return -1;}
@@ -220,17 +285,38 @@ template<class Pci,class Io> struct Trial {
             if(eapol_received&&(summary.phase==associating||summary.phase==handshaking||summary.phase==networking)&&(f[0]==8||f[0]==0x88)){
                 bool qos=f[0]==0x88;unsigned header=qos?26:24;
                 if((f[1]&0xc7)!=2||(le16(f+22)&15)||(qos&&(f[24]&0x80))||size<header+8)return 1;
-                for(unsigned i=0;i<6;++i)if(f[4+i]!=runtime->address[i]||f[10+i]!=target.bssid[i]||f[16+i]!=target.bssid[i])return 1;
+                for(unsigned i=0;i<6;++i)if(f[4+i]!=runtime->address[i]||f[10+i]!=target.bssid[i])return 1;
                 const uint8_t snap[8]={0xaa,0xaa,3,0,0,0,0x88,0x8e};for(unsigned i=0;i<8;++i)if(f[header+i]!=snap[i])return 1;
-                if(eapol_received(context,f+header+8,size-header-8)<0){error(bad_notification);return -1;}return 1;
+                for(unsigned i=0;i<6;++i)if(f[16+i]!=target.bssid[i]){
+                    if(summary.phase!=networking)++summary.join.other_source;
+                    return 1;
+                }
+                const auto* key=f+header+8;unsigned bytes=size-header-8;
+                int accepted=eapol_received(context,key,bytes);
+                if(accepted<0){error(bad_notification);return -1;}
+                if(summary.phase!=networking){
+                    auto& j=summary.join;
+                    if(!accepted||bytes<7)++j.rejected;
+                    else if(key[5]==0&&key[6]==0x8a){
+                        ++j.m1_count;j.m1=runtime->io.now_us();j.m1_signal=scanner.phy_signal;
+                    }else if(key[5]==0x13&&key[6]==0xca)++j.m3_count;
+                }
+                return 1;
             }
             if(le16(f)&0xc703||(le16(f+22)&15))return 1;
             for(unsigned i=0;i<6;++i)if(f[4+i]!=runtime->address[i]||f[10+i]!=target.bssid[i]||f[16+i]!=target.bssid[i])return 1;
             if(f[0]==0xb0&&summary.phase==authenticating&&size>=30&&le16(f+24)==0&&le16(f+26)==2){summary.auth_status=le16(f+28);
-                if(summary.auth_status){error(association_rejected);return -1;}summary.authenticated=true;}
+                if(summary.auth_status){error(summary.auth_status==37?auth_declined:association_rejected);return -1;}summary.authenticated=true;}
             else if(f[0]==0x10&&summary.phase==associating&&size>=30){summary.assoc_status=le16(f+26);summary.aid=le16(f+28)&0x3fff;
-                if(summary.assoc_status||(le16(f+28)&0xc000)!=0xc000||!summary.aid||summary.aid>2007){error(association_rejected);return -1;}summary.associated=true;}
-            else if(f[0]==0xc0||f[0]==0xa0){error(association_rejected);return -1;}
+                if(summary.assoc_status||(le16(f+28)&0xc000)!=0xc000||!summary.aid||summary.aid>2007){error(association_rejected);return -1;}summary.associated=true;summary.join.associated=runtime->io.now_us();}
+            else if(f[0]==0xc0||f[0]==0xa0){
+                summary.disconnect_reason=le16(f+24);
+                if(summary.phase==handshaking||summary.phase==associating){
+                    summary.join.disconnect=runtime->io.now_us();
+                    summary.join.disconnect_signal=scanner.phy_signal;
+                }
+                error(f[0]==0xc0?peer_deauthenticated:peer_disassociated);return -1;
+            }
             return 1;
         }return 0;
     }
@@ -240,7 +326,7 @@ template<class Pci,class Io> struct Trial {
         for(unsigned i=0;i<7;++i)if(owner.metadata.association_versions[i]!=versions[i])return error(runtime_metadata);
         scanner.requested_passes=3;if(!scanner.run(owner,control))return false;scanner.freeze_table=true;
         for(unsigned i=0;i<scanner.table.count;++i)summary.candidates+=scanner.table.entries[i].initial_join_allowed;
-        if(!summary.candidates)return error(association_target);
+        if(!summary.candidates)return error(owner.country_mismatch()?country_mismatch:association_target);
         summary.phase=waiting_selection;transport->began=owner.io.now_us();transport->deadline_us=60000000;publish();
         bool selected=false;
         while(owner.io.now_us()-transport->began<60000000){
@@ -249,6 +335,16 @@ template<class Pci,class Io> struct Trial {
             if(!transport->poll_notifications())return false;if(pause)pause(context);else owner.io.delay_us(5000);
         }
         if(!selected)return error(association_timeout);summary.channel=target.channel;transport->began=owner.io.now_us();
+        summary.join.scan_signal=target.signal_dbm;
+        for(unsigned i=0;i<scanner.table.count;++i){
+            const auto& b=scanner.table.entries[i];
+            if(!b.initial_join_allowed||b.hidden||b.security!=target.security||
+               b.ssid_length!=target.ssid_length||(b.channel>14)==(target.channel>14)||
+               b.signal_dbm>=0||b.signal_dbm<=-127)continue;
+            unsigned k=0;while(k<b.ssid_length&&b.ssid[k]==target.ssid[k])++k;
+            if(k==b.ssid_length&&(!summary.join.other_band||b.signal_dbm>summary.join.other_band))
+                summary.join.other_band=b.signal_dbm;
+        }
         // The optional userspace handshake must finish inside the 5000-TU
         // protection event. Start the stricter five-second budget before setup.
         transport->deadline_us=after_association?5000000:10000000;

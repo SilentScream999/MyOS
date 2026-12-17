@@ -74,6 +74,7 @@ constexpr bool client_channel(unsigned c,unsigned nvm,unsigned fw){
     return (nvm&fw&0x101)==0x101;
 }
 struct Summary {
+    bool reused=false,cold_retry=false;
     bool init_alive=false,nvm_valid=false,calibrated=false,operational_alive=false,operational_paging=false,replayed=false,regulatory_ready=false;
     unsigned records=0,bytes=0,replay_commands=0,commands=0,phase=0,scannable=0,active=0,regulatory_status=0;
     unsigned last_command=0,last_db_type=0,last_db_size=0,last_db_group=0,regulatory_bytes=0,regulatory_channels=0;
@@ -104,12 +105,62 @@ inline unsigned allocation_bytes(const Image& init,const Image& operational){
     unsigned first=nv::allocation_bytes(init),second=nv::allocation_bytes(operational);
     return first&&second?(first>second?first:second)+database_bytes:0;
 }
+// One worker owns this transfer between verified shutdown and the next
+// managed start. No DMA descriptors, firmware country or link keys survive.
+struct CalibrationTransfer {
+    const NetworkDevice* device=nullptr;
+    const Image *init=nullptr,*operational=nullptr;
+    nv::Summary nvm{};
+    uint16_t sizes[database_slots]{},flags[51]{};
+    uint8_t address[6]{},records[database_bytes]{};
+    void clear(){
+        device=nullptr;init=operational=nullptr;nvm={};
+        for(auto& c:address)c=0;
+        for(auto& f:flags)f=0;
+        for(unsigned i=0;i<database_slots;++i){
+            if(sizes[i])for(unsigned j=0;j<4096;++j)records[i*4096+j]=0;
+            sizes[i]=0;
+        }
+    }
+};
 template<class Pci,class Io> struct Checkpoint {
     using Transport=nv::Readout<Pci,Io>;
     Pci& pci;Io& io;const NetworkDevice& device;const Image& init;const Image& operational;const Metadata& metadata;
     uint8_t* memory;uint64_t physical;unsigned capacity;char country[2];
     Summary summary{};nv::Summary nvm{};BootResult result{};
     uint8_t address[6]{};uint16_t nvm_flags[51]{},regulatory_flags[51]{};
+    CalibrationTransfer* transfer=nullptr;
+    bool (*handoff_requested)()=nullptr;
+    bool restore(Database& db){
+        auto& t=*transfer;
+        if(t.device!=&device||t.init!=&init||t.operational!=&operational||
+           !t.nvm.configuration_valid||!t.nvm.address_valid)return false;
+        for(unsigned i=0;i<database_slots;++i)if(t.sizes[i]){
+            if(t.sizes[i]>4088||!db.add(t.records+4096*i,t.sizes[i])||db.sizes[i]!=t.sizes[i])return false;
+        }
+        if(!db.complete())return false;
+        nvm=t.nvm;
+        for(unsigned i=0;i<51;++i)nvm_flags[i]=t.flags[i];
+        for(unsigned i=0;i<6;++i)address[i]=t.address[i];
+        summary.reused=summary.calibrated=summary.nvm_valid=true;
+        summary.records=db.records;summary.bytes=db.bytes;
+        return true;
+    }
+    void save(const Database& db){
+        auto& t=*transfer;
+        t.init=&init;t.operational=&operational;t.nvm=nvm;
+        for(unsigned i=0;i<51;++i)t.flags[i]=nvm_flags[i];
+        for(unsigned i=0;i<6;++i)t.address[i]=address[i];
+        for(unsigned i=0;i<database_slots;++i){
+            t.sizes[i]=db.sizes[i];
+            for(unsigned j=0;j<db.sizes[i];++j)t.records[4096*i+j]=db.memory[4096*i+j];
+        }
+        t.device=&device;
+    }
+    bool country_mismatch()const{
+        unsigned domain=summary.firmware_country;
+        return domain&&domain!=0x3030&&domain!=0x4341;
+    }
     bool client_allowed(unsigned c)const{
         unsigned i=channel_index(c);
         return summary.firmware_country==0x4341&&i<51&&(c<=11?nvm.band24:nvm.band5)&&
@@ -216,6 +267,15 @@ template<class Pci,class Io> struct Checkpoint {
         for(unsigned i=0;i<51;++i){nvm_flags[i]=0;regulatory_flags[i]=0;}
     }
     BootResult run(){
+        auto finished=run_once();
+        // Only retry startup before a scan or association can have run.
+        if(!summary.reused||summary.regulatory_ready||!finished.dma_disabled||
+           (finished.error!=command_rejected&&finished.error!=command_timeout&&
+            finished.error!=alive_timeout&&finished.error!=firmware_fault))return finished;
+        result={};summary={};summary.cold_retry=true;nvm={};
+        return run_once();
+    }
+    BootResult run_once(){
         unsigned span=nv::allocation_bytes(init),second=nv::allocation_bytes(operational);
         if(second>span)span=second;
         if(!memory||!physical||!span||capacity<span+database_bytes||physical>((1ull<<36)-capacity)||
@@ -223,15 +283,21 @@ template<class Pci,class Io> struct Checkpoint {
             result.error=runtime_metadata;result.last_stage=validating;result.stage=failed;return result;
         }
         for(unsigned i=span;i<capacity;++i)memory[i]=0;Database db(memory+span);
-        Transport first(pci,io,device,init,memory,physical,nv::allocation_bytes(init));first.reply_limit=4088;first.enforce_radio=true;
-        bool good=first.start()&&first.initialize_commands()&&first.configure_paging()&&first.read_essential(address);
-        summary.init_alive=first.result.alive;nvm=first.summary;summary.nvm_valid=nvm.configuration_valid;
-        if(good){for(unsigned i=0;i<51;++i)nvm_flags[i]=le16(memory+nv::section_capacity+i*2);good=calibrate(first,db);}
-        summary.commands=first.summary.commands;result=first.finish(good);
-        if(result.stage!=passed){if(result.dma_disabled)erase();return result;}
+        bool reused=transfer&&restore(db);
+        if(transfer)transfer->clear();
+        if(!reused){
+            db=Database(memory+span);
+            Transport first(pci,io,device,init,memory,physical,nv::allocation_bytes(init));first.reply_limit=4088;first.enforce_radio=true;
+            bool good=first.start()&&first.initialize_commands()&&first.configure_paging()&&first.read_essential(address);
+            summary.init_alive=first.result.alive;nvm=first.summary;summary.nvm_valid=nvm.configuration_valid;
+            if(good){for(unsigned i=0;i<51;++i)nvm_flags[i]=le16(memory+nv::section_capacity+i*2);good=calibrate(first,db);}
+            summary.commands=first.summary.commands;result=first.finish(good);
+            if(result.stage!=passed){if(result.dma_disabled)erase();return result;}
+        }
+        unsigned init_commands=summary.commands;
         summary.phase=1;
         Transport regular(pci,io,device,operational,memory,physical,nv::allocation_bytes(operational));regular.reply_limit=4088;regular.enforce_radio=true;
-        good=regular.start()&&regular.initialize_commands()&&regular.configure_paging();summary.operational_alive=regular.result.alive;summary.operational_paging=regular.summary.paging_ready;
+        bool good=regular.start()&&regular.initialize_commands()&&regular.configure_paging();summary.operational_alive=regular.result.alive;summary.operational_paging=regular.summary.paging_ready;
         if(good){
             regular.result.stage=calibration_replay;uint8_t coexistence[8]{};nv::store32(coexistence,3);nv::store32(coexistence+4,16);
             good=send(regular,0x9b,coexistence,sizeof(coexistence));
@@ -243,8 +309,9 @@ template<class Pci,class Io> struct Checkpoint {
         summary.commands+=regular.summary.commands;
         if(good&&continuation)good=continuation(continuation_context,*this,regular);
         // A continuation may issue more serialized control commands.
-        summary.commands=first.summary.commands+regular.summary.commands;
+        summary.commands=init_commands+regular.summary.commands;
         bool exposed=result.dma_exposed;result=regular.finish(good);result.dma_exposed|=exposed;
+        if(result.dma_disabled&&result.stage==passed&&transfer&&handoff_requested&&handoff_requested())save(db);
         if(result.dma_disabled)erase();return result;
     }
 };

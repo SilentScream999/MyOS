@@ -35,6 +35,9 @@ static void queues(){
     packet={};packet.version=1;packet.generation=9;packet.length=42;net::copy(packet.data,local,6);net::copy(packet.data+6,peer,6);net::put16(packet.data+12,0x0806);
     assert(pipe->transfer(7,NET_WIFI_ETH_SEND,packet)==0);packet.data[12]=0x86;packet.data[13]=0xdd;assert(pipe->transfer(7,NET_WIFI_ETH_SEND,packet)==-1);
     pipe->closed=true;assert(pipe->transfer(7,NET_WIFI_ETH_GET,packet)==-2);pipe->finish(true,0);
+    pipe->info.dhcp_state=net::DhcpBound;pipe->info.flags=NET_WIFI_DATA_DHCP_BOUND;
+    assert(pipe->report_for(9).dhcp_state==net::DhcpBound);
+    auto next=pipe->report_for(10);assert(!next.phase&&!next.dhcp_state&&!next.flags&&!next.air_tx);
     assert(pipe->info.phase==3&&!pipe->ready&&!pipe->air_in.count);for(auto c:pipe->local)assert(!c);
     puts("PASS: private data owner/generation guards, protected AP-bound frame formats, typed IPv4/ARP allowlists, queue bounds and clearing");
 }

@@ -38,11 +38,11 @@ def layout():
     s=(ROOT/'src/core/task.h').read_text();at=s.index('enum class TaskState');enum=s[at:s.index('};',at)+2]
     task=('struct Task {'+s.split('struct Task {',1)[1].split('\n};',1)[0]+'\n};').replace('pid_t','uint32_t').replace('file*','void*')
     fields={'task_state':('Task','state'),'task_cr3':('Task','cr3'),'task_next':('Task','next'),'task_exec':('Task','executable'),'task_pid':('Task','pid')}
-    for kind,names in [('Session','owner generation state local_address rx first count received tx submitted acked confirmed persistent error'),('Packet','bytes data'),('ScanCache','owner generation state table'),('ScanTable','count entries'),('Bss','ssid bssid ssid_length channel signal_dbm security hidden rsn_bytes rsn_ie initial_join_allowed')]:
+    for kind,names in [('Session','owner generation state local_address rx first count received tx submitted acked confirmed persistent error'),('Packet','bytes data'),('ScanCache','owner generation state table preview preview_count preferred_length'),('ScanTable','count entries'),('Bss','ssid bssid ssid_length channel signal_dbm security hidden rsn_bytes rsn_ie initial_join_allowed')]:
         for name in names.split():fields[kind+'_'+name]=(kind,name)
     for kind,names in [('DataPipe','owner local peer ready closed ethernet_out air_in air_out ethernet_in info'),('DataFifo','packets first count'),('DataPacket','bytes data'),('DataInfo','version generation phase flags')]:
         for name in names.split():fields[kind+'_'+name]=(kind,name)
-    for field in ('owner','epoch','count','selected','length','secret','caret_visible','awaiting','refreshing'):
+    for field in ('owner','epoch','count','selected','length','secret','caret_visible','awaiting','refreshing','linked','scan_pending','entries','preview'):
         fields['picker_'+field]=('WifiPicker',field)
     source='#include "src/gui/wifi_picker.h"\n#include <cstdint>\n#include <cstddef>\n#include <cstdio>\n#include "src/net/wifi_data.h"\n#include "src/net/wifi_scan_cache.h"\n#include "user/settings_network.h"\nusing namespace net::wifi;using Packet=Session::Packet;using DataInfo=NetworkWifiDataInfo;\n#define MAX_FDS '+re.search(r'#define MAX_FDS (\d+)',s)[1]+'\n'+enum+'\n'+task+'\nint main(){\n'
     source+='printf("Settings_wireless %zu\\n",offsetof(NetworkSettings,wireless));\n'
@@ -158,6 +158,9 @@ def main(live=False):
             if live:
                 write_user(u['settings_page'],struct.pack('<I',3));write_user(u['settings_network_settings']+o['Settings_wireless'],b'\x01')
                 put(k['wifi::requested_connection'],1,1)
+                put(k['wm_wifi_present'],1,1)
+                put(k['wifi::found'],1,1)
+                debug.write(k['wifi::result']+2,bytes([1,1]))
             write_user(u['rows'],row);write_user(u['groups'],struct.pack('<III',0,1,0));write_user(u['dirty'],b'\x01')
             # Creating a native window does not steal keyboard focus from the
             # terminal. Focus this actual window as a user click would.
@@ -176,6 +179,13 @@ def main(live=False):
                     if number(k['wifi::chosen_index'],4)==0:break
                     time.sleep(.05)
                 else:raise AssertionError('Wi-Fi service did not choose the handed-off network')
+                phases=set()
+                for _ in range(30):
+                    time.sleep(.08)
+                    phases.add(number(k['wm_wifi_phase'],4))
+                    if len(phases-{0})>=2:break
+                assert len(phases-{0})>=2,'Settings handoff did not animate the tray'
+                print('PASS: Settings handoff animates without an open popup',flush=True)
             else:wait_value('stage',3)
             stop();password=int.from_bytes(read_user(u['password'],8),'little');assert read_user(password,64)==bytes(64)
             put(session+o['Session_state'],2);resume()

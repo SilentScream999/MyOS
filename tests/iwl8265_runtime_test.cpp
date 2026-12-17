@@ -31,6 +31,39 @@ int main(int argc,char** argv){
     assert(fw::parse(data.data(),data.size(),init)==fw::valid&&rt::parse(data.data(),data.size(),operational,metadata));
     assert(operational.count==12&&operational.cpu_split==4&&metadata.flow[1]==0x1b8e00db);
     assert(metadata.has_api(9)&&metadata.has_capability(1)&&metadata.has_capability(73));
+    // Transfer only validated INIT state. A fresh firmware domain is required
+    // even when the prior connection was already operating in Canada.
+    for(unsigned mode=0;mode<5;++mode){
+        auto selected=device();char country[2]={'C','A'};
+        unsigned capacity=rt::allocation_bytes(init,operational);
+        std::vector<uint8_t> memory(capacity);
+        rt::CalibrationTransfer transfer{};
+        Pci first;RuntimeIo a(first,init,operational,memory,0x20000000);
+        a.stop_runtime_failure=mode==4;
+        rt::Checkpoint<Pci,RuntimeIo> cold(first,a,selected,init,operational,metadata,memory.data(),0x20000000,capacity,country);
+        cold.transfer=&transfer;cold.handoff_requested=[](){return true;};
+        auto result=cold.run();
+        if(mode==4){assert(!result.dma_disabled&&!transfer.device);continue;}
+        assert(result.stage==fw::passed&&transfer.device&&cold.summary.firmware_country==0x4341);
+        for(auto byte:memory)assert(!byte);
+        if(mode==1)transfer.sizes[0]=4095;
+        if(mode==2)transfer.operational=nullptr;
+        Pci second;RuntimeIo b(second,init,operational,memory,0x20000000);
+        b.world=true;
+        if(mode==0||mode==3){
+            b.warm_first=b.regular=true;b.current_image=&operational;
+            b.reject_replay=mode==3;
+        }
+        rt::Checkpoint<Pci,RuntimeIo> next(second,b,selected,init,operational,metadata,memory.data(),0x20000000,capacity,country);
+        next.transfer=&transfer;
+        result=next.run();
+        assert(result.stage==fw::passed&&result.dma_disabled&&!transfer.device);
+        assert(next.summary.reused==(mode==0)&&next.summary.cold_retry==(mode==3));
+        assert((!b.nvm_reads)==(mode==0)&&next.summary.replay_commands==4);
+        assert(next.summary.firmware_country==0x3030&&!next.summary.active);
+        for(auto byte:memory)assert(!byte);
+        for(auto byte:transfer.records)assert(!byte);
+    }
     for(unsigned mode=0;mode<22;++mode){
         Pci pci;unsigned capacity=rt::allocation_bytes(init,operational);std::vector<uint8_t> memory(capacity,0xa5);
         RuntimeIo io(pci,init,operational,memory,0x20000000);auto selected=device();char country[2]={'C','A'};

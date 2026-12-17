@@ -21,14 +21,14 @@ static NetworkWifiSessionInfo info;static NetworkWifiEapol packet;
 static NetworkWifiData air_pending,plain_pending;static bool encrypted_check=false;
 static unsigned group_count=0,selected=0,page=0,generation=0,focus=0,frame=0,m4_ack=0;
 static bool persistent_mode=false,ever_connected=false,reconnecting=false;
-static bool delegated=false,try_other_ap=false;
+static bool delegated=false,try_other_ap=false,declined=false,decline_retry_used=false;
 static uint8_t last_peer[6]{};
 #ifdef WYZAR_WIFI_UI
-static bool awaiting_result=false,refreshing=false;
+static bool awaiting_result=false,refreshing=false,preview=false;
 #endif
-static uint8_t cached_pmk[32]{},cached_ssid[32]{};static unsigned cached_length=0,retries=0;static uint64_t retry_at=0;
+static uint8_t cached_pmk[32]{},cached_ssid[32]{};static unsigned cached_length=0,retries=0;static uint64_t retry_at=0,stable_after=0;
 static bool dirty=true,exiting=false,keyboard_focus=false,crypto_ready=false,pending_reply=false,keys_ready=false,done_sent=false;
-enum Stage {Idle,Scanning,Selecting,Checking,Stopping,Finished,Failed};static Stage stage=Idle;
+enum Stage {Idle,Scanning,Selecting,Checking,Stopping,Finished,Failed,Linked};static Stage stage=Idle;
 static const char* message="Find nearby networks to check WPA2 and encrypted network access.";
 static int call(unsigned action,void* p=nullptr,unsigned bytes=0){return (int)(int64_t)native_call(SYS_NETWORK,action,(uint64_t)p,bytes);}
 static uint64_t now(){return native_monotonic_ms();}
@@ -38,8 +38,8 @@ static unsigned poll_delay_ms(){
     if(!encrypted_check||pending_reply||air_pending.length||plain_pending.length)return 1;
     return idle_polls>=8?8:1;
 }
-static void clear_private(){password->clear();handshake->clear();frames->clear();erase(&packet,sizeof(packet));erase(&info,sizeof(info));erase(&air_pending,sizeof(air_pending));erase(&plain_pending,sizeof(plain_pending));pending_reply=keys_ready=done_sent=false;m4_ack=0;}
-static void forget(){try_other_ap=false;erase(last_peer,6);erase(cached_pmk,32);erase(cached_ssid,32);cached_length=0;retry_at=0;reconnecting=false;ever_connected=false;}
+static void clear_private(){stable_after=0;password->clear();handshake->clear();frames->clear();erase(&packet,sizeof(packet));erase(&info,sizeof(info));erase(&air_pending,sizeof(air_pending));erase(&plain_pending,sizeof(plain_pending));pending_reply=keys_ready=done_sent=false;m4_ack=0;}
+static void forget(){decline_retry_used=declined=try_other_ap=false;erase(last_peer,6);erase(cached_pmk,32);erase(cached_ssid,32);cached_length=0;retry_at=0;reconnecting=false;ever_connected=false;}
 static void cancel(){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=persistent_mode?"Wi-Fi connection cancelled.":"Check cancelled. Restart before another check.";dirty=true;}
 static void fail(const char* reason){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=reason;dirty=true;}
 static void scan(unsigned refresh_epoch=0){
@@ -54,6 +54,9 @@ static void scan(unsigned refresh_epoch=0){
         clear_private();forget();
         message=result==-7?"Wi-Fi shutdown could not be verified. Restart the computer.":result==-2?(persistent_mode?"Wi-Fi is busy. Wait for the current connection to stop.":"Restart before another Wi-Fi check."):"The wireless adapter is unavailable.";stage=Failed;dirty=true;return;}
     if(persistent_mode){NetworkWifiStatus status{};status.version=1;if(call(NET_WIFI_STATUS,&status,sizeof(status))==0)generation=status.generation;}
+#ifdef WYZAR_WIFI_UI
+    preview=false;
+#endif
     stage=Scanning;encrypted_check=false;message="Finding networks...";dirty=true;
 }
 #ifdef WYZAR_WIFI_UI
@@ -65,6 +68,7 @@ static void check_handoff(){
     if(!state.selected&&!state.sleeping&&state.state!=NET_WIFI_SESSION_DISABLED&&state.busy)return;
     awaiting_result=false;dirty=true;
     if(!state.selected&&!state.sleeping&&state.state==NET_WIFI_SESSION_FAILED){
+        declined=state.error==NET_WIFI_ERROR_AUTH_DECLINED;
         scan(generation);
         refreshing=stage==Scanning;
         if(refreshing)message="Connection failed. Refreshing networks...";
@@ -82,10 +86,19 @@ static const char connected_message[]="Wi-Fi connected. Other apps can use this 
 static void address_progress(const NetworkWifiDataInfo& status){
     const char* next="Wi-Fi linked. Waiting for a DHCP offer...";
     if((status.flags&NET_WIFI_DATA_DHCP_BOUND)||status.dhcp_state==net::DhcpRenewing||status.dhcp_state==net::DhcpRebinding){
-        next=connected_message;retries=0;
-    }else if(status.dhcp_state==net::DhcpBackoff)next="No IP address yet. DHCP will retry automatically.";
-    else if(status.dhcp_state==net::DhcpRequesting)next="Wi-Fi linked. Waiting for DHCP confirmation...";
-    else if(status.dhcp_state==net::DhcpProbing)next="Wi-Fi linked. Checking for an address conflict...";
+        next=connected_message;ever_connected=true;
+        // A short-lived lease must not replenish the reconnect budget.
+        if(retries){
+            auto t=now();
+            if(!stable_after)stable_after=t+30000;
+            else if(t>=stable_after){retries=0;decline_retry_used=false;stable_after=0;}
+        }
+    }else{
+        stable_after=0;
+        if(status.dhcp_state==net::DhcpBackoff)next="No IP address yet. DHCP will retry automatically.";
+        else if(status.dhcp_state==net::DhcpRequesting)next="Wi-Fi linked. Waiting for DHCP confirmation...";
+        else if(status.dhcp_state==net::DhcpProbing)next="Wi-Fi linked. Checking for an address conflict...";
+    }
     if(message!=next){message=next;dirty=true;}
 }
 static void data_step(const NetworkWifiDataInfo* snapshot=nullptr){
@@ -95,7 +108,6 @@ static void data_step(const NetworkWifiDataInfo* snapshot=nullptr){
         message=persistent_mode?"Connected securely. Requesting an address...":"Checking encrypted DHCP and gateway access...";dirty=true;
     }encrypted_check=true;
     if(persistent_mode){
-        ever_connected=true;
         if(handshake->state()!=Handshake::Established&&handshake->tick(now())==Handshake::Aborted){fail("Wi-Fi key renewal timed out. Reconnect to continue.");return;}
         NetworkWifiDataInfo status{};status.version=1;status.generation=generation;
         if(snapshot)status=*snapshot;
@@ -184,7 +196,7 @@ static void start_check(){
 static bool background_active(){return stage==Scanning||stage==Selecting||stage==Checking||retry_at;}
 static bool keep_background(){return stage==Checking||retry_at||(stage==Scanning&&reconnecting&&cached_length);}
 static bool retry_discovery(){
-    if(!persistent_mode||!ever_connected||!cached_length||retries>=3)return false;
+    if(declined||!persistent_mode||!ever_connected||!cached_length||retries>=3)return false;
     call(NET_WIFI_STOP);clear_private();stage=Idle;retry_at=now()+(1000u<<retries++);message="Waiting for the previous Wi-Fi network. Retrying...";dirty=true;return true;
 }
 static void step(){
@@ -195,8 +207,33 @@ static void step(){
         if(now()<retry_at)return;retry_at=0;reconnecting=true;scan();return;
     }
     if(stage==Scanning){
-        NetworkWifiScanQuery query{};query.version=1;int result=call(NET_WIFI_SCAN_GET,&query,sizeof(query));if(result==-2)return;
-        if(result<0||query.state!=NET_WIFI_SCAN_READY){if(!retry_discovery())fail("Wi-Fi discovery failed. See net wifi for status metadata.");return;}
+        NetworkWifiScanQuery query{};query.version=NET_WIFI_SCAN_VERSION;
+#ifdef WYZAR_WIFI_UI
+        if(!refreshing&&!preview)query.version=NET_WIFI_SCAN_PREVIEW_VERSION;
+#endif
+        int result=call(NET_WIFI_SCAN_GET,&query,sizeof(query));if(result==-2)return;
+#ifdef WYZAR_WIFI_UI
+        if(!result&&query.state==NET_WIFI_SCAN_BUSY&&query.count<=32){
+            unsigned count=query.count;
+            for(unsigned i=0;i<count;++i){
+                query.index=i;
+                if(call(NET_WIFI_SCAN_GET,&query,sizeof(query))||query.state!=NET_WIFI_SCAN_BUSY||query.count!=count)return;
+                rows[i]=query.entry;
+            }
+            group_count=wifi_network_groups(rows,count,groups,32);
+            group_count=wifi_visible_groups(rows,groups,group_count);
+            page=0;preview=dirty=true;message="Checking available networks...";return;
+        }
+        preview=false;
+#endif
+        if(result<0||query.state!=NET_WIFI_SCAN_READY){
+            if(retry_discovery())return;
+            NetworkWifiStatus status{};status.version=1;
+            bool mismatch=call(NET_WIFI_STATUS,&status,sizeof(status))==0&&status.generation==generation&&
+                          status.error==NET_WIFI_ERROR_COUNTRY_MISMATCH;
+            fail(mismatch?"Wi-Fi country differs from CA. Transmission blocked.":"Wi-Fi discovery failed. See net wifi for status metadata.");
+            return;
+        }
         if(!query.count){if(!retry_discovery())fail("No nearby compatible networks were found.");return;}generation=query.generation;
 #ifdef WYZAR_WIFI_UI
         NetworkWifiScanEntry previous{};
@@ -207,7 +244,7 @@ static void step(){
         if(persistent_mode)group_count=wifi_visible_groups(rows,groups,group_count);
         bool found=false;
         for(unsigned i=0;i<group_count;++i)if(groups[i].connection_candidate!=UINT32_MAX){selected=i;page=i/8;found=true;break;}
-        if(!found){fail("No permitted WPA2-Personal network is available.");return;}
+        if(!found){if(!retry_discovery())fail("No permitted WPA2-Personal network is available.");return;}
         stage=Selecting;focus=1;
 #ifdef WYZAR_WIFI_UI
         if(refreshing){
@@ -221,7 +258,7 @@ static void step(){
                 while(j<row.ssid_length&&row.ssid[j]==previous.ssid[j])++j;
                 if(j!=row.ssid_length)continue;
                 selected=i;focus=1;
-                message="Connection failed. Check the password or choose another network.";
+                message=declined?"Access point declined authentication.":"Connection failed. Choose a network to retry.";
                 break;
             }
             dirty=true;return;
@@ -232,12 +269,13 @@ static void step(){
                 for(unsigned j=0;j<row.ssid_length&&same;++j)same=row.ssid[j]==cached_ssid[j];
                 if(same&&groups[i].connection_candidate!=UINT32_MAX){
                     if(try_other_ap){
-                        groups[i].connection_candidate=wifi_retry_candidate(rows,query.count,groups[i].connection_candidate,last_peer);
+                        groups[i].connection_candidate=wifi_retry_candidate(rows,query.count,groups[i].connection_candidate,last_peer,declined);
                         try_other_ap=false;
                         if(groups[i].connection_candidate==UINT32_MAX)continue;
                     }
-                    selected=i;start_check();return;
+                    declined=false;selected=i;start_check();return;
                 }}
+            if(declined){fail("Access point declined authentication. No eligible alternative found.");return;}
             if(!retry_discovery())fail("The previous Wi-Fi network is unavailable. Choose a network to reconnect.");return;
         }
         message=persistent_mode?"Choose a network and enter its password to connect.":"Choose your network and enter its password. The check disconnects afterward.";dirty=true;return;
@@ -256,14 +294,28 @@ static void step(){
         int status=call(NET_WIFI_SESSION_GET,&info,sizeof(info));
         if(status<0){if(stage==Stopping)return;fail(persistent_mode?"The connection ended. Find networks to reconnect.":"The Wi-Fi session is unavailable. Restart before another check.");return;}
         if(info.state==NET_WIFI_SESSION_FAILED||info.state==NET_WIFI_SESSION_RECONNECTING){
+            if(info.error==NET_WIFI_ERROR_AUTH_DECLINED){
+                // Losing an established link already spent one retry. A
+                // refusal on the replacement AP can still use one alternate
+                // within the existing budget, never a loop between refusals.
+                if(persistent_mode&&cached_length&&!decline_retry_used&&retries<(ever_connected?3u:1u)&&
+                   info.state==NET_WIFI_SESSION_RECONNECTING){
+                    decline_retry_used=declined=try_other_ap=true;
+                    clear_private();stage=Idle;retry_at=now()+(retries?1000u<<retries:200u);++retries;
+                    message="Access point declined authentication. Checking for another access point.";dirty=true;return;
+                }
+                fail("Access point declined authentication.");return;
+            }
             if(persistent_mode&&!ever_connected&&cached_length&&!retries&&info.state==NET_WIFI_SESSION_RECONNECTING){
-                try_other_ap=true;clear_private();stage=Idle;retry_at=now()+1000;++retries;
-                message="Wi-Fi transmission failed. Retrying once...";dirty=true;return;
+                try_other_ap=true;clear_private();stage=Idle;retry_at=now()+200;++retries;
+                message="Wi-Fi link lost. Retrying once...";dirty=true;return;
             }
             if(persistent_mode&&ever_connected&&cached_length&&retries<3&&
                (info.state==NET_WIFI_SESSION_RECONNECTING||info.error!=31)){
-                try_other_ap=info.state==NET_WIFI_SESSION_RECONNECTING&&info.error==32; // association_transmit
-                clear_private();stage=Idle;retry_at=now()+(1000u<<retries++);message="Wi-Fi connection lost. Reconnecting...";dirty=true;return;
+                // A requested reconnect has no error. On a link failure, prefer
+                // another eligible AP with the same exact SSID and security.
+                try_other_ap=info.state==NET_WIFI_SESSION_RECONNECTING&&info.error!=0;
+                clear_private();stage=Idle;retry_at=now()+(try_other_ap&&!retries?200u:1000u<<retries);++retries;message="Wi-Fi connection lost. Reconnecting...";dirty=true;return;
             }
             fail(persistent_mode?"Could not connect. Check your password and wireless signal.":stage==Selecting?"The selection expired. Restart before another check.":encrypted_check?"Encrypted network checking did not finish. See net wifi for status.":"Wi-Fi authentication or setup did not finish. Check net wifi status.");return;}
         if(info.state==NET_WIFI_SESSION_FINISHED){bool network=encrypted_check;clear_private();if(persistent_mode){

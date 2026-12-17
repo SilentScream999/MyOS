@@ -109,7 +109,23 @@ struct ScanTable {
         for(unsigned i=0;i<count;++i){bool same=true;for(unsigned j=0;j<6;++j)same&=entries[i].bssid[j]==candidate.bssid[j];if(same){slot=i;break;}}
         if(slot==count){
             if(count<maximum)++count;
-            else{slot=0;for(unsigned i=1;i<count;++i)if(entries[i].seen_ms<entries[slot].seen_ms)slot=i;}
+            else{
+                // A later channel full of hidden APs must not evict the
+                // visible networks collected on earlier passes.
+                auto priority=[](const Bss& b){
+                    if(b.hidden||!b.ssid_length)return 0;
+                    if(b.security!=Security::wpa2_ccmp)return 1;
+                    return b.dtim_period&&b.rate_count&&!b.unsupported_basic_rate?3:2;
+                };
+                auto weaker=[&](const Bss& a,const Bss& b){
+                    if(priority(a)!=priority(b))return priority(a)<priority(b);
+                    if(a.signal_dbm!=b.signal_dbm)return a.signal_dbm<b.signal_dbm;
+                    return a.seen_ms<b.seen_ms;
+                };
+                slot=0;
+                for(unsigned i=1;i<count;++i)if(weaker(entries[i],entries[slot]))slot=i;
+                if(weaker(candidate,entries[slot]))return true;
+            }
         }else if(candidate.hidden&&!entries[slot].hidden){
             candidate.ssid_length=entries[slot].ssid_length;candidate.hidden=false;
             for(unsigned i=0;i<32;++i)candidate.ssid[i]=entries[slot].ssid[i];

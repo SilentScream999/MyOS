@@ -8,7 +8,7 @@ namespace net::iwl8265::fw::scan {
 namespace rt=net::iwl8265::fw::runtime;
 namespace nv=net::iwl8265::fw::nvm;
 struct Summary {
-    bool configured=false,started=false,complete=false,auxiliary=false;
+    bool configured=false,started=false,complete=false,auxiliary=false,finished=false;
     unsigned channels=0,frames=0,beacons=0,crc_dropped=0,malformed=0,networks=0,supported=0,unsupported_padding=0;
     unsigned last_command=0,status=0,mcc_updates=0;
     unsigned station_version=0,station_bytes=0,station_status=0;
@@ -17,7 +17,22 @@ struct Summary {
     unsigned allowed5=0,dfs5=0,uniform5=0,map5=0;
     unsigned seen24=0,allowed24=0,metadata24=0,uniform24=0;
     unsigned indoor_only=0,indoor_ca_hint=0;
+    uint16_t domains[4]{}; // Initial firmware domain, then one per completed pass.
+    unsigned domain_matches=0;
+    unsigned first_channels=0,second_channels=0,first_ms=0,total_ms=0;
     unsigned passes=0,last_hint_country=0,last_hint_source=0,country_match=0,country_other=0,country_absent=0;
+};
+// Keep aggregate evidence across retries without retaining any AP identifiers.
+struct CountryMismatch {
+    unsigned count=0,attempt=0,matches=0,source=0;
+    uint16_t domains[4]{},final_domain=0;
+    void observe(unsigned epoch,const Summary& scan,const rt::Summary& runtime){
+        if(!scan.finished||scan.passes!=3||!runtime.firmware_country||
+           runtime.firmware_country==0x3030||runtime.firmware_country==0x4341)return;
+        ++count;attempt=epoch;matches=scan.domain_matches;source=runtime.firmware_source;
+        for(unsigned i=0;i<4;++i)domains[i]=scan.domains[i];
+        final_domain=runtime.firmware_country;
+    }
 };
 template<class Pci,class Io> struct Collector {
     using Runtime=rt::Checkpoint<Pci,Io>;using Transport=typename Runtime::Transport;
@@ -27,6 +42,19 @@ template<class Pci,class Io> struct Collector {
     unsigned phy_channel=0,phy_system_time=0;int phy_signal=-127;bool phy_valid=false;
     uint16_t mcc_hint=0;unsigned mcc_source=0;bool mcc_valid=false;
     unsigned requested_passes=1;
+    unsigned priority[12]{},priority_count=0;
+    bool focused=false;
+    void prioritize(unsigned channel){
+        if(!channel||priority_count==12)return;
+        for(unsigned i=0;i<priority_count;++i)if(priority[i]==channel)return;
+        priority[priority_count++]=channel;
+    }
+    void (*first_pass)()=nullptr;
+    bool (*wanted)(const net::wifi::Bss&)=nullptr;
+    static bool eligible(const net::wifi::Bss& b){
+        return !b.hidden&&b.ssid_length&&b.security==net::wifi::Security::wpa2_ccmp&&
+               b.rsn_bytes&&b.beacon_interval>=16&&b.dtim_period&&b.rate_count&&!b.unsupported_basic_rate;
+    }
     unsigned active_uid=0;
     bool freeze_table=false;
     explicit Collector(net::wifi::ScanTable& results):table(results){}
@@ -84,6 +112,13 @@ template<class Pci,class Io> struct Collector {
             if(!send(8,0,36))return false;
         }
         clear();if(!send(0x77,0,4))return false; // no device power saving in this bounded job.
+        // Reorder only the intersection already accepted by hardware and host.
+        unsigned first=0;
+        for(unsigned i=0;i<priority_count;++i)for(unsigned j=first;j<channel_count;++j){
+            if(selected[j]!=priority[i])continue;
+            unsigned ch=selected[j];selected[j]=selected[first];selected[first++]=ch;break;
+        }
+        summary.first_channels=focused&&first?(first>8?8:first):channel_count;
         return configure();
     }
     bool configure(){
@@ -109,8 +144,15 @@ template<class Pci,class Io> struct Collector {
         // One undirected passive iteration; zero per-channel SSID masks.
         nv::store32(scratch+8,2);nv::store16(scratch+12,(1u<<2)|(1u<<3)|(1u<<5));
         scratch[17]=110;scratch[18]=44;scratch[19]=2;scratch[20]=10;nv::store16(scratch+22,300);
-        nv::store32(scratch+40,2);scratch[45]=channel_count;
-        for(unsigned i=0;i<channel_count;++i){scratch[48+i*8+4]=selected[i];scratch[48+i*8+5]=1;}
+        nv::store32(scratch+40,2);unsigned n=summary.passes?channel_count:summary.first_channels;
+        // A world-only result after a short pass often needs more beacons.
+        // Broaden once, then use the full allowed set on the final pass.
+        if(summary.passes==1){
+            if(focused&&summary.first_channels<12&&runtime->summary.firmware_country==0x3030&&n>12)n=12;
+            summary.second_channels=n;
+        }
+        scratch[45]=n;
+        for(unsigned i=0;i<n;++i){scratch[48+i*8+4]=selected[i];scratch[48+i*8+5]=1;}
         scratch[tail+2]=1; // one schedule iteration, no periodic scan.
         unsigned probe=tail+12,body=probe+16;
         nv::store16(scratch+probe+2,26); // syntactically valid template, never selected for TX.
@@ -166,8 +208,10 @@ template<class Pci,class Io> struct Collector {
         runtime=&owner;transport=&control;table.clear();transport->result.stage=scan_setup;
         transport->notification_context=this;transport->notification_handler=notify;
         if(requested_passes!=1&&requested_passes!=3)return transport->error(scan_invalid);
+        summary.domains[0]=owner.summary.firmware_country;
         if(!setup())return false;
-        transport->began=owner.io.now_us();transport->deadline_us=requested_passes*7000000u;
+        const uint64_t scan_start=owner.io.now_us();
+        transport->began=scan_start;transport->deadline_us=requested_passes*7000000u;
         for(unsigned pass=0;pass<requested_passes;++pass){
             summary.started=false;
             if(pass&&!configure())return false;
@@ -175,14 +219,44 @@ template<class Pci,class Io> struct Collector {
             if(!start())return false;transport->result.stage=scan_wait;
             if(!transport->receive(0,0,0,&summary.complete,6000000,scan_timeout))return false;
             ++summary.passes;
-            if(requested_passes==3&&!transport->listen(500000))return false;
+            if(!pass&&first_pass)first_pass();
+            if(requested_passes==3){
+                for(unsigned window=0;window<10;++window){
+                    if(!transport->listen(50000))return false;
+                    if(focused&&mcc_valid&&mcc_hint==0x4341)break;
+                }
+            }
             bool hint=mcc_valid;uint16_t country=mcc_hint;unsigned source=mcc_source;mcc_valid=false;
             if(hint){if(!owner.regulatory(control,country,source))return false;}
             else if(!owner.regulatory(control))return false;
+            summary.domains[pass+1]=owner.summary.firmware_country;
+            summary.total_ms=(unsigned)((owner.io.now_us()-scan_start)/1000);
+            if(!pass)summary.first_ms=summary.total_ms;
+            // Finish only at a pass boundary after the country update.
+            // Absent or ineligible targets still get the remaining passes.
+            if(wanted&&pass+1<requested_passes){
+                bool found=false;
+                for(unsigned i=0;i<table.count&&!found;++i){
+                    const auto& b=table.entries[i];
+                    found=eligible(b)&&owner.client_allowed(b.channel)&&wanted(b);
+                }
+                if(found)break;
+            }
+        }
+        // A firmware location update can arrive during the final MCC
+        // command. Give it one bounded window before freezing eligibility.
+        // Query the actual domain if there is no new firmware notification.
+        if(requested_passes==3&&owner.country_mismatch()){
+            if(!transport->listen(500000))return false;
+            if(mcc_valid){
+                uint16_t country=mcc_hint;unsigned source=mcc_source;mcc_valid=false;
+                if(!owner.regulatory(control,country,source))return false;
+            }else if(!owner.regulatory(control))return false;
         }
         summary.networks=table.count;
         for(unsigned i=0;i<table.count;++i){auto& entry=table.entries[i];
             summary.supported+=entry.security==net::wifi::Security::wpa2_ccmp;
+            if(entry.advertised_country&&entry.advertised_country==owner.summary.firmware_country)++summary.domain_matches;
             if(entry.advertised_country==0x4341)++summary.country_match;
             else if(entry.advertised_country)++summary.country_other;else ++summary.country_absent;
             bool hidden=entry.hidden||!entry.ssid_length;
@@ -211,7 +285,7 @@ template<class Pci,class Io> struct Collector {
                 if(index<51&&((owner.nvm_flags[index]|owner.regulatory_flags[index])&128))++summary.uniform24;
             }
             entry.initial_join_allowed=false;
-            if(hidden||security||timing||rates)continue;
+            if(!eligible(entry))continue;
             if(allowed){
                 entry.initial_join_allowed=true;
                 if(entry.channel>14)++summary.eligible5;else ++summary.eligible24;
@@ -221,6 +295,7 @@ template<class Pci,class Io> struct Collector {
                 if(entry.advertised_country==0x4341&&entry.advertises_indoor)++summary.indoor_ca_hint;
             }
         }
+        summary.finished=true;
         return true;
     }
     static bool continue_scan(void* context,Runtime& owner,Transport& control){return ((Collector*)context)->run(owner,control);}

@@ -140,7 +140,7 @@ static void settings_network_animate(unsigned frame){auto& n=network_settings;
         c::frame=frame;
         if(c::awaiting_result&&frame%12==0)c::check_handoff();
         static bool editing=false;
-        bool active=c::stage==c::Selecting&&c::focus==1&&n.wifi.state!=NET_WIFI_SESSION_DISABLED;
+        bool active=wifi_view::editing()&&c::focus==1&&n.wifi.state!=NET_WIFI_SESSION_DISABLED;
         if(active&&!editing)c::password_view.cursor.reset(frame);
         editing=active;
         if(active)dirty|=c::password_view.cursor.animate(surface,window,frame,true,dirty);

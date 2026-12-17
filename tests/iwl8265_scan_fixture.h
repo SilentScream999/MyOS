@@ -7,6 +7,8 @@ namespace sc=fw::scan;
 struct ScanIo:RuntimeIo {
     bool scan_sent=false,no_scan_complete=false,bad_crc=false,bad_completion=false,wrong_uid=false,legacy=false,wrong_group=false;
     bool rejected_station=false,malformed_mpdu=false,early_completion=false,country_update=false,radio_off=false,fail_stop=false,station_fault=false;
+    unsigned foreign_replies=0;bool expect_domain_query=false;
+    bool focused_first=false,second_country=false;
     unsigned scans=0,configs=0,contexts=0;bool phy_ready=false,legacy_station=false;
     bool delayed_country=false,stale_completion=false,later_radio=false;
     unsigned primary=6;bool association_beacon=false;
@@ -14,7 +16,7 @@ struct ScanIo:RuntimeIo {
         RuntimeIo(pci,init,operational,bytes,address){world=true;}
     void observations(){
         if(radio_off||(later_radio&&scans==2))blocked=true;
-        if(delayed_country&&scans==3)country_update=true;
+        if((delayed_country&&scans==3)||(second_country&&scans==2))country_update=true;
         std::vector<uint8_t> phy(68);nv::store16(phy.data()+20,primary<=14);nv::store16(phy.data()+22,primary);put(phy,28,45);
         packet(0xc0,0,0x80,0,phy);
         auto frame=beacon();frame[47]=primary;if(primary!=40)ie(frame,7,{'C','A','I',1,11,20});
@@ -24,7 +26,7 @@ struct ScanIo:RuntimeIo {
         memcpy(mpdu.data()+4,frame.data(),frame.size());put(mpdu,4+frame.size(),bad_crc?0:3);
         if(malformed_mpdu)nv::store16(mpdu.data(),65535);
         packet(0xc1,0,0x80,0,mpdu);
-        if(country_update){std::vector<uint8_t> hint(4);nv::store16(hint.data(),0x4341);hint[2]=5;packet(0xc9,0,0x80,0,hint);}
+        if(country_update){std::vector<uint8_t> hint(4);nv::store16(hint.data(),foreign_replies?0x434e:0x4341);hint[2]=5;packet(0xc9,0,0x80,0,hint);}
         unsigned uid=fw::le32(memory.data()+nv::command_buffer+8+4);
         if(stale_completion&&scans>1){std::vector<uint8_t> old(16);put(old,0,uid-256);old[6]=1;packet(0x0f,1,0x80,0,old);}
         if(!no_scan_complete){std::vector<uint8_t> complete(16);put(complete,0,wrong_uid?1:uid);complete[6]=bad_completion?2:1;packet(0x0f,1,0x80,0,complete);}
@@ -54,13 +56,17 @@ struct ScanIo:RuntimeIo {
             for(unsigned i=36;i<52;++i)assert(!p[36+i]);
         }else if(code==0x0d){
             assert(group==1&&length==1684&&configs==scans+1&&contexts==3);++scans;scan_sent=true;
-            assert(fw::le32(p+4)==(scans-1)*256&&fw::le16(p+12)==44&&p[16]==0&&p[17]==110&&p[44]==0&&p[45]==36);
-            for(unsigned i=0;i<52;++i){assert(!fw::le32(p+48+i*8));if(i<36)assert(rt::host_channel(p[48+i*8+4])&&p[48+i*8+5]==1);}
+            assert(fw::le32(p+4)==(scans-1)*256&&fw::le16(p+12)==44&&p[16]==0&&p[17]==110&&p[44]==0&&p[45]==(focused_first&&scans==1?1:focused_first&&scans==2?12:36));
+            if(focused_first&&scans==1)assert(p[52]==primary);
+            for(unsigned i=0;i<52;++i){assert(!fw::le32(p+48+i*8));if(i<p[45])assert(rt::host_channel(p[48+i*8+4])&&p[48+i*8+5]==1);else assert(!fw::le32(p+52+i*8));}
             unsigned tail=48+52*8;assert(p[tail+2]==1&&fw::le16(p+tail)==0);
             for(unsigned i=tail+540;i<length;++i)assert(p[i]==0); // no directed SSIDs.
         }else if(code==0xc8){
-            assert(!group&&length==28&&fw::le16(p)==(country_update?0x4341:0x5a5a)&&p[2]==(country_update?5:0x10));
-            response.resize(220);put(response,0,1);nv::store16(response.data()+4,country_update?0x4341:0x3030);put(response,12,51);
+            if(expect_domain_query)assert(!group&&length==28&&fw::le16(p)==0x5a5a&&p[2]==0x10);
+            else assert(!group&&length==28&&fw::le16(p)==(country_update?(foreign_replies?0x434e:0x4341):0x5a5a)&&p[2]==(country_update?5:0x10));
+            response.resize(220);put(response,0,1);nv::store16(response.data()+4,country_update?(foreign_replies?0x434e:0x4341):0x3030);put(response,12,51);
+            expect_domain_query=scans==3&&foreign_replies&&!expect_domain_query;
+            if(foreign_replies)--foreign_replies;
             for(unsigned i=0;i<51;++i)put(response,16+i*4,association_beacon?(i<11?0x109:i>=42?0x101:0x121):9);
             if(fail_stop)pci.reject_stop=true;
         }else assert(false);
