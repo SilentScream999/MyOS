@@ -1,5 +1,6 @@
 # Checksums refer to the original LF bytes, including on Windows checkouts.
 /third_party/mbedtls/** text eol=lf
+/third_party/libxml2/** text eol=lf -whitespace
 /assets/security/cacert.pem text eol=lf
 /assets/apps/https/data/*.txt text eol=lf
 /third_party/iwl8265/*.ucode binary
