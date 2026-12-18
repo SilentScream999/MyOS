@@ -504,6 +504,7 @@ static __attribute__((noinline)) uint64_t sys_readdir_info(uint64_t path_va,uint
 
 static Task* execve_path(const char* path);
 static int64_t start_wifi_service(uint64_t buffer,uint64_t size);
+static int64_t wifi_profile_control(unsigned action,uint64_t buffer,uint64_t size);
 static int64_t launch_program(const char* path,bool desktop,bool* gui,const char* document=nullptr);
 
 static uint64_t sys_unlink(uint64_t path_va) {
@@ -796,6 +797,7 @@ static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     switch (nr) {
         case SYS_NETWORK:
+            if(a1==NET_WIFI_PROFILES||a1==NET_WIFI_SESSION_KEY)return wifi_profile_control(a1,a2,a3);
             if(a1==NET_WIFI_START_SERVICE)return start_wifi_service(a2,a3);
             return (uint64_t)ethernet::control(a1,a2,a3);
         case SYS_SOCKET:return (uint64_t)ethernet::socket_control(a1,a2,a3);

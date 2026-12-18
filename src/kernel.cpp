@@ -31,8 +31,9 @@ extern "C" void wyzar_ext4_free(void* p) { kfree(p); }
 #include "core/exec.h"
 
 extern "C" const uint8_t wifi_service_image[];
-static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,const uint8_t* secret,unsigned length,bool switching=false){
-    if(!pid||!secret||(length&&(length<8||length>63)))return -1;
+#include "core/wifi_store.h"
+static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,const uint8_t* secret,unsigned length,bool switching=false,unsigned policy=0){
+    if(!pid||(length&&(!secret||length<8||length>63)))return -1;
     auto valid=[&](){
         if(switching)return wifi::connected&&wifi::selected_wireless&&!wifi::disabled&&
             !wifi::sleeping&&!wifi::stop_requested&&!wifi::switch_pid&&
@@ -54,9 +55,18 @@ static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,cons
     // Loading the image can yield. Recheck the epoch before moving ownership.
     // A cancelled launch receives an empty slot and exits immediately.
     {IrqSpinGuard guard(wifi::boot_lock);
-        if(valid()){
+        auto saved_key=[&](){
+            if(secret)return true;
+            if(switching){
+                const auto& row=wifi::linked_rows.rows[index];
+                return wifi_profiles::lookup(row.ssid,row.ssid_length,slot->secret);
+            }
+            const auto& row=wifi::scan_cache.table.entries[index];
+            return wifi_profiles::lookup(row.ssid,row.ssid_length,slot->secret);
+        };
+        if(valid()&&saved_key()){
             slot->version=1;slot->index=index;slot->generation=epoch;slot->length=length;
-            net::copy(slot->secret,secret,length?length:32);
+            if(secret)net::copy(slot->secret,secret,length?length:32);
             if(switching){
                 // Only drop the existing link after allocating and revalidating
                 // the new owner. Invalidate the old owner's retry generation.
@@ -68,6 +78,7 @@ static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,cons
                 slot->generation=wifi::session.generation;
             }else wifi::session.owner=wifi::scan_cache.owner=service->pid;
             wifi::picker_epoch=epoch;wifi::picker_pid=pid;
+            wifi_profiles::intent_pid=service->pid;wifi_profiles::intent=policy;
             accepted=true;
         }
         scheduler_add_task(service);
@@ -77,10 +88,11 @@ static int64_t launch_wifi_owner(unsigned pid,unsigned index,unsigned epoch,cons
 static int64_t start_wifi_service(uint64_t buffer,uint64_t size){
     if(size!=sizeof(NetworkWifiStart)||!user_memory::user_range(buffer,size,false))return -1;
     auto* request=(const NetworkWifiStart*)buffer;
-    bool switching=request->version==2;
-    if((request->version!=1&&!switching)||request->reserved)return -1;
-    if(switching&&strcmp(g_current_task->executable,"/bin/settings.wiz"))return -1;
-    return launch_wifi_owner(g_current_task->pid,request->index,request->generation,request->pmk,0,switching);
+    NetworkWifiStart req{};net::copy(&req,request,sizeof(req));
+    if(req.version<1||req.version>4||req.reserved>WIFI_MANUAL)return -1;
+    if((req.version!=1||req.reserved)&&strcmp(g_current_task->executable,"/bin/settings.wiz"))return -1;
+    auto result=launch_wifi_owner(g_current_task->pid,req.index,req.generation,req.version>=3?nullptr:req.pmk,0,req.version==2||req.version==4,req.reserved);
+    wifi_profiles::clear(&req,sizeof(req));return result;
 }
 #include "gui/graphics.h"
 #include "gui/wm.h"
@@ -132,7 +144,13 @@ static void refresh_tray_scan(){
         }
         return;
     }
-    if(g_taskbar_popup!=5&&!p.submit){
+    if(p.startup&&(g_taskbar_popup==5||wm_wifi_status.selected||
+       (p.owner&&(!wm_wifi_status.busy||p.epoch!=wm_wifi_status.generation))||
+       (!p.owner&&wm_wifi_status.busy)||(p.count&&!p.preview))){
+        p.startup=false;p.hidden_at=g_tick_count;
+        if(!p.owner&&wm_wifi_status.busy)p.scan_pending=false;
+    }
+    if(g_taskbar_popup!=5&&!p.submit&&!p.startup){
         // Release a hidden scan after a short reopen window. Keep only
         // display rows after release, never a usable index from the old job.
         auto elapsed=g_tick_count-p.hidden_at;
@@ -148,7 +166,7 @@ static void refresh_tray_scan(){
             if(p.submit&&p.selected>0&&(unsigned)p.selected<p.count){
                 unsigned epoch=p.epoch;
                 int rc=launch_wifi_owner(wifi::service_thread?wifi::service_thread->pid:0,p.groups[p.selected].connection_candidate,
-                                         epoch,p.secret,p.length,true);
+                                         epoch,p.length?p.secret:nullptr,p.length,true,p.policy);
                 if(epoch!=p.epoch)return;
                 p.erase();p.selected=-1;
                 if(!rc){p.linked=false;p.awaiting=true;p.note="Switching networks...";}
@@ -203,9 +221,9 @@ static void refresh_tray_scan(){
             wifi::scan_cache.prefer(p.entries[wifi_display_index(&p.groups[p.selected])]);
     }
     if(p.submit&&!p.preview&&wm_wifi_status.busy&&wm_wifi_status.generation==p.epoch){
-        if(p.selected<0||(unsigned)p.selected>=p.count||p.length<8){wm_picker_close();wm_taskbar_damage();return;}
+        if(p.selected<0||(unsigned)p.selected>=p.count||(p.length<8&&(p.length||!p.remembered))){wm_picker_close();wm_taskbar_damage();return;}
         const unsigned epoch=p.epoch;
-        int rc=launch_wifi_owner(p.owner,p.groups[p.selected].connection_candidate,epoch,p.secret,p.length);
+        int rc=launch_wifi_owner(p.owner,p.groups[p.selected].connection_candidate,epoch,p.length?p.secret:nullptr,p.length,false,p.policy);
         if(p.epoch!=epoch)return;
         p.erase();
         if(!rc){
@@ -2169,6 +2187,16 @@ extern "C" void kmain(void) {
     wifi::tpm_interface=tpm_inventory::inspect((const uint8_t*)tpm_table,tpm_table?tpm_table->length:0);
     tpm_handoff::Record boot_record;
     if(auto* report=boot_tpm_report(boot_record)){
+        if(boot_record.key_error==1)wifi::profile_key_status="loader measurement missing";
+        if(boot_record.key_error==2)wifi::profile_key_status="TPM key operation failed";
+        if(boot_record.key_error==3)wifi::profile_key_status="TPM owner authorization required";
+        if(boot_record.has_key){
+            net::copy(wifi_profiles::key,boot_record.key,32);
+            wifi_profiles::clear(boot_record.key,32);
+            wifi_profiles::available=true;
+            wifi::profile_key_status="ready";
+            print((char*)"[boot] TPM profile key ready");
+        }
         wifi::boot_security=tpm_handoff::secure_name(boot_record.secure);
         wifi::boot_replay=tpm_handoff::replay_name(boot_record.replay);
         print((char*)"[boot] Secure Boot and UEFI event log");
@@ -2261,6 +2289,7 @@ extern "C" void kmain(void) {
     wm_open_wifi_settings=[](){return desktop_queue_launch("/bin/settings.wiz","wifi");};
     wm_enable_wifi=wifi::set_enabled;
     wm_scan_cancel=cancel_tray_scan;
+    wm_has_profile=[](const uint8_t* name,unsigned n,unsigned* policy){return wifi_profiles::lookup(name,n,nullptr,policy);};
     ethernet::wireless_hooks();
     if(ethernet::ready||wifi::found)scheduler_add_task(task_create(ethernet::service,16,"Network service"));
     if(wifi::found)scheduler_add_task(task_create(wifi::service,16,"Wi-Fi driver"));
@@ -2596,6 +2625,22 @@ extern "C" void kmain(void) {
 			g_post_flip_hook = nullptr;
 
 			// Re-enable the shell task â€” it now runs "inside" the WM window
+            wifi_profiles::initialize(disk_root_active);
+            wifi::on_link_loss=wifi_profiles::record_loss;
+            if(!disk_root_active)wifi::profile_boot="no disk";
+            else if(wifi_profiles::state==WIFI_LOCKED)wifi::profile_boot="locked";
+            else if(!wifi_profiles::available)wifi::profile_boot="key unavailable";
+            else if(!wifi_profiles::saved.count)wifi::profile_boot="empty";
+            else if(ethernet::link)wifi::profile_boot="wired link";
+            else{
+                wifi::profile_boot="queued";
+                int rc=wifi_profiles::launch();
+                if(rc)wifi::profile_boot=rc==-3?"manual only":rc==-2?"radio unavailable":"launch failed";
+            }
+            if(wifi::found&&!wifi::disabled&&!wifi::boot_profile_pid&&!wm_picker.owner&&!wm_picker.submit){
+                wm_picker.startup=wm_picker.scan_pending=true;
+            }
+            wifi::publish_report();
 			scheduler_add_task(init_task);
             scheduler_add_task(console_host);
 			init_started = true;

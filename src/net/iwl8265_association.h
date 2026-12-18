@@ -37,6 +37,7 @@ struct LinkTrace {
 struct Summary {
     unsigned phase=not_requested,candidates=0,channel=0,last_command=0,auth_status=0,assoc_status=0,aid=0,tx_status=0,tx_packets=0;
     TxKind tx_kind=none_tx;
+    bool auth_antenna_retry=false,auth_reply_retry=false;
     unsigned data_losses=0,last_loss_status=0,late_completions=0,disconnect_reason=0;
     unsigned event_reply_bytes=0,event_reply_flags=0,event_reply_status=0,event_reply_type=0,event_reply_mac=0,event_reply_error=0;
     bool mac_ready=false,binding_ready=false,event_ready=false,authenticated=false,associated=false;
@@ -47,6 +48,14 @@ struct Summary {
         return result.dma_disabled && result.error==peer_disassociated &&
                result.last_stage==association_auth && tx_kind==auth_tx &&
                !associated && disconnect_reason==8;
+    }
+    bool retry_auth_timeout(const BootResult& result) const {
+        // A completed request with no matching AP reply. A missing TX
+        // completion or an explicit rejection is a different failure.
+        unsigned status=tx_status&255;
+        return result.dma_disabled&&result.error==association_timeout&&
+               result.last_stage==association_auth&&tx_kind==auth_tx&&tx_packets&&
+               (status==1||status==2)&&!authenticated&&!associated&&!auth_status;
     }
 };
 // Pin the failure that triggered recovery while later retries update latest.
@@ -213,7 +222,7 @@ template<class Pci,class Io> struct Trial {
         summary.tx_kind=frame[0]==0xb0?auth_tx:frame[0]==0?assoc_tx:frame[0]==0xc0?deauth_tx:
                         frame[0]==8?(frame[1]&0x40?data_tx:eapol_tx):none_tx;
         transport->clear(0,2048);uint8_t* bytes=runtime->memory;bytes[0]=0x1c;bytes[2]=tx_index;
-        uint8_t* tx=bytes+4;nvm::store16(tx,frame_bytes);nvm::store32(tx+4,8|4096|8192);// Only change antenna for subsequent protected data frames.
+        uint8_t* tx=bytes+4;nvm::store16(tx,frame_bytes);nvm::store32(tx+4,8|4096|8192);
         unsigned tx_rate=rate;
         if(live_data&&summary.tx_kind==data_tx&&data_antenna)
             tx_rate=(rate&~(15u<<14))|(data_antenna<<14);
@@ -234,6 +243,18 @@ template<class Pci,class Io> struct Trial {
             }
         }else if(!transport->receive(0,0,0,&tx_done,1000000,association_timeout))return false;
         unsigned status=summary.tx_status&255;
+        // A completed open-system auth request exhausted its ACK retries.
+        // Try the other enabled antenna once within the same protection
+        // window. Recheck cancellation, regulatory state and beacon age.
+        if(!live_data&&summary.tx_kind==auth_tx&&!summary.authenticated&&
+           !summary.auth_antenna_retry&&!summary.auth_reply_retry&&(status==0x82||status==0x83)){
+            unsigned other=runtime->nvm.tx_antennas&~(rate>>14);
+            if(other){
+                summary.auth_antenna_retry=true;
+                rate=(rate&~(15u<<14))|((other&(~other+1))<<14);
+                return transmit(false);
+            }
+        }
         // Intel TX_STATUS_FAIL_SHORT_LIMIT / LONG_LIMIT. Only completed
         // protected data may be lost. Never replay a CCMP packet number.
         if(live_data&&summary.tx_kind==data_tx&&(status==0x82||status==0x83)){
@@ -357,7 +378,24 @@ template<class Pci,class Io> struct Trial {
             if(!transport->receive(0,0,0,&fresh_beacon,600000,association_timeout))return false;
         }
         summary.phase=authenticating;transport->result.stage=association_auth;publish();management(0xb0);nvm::store16(frame+26,1);frame_bytes=30;
-        if(!transmit()||!transport->receive(0,0,0,&summary.authenticated,2000000,association_timeout))return false;
+        if(!transmit())return false;
+        // Share one extra open-system request between TX-loss recovery and
+        // missing replies. Keep the original response deadline. Never retry
+        // an AP rejection, an uncompleted descriptor, or an EAPOL frame here.
+        const uint64_t auth_start=runtime->io.now_us();
+        if(!transport->receive(0,0,0,&summary.authenticated,400000,boot_ok))return false;
+        if(!summary.authenticated){
+            if(!summary.auth_antenna_retry&&runtime->io.now_us()-auth_start<2000000&&
+               (target.channel<=14||(fresh_beacon&&runtime->io.now_us()-beacon_received_at<=600000))){
+                summary.auth_reply_retry=true;
+                if(!transmit())return false;
+            }
+            if(!summary.authenticated){
+                uint64_t elapsed=runtime->io.now_us()-auth_start;
+                if(elapsed>=2000000)return error(association_timeout);
+                if(!transport->receive(0,0,0,&summary.authenticated,2000000-elapsed,association_timeout))return false;
+            }
+        }
         summary.phase=associating;transport->result.stage=association_wait;publish();management(0);
         nvm::store16(frame+24,(target.capabilities&(32|1024))|1|16);nvm::store16(frame+26,10);frame_bytes=28;
         frame[frame_bytes++]=0;frame[frame_bytes++]=target.ssid_length;for(unsigned i=0;i<target.ssid_length;++i)frame[frame_bytes++]=target.ssid[i];

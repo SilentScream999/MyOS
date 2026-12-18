@@ -53,7 +53,7 @@ static void test_handoff(){
     report.result=failed;assert(strstr(query_report(),"failed"));
     report.result=sha1;assert(strstr(query_report(),"SHA-1 compatibility"));
     report.result=sha256;assert(strstr(query_report(),"SHA-256"));
-    report.version=1;assert(!query_report());report.version=2;
+    report.version=1;assert(!query_report());report.version=3;
     report.size--;assert(!query_report());report.size++;
     report.magic++;assert(!query_report());report.magic--;
     entry.address++;assert(!query_report());entry.address--;

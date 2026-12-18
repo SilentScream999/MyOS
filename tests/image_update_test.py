@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +30,11 @@ def main():
         output = Path(directory) / 'test.img'
         subprocess.run([sys.executable, str(ROOT / 'tools/make_usb_image.py'), '--output', str(output)], check=True)
         data_start = (builder.START + builder.BOOT_SECTORS) * 512
+        # Reuse the actual fresh ext4 seed when testing complete replacement.
+        seed = Path(directory) / 'seed.ext4'
+        with output.open('rb') as source, seed.open('wb') as dest:
+            source.seek(data_start)
+            shutil.copyfileobj(source, dest, 1024 * 1024)
         # Marker in the data area stands for previously saved user data.
         with output.open('r+b') as f:
             f.seek(data_start + 40000)
@@ -76,10 +82,8 @@ def main():
             pass
         assert digest(output) == malformed
         assert not list(output.parent.glob('*.tmp'))
-        clean = builder.Fat16Image(builder.DATA_SECTORS, 'WYZARDATA', builder.START + builder.BOOT_SECTORS)
-        clean.add('README.TXT', b'fresh volume')
-        builder.write_image(output, boot, clean, original_mbr, fresh=True)
-        assert digest(output, data_start) == hashlib.sha256(clean.data).hexdigest()
+        builder.write_image(output, boot, SimpleNamespace(path=seed), original_mbr, fresh=True)
+        assert digest(output, data_start) == digest(seed)
         assert digest(output, data_start) != expected_data
         assert not list(output.parent.glob('*.tmp'))
     print('Image update tests passed: preservation, fresh reset, exclusive creation, lock/layout/failure protection')

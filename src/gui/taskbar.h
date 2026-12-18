@@ -100,6 +100,7 @@ static void wm_taskbar_open(int mode,int id,int x) {
     g_taskbar_popup=mode;g_taskbar_group_id=id;g_taskbar_anchor=x;g_taskbar_first=0;
     if(mode==5){
         auto& p=wm_picker;
+        p.startup=false;
         if(!p.owner&&!p.awaiting&&!p.submit&&!wm_wifi_status.selected){
             if(!p.scan_pending)p.retried=false;
             p.preview=p.count!=0;p.expired=false;p.scan_pending=true;p.note=nullptr;
@@ -173,6 +174,13 @@ static bool wm_taskbar_popup_click(int x,int y) {
             wm_picker.choose(wm_picker.first+(y-top)/32,g_tick_count);wm_taskbar_damage();return true;
         }
         int bottom=panel.y+wm_picker.extra();
+        if(wm_picker.selected>=0&&wm_picker.using_saved()&&y>=bottom&&y<bottom+31){
+            wm_picker.change_password(g_tick_count);wm_taskbar_damage();return true;
+        }
+        if(wm_picker.selected>=0&&wm_picker.policy&&y>=bottom-28&&y<bottom){
+            wm_picker.policy=wm_picker.policy==WIFI_AUTOMATIC?WIFI_MANUAL:WIFI_AUTOMATIC;
+            wm_taskbar_damage();return true;
+        }
         if(wm_picker.selected>=0&&y>=bottom+36&&y<bottom+70){
             if(x>=panel.x+panel.w/2)wm_picker.input(13,g_tick_count);
             else {wm_picker.erase();wm_picker.selected=-1;wm_picker.note="Choose a network";}
@@ -305,6 +313,19 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         }
         int offset=wm_picker.extra();
         if(wm_picker.selected>=0){
+            if(wm_picker.policy){
+                int cy=panel.y+offset-22;
+                bool checked=wm_picker.policy==WIFI_AUTOMATIC;
+                rect(panel.x+15,cy,16,16,checked?0xff799aff:0xffaab3cd);
+                if(!checked)rect(panel.x+17,cy+2,12,12,0xff303955);
+                else for(int i=0;i<10;++i)rect(panel.x+18+i,cy+(i<4?7+i:13-i),2,2,0xffffffff);
+                wm_draw_string(panel.x+40,cy+8-(int)wm_text_height(wm_clock_scale())/2,
+                    "Connect automatically",0xffeeeeff,wm_clock_scale(),panel.w-52);
+            }
+            if(wm_picker.using_saved()){
+                rect(panel.x+12,panel.y+offset,panel.w-24,31,0xff364366);
+                label(offset,31,"Change password",0xffeeeeff,wm_clock_scale());
+            }else{
             char mask[64]{};
             for(unsigned i=0;i<wm_picker.length;++i)mask[i]='*';
             rect(panel.x+12,panel.y+offset,panel.w-24,31,0xff303955);
@@ -316,6 +337,7 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
                 int height=wm_text_height(scale);
                 rect(panel.x+16+wm_text_width(visible,scale),panel.y+offset+(31-height)/2,
                      text_caret_width,height,text_caret_color);
+            }
             }
             label(offset+36,34,wm_picker.submit?"":"Back",0xffbfc9e8,wm_clock_scale());
             rect(panel.x+panel.w/2,panel.y+offset+36,panel.w/2-12,34,0xff4466a2);
@@ -427,7 +449,7 @@ static bool wm_volume_pointer(bool held){
     g_audio_mixer.percent(volume.percent(g_mouse_x));g_audio_mixer.mute(0);return true;
 }
 static void wm_wifi_caret_tick(){
-    if(g_taskbar_popup!=5||wm_picker.selected<0||wm_picker.expired||wm_picker.submit)return;
+    if(g_taskbar_popup!=5||wm_picker.selected<0||wm_picker.expired||wm_picker.submit||wm_picker.using_saved())return;
     bool visible=wm_picker.caret.visible(g_tick_count);
     if(visible==wm_picker.caret_visible)return;
     wm_picker.caret_visible=visible;

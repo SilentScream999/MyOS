@@ -4,12 +4,16 @@
 
 // The popup owns a single discovery epoch. Only the scan task and the
 // dedicated service may access the underlying private scan cache.
+static bool (*wm_has_profile)(const uint8_t*,unsigned,unsigned*)=nullptr;
 struct WifiPicker {
     NetworkWifiScanEntry entries[32]{};
     WifiNetworkGroup groups[32]{};
     unsigned owner=0,epoch=0,count=0,first=0,length=0;
     int selected=-1;
-    bool submit=false,expired=false;
+    bool submit=false,expired=false,remembered=false,replacing=false;
+    bool using_saved()const{return remembered&&!replacing;}
+    bool startup=false;
+    unsigned policy=0;
     bool declined=false,awaiting=false,refreshing=false,caret_visible=false;
     bool scan_pending=false,linked=false,retried=false,preview=false;
     uint64_t hidden_at=0;
@@ -18,7 +22,7 @@ struct WifiPicker {
     const char* note=nullptr;
     void erase(){
         for(auto& c:secret)*(volatile uint8_t*)&c=0;
-        length=0;submit=false;
+        length=policy=0;submit=remembered=replacing=false;
     }
     void retry_scan(){
         // Keep a preview choice only until the new survey can match it by
@@ -28,11 +32,11 @@ struct WifiPicker {
         note=submit?"Retrying network check...":"Retrying Wi-Fi scan...";
     }
     void reset(){
-        erase();hidden_at=0;scan_pending=linked=retried=preview=false;owner=epoch=count=first=0;selected=-1;expired=declined=awaiting=refreshing=caret_visible=false;note=nullptr;
+        erase();hidden_at=0;startup=scan_pending=linked=retried=preview=false;owner=epoch=count=first=0;selected=-1;expired=declined=awaiting=refreshing=caret_visible=false;note=nullptr;
         for(auto& row:entries)row={};
     }
     unsigned rows()const{return count>5?5:count;}
-    unsigned extra()const{return rows()*32+(selected>=0?76:0);}
+    unsigned extra()const{return rows()*32+(selected>=0?76+(policy?28:0):0);}
     void dismiss(uint64_t now){
         hidden_at=now;
         if(submit)return; // A submitted connection continues in the background.
@@ -61,15 +65,28 @@ struct WifiPicker {
         if(linked&&!i){erase();selected=-1;note=nullptr;return;}
         if((!linked&&!owner&&!scan_pending)||!selectable(i)||expired||awaiting||refreshing||submit)return;
         erase();caret.reset(now);caret_visible=true;selected=i;
-        note=wifi_indoor_only(entries[wifi_display_index(&groups[i])].channel)?
+        const auto& entry=entries[wifi_display_index(&groups[i])];
+        remembered=wm_has_profile&&wm_has_profile(entry.ssid,entry.ssid_length,&policy);
+        if(remembered){
+            caret_visible=false;
+            note=wifi_indoor_only(entry.channel)?"Indoor only. Saved network":"Saved network. Press Connect";
+            return;
+        }
+        note=wifi_indoor_only(entry.channel)?
             "Indoor use only. Enter WPA2 password":"Enter WPA2 password";
+    }
+    void change_password(uint64_t now){
+        if(!using_saved()||expired||submit)return;
+        replacing=true;caret.reset(now);caret_visible=true;
+        note="Enter the new WPA2 password";
     }
     void input(unsigned c,uint64_t now){
         if(expired||submit)return;
+        if(using_saved()&&c!=10&&c!=13)return;
         caret.reset(now);caret_visible=true;
         if(c==8||c==127){if(length)secret[--length]=0;}
         else if(c==10||c==13){
-            if(length<8)note="Enter at least 8 characters";
+            if(length<8&&!using_saved())note="Enter at least 8 characters";
             else {submit=true;note=preview?"Checking network before connecting...":"Connecting...";}
         }else if(c>=32&&c<=126&&length<63)secret[length++]=c;
     }

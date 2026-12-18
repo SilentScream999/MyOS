@@ -204,6 +204,8 @@ OBJ=$(SRC:.cpp=.o) src/gui/image.o src/gui/overlay_renderer.o src/gui/window_sha
 UACPI_SRC = $(wildcard third_party/uacpi/source/*.c)
 UACPI_OBJ = $(UACPI_SRC:.c=.o)
 OBJ += $(UACPI_OBJ) src/drivers/acpi_lock.o build/iwl8265-firmware.o build/wifi-service-image.o
+VAULT_OBJ = build/vault/chacha20.o build/vault/poly1305.o build/vault/chachapoly.o build/vault/box.o
+OBJ += $(VAULT_OBJ)
 
 IWL8265_ASSETS := third_party/iwl8265/iwlwifi-8265-36.ucode third_party/iwl8265/LICENCE.iwlwifi_firmware third_party/iwl8265/UPSTREAM.json third_party/iwl8265/DRIVER-NOTICES.txt
 .storage-test/iwl8265-firmware.ok: $(IWL8265_ASSETS) tools/vendor_iwl8265.py
@@ -279,7 +281,7 @@ $(notdir $(APP_ELFS)): %.elf: build/%.elf
 	@:
 .PHONY: $(notdir $(APP_ELFS))
 
-all: wyzar build/init.elf build/counter.elf build/win_test.elf build/gpu_test.elf initrd.tar build/wyzarboot.efi
+all: wyzar build/init.elf build/counter.elf build/win_test.elf build/gpu_test.elf initrd.tar build/wyzarboot.efi build/profiles.efi
 
 initrd.tar: $(IWL8265_ASSETS)
 
@@ -944,16 +946,33 @@ test-secure-boot: all build/tpmcheck.efi
 tpm-probe: build/tpm-probe.img
 
 EFI_HASH = build/efi-sha1.obj build/efi-sha256.obj
+build/vault/box.o: src/core/wifi_box.c
+build/vault/%.o: $(TLS_CRYPTO)/drivers/builtin/src/%.c
+$(VAULT_OBJ): user/wifi/crypto_config.h Makefile
+	@mkdir -p build/vault
+	$(CC) $(CFLAGS) -O2 -std=c11 -nostdlibinc -Iuser/tls/libc $(TLS_INC) $(WIFI_CRYPTO_CONFIG) -DPSA_WANT_ALG_CHACHA20_POLY1305=1 -DPSA_WANT_KEY_TYPE_CHACHA20=1 -c $(if $(filter %/box.o,$@),src/core/wifi_box.c,$(TLS_CRYPTO)/drivers/builtin/src/$(@F:.o=.c)) -o $@
 build/efi-%.obj: $(TLS_CRYPTO)/drivers/builtin/src/%.c user/wifi/crypto_config.h Makefile
 	@mkdir -p build
 	$(CC) -target x86_64-pc-windows-msvc -U_MSC_VER -O2 -ffreestanding -fno-stack-protector -mno-red-zone -nostdlibinc -Iuser/tls/libc $(TLS_INC) $(WIFI_CRYPTO_CONFIG) -c $< -o $@
 
 build/wyzarboot.efi: EFI_STAGE_FLAGS=-DWYZAR_USB_STAGE
-build/tpmcheck.efi build/wyzarboot.efi: tools/tpm_probe_efi.cpp src/arch/tpm_capability.h src/arch/tpm_handoff.h
+build/profiles.efi: EFI_STAGE_FLAGS=-DWYZAR_USB_STAGE -DWYZAR_PROFILES
+build/tpmcheck.efi build/wyzarboot.efi build/profiles.efi: tools/tpm_probe_efi.cpp src/arch/tpm_capability.h src/arch/tpm_handoff.h src/arch/wifi_tpm_key.h
 	@mkdir -p build
 	$(CXX) $(EFI_STAGE_FLAGS) -target x86_64-pc-windows-msvc -I. -std=c++20 -O2 -ffreestanding -fno-stack-protector -fno-exceptions -fno-rtti -mno-red-zone -c $< -o $(@:.efi=.obj)
 	lld-link /nodefaultlib /machine:x64 /subsystem:efi_application /entry:efi_main /out:$@ $(@:.efi=.obj) $(EFI_HASH)
-build/tpmcheck.efi build/wyzarboot.efi: $(EFI_HASH) src/arch/tpm_replay.h
+build/tpmcheck.efi build/wyzarboot.efi build/profiles.efi: $(EFI_HASH) src/arch/tpm_replay.h
+.PHONY: profiles-image
+profiles-image: all build/profiles.efi
+	python3 tools/make_usb_image.py --profiles --output wyzar-usb-profiles.img --update-boot
+.PHONY: test-profiles
+test-profiles: $(VAULT_OBJ)
+	@mkdir -p .storage-test
+	$(CXX) -std=c++20 -no-pie -fsanitize=address,undefined -I. tests/wifi_profiles_test.cpp $(VAULT_OBJ) -o .storage-test/wifi-profiles
+	.storage-test/wifi-profiles
+	$(CXX) -std=c++20 -no-pie -fsanitize=address,undefined -I. tests/wifi_store_test.cpp $(VAULT_OBJ) -o .storage-test/wifi-store
+	.storage-test/wifi-store
+	python3 tests/wifi_key_test.py
 
 build/tpm-probe.img: build/tpmcheck.efi tools/make_tpm_probe.py tools/make_usb_image.py
 	python3 tools/make_tpm_probe.py

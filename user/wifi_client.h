@@ -23,8 +23,10 @@ static unsigned group_count=0,selected=0,page=0,generation=0,focus=0,frame=0,m4_
 static bool persistent_mode=false,ever_connected=false,reconnecting=false;
 static bool delegated=false,try_other_ap=false,declined=false,decline_retry_used=false;
 static uint8_t last_peer[6]{};
+static unsigned fallback_band=0;
 #ifdef WYZAR_WIFI_UI
 static bool awaiting_result=false,refreshing=false,preview=false;
+static unsigned connect_policy=0;
 #endif
 static uint8_t cached_pmk[32]{},cached_ssid[32]{};static unsigned cached_length=0,retries=0;static uint64_t retry_at=0,stable_after=0;
 static bool dirty=true,exiting=false,keyboard_focus=false,crypto_ready=false,pending_reply=false,keys_ready=false,done_sent=false;
@@ -39,14 +41,14 @@ static unsigned poll_delay_ms(){
     return idle_polls>=8?8:1;
 }
 static void clear_private(){stable_after=0;password->clear();handshake->clear();frames->clear();erase(&packet,sizeof(packet));erase(&info,sizeof(info));erase(&air_pending,sizeof(air_pending));erase(&plain_pending,sizeof(plain_pending));pending_reply=keys_ready=done_sent=false;m4_ack=0;}
-static void forget(){decline_retry_used=declined=try_other_ap=false;erase(last_peer,6);erase(cached_pmk,32);erase(cached_ssid,32);cached_length=0;retry_at=0;reconnecting=false;ever_connected=false;}
+static void forget(){fallback_band=0;decline_retry_used=declined=try_other_ap=false;erase(last_peer,6);erase(cached_pmk,32);erase(cached_ssid,32);cached_length=0;retry_at=0;reconnecting=false;ever_connected=false;}
 static void cancel(){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=persistent_mode?"Wi-Fi connection cancelled.":"Check cancelled. Restart before another check.";dirty=true;}
 static void fail(const char* reason){call(NET_WIFI_STOP);clear_private();forget();stage=Failed;message=reason;dirty=true;}
-static void scan(unsigned refresh_epoch=0){
+static void scan(unsigned refresh_epoch=0,bool saved_start=false){
     delegated=false;
     if(!crypto_ready){message="Secure randomness is unavailable. Restart after checking hardware support.";dirty=true;return;}
     NetworkWifiRuntimeRequest request{1,{'C','A'},{0,0}};int result;
-    if(persistent_mode){NetworkWifiConnectRequest connect{1,{'C','A'},{0,0},reconnecting?generation:refresh_epoch,reconnecting?NET_WIFI_CONNECT_AUTO:refresh_epoch?NET_WIFI_CONNECT_REFRESH:0};result=call(NET_WIFI_CONNECT,&connect,sizeof(connect));}
+    if(persistent_mode){NetworkWifiConnectRequest connect{1,{'C','A'},{0,0},reconnecting?generation:refresh_epoch,reconnecting?NET_WIFI_CONNECT_AUTO:refresh_epoch?NET_WIFI_CONNECT_REFRESH:saved_start?NET_WIFI_CONNECT_SAVED:0};result=call(NET_WIFI_CONNECT,&connect,sizeof(connect));}
     else result=call(NET_WIFI_NETWORK_TRIAL,&request,sizeof(request));
     if(result==-6&&persistent_mode){clear_private();forget();stage=Idle;message="Another Wi-Fi connection was selected.";dirty=true;return;}
     if(result<0){
@@ -83,10 +85,23 @@ static void handle_renewal(Handshake::Result result){
     }else if(result==Handshake::ReplyReady)pending_reply=true;
 }
 static const char connected_message[]="Wi-Fi connected. Other apps can use this connection.";
+#ifdef WYZAR_WIFI_SERVICE
+static WifiPrivateProfile pending_saved[WIFI_PROFILE_LIMIT];
+static unsigned pending_count,published;
+#endif
 static void address_progress(const NetworkWifiDataInfo& status){
     const char* next="Wi-Fi linked. Waiting for a DHCP offer...";
     if((status.flags&NET_WIFI_DATA_DHCP_BOUND)||status.dhcp_state==net::DhcpRenewing||status.dhcp_state==net::DhcpRebinding){
         next=connected_message;ever_connected=true;
+#ifdef WYZAR_WIFI_SERVICE
+        if(cached_length&&cached_length<=32&&published!=generation){
+            WifiPrivateProfile key{};key.row.length=cached_length;
+            for(unsigned i=0;i<cached_length;++i)key.row.ssid[i]=cached_ssid[i];
+            for(unsigned i=0;i<32;++i)key.pmk[i]=cached_pmk[i];
+            if(!call(NET_WIFI_SESSION_KEY,&key,sizeof(key)))published=generation;
+            erase(&key,sizeof(key));
+        }
+#endif
         // A short-lived lease must not replenish the reconnect budget.
         if(retries){
             auto t=now();
@@ -176,7 +191,7 @@ static void start_check(){
     if(reconnecting)for(unsigned i=0;i<32;++i)pmk[i]=cached_pmk[i];
     else ready=derive_pmk(password->bytes(),password->length(),row.ssid,row.ssid_length,pmk);password->clear();
 #ifdef WYZAR_WIFI_UI
-    NetworkWifiStart request{1,index,generation,0,{}};
+    NetworkWifiStart request{1,index,generation,connect_policy,{}};
     if(ready)for(unsigned i=0;i<32;++i)request.pmk[i]=pmk[i];
     erase(pmk,sizeof(pmk));
     int launched=ready?call(NET_WIFI_START_SERVICE,&request,sizeof(request)):-1;
@@ -246,6 +261,26 @@ static void step(){
         for(unsigned i=0;i<group_count;++i)if(groups[i].connection_candidate!=UINT32_MAX){selected=i;page=i/8;found=true;break;}
         if(!found){if(!retry_discovery())fail("No permitted WPA2-Personal network is available.");return;}
         stage=Selecting;focus=1;
+#ifdef WYZAR_WIFI_SERVICE
+        if(pending_count){
+            for(unsigned k=0;k<pending_count&&!cached_length;++k){
+                const auto& p=pending_saved[k];
+                if(!p.row.length||p.row.length>32)continue;
+                for(unsigned i=0;i<group_count;++i){
+                    auto j=groups[i].connection_candidate;
+                    if(j>=query.count||j>=32||rows[j].ssid_length!=p.row.length)continue;
+                    unsigned n=0;while(n<p.row.length&&p.row.ssid[n]==rows[j].ssid[n])++n;
+                    if(n!=p.row.length)continue;
+                    cached_length=n;
+                    for(unsigned a=0;a<n;++a)cached_ssid[a]=p.row.ssid[a];
+                    for(unsigned a=0;a<32;++a)cached_pmk[a]=p.pmk[a];
+                    reconnecting=true;break;
+                }
+            }
+            erase(pending_saved,sizeof(pending_saved));pending_count=0;
+            if(!cached_length){fail("No saved network in range.");return;}
+        }
+#endif
 #ifdef WYZAR_WIFI_UI
         if(refreshing){
             refreshing=false;focus=0;
@@ -269,7 +304,8 @@ static void step(){
                 for(unsigned j=0;j<row.ssid_length&&same;++j)same=row.ssid[j]==cached_ssid[j];
                 if(same&&groups[i].connection_candidate!=UINT32_MAX){
                     if(try_other_ap){
-                        groups[i].connection_candidate=wifi_retry_candidate(rows,query.count,groups[i].connection_candidate,last_peer,declined);
+                        groups[i].connection_candidate=wifi_retry_on_band(rows,query.count,groups[i].connection_candidate,last_peer,declined,fallback_band);
+                        fallback_band=0;
                         try_other_ap=false;
                         if(groups[i].connection_candidate==UINT32_MAX)continue;
                     }
@@ -294,6 +330,15 @@ static void step(){
         int status=call(NET_WIFI_SESSION_GET,&info,sizeof(info));
         if(status<0){if(stage==Stopping)return;fail(persistent_mode?"The connection ended. Find networks to reconnect.":"The Wi-Fi session is unavailable. Restart before another check.");return;}
         if(info.state==NET_WIFI_SESSION_FAILED||info.state==NET_WIFI_SESSION_RECONNECTING){
+            // One final pre-lease attempt only on a healthy alternative band
+            // after two failures. A fresh survey must confirm the target.
+            if(persistent_mode&&!ever_connected&&cached_length&&retries==1&&
+               info.state==NET_WIFI_SESSION_RECONNECTING&&
+               (info.fallback_band==WIFI_BAND_24||info.fallback_band==WIFI_BAND_5)){
+                fallback_band=info.fallback_band;try_other_ap=true;
+                clear_private();stage=Idle;retry_at=now()+1000;++retries;
+                message="Trying the other Wi-Fi band...";dirty=true;return;
+            }
             if(info.error==NET_WIFI_ERROR_AUTH_DECLINED){
                 // Losing an established link already spent one retry. A
                 // refusal on the replacement AP can still use one alternate

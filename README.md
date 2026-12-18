@@ -56,7 +56,7 @@ Image preparation and bounded PNG saving run outside the compositor.
 
 ## Build and run
 
-Use WSL/Linux with `make`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,
+Use WSL/Linux with `make`, a native `cc`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,
 `qemu-system-x86_64`, OVMF and e2fsprogs (`mke2fs`, `e2fsck`, `debugfs`).
 The `limine/` directory must contain the binary release files and installer;
 if missing, obtain the project's pinned release:
@@ -78,6 +78,11 @@ storage attached. It selects local `OVMF.fd` or installed
 | `make run-usb` | Build/refresh and boot that USB image directly in QEMU |
 | `make clean && make run FRESH=1` | Clean build and reset the selected system image |
 | `make clean && make run FRESH=1 DEBUG=1` | Reset to a fixed 256 MiB test root |
+
+The standard USB boots quietly with pinned boot files and supports
+[TPM-backed saved Wi-Fi networks](docs/WIFI.md). Without a usable profile
+key, connections remain temporary. Updating boot files can require saving
+networks again.
 
 Close QEMU before updating its image. `make clean` preserves the USB image;
 `FRESH=1` resets its saved files/settings. Flash the whole `.img` for a writable

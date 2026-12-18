@@ -5,6 +5,9 @@
 namespace as=fw::association;
 struct AssociationIo:ScanIo {
     unsigned management_count=0;bool early_reply=false,bad_tx=false,wrong_tx_queue=false,malformed_tx=false;
+    bool lose_first_auth=false,switched=false;
+    bool drop_first_reply=false;
+    unsigned auth_requests=0;
     bool decline_auth=false,no_auth=false,reject_auth=false,reject_assoc=false,wrong_peer=false,firmware_mac_error=false,early_event=false;
     unsigned event_error=0;bool zero_event_status=false,event_start_failed=false,omit_event=false;
     unsigned eapol_mode=0,data_count=0;
@@ -66,7 +69,7 @@ struct AssociationIo:ScanIo {
             assert(bytes[0]==0x1c&&bytes[3]==0&&((index+1)&255)==(value&255)&&size>=26&&size<=512);
             bool alternate=bytes[60]==8&&(bytes[61]&0x40)&&(encrypted_count&1)&&
                            (network_mode==9||network_mode==10);
-            unsigned expected_rate=(primary>14?13u:10u|512u)|(alternate?32768u:16384u);
+            unsigned expected_rate=(primary>14?13u:10u|512u)|((alternate||switched)?32768u:16384u);
             assert(fw::le32(tx+4)==(8|4096|8192)&&fw::le32(tx+12)==expected_rate&&tx[16]==0&&tx[17]==0);
             assert(fw::le32(tx+44)==physical+12&&tx[49]==60&&tx[50]==15);
             const uint8_t* descriptor=memory.data()+fw::tx_descriptors+index*128;assert(descriptor[3]==3);
@@ -103,12 +106,25 @@ struct AssociationIo:ScanIo {
                     nv::store16(f+24,1);put(msg,30,3);packet(0xc1,0,0x80,0,msg);return;
                 }
                 if(data_count==1)eapol(0x13ca,outgoing);return;}
+            if(type==0xb0&&!switched&&(bad_tx||lose_first_auth)){
+                std::vector<uint8_t> response(44);response[0]=1;
+                nv::store16(response.data()+36,bad_tx?0x82:0x83);
+                packet(0x1c,0,0,index,response);switched=true;return;
+            }
+            if(type==0xb0){
+                ++auth_requests;assert(auth_requests<=2);
+                if(auth_requests==2){assert(management_count==1);--management_count;}
+            }
             assert(type==(management_count==0?0xb0:management_count==1?0:0xc0));++management_count;
             assert(outgoing[4]==2&&outgoing[9]==0x45&&outgoing[10]==2&&outgoing[15]==0x55);
             if(type==0xb0)assert(size==30&&fw::le16(outgoing+24)==0&&fw::le16(outgoing+26)==1);
             if(type==0){assert(outgoing[28]==0&&outgoing[29]==7&&!memcmp(outgoing+30,"TestNet",7));assert(outgoing[size-22]==48&&outgoing[size-21]==20);}
             if(type==0xc0)assert(size==26&&fw::le16(outgoing+24)==3);
             std::vector<uint8_t> response(malformed_tx?40:44);response[0]=1;nv::store16(response.data()+36,bad_tx?0x82:1);
+            if(type==0xb0&&auth_requests==1&&(drop_first_reply||no_auth)){
+                nv::store16(response.data()+36,0x0201);
+                packet(0x1c,0,0,index,response);return;
+            }
             if(early_reply)received(outgoing,type);
             packet(0x1c,0,wrong_tx_queue?1:0,index,response);
             if(!early_reply)received(outgoing,type);
@@ -190,6 +206,9 @@ int main(int argc,char** argv){
     assert(metadata.quota_version==2);
     fw::scan::CountryMismatch mismatch{};
     for(unsigned mode=0;mode<63;++mode){Pci pci;unsigned size=rt::allocation_bytes(init,op);std::vector<uint8_t> memory(size);AssociationIo io(pci,init,op,memory,0x20000000);
+        io.lose_first_auth=mode==0;
+        io.drop_first_reply=mode==21;
+        if(mode==8||mode==21)io.primary=10;
         if(mode==5)io.bad_tx=true;if(mode==6)io.wrong_tx_queue=true;if(mode==7)io.malformed_tx=true;
         if(mode==8)io.no_auth=true;if(mode==9)io.reject_auth=true;if(mode==10)io.reject_assoc=true;
         if(mode==11)io.wrong_peer=true;if(mode==12)io.firmware_mac_error=true;if(mode==13)io.early_reply=true;if(mode==14)io.early_event=true;
@@ -234,7 +253,8 @@ int main(int argc,char** argv){
         auto result=checkpoint.run();cache.finish(result.stage==fw::passed&&result.dma_disabled);
         if(mode==0||mode==13||mode==14||mode==20||mode==21||mode==25||mode==26||mode==33||mode==41||mode==44||mode==45||mode==46||mode==53||mode==56){
             if(result.stage!=fw::passed)fprintf(stderr,"association model %u failed: error %u stage %u phase %u\n",mode,result.error,result.last_stage,trial.summary.phase);
-            assert(result.stage==fw::passed&&trial.summary.authenticated&&trial.summary.associated&&trial.summary.aid==1&&trial.summary.tx_packets==3&&trial.summary.event_ready&&trial.scanner.summary.finished&&trial.scanner.summary.passes==(mode==13?1u:mode==45?2u:3u));
+            assert(trial.summary.tx_packets==(mode==21?4u:3u));
+            assert(result.stage==fw::passed&&trial.summary.authenticated&&trial.summary.associated&&trial.summary.aid==1&&trial.summary.event_ready&&trial.scanner.summary.finished&&trial.scanner.summary.passes==(mode==13?1u:mode==45?2u:3u));
         }else{assert(result.stage==fw::failed&&result.error&&!cache.table.count);}
         if(mode==13||mode==14)assert(trial.scanner.summary.first_channels==1&&io.scans==(mode==13?1u:3u));
         if(mode==14||mode==45)assert(trial.scanner.summary.second_channels==12);
@@ -242,6 +262,11 @@ int main(int argc,char** argv){
         if(mode==2)assert(result.error==fw::association_target&&!io.management_count);
         if(mode==3||mode==6||mode==8||mode==11)assert(result.error==fw::association_timeout);
         assert(trial.summary.retry_auth_disconnect(result)==(mode==58));
+        assert(trial.summary.retry_auth_timeout(result)==(mode==8||mode==11));
+        if(mode==8||mode==11||mode==21){
+            assert(io.auth_requests==2&&trial.summary.auth_reply_retry);
+            auto unsafe=result;unsafe.dma_disabled=false;assert(!trial.summary.retry_auth_timeout(unsafe));
+        }else assert(!trial.summary.auth_reply_retry);
         const auto& trace=trial.summary.join;
         assert(trace.lost_after_m2()==(mode>=60));
         if(mode>=60){
@@ -312,6 +337,7 @@ int main(int argc,char** argv){
         if(mode==50||mode==48)assert(!io.management_count&&result.error==fw::association_target);
         if(mode==47||mode==49)assert(!io.management_count&&result.error==fw::association_timeout);
         if(mode==4)assert(result.error==fw::radio_blocked&&!io.management_count);
+        assert(trial.summary.auth_antenna_retry==(mode==0||mode==5));
         if(mode==5)assert(result.error==fw::association_transmit);
         if(mode==7)assert(result.error==fw::bad_notification);
         if(mode==9||mode==10)assert(result.error==fw::association_rejected);

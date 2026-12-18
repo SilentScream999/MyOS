@@ -1,5 +1,78 @@
 # Wi-Fi bring-up
 
+## Saved networks on the standard USB
+
+Build with `make usb-image` and write `wyzar-usb.img` to a dedicated USB.
+Keep the previous USB for rollback. The optional `make profiles-image`
+target still builds a separate test image with the same boot configuration.
+
+1. Boot the USB and check `net wifi` for `Wi-Fi profile key: ready`.
+   Storage also needs a mounted writable data volume. If owner authorization
+   is required, leave the TPM alone. This build requires an empty owner
+   authorization and skips key creation when the owner is provisioned.
+   A missing loader measurement or a failed TPM operation also leaves
+   connections temporary. Do not clear the TPM or change its banks.
+2. Select a test WPA2-Personal network in the tray or Settings. With
+   **Connect automatically** checked, Wyzar saves the network after DHCP
+   succeeds. This defaults on for a new network when storage has space.
+   Uncheck it for a temporary connection. For an existing entry this turns
+   off automatic connection and keeps the network available for manual use.
+   Press **Connect** to use its saved key. **Change password** opens the
+   password field. A replacement is saved only after successful DHCP,
+   including for manual profiles. Settings
+   > Network > Wi-Fi > Saved networks also offers **Save current** and
+   reports failed writes. Up to six SSIDs can be saved.
+3. Shut down and boot the same USB without reflashing or connecting Ethernet.
+   The service scans for the most recently saved eligible automatic network
+   in range. It can start before Settings opens. Use **Disable auto** to
+   keep a profile for manual use and **Connect** while disconnected to retry.
+   Opening the popup during a saved connection waits for the service,
+   including its bounded retry. Without a scheduled automatic connection,
+   a background startup survey populates the popup. Hidden results expire
+   after one minute and a new scan revalidates cached rows before joining.
+   The `Saved Wi-Fi at startup` line in `net wifi` identifies the startup
+   decision and initial scan attempt number without exposing network names.
+4. Confirm **Forget** twice to remove one profile. Removing the active
+   profile disconnects it. Removing the last one deletes the profile file.
+
+### Recovery and removal
+
+A different TPM, bank, boot measurement or damaged file can lock the list.
+Wyzar preserves the locked file and blocks replacement. If possible, restore
+the original boot files and boot conditions on the same laptop while keeping
+the data partition intact. Reflashing the whole USB overwrites the data.
+Otherwise confirm **Reset Wi-Fi** twice, reconnect and save again. Reset
+works even when the file cannot be decrypted. There is no password bypass.
+
+Before removing WyzarOS, use **Reset Wi-Fi**, verify the list is empty,
+then shut down. Remove the WyzarOS installation and any backups you no
+longer need. Reset only disconnects Wi-Fi and deletes Wyzar's profile store
+at `/etc/wifi.v1` on the ext4 data volume. It leaves other OS data intact.
+No Wyzar TPM object, NV index or firmware key needs removal. PCRs represent
+boot measurements and do not store Wi-Fi profiles. Deletion is logical.
+Flash remnants or old copies could still be usable under the same boot
+conditions. Rotate the network secret if those copies are a concern.
+
+### Security limits and tests
+
+The EFI stage checks event log replay and a PCR 4 change across loader
+loading. Limine pins the configuration and boot payload hashes. A transient
+TPM primary uses a policy for PCRs 0, 4 and 7, preferring SHA-256 and
+accepting the weaker SHA-1 bank on the E470. HMAC-SHA-256 derives the
+profile key. The session and primary are flushed. The kernel encrypts
+SSIDs, auto flags and password-equivalent WPA2 PMKs together using
+ChaCha20-Poly1305 with a fresh nonce. The passphrase is never saved.
+
+The standard USB does not enforce Secure Boot. The live key is in
+memory and the TPM exchange is unencrypted. Mutable software, compromised
+firmware, physical access and replay of older valid files remain risks.
+Use a test network. An OS update can require saving networks again.
+
+Run `make test-profiles` for storage and software TPM tests, then
+`python3 tests/qemu_tpm_handoff_test.py` after building the image
+for virtual boot checks. Physical radio and cold-boot tests still need
+the E470.
+
 ## Dual-band station support
 
 The ThinkPad E470 connected on channel 40 with the Intel 8265 using the
@@ -31,23 +104,55 @@ Both pickers, the shell and the reconnect service group exact WPA2 SSIDs.
 The driver keeps the last AP with a bound DHCP lease for each of up to
 four networks in RAM. Each preference expires after ten minutes of uptime
 since the last successful sample.
-The popup, Settings and reconnect service prefer that AP only if its exact
-SSID, BSSID and WPA2 security match, it remains eligible, and its signal is
-at least −72 dBm and within 4 dB of the strongest eligible peer. A proven
-5 GHz peer at −70 dBm or better can trail by up to 9 dB. A previous 2.4 GHz
-fallback yields to a 5 GHz peer at −67 dBm or better within 6 dB of the
-strongest eligible signal. A failed link clears its own preference.
+Each encrypted profile records the last successful DHCP band, the last
+successful 5 GHz channel and the band of the most recent unexpected link
+loss. A lease on the affected band clears the loss hint. A successful
+2.4 GHz lease preserves the remembered 5 GHz channel. Older profiles
+learn these hints on use. Forget and Reset Wi-Fi remove them.
+
+Startup tries the preferred saved network's remembered 5 GHz channel
+first unless 5 GHz was the last band to drop. A fresh eligible match
+at −67 dBm or stronger can finish the survey early. Otherwise scanning
+continues. A dropped band gets a 20 dB penalty when an eligible alternative
+is at least −72 dBm. Recovery checks known alternate channels for the same
+network before revisiting the failed channel.
+
+To test, get a 5 GHz lease, then cold boot without reflashing. Check
+`Saved first channel` and `Previous link loss` in `net wifi` during
+automatic connection. Check the actual connected channel separately.
+The profile key still depends on the boot measurements. Reflashing a USB
+overwrites its data and a new build may require saving the network again.
+
+The popup, Settings and reconnect service use the same automatic ranking.
+Only eligible WPA2 candidates with the exact same SSID compete. Without
+history, 5 GHz gets a 10.5 dB advantage at −67 dBm or stronger. After a
+2.4 GHz lease the threshold to switch is −65 dBm with an 8.5 dB advantage.
+After a 5 GHz lease the threshold to stay is −71 dBm with a 13.5 dB
+advantage. Below the entry threshold a previous 2.4 GHz connection gets
+a 3 dB margin. Extra 2.4 GHz strength above −57 dBm only breaks ties.
+This hysteresis keeps small fluctuations from repeatedly changing bands.
+A recently successful peer can get a further 1 dB preference.
 The driver lowers the priority of up to four individual APs for 60 seconds
 after a link loss, transmit failure, authentication decline or reason 8
 disconnect during authentication. A new lease clears that peer's penalty.
-Radio disable and reboot clear both histories.
+Radio disable and reboot clear the temporary peer histories.
 An early popup selection waits for further passes if the remembered AP
 has not appeared. No access point identities are written to disk or reports.
 
-Without that preference, a 5 GHz candidate at −67 dBm or better wins if it is
-within 6 dB of the strongest eligible 2.4 GHz AP. Otherwise signal strength
-wins. On a transmit failure the retry can choose another eligible BSSID
-for the same SSID and security. There is no periodic background roaming.
+Two recoverable failures on a band of the same network within 60 seconds
+lower its priority for 60 seconds from the latest failure. A new lease
+on that band clears the penalty. Before the first lease, a second failure
+can trigger one final attempt on the other band if the survey showed an
+alternative at −76 dBm or stronger. A fresh survey must confirm eligibility,
+matching SSID and security, a different AP, and no recent failure penalty.
+One exception uses the same final attempt budget. If the first AP sends
+reason 8 during authentication and the opposite band sends reason 1
+after M2 before M3 within a minute, the first AP can be tried again.
+It must be at least −72 dBm both times on the same channel and its band
+must remain outside cooldown. The exception expires on connection or
+radio disable and leaves the failure history intact until success or expiry.
+The driver still requires verified DMA shutdown before retrying. A healthy
+connection stays in place. There is no periodic background roaming.
 
 Test close to a dual-band AP and again farther away after disconnecting.
 Verify the selected band in Settings, address assignment and a download,
@@ -510,6 +615,20 @@ visible when new beacons stop arriving. The driver checks for more than
 five seconds without a matching beacon at half-second intervals. These
 measurements describe the original link even when the recovery attempt
 fails during authentication on a different band.
+
+When an open-system authentication request completes with TX status
+0x82 or 0x83, the driver can try a second enabled antenna once in the
+same protection window. It checks the radio, cancellation, channel
+permissions and 5 GHz beacon freshness again. This retry excludes
+association responses, WPA2 frames and encrypted data. Check
+`Authentication antenna retry` for the current attempt.
+
+If the adapter completes transmission successfully but no matching
+authentication reply arrives within 400 ms, the driver can send one more
+open-system request within the original response window. Both retry paths
+share a single extra request. Check `Authentication reply retry` for this
+case. If the AP stays silent, verified DMA shutdown allows the service to
+try another eligible AP using its existing recovery budget.
 
 The first failover delay is 200 ms. Before the first DHCP lease the
 service allows one recovery attempt for a transmit failure, a peer
@@ -1075,7 +1194,7 @@ currently coupled in `src/drivers/rtl8139.h`; define the shared device boundary
 as the chosen WLAN backend requires it rather than duplicating DHCP/DNS/TCP.
 Wireless association and security must complete before reporting a usable link.
 ABI 41 supports managed connections and manual Ethernet selection.
-Saved credentials remain deferred. A successful clock
+Saved credentials require the profile key described above. A successful clock
 probe does not establish firmware or network readiness.
 
 `make test-wifi` uses ASan/UBSan to check identity/BAR/power gates, bounded waits,

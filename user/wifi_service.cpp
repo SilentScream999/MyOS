@@ -1,3 +1,4 @@
+#define WYZAR_WIFI_SERVICE
 #include "wifi_client.h"
 
 // The kernel embeds this ELF and starts it with a private, one-use stack record.
@@ -8,6 +9,23 @@ extern "C" void _start(){
     handshake=&auth;frames=&cipher;password=&empty;
     persistent_mode=true;
     auto* start=(WifiServiceLaunch*)WIFI_START_ADDRESS;
+    if(start->version==3){
+        bool valid=start->count&&start->count<=WIFI_PROFILE_LIMIT&&psa_crypto_init()==PSA_SUCCESS;
+        if(valid){
+            pending_count=start->count;
+            for(unsigned i=0;i<pending_count;++i)pending_saved[i]=start->saved[i];
+        }
+        erase(start,sizeof(*start));
+        if(valid){
+            crypto_ready=true;scan(0,true);
+            while(keep_background()||(stage==Scanning&&pending_count)){
+                step();native_call(35,poll_delay_ms());
+            }
+        }
+        erase(pending_saved,sizeof(pending_saved));
+        call(NET_WIFI_SESSION_KEY);call(NET_WIFI_STOP);clear_private();forget();erase(rows,sizeof(rows));
+        native_call(60,0);for(;;){}
+    }
     const unsigned index=start->index;
     generation=start->generation;
     bool derived=start->length==0;
@@ -33,7 +51,7 @@ extern "C" void _start(){
             }
             while(keep_background()){step();native_call(35,poll_delay_ms());}
         }
-        call(NET_WIFI_STOP);clear_private();forget();erase(rows,sizeof(rows));
+        call(NET_WIFI_SESSION_KEY);call(NET_WIFI_STOP);clear_private();forget();erase(rows,sizeof(rows));
         native_call(60,0);for(;;){}
     }
     bool valid=start->version==1&&generation&&index<32&&(derived||(start->length>=8&&start->length<=63));
@@ -52,6 +70,7 @@ extern "C" void _start(){
         reconnecting=derived;stage=Selecting;start_check();
         while(keep_background()){step();native_call(35,poll_delay_ms());}
     }
+    call(NET_WIFI_SESSION_KEY);
     if(valid)call(NET_WIFI_STOP);
     clear_private();forget();erase(rows,sizeof(rows));erase(&query,sizeof(query));
     native_call(60,0);for(;;){}

@@ -284,6 +284,7 @@ def write_partition(destination, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path('wyzar-usb.img'))
+    parser.add_argument('--profiles', action='store_true', help='Require TPM profile support (default for standard USB images)')
     parser.add_argument('--sign-key', type=Path, help='External UEFI signing private key')
     parser.add_argument('--sign-cert', type=Path, help='Matching firmware-trusted certificate')
     parser.add_argument('--root-mib', type=int, help='Root capacity for new/fresh images (default 256 MiB)')
@@ -298,6 +299,9 @@ def main():
     root = Path(__file__).resolve().parent.parent
     if bool(args.sign_key) != bool(args.sign_cert):
         parser.error('Supply both --sign-key and --sign-cert')
+    if args.profiles and (args.sign_key or args.e470_sleep):
+        parser.error('Profiles require a standard pinned boot entry')
+    pinned = not args.e470_sleep
     if args.sign_key:
         if args.e470_sleep or args.output.exists() or args.output.resolve() == root / 'wyzar-usb.img':
             parser.error('Use a new, separate output path and the standard boot entry for signing')
@@ -316,8 +320,12 @@ def main():
         from secure_boot import boot_files, signing_key
         with tempfile.TemporaryDirectory() as tmp, signing_key(args.sign_key) as key:
             files = boot_files(Path(tmp), key, args.sign_cert.resolve())
+    elif pinned:
+        from secure_boot import boot_files
+        with tempfile.TemporaryDirectory() as tmp:
+            files = boot_files(Path(tmp))
     for target, source in files.items():
-        data = source if args.sign_key else (root / source).read_bytes()
+        data = source if pinned else (root / source).read_bytes()
         if target == 'limine.conf' and args.e470_sleep:
             config = data.decode().replace('\r\n', '\n').replace('timeout: 0', 'timeout: 8').replace('quiet: yes', 'quiet: no')
             entry = config[config.index('/WyzarOS\n'):]

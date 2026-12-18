@@ -48,6 +48,20 @@
 #define NET_INTERFACE_SELECT 43u
 #define NET_WIFI_START_SERVICE 44u
 #define NET_WIFI_LINKED_ROW 45u
+#define NET_WIFI_PROFILES 46u
+#define NET_WIFI_SESSION_KEY 47u
+#define WIFI_PROFILE_LIMIT 6u
+enum { WIFI_LIST, WIFI_SAVE, WIFI_FORGET, WIFI_CLEAR, WIFI_JOIN, WIFI_AUTO };
+enum { WIFI_MEMORY, WIFI_UNLOCKED, WIFI_LOCKED, WIFI_UNAVAILABLE };
+enum { WIFI_KEEP_POLICY, WIFI_AUTOMATIC, WIFI_MANUAL };
+enum { WIFI_BAND_UNKNOWN, WIFI_BAND_24, WIFI_BAND_5 };
+// Preserve the x86 v1 profile byte. Legacy values 0/1 have no band hint.
+typedef struct WifiSavedRow {uint8_t length,ssid[32],automatic:1,band:2,history:5;} WifiSavedRow;
+typedef struct WifiProfileMenu {
+    uint32_t action,index,revision,state,count,can_save,save_failed;
+    WifiSavedRow rows[WIFI_PROFILE_LIMIT];
+} WifiProfileMenu;
+typedef struct WifiPrivateProfile { WifiSavedRow row; uint8_t pmk[32]; } WifiPrivateProfile;
 // Copied directly from the selecting task to the new service's private stack.
 typedef struct NetworkWifiStart {
     uint32_t version,index,generation,reserved;
@@ -58,12 +72,15 @@ typedef struct WifiServiceLaunch {
     uint32_t version,index,generation,length;
     uint8_t secret[64];
     uint8_t ssid[32];uint32_t ssid_length,padding[3];
+    WifiPrivateProfile saved[WIFI_PROFILE_LIMIT];
+    uint32_t count;
 } WifiServiceLaunch;
 #define WIFI_START_ADDRESS (0x00007fff00000000ull-sizeof(WifiServiceLaunch))
 #define NET_INTERFACE_ETHERNET 0u
 #define NET_INTERFACE_WIFI 1u
 #define NET_WIFI_CONNECT_AUTO 1u
 #define NET_WIFI_CONNECT_REFRESH 2u
+#define NET_WIFI_CONNECT_SAVED 3u
 typedef struct NetworkWifiConnectRequest {
     uint32_t version;
     uint8_t country[2],reserved[2];
@@ -109,7 +126,7 @@ typedef struct NetworkWifiSessionInfo {
     uint32_t version,index,generation,state,tx_acked,rx_packets,error,reserved;
     uint8_t local_address[6];
     uint16_t rsn_bytes;
-    uint8_t rsn_ie[258],padding[2];
+    uint8_t rsn_ie[258],fallback_band,padding;
 } NetworkWifiSessionInfo;
 typedef struct NetworkWifiEapol {
     uint32_t version,generation,length,reserved;
@@ -118,6 +135,10 @@ typedef struct NetworkWifiEapol {
 #define NET_WIFI_BSS_INITIAL_JOIN 2u
 #define NET_WIFI_BSS_DECLINED 8u // temporary ranking hint for this network only
 #define NET_WIFI_BSS_RECENT 4u // advisory only, never grants join permission
+#define NET_WIFI_BSS_LAST_24 16u
+#define NET_WIFI_BSS_LAST_5 32u
+#define NET_WIFI_BSS_BAND_COOLDOWN 64u
+#define NET_WIFI_BSS_DROPPED_BAND 128u
 typedef struct NetworkWifiSelection {uint32_t version,index,generation,reserved;} NetworkWifiSelection;
 #define NET_WIFI_SCAN_VERSION 1u
 // Same layout. Opt in to a read-only first pass while state is BUSY.

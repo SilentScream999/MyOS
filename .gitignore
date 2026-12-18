@@ -11,6 +11,7 @@
 /user/screenshot.o
 /doom.elf
 wyzar-usb.img*
+/wyzar-usb-profiles.img*
 /wyzar-signed*.img
 *.dpapi
 *.pfx

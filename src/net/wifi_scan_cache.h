@@ -51,6 +51,34 @@ struct RecentAp {
         return ap.signal_dbm>=strongest-margin?recent:UINT32_MAX;
     }
 };
+// Count failures across mesh peers on the same band. Two failures within
+// one minute lower that band's rank for one minute from the latest failure.
+struct LinkedSurvey;
+struct BandFailures {
+    struct Entry {RecentAp peer{};unsigned count=0;};
+    Entry slots[8]{};
+    static constexpr uint64_t lifetime=60000;
+    static bool same_band(const Entry& e,const Bss& b){
+        return e.peer.same_network(b)&&(e.peer.channel>14)==(b.channel>14);
+    }
+    void record(const Bss& b,uint64_t now){
+        if(!b.initial_join_allowed||b.hidden||b.security!=Security::wpa2_ccmp||!b.ssid_length||b.ssid_length>32)return;
+        Entry* slot=&slots[0];
+        for(auto& e:slots){
+            if(same_band(e,b)){slot=&e;break;}
+            if(!e.count||e.peer.last_bound<slot->peer.last_bound)slot=&e;
+        }
+        slot->count=same_band(*slot,b)&&now-slot->peer.last_bound<lifetime?2:1;
+        slot->peer.remember(b,now);
+    }
+    void success(const Bss& b){for(auto& e:slots)if(same_band(e,b))e={};}
+    void expire(uint64_t now){for(auto& e:slots)if(now-e.peer.last_bound>=lifetime)e={};}
+    bool cooling(const Bss& b)const{
+        for(const auto& e:slots)if(e.count>=2&&same_band(e,b))return true;
+        return false;
+    }
+    unsigned fallback(const Bss& b,const LinkedSurvey& survey)const;
+};
 // Only numeric counts survive the retry. The peer identity is private to
 // the driver and expires independently of the successful AP preference.
 struct DeclineReport {
@@ -221,6 +249,37 @@ struct PeerHistory {
             if(i<table.count)mask|=1u<<i;
         }
         return mask;
+    }
+};
+inline unsigned BandFailures::fallback(const Bss& b,const LinkedSurvey& survey)const{
+    if(!cooling(b))return 0;
+    for(unsigned i=0;i<survey.count;++i){
+        const auto& row=survey.rows[i];
+        if(!(row.flags&NET_WIFI_BSS_INITIAL_JOIN)||row.security!=NET_WIFI_SECURITY_WPA2_CCMP||
+           row.ssid_length!=b.ssid_length||(row.channel>14)==(b.channel>14)||
+           row.signal_dbm>=0||row.signal_dbm< -76)continue;
+        unsigned j=0;while(j<row.ssid_length&&row.ssid[j]==b.ssid[j])++j;
+        if(j==row.ssid_length)return row.channel>14?WIFI_BAND_5:WIFI_BAND_24;
+    }
+    return 0;
+}
+// One exception to the transient peer penalty for the final pre-lease
+// survey. Keep the original failure history intact for later connections.
+struct SplitRetry {
+    RecentAp first{};
+    bool ready=false;
+    void start(const Bss& b,uint64_t now){
+        *this={};
+        if(b.signal_dbm>=-72&&b.signal_dbm<0)first.remember(b,now);
+    }
+    unsigned after_m2(const Bss& b,uint64_t now){
+        ready=first.same_network(b)&&!first.matches(b)&&
+              (first.channel>14)!=(b.channel>14)&&now-first.last_bound<BandFailures::lifetime;
+        return ready?(first.channel>14?WIFI_BAND_5:WIFI_BAND_24):0;
+    }
+    bool permits(const Bss& b,unsigned retries,const BandFailures& bands)const{
+        return ready&&retries==2&&first.matches(b)&&first.channel==b.channel&&
+               b.initial_join_allowed&&b.signal_dbm>=-72&&b.signal_dbm<0&&!bands.cooling(b);
     }
 };
 struct Recovery {

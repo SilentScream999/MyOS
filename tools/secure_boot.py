@@ -37,12 +37,13 @@ def sign(tmp, binary, key, cert):
     return signed.read_bytes()
 
 
-def boot_files(tmp, key, cert):
+def boot_files(tmp, key=None, cert=None):
     files = {'boot/wyzar': (ROOT / 'wyzar').read_bytes(),
              'boot/initrd.tar': (ROOT / 'initrd.tar').read_bytes(),
              'boot/init.elf': (ROOT / 'build/init.elf').read_bytes()}
     config = ['timeout: 0', 'editor_enabled: no', 'hash_mismatch_panic: yes',
-              'serial: yes', '/WyzarOS', '    protocol: limine']
+              'quiet: yes' if key is None else 'serial: yes',
+              '/WyzarOS', '    protocol: limine']
     for path, data in files.items():
         field = 'path' if path == 'boot/wyzar' else 'module_path'
         config.append(f'    {field}: boot():/{path}#{blake2b(data).hexdigest()}')
@@ -52,6 +53,10 @@ def boot_files(tmp, key, cert):
     sp.run(['cc', '-O2', ROOT / 'limine/limine.c', '-o', tmp / 'limine'], check=True)
     sp.run([tmp / 'limine', 'enroll-config', loader,
             blake2b(files['limine.conf']).hexdigest()], check=True)
-    files[CHILD] = sign(tmp, loader, key, cert)
-    files[EFI] = sign(tmp, ROOT / 'build/wyzarboot.efi', key, cert)
+    if key is None:
+        files[CHILD] = loader.read_bytes()
+        files[EFI] = (ROOT / 'build/profiles.efi').read_bytes()
+    else:
+        files[CHILD] = sign(tmp, loader, key, cert)
+        files[EFI] = sign(tmp, ROOT / 'build/wyzarboot.efi', key, cert)
     return files

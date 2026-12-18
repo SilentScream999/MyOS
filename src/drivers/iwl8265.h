@@ -7,6 +7,7 @@
 #include "../net/iwl8265_scan.h"
 #include "../net/iwl8265_association.h"
 #include "../net/wifi_scan_cache.h"
+#include "../net/wifi_channel_history.h"
 #include "../net/wifi_session.h"
 #include "../net/wifi_data.h"
 #include "../fs/runtime_report.h"
@@ -17,6 +18,9 @@ namespace wifi {
 static const char* tpm_probe="unprobed transport";
 static const char* boot_security="unknown";
 static const char* boot_replay="unavailable";
+static const char* profile_key_status="unavailable (session only)";
+static const char* profile_boot="not checked";
+static unsigned profile_pid=0,profile_epoch=0,boot_profile_pid=0;
 static tpm_inventory::Interface tpm_interface=tpm_inventory::absent;
 static bool disabled=false;
 namespace fw=net::iwl8265::fw;
@@ -48,6 +52,39 @@ static association::FailureHistory failures{};
 static sc::CountryMismatch last_mismatch{};
 static net::wifi::ScanCache scan_cache;
 static net::wifi::PeerHistory recent_aps,failed_aps;
+static WifiSavedRow saved_bands[WIFI_PROFILE_LIMIT]{};
+static WifiSavedRow launch_hint{},scan_hint{};
+static void (*on_link_loss)(const NetworkWifiScanEntry&)=nullptr;
+using ChannelHistory=net::wifi::ChannelHistory;
+static net::wifi::BandFailures band_failures;
+static unsigned fallback_band=0;
+static net::wifi::SplitRetry split_retry{};
+static unsigned band_flags(const net::wifi::Bss& b){
+    if(!b.initial_join_allowed||b.hidden||b.security!=net::wifi::Security::wpa2_ccmp||
+       !b.ssid_length||b.ssid_length>32)return 0;
+    unsigned flags=band_failures.cooling(b)?NET_WIFI_BSS_BAND_COOLDOWN:0;
+    for(const auto& r:saved_bands)if(ChannelHistory::matches(r,b)){
+        if(ChannelHistory::dropped(r.history)==(b.channel>14?WIFI_BAND_5:WIFI_BAND_24)){
+            for(unsigned i=0;i<scan_cache.table.count;++i){
+                const auto& alt=scan_cache.table.entries[i];
+                if(alt.initial_join_allowed&&(alt.channel>14)!=(b.channel>14)&&
+                   alt.signal_dbm>=-72&&alt.signal_dbm<0&&!failed_aps.matches(alt)&&
+                   !band_failures.cooling(alt)&&ChannelHistory::matches(r,alt)){
+                    flags|=NET_WIFI_BSS_DROPPED_BAND;break;
+                }
+            }
+        }
+        break;
+    }
+    for(const auto& p:recent_aps.slots)if(p.same_network(b))
+        return flags|(p.channel>14?NET_WIFI_BSS_LAST_5:NET_WIFI_BSS_LAST_24);
+    for(const auto& r:saved_bands){
+        if(!r.band||r.length!=b.ssid_length)continue;
+        unsigned j=0;while(j<r.length&&r.ssid[j]==b.ssid[j])++j;
+        if(j==r.length)return flags|(r.band==WIFI_BAND_5?NET_WIFI_BSS_LAST_5:NET_WIFI_BSS_LAST_24);
+    }
+    return flags;
+}
 static net::wifi::Recovery recovery;
 static net::wifi::LinkedSurvey linked_rows;
 static net::wifi::ConnectionTimes times;
@@ -108,11 +145,13 @@ __attribute__((noinline)) static void publish_report(){
     fw::BootResult boot;nv::Summary nvm;rt::Summary runtime;sc::Summary scan;association::Summary assoc;bool with_nvm,with_runtime,with_scan,with_survey,with_association,with_handshake;
     unsigned security_state,security_rx,security_tx;bool security_confirmed;
     NetworkWifiDataInfo data_status;bool with_network;association::FailureHistory history;sc::CountryMismatch mismatch;net::wifi::DeclineReport decline;net::wifi::ConnectionTimes timing;net::wifi::Recovery retry;
-    net::DhcpCounts counts{};bool with_connection;unsigned epoch;
+    net::DhcpCounts counts{};bool with_connection;unsigned epoch,start_channel,avoid_band;
     // Capture a single attempt under one lock, including its DHCP counters.
     {
         IrqSpinGuard guard(boot_lock);
         boot=firmware_result;nvm=nvm_summary;runtime=runtime_summary;scan=scan_summary;assoc=association_summary;
+        start_channel=focused_scan?ChannelHistory::last5(scan_hint.history):0;
+        avoid_band=ChannelHistory::dropped(scan_hint.history);
         with_nvm=requested_nvm;with_runtime=requested_runtime;with_scan=requested_scan;
         with_survey=requested_survey;with_association=requested_association;with_handshake=requested_handshake;
         security_state=session.state;security_rx=session.received;security_tx=session.acked;security_confirmed=session.confirmed;
@@ -124,7 +163,9 @@ __attribute__((noinline)) static void publish_report(){
     auto hex=[&](uint32_t value,unsigned digits){const char* alphabet="0123456789abcdef";
         for(unsigned i=digits;i;--i){char part[2]={alphabet[(value>>((i-1)*4))&15],0};append(part);}};
     append("Wyzar Wi-Fi bring-up v1\nRegister values are a boot snapshot; connection fields update at checkpoints.\n");
-    append("TPM2 interface: ");append(tpm_inventory::name(tpm_interface));append(" (credentials in RAM only)\n");
+    append("TPM2 interface: ");append(tpm_inventory::name(tpm_interface));append("\n");
+    append("Wi-Fi profile key: ");append(profile_key_status);append("\n");
+    append("Saved Wi-Fi at startup: ");append(profile_boot);append("  Attempt (hex): ");hex(profile_epoch,8);append("\n");
     append("TPM2 capabilities: ");append(tpm_probe);append("\n");
     append("Secure Boot: ");append(boot_security);append("\n");
     append("UEFI event log: ");append(boot_replay);append("\n");
@@ -216,6 +257,10 @@ __attribute__((noinline)) static void publish_report(){
                 auto band=[&](unsigned ch){append(!ch?"pending":ch>14?"5 GHz":"2.4 GHz");};
                 append("  Band: ");band(retry.from);append(" -> ");band(retry.to);
                 append("  Recovery to lease (ms): ");duration(retry.since,retry.bound);
+            }
+            if(start_channel||avoid_band){
+                append("\nSaved first channel: ");if(start_channel)decimal(start_channel);else append("none");
+                append("  Previous link loss: ");append(!avoid_band?"none":avoid_band==WIFI_BAND_5?"5 GHz":"2.4 GHz");
             }
         }
         if(decline.attempt){
@@ -320,6 +365,8 @@ __attribute__((noinline)) static void publish_report(){
                 append("\nAuthentication/association: ");append(assoc.authenticated?"yes/":"no/");append(assoc.associated?"yes":"no");
                 append("\nAP auth/assoc status and AID (hex): ");hex(assoc.auth_status,4);append("/");hex(assoc.assoc_status,4);append("/");hex(assoc.aid,4);
                 append("\nManagement TX count/last TX status (hex): ");hex(assoc.tx_packets,4);append("/");hex(assoc.tx_status,4);
+                append("\nAuthentication antenna retry: ");append(assoc.auth_antenna_retry?"yes":"no");
+                append("\nAuthentication reply retry: ");append(assoc.auth_reply_retry?"yes":"no");
                 append("\nData retry losses/last status (hex): ");hex(assoc.data_losses,4);append("/");hex(assoc.last_loss_status,4);
                 if(assoc.late_completions){append("\nLate data TX completions (hex): ");hex(assoc.late_completions,4);}
                 if(with_handshake){append("\nWPA2 session state/EAPOL RX/TX (hex): ");hex(security_state,2);append("/");hex(security_rx,4);append("/");hex(security_tx,4);append("\nOwner confirmed WPA2 key installation: ");append(security_confirmed?"yes":"no");}
@@ -393,7 +440,12 @@ static int64_t scan_results(uint32_t pid,NetworkWifiScanQuery& query){
     if(!rc&&requested_connection&&query.state==NET_WIFI_SCAN_READY&&query.index<32&&(recent_mask&(1u<<query.index))&&
        (query.entry.flags&NET_WIFI_BSS_INITIAL_JOIN))query.entry.flags|=NET_WIFI_BSS_RECENT;
     if(!rc&&requested_connection&&query.state==NET_WIFI_SCAN_READY&&query.index<scan_cache.table.count&&
-       failed_aps.matches(scan_cache.table.entries[query.index]))query.entry.flags|=NET_WIFI_BSS_DECLINED;
+       (query.entry.flags&NET_WIFI_BSS_INITIAL_JOIN)){
+        const auto& b=scan_cache.table.entries[query.index];
+        if(failed_aps.matches(b)&&!split_retry.permits(b,recovery.retries,band_failures))
+            query.entry.flags|=NET_WIFI_BSS_DECLINED;
+        query.entry.flags|=band_flags(b);
+    }
     return rc;
 }
 static int64_t choose_target(uint32_t pid,const NetworkWifiSelection& request){
@@ -419,7 +471,9 @@ static int64_t public_status(NetworkWifiStatus& output,bool* address_ready=nullp
     // handshake. Show this phase even while the private session is SELECTING.
     if(busy&&picker_epoch&&requested_connection&&output.state==NET_WIFI_SESSION_SELECTING)
         output.state=picker_epoch==session.generation?NET_WIFI_SESSION_RUNNING:NET_WIFI_SESSION_RECONNECTING;
-    if(caller!=session.owner&&recovery_pending()){
+    if(profile_pid&&caller!=profile_pid&&wifi_owner_alive(profile_pid)){
+        output.busy=1;output.state=NET_WIFI_SESSION_RUNNING;
+    }else if(caller!=session.owner&&recovery_pending()){
         output.busy=1;output.state=NET_WIFI_SESSION_RECONNECTING;
     }else if(picker_epoch&&!busy&&session.state==NET_WIFI_SESSION_RECONNECTING)
         output.state=NET_WIFI_SESSION_FAILED;
@@ -432,7 +486,7 @@ static int64_t public_status(NetworkWifiStatus& output,bool* address_ready=nullp
     return 0;
 }
 static int64_t disconnect(){IrqSpinGuard guard(boot_lock);
-    switch_pid=0;picker_epoch=0;target_hint={};
+    profile_pid=0;switch_pid=0;picker_epoch=0;target_hint={};
     if(requested_connection){
         // Explicit disconnect/Ethernet intent supersedes both an active job
         // and an owner's delayed RAM-only retry, under the same epoch lock.
@@ -445,7 +499,7 @@ static void set_enabled(bool enabled){
     IrqSpinGuard guard(boot_lock);
     if(disabled==!enabled||!found)return;
     disabled=!enabled;
-    if(disabled){linked_rows={};declined_ap.peer.clear();recent_aps={};failed_aps={};recent_mask=0;disconnect();} // Recursive boot lock covers cancellation and epoch invalidation.
+    if(disabled){linked_rows={};declined_ap.peer.clear();recent_aps={};failed_aps={};band_failures={};split_retry={};recent_mask=0;disconnect();}
 }
 static int64_t reconnect(){IrqSpinGuard guard(boot_lock);if(disabled||!busy||!requested_connection||!connected)return -3;reconnect_requested=stop_requested=true;return 0;}
 static int64_t stop_association(uint32_t pid){IrqSpinGuard guard(boot_lock);
@@ -457,10 +511,11 @@ __attribute__((noinline)) static int64_t session_control(uint32_t pid,uint64_t a
     if(action==NET_WIFI_HANDSHAKE_DONE)return requested_handshake?session.done(pid):-3;
     if(action==NET_WIFI_SESSION_GET){
         NetworkWifiSessionInfo info;net::copy(&info,buffer,sizeof(info));
-        if(info.version!=1||info.reserved||info.padding[0]||info.padding[1])return -1;
+        if(info.version!=1||info.reserved||info.padding||info.fallback_band)return -1;
         int access=session.allowed(pid,info.generation);if(access)return access;
         unsigned index=info.index;info={};info.version=1;info.index=index;info.generation=session.generation;info.state=session.state;
         info.tx_acked=session.acked;info.rx_packets=session.received;info.error=session.error;
+        if(session.state==NET_WIFI_SESSION_RECONNECTING)info.fallback_band=fallback_band;
         if(session.state==NET_WIFI_SESSION_SELECTING||session.state==NET_WIFI_SESSION_RUNNING||session.state==NET_WIFI_SESSION_NETWORKING){
             if(scan_cache.state!=NET_WIFI_SCAN_READY)return -2;
             if(index>=scan_cache.table.count)return -1;
@@ -490,7 +545,7 @@ __attribute__((noinline)) static int64_t data_control(uint32_t pid,uint64_t acti
     if((action==NET_WIFI_ETH_GET||action==NET_WIFI_AIR_GET)&&result>=0)net::copy(buffer,&data_transfer,sizeof(data_transfer));
     net::wifi::private_clear(&data_transfer,sizeof(data_transfer));return result;
 }
-__attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bool with_runtime=false,bool with_scan=false,uint32_t owner=0,bool with_survey=false,bool with_association=false,bool with_handshake=false,bool with_network=false,bool with_connection=false,uint32_t expected_generation=0,bool automatic=false){
+__attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bool with_runtime=false,bool with_scan=false,uint32_t owner=0,bool with_survey=false,bool with_association=false,bool with_handshake=false,bool with_network=false,bool with_connection=false,uint32_t expected_generation=0,bool automatic=false,bool saved_start=false){
     with_network|=with_connection;
     with_handshake|=with_network;
     with_association|=with_handshake;
@@ -498,6 +553,9 @@ __attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bo
     with_scan|=with_survey;
     with_runtime|=with_scan;with_nvm|=with_runtime;
     {IrqSpinGuard guard(boot_lock);
+        if(profile_pid&&!wifi_owner_alive(profile_pid))profile_pid=0;
+        if(saved_start&&(!profile_pid||profile_pid!=owner))return -6;
+        if(profile_pid&&profile_pid!=owner)return -2;
         if(switch_pid&&!wifi_owner_alive(switch_pid))switch_pid=0;
         bool switching=automatic&&switch_pid&&owner==switch_pid;
         if(switch_pid&&!switching)return -6;
@@ -519,15 +577,26 @@ __attribute__((noinline)) static int64_t request_firmware(bool with_nvm=false,bo
         declined_ap.expire(g_tick_count);
         recent_aps.expire(g_tick_count,net::wifi::RecentAp::lifetime_ms);
         failed_aps.expire(g_tick_count,net::wifi::DeclinedAp::lifetime_ms);
+        band_failures.expire(g_tick_count);fallback_band=0;
         failures.begin(automatic&&!switching);
         recovery.begin(automatic&&!switching,target_hint.channel,g_tick_count);
+        if(!recovery.retries||recovery.retries>2)split_retry={};
         recent_mask=0;chosen_live_index=UINT32_MAX;
         times={};times.started=g_tick_count;
         switch_start=switching;focused_scan=automatic&&target_hint.ssid_length;
+        scan_hint=saved_start?launch_hint:WifiSavedRow{};
         retry_after_decline=automatic&&!switching&&session.error==fw::auth_declined;
         if(with_scan)scan_cache.begin(owner);else scan_cache.release();
         if(with_handshake){session.begin(owner,scan_cache.generation);session.persistent=with_connection;}
+        if(profile_pid&&profile_pid==owner){
+            // Reserve the radio through the gap before a bounded AP retry,
+            // just as for a manual handoff. The popup must wait for the owner.
+            picker_epoch=session.generation;picker_pid=0;profile_pid=0;
+            if(owner==boot_profile_pid)profile_epoch=picker_epoch;
+        }
         if(focused_scan)scan_cache.prefer(target_hint);
+        if(saved_start&&ChannelHistory::last5(scan_hint.history)&&ChannelHistory::dropped(scan_hint.history)!=WIFI_BAND_5)
+            focused_scan=true;
         if(switching)switch_pid=0;
         if(retry_after_decline)last_decline.retry=session.generation;
         attempted=pending=busy=true;firmware_result={};firmware_result.stage=fw::queued;
@@ -555,10 +624,11 @@ static bool run_connected(AssociationTrial& trial){
             if(counts.acks&&!times.ack)times.ack=g_tick_count;
             data_pipe.info.dhcp_state=state.dhcp_state;data_pipe.info.flags=3|state.flags;}
         if(state.flags&NET_WIFI_DATA_DHCP_BOUND){IrqSpinGuard guard(boot_lock);if(!times.bound){
-            times.bound=g_tick_count;recovery.leased(g_tick_count);
+            times.bound=g_tick_count;recovery.leased(g_tick_count);split_retry={};
             if(!disabled&&!stop_requested&&chosen_live_index<scan_cache.table.count){
                 const auto& ap=scan_cache.table.entries[chosen_live_index];
                 failed_aps.forget(ap);recent_aps.record(ap,g_tick_count,true);
+                band_failures.success(ap);
             }
         }}
         if(last_flags!=state.flags||last_dhcp!=state.dhcp_state){last_flags=state.flags;last_dhcp=state.dhcp_state;publish_report();}
@@ -715,7 +785,17 @@ static void service(){
                 IrqSpinGuard guard(boot_lock);
                 auto& plan=trial.scanner;
                 plan.focused=focused_scan;
-                if(focused_scan){
+                if(focused_scan&&scan_hint.length){
+                    plan.prioritize(ChannelHistory::last5(scan_hint.history));
+                }else if(focused_scan&&recovery.retries){
+                    if(split_retry.ready&&recovery.retries==2)plan.prioritize(split_retry.first.channel);
+                    unsigned known5=0;
+                    for(const auto& r:saved_bands)if(ChannelHistory::matches(r,target_hint)&&ChannelHistory::dropped(r.history)!=WIFI_BAND_5)
+                        known5=ChannelHistory::last5(r.history);
+                    ChannelHistory::recovery(plan,linked_rows,target_hint,known5);
+                    if(plan.priority_count<2)
+                        for(unsigned channel:linked_rows.beacon_channels)plan.prioritize(channel);
+                }else if(focused_scan){
                     for(const auto& p:recent_aps.slots){
                         if(!p.length||p.length!=target_hint.ssid_length)continue;
                         unsigned j=0;while(j<p.length&&p.ssid[j]==target_hint.ssid[j])++j;
@@ -735,9 +815,18 @@ static void service(){
                 IrqSpinGuard guard(boot_lock);
                 // Give a recently successful mesh peer the remaining passes
                 // to appear before accepting a different early result.
-                if(stop_requested||failed_aps.matches(b))return false;
-                if(!scan_cache.preferred_length)return recent_aps.matches(b)&&b.signal_dbm>=-72;
+                if(stop_requested||band_failures.cooling(b)||
+                   (failed_aps.matches(b)&&!split_retry.permits(b,recovery.retries,band_failures)))return false;
+                if(scan_hint.length){
+                    NetworkWifiScanEntry row{};net::wifi::ScanCache::describe(b,row);
+                    return ChannelHistory::first_choice(scan_hint,row);
+                }
+                if(!scan_cache.preferred_length)return recent_aps.matches(b)&&b.channel>14&&b.signal_dbm>=-67;
                 if(!scan_cache.matches(b))return false;
+                if(recovery.retries)return b.signal_dbm>=-72&&b.signal_dbm<0;
+                // A focused pass may have heard only the previous 2.4 GHz
+                // channel. Allow the wider survey to find a usable 5 GHz peer.
+                if(b.channel<=14)return false;
                 for(const auto& p:recent_aps.slots)if(p.same_network(b))return p.matches(b);
                 return true;
             };
@@ -755,6 +844,7 @@ static void service(){
         else{fw::Bootstrap<PciConfigAccess,BootAccess> boot(pci,access,selected,firmware,memory,dma);next=boot.run();}
         if(dma&&!next.dma_exposed){free_phys_pages(dma,pages);dma=0;dma_capacity=0;}
         if(requested_network)data_protocol.clear();
+        NetworkWifiScanEntry dropped{};
         {IrqSpinGuard guard(boot_lock);firmware_result=next;nvm_summary=summary;runtime_summary=runtime;scan_summary=scanned;association_summary=associated;
             if(requested_connection&&!disabled&&!stop_requested&&next.error==fw::auth_declined&&
                chosen_live_index<scan_cache.table.count){
@@ -779,21 +869,37 @@ static void service(){
                chosen_live_index==UINT32_MAX&&picker_epoch)session.error=fw::auth_declined;
             bool link_lost=associated.associated&&(next.error==fw::peer_deauthenticated||
                 next.error==fw::peer_disassociated||next.error==fw::live_tx_timeout||next.error==fw::beacon_timeout);
+            bool retry_auth=associated.retry_auth_disconnect(next)||associated.retry_auth_timeout(next);
             if(requested_connection&&!stop_requested&&!disabled&&chosen_live_index<scan_cache.table.count&&
                (link_lost||next.error==fw::association_transmit||next.error==fw::auth_declined||
-                associated.retry_auth_disconnect(next)))
-                failed_aps.record(scan_cache.table.entries[chosen_live_index],g_tick_count,false);
+                retry_auth)){
+                const auto& failed=scan_cache.table.entries[chosen_live_index];
+                if(link_lost&&times.bound&&!sleeping&&!reconnect_requested&&next.dma_disabled)
+                    net::wifi::ScanCache::describe(failed,dropped);
+                failed_aps.record(failed,g_tick_count,false);
+                band_failures.record(failed,g_tick_count);
+                fallback_band=band_failures.fallback(failed,linked_rows);
+                if(!recovery.retries&&associated.retry_auth_disconnect(next))
+                    split_retry.start(failed,g_tick_count);
+                if(recovery.retries==1&&!times.bound&&next.dma_disabled&&
+                   next.error==fw::peer_disassociated&&associated.disconnect_reason==1&&
+                   associated.join.lost_after_m2()){
+                    unsigned alternate=split_retry.after_m2(failed,g_tick_count);
+                    if(alternate)fallback_band=alternate;
+                }
+            }
             // A disassociation during authentication can precede the first
             // association response. Let the service retry without blacklisting
             // the only usable AP on a single-AP network.
             if(requested_connection&&next.dma_disabled&&(reconnect_requested||
                 (!stop_requested&&!disabled&&(next.error==fw::association_transmit||next.error==fw::auth_declined||
-                                             link_lost||associated.retry_auth_disconnect(next))))){
+                                             link_lost||retry_auth)))){
                 recovery.stopped(target_hint.channel,g_tick_count);
                 session.state=NET_WIFI_SESSION_RECONNECTING;
             }
             if(with_scan){scan_cache.finish(next.stage==fw::passed&&next.dma_disabled&&scanned.complete);if(!scan_owner_alive())scan_cache.release();}
             busy=false;}
+        if(dropped.channel&&on_link_loss)on_link_loss(dropped);
         publish_report();print((char*)(next.stage==fw::passed?(requested_connection?"Wi-Fi: connection stopped; deauthenticated; DMA stopped":requested_network?"Wi-Fi: encrypted DHCP/ARP trial passed; deauthenticated; DMA stopped":requested_handshake?"Wi-Fi: WPA2 handshake trial passed; deauthenticated; DMA stopped":with_association?"Wi-Fi: association trial passed; deauthenticated; DMA stopped; WPA2 link not started":with_scan?"Wi-Fi: passive scan complete; DMA stopped; use net wifi networks":with_runtime?"Wi-Fi: runtime checkpoint passed; DMA stopped":with_nvm?"Wi-Fi: NVM checkpoint passed; DMA stopped":"Wi-Fi: INIT firmware ALIVE; DMA stopped"):
             "Wi-Fi: checkpoint failed; see /run/wifi.txt"));
     }

@@ -457,8 +457,10 @@ __attribute__((noinline)) static int64_t control(uint64_t action,uint64_t buffer
         if(bytes!=sizeof(NetworkWifiConnectRequest)||!user_range(buffer,bytes,false))return -1;
         NetworkWifiConnectRequest request;net::copy(&request,(void*)buffer,sizeof(request));
         if(request.version!=1||request.country[0]!='C'||request.country[1]!='A'||request.reserved[0]||request.reserved[1]||
-           request.flags>NET_WIFI_CONNECT_REFRESH||(!request.flags&&request.generation)||(request.flags&&!request.generation))return -1;
-        return wifi::request_firmware(true,true,true,(uint32_t)g_current_task->pid,true,true,true,true,true,request.generation,request.flags==NET_WIFI_CONNECT_AUTO);
+           request.flags>NET_WIFI_CONNECT_SAVED)return -1;
+        bool saved=request.flags==NET_WIFI_CONNECT_SAVED;
+        if(bool(request.generation)!=bool(request.flags&&!saved))return -1;
+        return wifi::request_firmware(true,true,true,(uint32_t)g_current_task->pid,true,true,true,true,true,request.generation,request.flags==NET_WIFI_CONNECT_AUTO,saved);
     }
     if(action==NET_WIFI_RUNTIME||action==NET_WIFI_SCAN||action==NET_WIFI_SURVEY||action==NET_WIFI_ASSOCIATE||action==NET_WIFI_HANDSHAKE||action==NET_WIFI_NETWORK_TRIAL){
         if(bytes!=sizeof(NetworkWifiRuntimeRequest)||!user_range(buffer,bytes,false))return -1;

@@ -5,6 +5,7 @@
 #include "src/arch/tpm_capability.h"
 #include "src/arch/tpm_handoff.h"
 #include "src/arch/tpm_replay.h"
+#include "src/arch/wifi_tpm_key.h"
 extern "C" int mbedtls_sha1(const uint8_t*,size_t,uint8_t*);
 extern "C" int mbedtls_sha256(const uint8_t*,size_t,uint8_t*,int);
 extern "C" void* memcpy(void* d,const void* s,size_t n){
@@ -115,6 +116,7 @@ static tpm_handoff::Replay replay(Boot* b,Tcg2* t,uint32_t formats,unsigned alg,
     return malformed;
 }
 struct Report {
+    uint8_t pcr4[32]{};
     tpm_handoff::Replay replay_state=tpm_handoff::unchecked;
     tpm_handoff::Result result=tpm_handoff::unavailable;
     tpm_capability::Banks banks{};
@@ -125,7 +127,7 @@ struct Report {
     const char* prior="unavailable";
     const char* selection="unavailable";
 };
-const char* check(Boot* boot,Report& report){
+const char* check(Boot* boot,Report& report,tpm_handoff::Record* vault=nullptr,const Report* before=nullptr,bool snapshot=false){
     Guid protocol{0x607f766c,0x7455,0x42be,{0x93,0x0b,0xe4,0xd7,0x6d,0xb2,0x72,0x0f}};
     void* interface=nullptr;
     if(boot->locate(&protocol,nullptr,&interface)||!interface)return "TCG2 protocol unavailable";
@@ -165,7 +167,28 @@ const char* check(Boot* boot,Report& report){
     else{
         report.selection=read_status(bank);
         report.result=bank==Bank::sha256?tpm_handoff::sha256:tpm_handoff::sha1;
+        unsigned width=bank==Bank::sha256?32:20;
+        memcpy(report.pcr4,reply+32+width,width);
+        // Don't snapshot the UEFI event log before LoadImage. On some
+        // firmware the first GetEventLog freezes the returned log.
+        if(snapshot)return status;
         report.replay_state=replay(boot,tpm,fw.logs,unsigned(bank),reply+30);
+#ifdef WYZAR_PROFILES
+        if(vault&&report.replay_state==tpm_handoff::matched){
+            vault->key_error=1;
+            if(!before||before->result!=report.result||
+               tpm_replay::equal(before->pcr4,report.pcr4,width))return status;
+            vault->key_error=2;
+            uint8_t random[]={128,1,0,0,0,12,0,0,1,0x7b,0,32};
+            if(!tpm->submit(tpm,sizeof(random),random,sizeof(reply),reply)&&be32(reply+2)==44&&
+               !be32(reply+6)&&!reply[10]&&reply[11]==32){
+                vault->has_key=wifi_tpm::derive([&](auto q,unsigned n,auto r,unsigned cap){
+                    return !tpm->submit(tpm,n,q,cap,r);
+                },unsigned(bank),reply+12,vault->key,&vault->key_error);
+                if(vault->has_key)vault->key_error=0;
+            }
+        }
+#endif
     }
     return status;
 }
@@ -227,6 +250,10 @@ static Status load_child(void* image,Boot* b,void** child){
 }
 extern "C" Status efi_main(void* image,System* system){
     auto* b=system->boot;
+    Report before;
+#ifdef WYZAR_PROFILES
+    check(b,before,nullptr,nullptr,true);
+#endif
     void* child=nullptr;
     auto rc=load_child(image,b,&child);
     if(rc){
@@ -234,21 +261,25 @@ extern "C" Status efi_main(void* image,System* system){
         return rc;
     }
     Report report;
-    check(b,report);
+    tpm_handoff::Record record;
+    check(b,report,&record,&before);
     auto key=tpm_handoff::id;
     void* data=nullptr;
     bool installed=false;
     if(!b->pool(6,sizeof(tpm_handoff::Record),&data)){ // EfiRuntimeServicesData
-        tpm_handoff::Record record;
         record.result=report.result;
         record.replay=report.replay_state;
         record.secure=secure_boot(system->runtime);
         *(tpm_handoff::Record*)data=record;
         installed=!b->install(&key,data);
-        if(!installed)b->release(data);
+        if(!installed){wifi_tpm::wipe(data,sizeof(record));b->release(data);}
     }
+    wifi_tpm::wipe(&record,sizeof(record));
     rc=b->start(child,nullptr,nullptr);
-    if(installed&&!b->install(&key,nullptr))b->release(data);
+    if(installed){
+        wifi_tpm::wipe(data,sizeof(record));
+        if(!b->install(&key,nullptr))b->release(data);
+    }
     if(rc)print(system->output,"WyzarOS: could not start EFI/BOOT/LIMINE.EFI\r\n");
     return rc;
 }

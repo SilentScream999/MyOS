@@ -4,6 +4,7 @@
 #include "src/gui/wifi_picker.h"
 #include "src/gui/wifi_icon.h"
 #include "src/net/wifi_scan_cache.h"
+#include "src/net/wifi_channel_history.h"
 
 static void recent_mesh_selection(){
     using namespace net::wifi;
@@ -85,6 +86,14 @@ static void retry_preview(){
     auto& row=p.entries[0];row.security=NET_WIFI_SECURITY_WPA2_CCMP;
     row.ssid_length=1;row.ssid[0]='a';p.groups[0].representative=0;
     p.choose(0,0);
+    p.input(13,0);assert(!p.submit);
+    wm_has_profile=[](const uint8_t* s,unsigned n,unsigned* policy){*policy=WIFI_AUTOMATIC;return n==1&&s[0]=='a';};
+    p.choose(0,0);p.input(13,0);assert(p.remembered&&p.submit&&!p.length);
+    p.erase();p.choose(0,0);p.input('x',0);assert(!p.length&&p.using_saved());
+    p.change_password(0);p.input(13,0);assert(!p.submit&&!p.using_saved());
+    for(unsigned i=0;i<8;++i)p.input('x',1);
+    p.input(13,2);assert(p.submit&&p.length==8);
+    p.erase();wm_has_profile=nullptr;p.choose(0,0);
     for(unsigned i=0;i<8;++i)p.input('x',1);
     p.input(13,2);p.retry_scan();p.dismiss(3);
     assert(p.submit&&p.length==8&&p.selected==0&&p.preview&&p.scan_pending&&!p.owner&&p.retried);
@@ -138,7 +147,77 @@ static void tray_states(){
     }
     assert(!weak.disconnected);
 }
+static void band_policy(){
+    using namespace net::wifi;
+    ScanTable table{};table.count=3;
+    for(unsigned i=0;i<3;++i){
+        auto& b=table.entries[i];b.channel=i==0?10:i==1?40:44;b.ssid_length=3;
+        b.ssid[0]='a';b.ssid[2]='b';b.bssid[5]=i+1;b.security=Security::wpa2_ccmp;
+        b.signal_dbm=i==0?-58:i==1?-67:-72;b.hidden=false;b.initial_join_allowed=true;
+    }
+    NetworkWifiScanEntry rows[3]{};WifiNetworkGroup groups[3]{};
+    BandFailures history{};
+    auto pick=[&](unsigned flags){
+        for(unsigned i=0;i<3;++i){
+            const auto& b=table.entries[i];ScanCache::describe(b,rows[i]);rows[i].flags|=flags;
+            if(history.cooling(b))rows[i].flags|=NET_WIFI_BSS_BAND_COOLDOWN;
+        }
+        assert(wifi_network_groups(rows,3,groups,3)==1);return groups[0].connection_candidate;
+    };
+    auto& low=table.entries[0];auto& high=table.entries[1];auto& peer=table.entries[2];
+    assert(pick(0)==1&&pick(NET_WIFI_BSS_LAST_24)==0);
+    high.signal_dbm=-65;assert(pick(NET_WIFI_BSS_LAST_24)==1);
+    low.signal_dbm=-40;assert(pick(NET_WIFI_BSS_LAST_24)==1);
+    high.signal_dbm=0;assert(pick(NET_WIFI_BSS_LAST_5)==0);
+    low.signal_dbm=-58;
+    high.signal_dbm=-70;assert(pick(NET_WIFI_BSS_LAST_5)==1&&pick(0)==0);
+    high.signal_dbm=-72;assert(pick(NET_WIFI_BSS_LAST_5)==0);
+    high.signal_dbm=-54;peer.signal_dbm=-56;
+    SplitRetry split{};
+    split.start(high,100);
+    assert(!split.after_m2(peer,200));
+    low.ssid[0]='z';assert(!split.after_m2(low,300));low.ssid[0]='a';
+    assert(split.after_m2(low,400)==WIFI_BAND_5);
+    assert(split.permits(high,2,history)&&!split.permits(peer,2,history));
+    assert(!split.permits(high,1,history)&&!split.permits(high,3,history));
+    high.signal_dbm=-80;assert(!split.permits(high,2,history));high.signal_dbm=-54;
+    BandFailures cooling{};cooling.record(high,100);cooling.record(peer,200);
+    assert(!split.permits(high,2,cooling));
+    assert(!split.after_m2(low,60100));
+    LinkedSurvey survey{};survey.update(table,1,false);
+    struct Plan {
+        unsigned order[8]{},n=0;
+        void prioritize(unsigned ch){
+            for(unsigned i=0;i<n;++i)if(order[i]==ch)return;
+            order[n++]=ch;
+        }
+    } plan;
+    NetworkWifiScanEntry target{};ScanCache::describe(low,target);
+    ChannelHistory::recovery(plan,survey,target,44);
+    assert(plan.n==3&&plan.order[0]==44&&plan.order[1]==40&&plan.order[2]==10);
+    plan={};survey.rows[0].ssid[2]='x';
+    ChannelHistory::recovery(plan,survey,target,0);
+    assert(plan.n==2&&plan.order[0]==44&&plan.order[1]==10);
+    survey.rows[0].ssid[2]='b';
+    assert(pick(0)==1);
+    rows[1].flags|=NET_WIFI_BSS_DROPPED_BAND;rows[2].flags|=NET_WIFI_BSS_DROPPED_BAND;
+    assert(wifi_network_groups(rows,3,groups,3)==1&&groups[0].connection_candidate==0);
+    history.record(high,100);assert(!history.cooling(high));
+    history.record(peer,500);assert(history.cooling(high)&&!history.cooling(low));
+    assert(history.fallback(high,survey)==WIFI_BAND_24&&pick(NET_WIFI_BSS_LAST_5)==0);
+    assert(wifi_retry_on_band(rows,3,1,peer.bssid,false,WIFI_BAND_24)==0);
+    rows[0].signal_dbm=-85;
+    assert(wifi_retry_on_band(rows,3,1,peer.bssid,false,WIFI_BAND_24)==UINT32_MAX);
+    low.initial_join_allowed=false;assert(pick(0)==1);
+    high.ssid[2]='x';assert(!history.cooling(high));high.ssid[2]='b';
+    history.expire(60499);assert(history.cooling(high));
+    history.expire(60500);assert(!history.cooling(high));
+    low.initial_join_allowed=true;history.record(low,70000);history.record(low,71000);
+    assert(history.fallback(low,survey)==WIFI_BAND_5);
+    history.success(low);assert(!history.cooling(low));
+}
 int main(){
+    band_policy();
     tray_states();
     switch_survey();
     retry_preview();
