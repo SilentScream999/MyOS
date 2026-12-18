@@ -8,3 +8,7 @@ Portions of this software are copyright © 1996–2025 The FreeType Project
 The corresponding WyzarOS source tree includes the GLib sources, changes
 and relinking instructions in third_party/glib/WYZAR.md. The browser
 embeds Selawik from the system font package. See /share/fonts for its license.
+
+The GLib license also covers the GObject and GIO portions of this build.
+Generic signal marshalling uses libffi 3.4.8 (libffi-license.txt).
+Bidirectional text handling uses ICU4C 77.1 (icu-license.txt).
