@@ -11,3 +11,8 @@ by these units and the browser are included. See `user/browser/foundation.mk`
 for the configuration. External data files, legacy converters, normalization,
 break iteration, regular expressions, transliteration, collation and formatting
 are outside this configuration. GLib handles the normalization probe.
+
+On 2026-12-18 WebKit added the required ICU 77.1 declarations from
+source/common/unicode and source/i18n/unicode/ucsdet.h. The static
+guest still links only the existing ICU common subset. IDNA conversion,
+character-set detection and ICU break iteration remain unavailable.

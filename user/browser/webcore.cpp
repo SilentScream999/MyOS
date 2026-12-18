@@ -1,0 +1,108 @@
+// WyzarOS reader adapter for WebCore's streaming HTML tokenizer.
+#include "config.h"
+#include "HTMLTokenizer.h"
+#include <wtf/URL.h>
+#include "user/tls/http.h"
+#include <wtf/text/CString.h>
+#include "user/browser/tokens.h"
+
+using namespace WebCore;
+
+HTMLParserOptions::HTMLParserOptions()
+    : scriptingFlag(false), usePreHTML5ParserQuirks(false), enhancedSelect(false),
+      enhancedSelectQuirk(false), maximumDOMTreeDepth(0) { }
+
+// Without a DOM tree builder the reader chooses the tokenizer mode itself.
+// Do not parse apparent markup inside raw text or script data as links.
+static void selectState(HTMLTokenizer& parser, StringView name)
+{
+    if (name == "script"_s)
+        parser.setScriptDataState();
+    else if (name == "textarea"_s || name == "title"_s)
+        parser.setRCDATAState();
+    else if (name == "plaintext"_s)
+        parser.setPLAINTEXTState();
+    else if (name == "style"_s || name == "iframe"_s || name == "xmp"_s
+        || name == "noembed"_s || name == "noframes"_s)
+        parser.setRAWTEXTState();
+}
+
+// Apply the reader's transport restrictions before and after WebKit URL
+// normalization. Reject an authority that the two parsers interpret differently.
+extern "C" int reader_resolve(const char* base, const char* href, char* out)
+{
+    native_https::Url origin, expected, parsed;
+    char raw[2049];
+    if (!href || !out || !origin.parse(base) || strnlen(href, sizeof(raw)) == sizeof(raw)
+        || !native_https::resolve(origin, href, raw) || !expected.parse(raw))
+        return 0;
+    URL url { URL { String::fromUTF8(base) }, String::fromUTF8(href) };
+    if (!url.isValid() || url.hasCredentials() || !url.protocolIs("https"_s))
+        return 0;
+    auto bytes = url.viewWithoutFragmentIdentifier().utf8();
+    if (!parsed.parse(bytes.data()) || parsed.port != expected.port || strcmp(parsed.host, expected.host))
+        return 0;
+    return native_https::copy(out, sizeof(raw), bytes.data(), bytes.length());
+}
+
+static void emitText(ReaderSink& sink, std::span<const char16_t> text)
+{
+    // Keep the conversion buffer small and avoid splitting surrogate pairs.
+    while (!text.empty()) {
+        size_t n = std::min<size_t>(text.size(), 2048);
+        if (n < text.size() && U16_IS_LEAD(text[n - 1]))
+            --n;
+        auto bytes = StringView(text.first(n)).utf8();
+        sink.text(sink.page, bytes.data(), bytes.length());
+        text = text.subspan(n);
+    }
+}
+
+extern "C" int reader_parse(const char* html, int length, ReaderSink* sink)
+{
+    if (!html || !sink || !sink->tag || !sink->text || length < 0 || length > 512 * 1024)
+        return 0;
+    auto input = std::span(reinterpret_cast<const char8_t*>(html), static_cast<size_t>(length));
+    SegmentedString source(String::fromUTF8ReplacingInvalidSequences(input));
+    // A separate NUL segment signals EOF, distinct from embedded NULs.
+    source.append(String(std::span<const char>("", 1)));
+    source.close();
+    HTMLTokenizer parser;
+    while (auto token = parser.nextToken(source)) {
+        using Type = HTMLToken::Type;
+        auto type = token->type();
+        if (type == Type::EndOfFile)
+            return 1;
+        if (type == Type::Character) {
+            emitText(*sink, token->characters().span());
+            continue;
+        }
+        if (type != Type::StartTag && type != Type::EndTag)
+            continue;
+        StringView name(token->name().span());
+        bool end = type == Type::EndTag;
+        if (!end)
+            selectState(parser, name);
+        if (name.length() > 128)
+            continue;
+        CString href, alt;
+        bool sawHref = false, sawAlt = false;
+        if (!end) {
+            for (auto& attr : token->attributes()) {
+                StringView key(attr.name.span());
+                if (!sawHref && key == "href"_s) {
+                    sawHref = true;
+                    if (attr.value.size() <= 2048)
+                        href = StringView(attr.value.span()).utf8();
+                } else if (!sawAlt && key == "alt"_s) {
+                    sawAlt = true;
+                    if (attr.value.size() <= 4096)
+                        alt = StringView(attr.value.span()).utf8();
+                }
+            }
+        }
+        auto tag = name.utf8();
+        sink->tag(sink->page, tag.data(), href.data(), alt.data(), end);
+    }
+    return 0;
+}

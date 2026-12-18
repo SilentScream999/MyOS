@@ -16,6 +16,44 @@ extern "C" {
 int* __errno_location();
 void* malloc(size_t n){return parser_heap.allocate(n?n:1);}
 void free(void* p){parser_heap.release(p);}
+// Split an ordinary allocation at an aligned payload boundary. The aligned
+// block still has a real NativeHeap header so free and realloc work unchanged.
+int posix_memalign(void** out,size_t alignment,size_t n){
+    if(alignment<sizeof(void*)||(alignment&(alignment-1)))return 22;
+    using Block=decltype(parser_heap)::Block;
+    if(alignment<=alignof(Block)){
+        void* p=malloc(n);
+        if(!p)return 12;
+        *out=p;
+        return 0;
+    }
+    if(!n)n=1;
+    if(n>SIZE_MAX-alignment-sizeof(Block))return 12;
+    void* raw=malloc(n+alignment+sizeof(Block));
+    if(!raw)return 12;
+    auto* original=(Block*)raw-1;
+    uintptr_t addr=((uintptr_t)raw+sizeof(Block)+alignment-1)&~(alignment-1);
+    auto* aligned=(Block*)addr-1;
+    aligned->size=original->size-(addr-(uintptr_t)raw);
+    aligned->next=original->next;
+    aligned->free=false;
+    original->next=aligned;
+    original->size=addr-(uintptr_t)raw-sizeof(Block);
+    free(raw);
+    *out=(void*)addr;
+    return 0;
+}
+void* aligned_alloc(size_t alignment,size_t n){
+    void* p=nullptr;
+    int err=posix_memalign(&p,alignment,n);
+    if(err)*__errno_location()=err;
+    return p;
+}
+void* memrchr(const void* data,int c,size_t n){
+    auto bytes=static_cast<const unsigned char*>(data);
+    while(n)if(bytes[--n]==(unsigned char)c)return (void*)(bytes+n);
+    return nullptr;
+}
 void* calloc(size_t n,size_t size){
     if(size&&n>SIZE_MAX/size)return nullptr;
     auto p=malloc(n*size);
@@ -24,6 +62,11 @@ void* calloc(size_t n,size_t size){
 }
 double fabs(double x){return __builtin_fabs(x);}
 int abs(int x){return x<0?-x:x;}
+size_t strnlen(const char* s,size_t max){
+    size_t n=0;
+    while(n<max&&s[n])++n;
+    return n;
+}
 char* strrchr(const char* s,int c){
     const char* last=nullptr;
     do{if(*s==(char)c)last=s;}while(*s++);

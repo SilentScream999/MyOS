@@ -1,9 +1,29 @@
 // Out-of-line hooks for the GNU libstdc++ headers used by the WSL toolchain.
 // Link exclusively to Wyzar runtime symbols. No system libstdc++ or libpthread.
+#include <new>
 #include <thread>
 #include <condition_variable>
 #include <cstdlib>
 #include "user/native_platform.h"
+
+void* operator new(size_t n,std::align_val_t a){
+    if(auto p=aligned_alloc(static_cast<size_t>(a),n))return p;
+    abort();
+}
+void* operator new[](size_t n,std::align_val_t a){return ::operator new(n,a);}
+void operator delete(void* p,std::align_val_t) noexcept{free(p);}
+void operator delete[](void* p,std::align_val_t) noexcept{free(p);}
+void operator delete(void* p,size_t,std::align_val_t) noexcept{free(p);}
+void operator delete[](void* p,size_t,std::align_val_t) noexcept{free(p);}
+void* operator new(size_t n,const std::nothrow_t&) noexcept{return malloc(n?n:1);}
+void* operator new[](size_t n,const std::nothrow_t&) noexcept{return malloc(n?n:1);}
+void* operator new(size_t n,std::align_val_t a,const std::nothrow_t&) noexcept{
+    return aligned_alloc(static_cast<size_t>(a),n);
+}
+void* operator new[](size_t n,std::align_val_t a,const std::nothrow_t& tag) noexcept{
+    return ::operator new(n,a,tag);
+}
+const std::nothrow_t std::nothrow{};
 
 static_assert(sizeof(pthread_t)==8 && sizeof(pthread_mutex_t)>=16 &&
               alignof(pthread_mutex_t)>=8 && sizeof(pthread_cond_t)>=4);

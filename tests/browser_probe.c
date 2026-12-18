@@ -13,6 +13,7 @@
 #include "user/browser/media.h"
 #include "user/browser/engine.h"
 #include "user/browser/ipc.h"
+extern int webkit_probe(void);
 extern int foundation_probe(void);
 extern int glib_probe(void);
 
@@ -225,6 +226,8 @@ void _start(void){
     code=foundation_probe();
     if(code)finish(2000+code);
     browser_probe_result=0x80020000u|__LINE__;
+    code=webkit_probe();
+    if(code)finish(3000+code);
     ipc_probe();
     browser_runtime_shutdown();
     finish(1);

@@ -3,9 +3,19 @@
 ## Build and run
 
 Use the normal x86-64 WSL/Linux environment with Clang and C development
-headers. The browser and runtime probe also use GNU C++ headers, tested with
-libstdc++ 11. The browser, renderer and test executables link statically. The libraries
-are vendored and the build does not link Linux runtime binaries.
+headers. On this branch the browser is part of the normal OS build. Install
+its separate C++23 build tools once in a fresh checkout. On x86-64 Ubuntu
+22.04 WSL with curl and dpkg-deb, run `python3 tools/setup_webkit.py`.
+This verifies five pinned package hashes and extracts Clang 20.1.8 and
+GNU C++ 14 headers under `.storage-test/browser/toolchain`. No package
+installation or sudo is needed. For offline setup use `--cache DIR` with the
+five .deb files. An existing extracted toolchain can be selected with
+`WK_SDK=/path/to/toolchain/usr` on the make command line.
+
+The WebKit units share a C interface with the existing Clang 14 build.
+The original C++ thread adapter still uses GNU C++ 11 headers. The guest
+executables are static and use Wyzar's runtime. See [WebKit source and port
+notes](../third_party/webkit/WYZAR.md) for the build profile and limits.
 
 ```sh
 make -j6 browser-image
@@ -69,7 +79,7 @@ There is no browser-specific sandbox or account sign-in support.
 
 ## Runtime and mappings
 
-Browser 0.7 requires package ABI 44. Applications using IPC messages
+Browser 0.8 requires package ABI 44. Applications using IPC messages
 should declare ABI 43 and those using surface handoff need ABI 44. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
@@ -86,15 +96,18 @@ Yield, contended locks, condition waits, sleeps and joins can reschedule.
 CPU-bound code must yield explicitly. A blocking kernel call stalls the group.
 Monotonic waits have millisecond resolution. The scheduler sleeps the task
 when only timers can wake it. A worker can use 32 pthread keys, 32 emulated
-TLS variables aligned up to 16 bytes and 32 C++ thread-local destructors.
+TLS variables and 32 C++ thread-local destructors. Emulated TLS uses
+posix_memalign and honors over-aligned data. The guest exercises 64-byte
+thread-local alignment, 128-byte arrays and page-aligned reallocations.
 Detached stacks are reclaimed after switching to another stack.
 Use the headers and flags from `user/browser/ports.mk`, `probe.mk`,
 `engine.mk` and `foundation.mk`.
 
-The optional C++ adapter implements the GNU thread hooks needed for the
+The C++ adapter implements the GNU thread hooks needed for the
 probe, including join, mutexes, condition variables and steady-clock waits.
 The probe instantiates string, vector and atomic templates. It also tests
-Clang's `-femulated-tls`, global constructors, local static guards,
+aligned new and delete, nothrow allocation, Clang's `-femulated-tls`,
+global constructors, local static guards,
 detached workers and thread-local destruction. The runtime keeps up to
 128 exit handlers. Exceptions, RTTI, native ELF TLS and a complete standard library
 remain unsupported. Throwing allocation or thread-creation failure aborts
@@ -238,8 +251,14 @@ closure and process exit. The test programs stay out of the browser image.
 
 The app reuses the existing IPv4, DNS, socket, mbedTLS and HTTP framing code.
 The page sink keeps data private until a complete verified response arrives.
-The HTML tokenizer uses libxml2 2.15.4 SAX callbacks and denies external
-resources. Only offsets into bounded text and link storage survive parsing.
+WebCore's HTMLTokenizer consumes UTF-8 via WTF strings and a SegmentedString.
+The adapter feeds the existing reader callbacks and selects raw text modes
+for script, style, title and related tags. It rejects tags above 256 attributes
+and limits decoded href and alt values to 2048 and 4096 UTF-16 code units.
+Only offsets into bounded text and link storage survive parsing. Tokenization
+does not fetch external resources or execute scripts. Clicked links use
+WTF::URL with the native HTTPS checks. Both parsers must agree on the host
+and port. The native transport continues to handle redirects.
 For non-ASCII fragments, ICU resolves the order and direction of visual
 runs. The browser maps UTF-16 indices back to UTF-8 bytes before shaping
 each run with HarfBuzz. ASCII uses a single left-to-right run.
@@ -251,22 +270,29 @@ fails the page falls back to the system atlas. A private 8 MiB heap supplies
 the parser, font and decoder workspaces. Decoded pixels use separate mappings.
 
 The long-term target is [WPE WebKit](https://wpewebkit.org/about/architecture.html).
-The current reader is its own implementation. It does not run WebCore,
-JavaScriptCore or the WPE process model. Its libxml2 build only includes
-the HTML tokenizer configuration used here. WPE requires a broader build.
-The browser chrome, tab lifecycle and window input can be reused, but a WPE
-view should own its own page fetching, history, event delivery and rendering.
+Browser 0.8 compiles 39 translation units from WPE WebKit 2.54.5.
+`make webkit` builds the static subset and the two adapter objects. The
+reader uses WebCore tokenization and WTF URL parsing. Layout, history, page
+fetching and rendering remain Wyzar code. There is no DOM, CSS cascade,
+JavaScript VM or WebKit WebProcess yet.
+
+`make test-browser` runs the host reader tests against the legacy libxml2
+adapter and the production WebCore adapter. The latter also checks HTML5
+entities, raw text, malformed input, attribute limits and URL interpretation.
+The guest probe additionally tests atom interning, WebCore rectangle
+intersection, WebKit cache policy, CSS keyword lookup, JavaScriptCore lexer
+character handling and Yarr syntax checks.
+Yarr checks regular expression patterns without running JavaScript.
 
 The following audit covers the direct requirements visible in
 [OptionsWPE.cmake](https://github.com/WebKit/WebKit/blob/main/Source/cmake/OptionsWPE.cmake)
 and the [native ABI](../APIDocs/Syscalls.md). It is a starting inventory.
-A full transitive dependency graph depends on a pinned WebKit revision and
-port options. Run `python3 tools/browser_audit.py` to probe the native SDK.
+The full dependency graph still depends on the eventual WPE port options. Run `python3 tools/browser_audit.py` to probe the native SDK.
 A header check does not establish runtime compatibility.
 
 | Area | Gap and next test |
 | --- | --- |
-| Target runtime | Replace remaining host declarations with a complete target sysroot and extend C++ ABI coverage for the engine. |
+| Target runtime | Replace host declarations with a target sysroot and extend C++ ABI coverage as additional units are linked. |
 | Threads and mappings | Design preemption, address-space lifetime and TLB invalidation across CPUs before running workers in parallel. Keep JIT disabled. |
 | Process boundaries | Add kernel readiness notifications, handle passing, frame recycling and renderer crash recovery. |
 | Text and data | Add ICU break iteration and collation, fallback fonts and full libxml2. Add SQLite file locking and persistence separately. |
@@ -274,6 +300,5 @@ A header check does not establish runtime compatibility.
 | Rendering | Connect the software backend to a WebKit view, implement buffer exchange and extend GL dispatch and keyboard layout support as needed. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
-A full WPE build and live JavaScript, Gmail and streaming compatibility remain
-unverified. The target header probes show why compiling a host WPE binary
+A full WPE build, JavaScript, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
 would not test the native OS port.

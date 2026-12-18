@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <cstring>
+#include <new>
 #include <vector>
 #include <string>
 #include <atomic>
@@ -6,7 +9,7 @@
 #include <cstdint>
 
 // Link template instantiations without a Linux runtime or startup objects.
-static thread_local int local_number=73;
+alignas(64) static thread_local int local_number=73;
 static int constructed,destroyed;
 struct Marker {
     Marker(){++constructed;}
@@ -19,6 +22,17 @@ static void detached(){
 }
 extern "C" int cxx_thread_probe(){
     if(constructed!=1)return 0;
+    struct alignas(128) Wide { unsigned char data[128]; };
+    auto wide=new(std::nothrow) Wide[2];
+    if(!wide||reinterpret_cast<uintptr_t>(wide)%128)return 0;
+    delete[] wide;
+    void* p=nullptr;
+    if(posix_memalign(&p,24,32)!=22||p)return 0;
+    if(posix_memalign(&p,4096,45)||reinterpret_cast<uintptr_t>(p)%4096)return 0;
+    memset(p,33,45);
+    p=realloc(p,8192);
+    if(!p||static_cast<unsigned char*>(p)[44]!=33)return 0;
+    free(p);
     for(int i=0;i<40;++i){
         std::thread(detached).detach();
         std::this_thread::yield();
@@ -50,7 +64,7 @@ extern "C" int cxx_thread_probe(){
     return phase==2&&!worker.joinable()&&std::chrono::steady_clock::now()>=start+delay*2;
 }
 extern "C" int cxx_probe(int value,void (*handoff)()){
-    if(local_number!=73)return 0;
+    if(reinterpret_cast<uintptr_t>(&local_number)%64||local_number!=73)return 0;
     local_number=value;
     std::atomic<int> counter{0};
     std::vector<std::string> strings;

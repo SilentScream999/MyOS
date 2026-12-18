@@ -156,6 +156,8 @@ def main():
             elif result:
                 break
             time.sleep(.1)
+        if result>=3000:
+            raise AssertionError(f'Probe failed on tests/browser_webkit.cpp line {result-3000}')
         if result>=2000:
             raise AssertionError(f'Probe failed on tests/browser_foundation.c line {result-2000}')
         if result>=1000:
@@ -164,7 +166,7 @@ def main():
         assert exchanged, 'Missing GSocket TCP and UDP exchanges'
         assert udp_reply(capture,port), 'Missing scatter/gather UDP response on guest NIC'
         print('PASS: GSocket source, scatter/gather UDP frame and TCP listener echo')
-        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG/JPEG/WebP, SQLite, GLib, HarfBuzz, FreeType, GObject, GSocket, SoupSession, ICU, IPC, libwpe and remote rasterization')
+        print('PASS: mappings, workers, C++ lifetime and alignment, WebCore HTML, WTF URL, WebKit cache policy, CSS keywords, JSC lexer and Yarr, sockets, gzip, PNG/JPEG/WebP, SQLite, GLib, HarfBuzz, FreeType, GObject, GSocket, SoupSession, ICU, IPC, libwpe and remote rasterization')
     finally:
         try:
             q.capture('browser/runtime-end')

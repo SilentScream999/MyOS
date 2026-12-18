@@ -41,19 +41,21 @@ int __cxa_thread_atexit(void (*fn)(void*),void* obj,void* dso){
     self()->cleanup[self()->destructors++]=(Destructor){fn,obj};
     return 0;
 }
+extern int posix_memalign(void**,size_t,size_t);
 // Clang -femulated-tls, one lazily allocated copy per worker.
 typedef struct {size_t size,alignment,index;void* initial;} TlsVariable;
 void* __emutls_get_address(TlsVariable* var){
     static unsigned assigned;
     if(!var->index){
-        if(assigned==KEYS||var->alignment>16)abort();
+        if(assigned==KEYS)abort();
         var->index=++assigned;
     }
     void** cell=&self()->tls[var->index-1];
     if(!*cell){
-        *cell=calloc(1,var->size);
-        if(!*cell)abort();
+        size_t alignment=var->alignment<sizeof(void*)?sizeof(void*):var->alignment;
+        if(posix_memalign(cell,alignment,var->size))abort();
         if(var->initial)memcpy(*cell,var->initial,var->size);
+        else memset(*cell,0,var->size);
     }
     return *cell;
 }

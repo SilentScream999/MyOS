@@ -177,8 +177,7 @@ void history(int offset){
 }
 void reload(){if(owner==&tab())cancel();else if(tab().current().url[0])history(0);}
 bool linkUrl(int id,char (&out)[2049]){
-    native_https::Url base;
-    return id>0&&base.parse(tab().current().url)&&native_https::resolve(base,tab().doc.links+id,out);
+    return id>0&&reader_resolve(tab().current().url,tab().doc.links+id,out);
 }
 int cardY(){return top+visible()/2-48;}
 int pointed(int x,int y){

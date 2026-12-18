@@ -77,6 +77,25 @@ int main(){
     assert(page.load(boundary,sizeof(boundary),true));
     layout.build(page,3000,advance,measure);
     assert(layout.count==2&&layout.pieces[0].count==254&&layout.pieces[1].count==4);
+#ifdef TEST_WEBCORE
+    const char* fragment="<title>A &amp; B</title><script>let link='<a href=bad>bad</a>';</script>"
+                         "<a href='../doc?x&amp;y' href='bad'>&NotEqualTilde;!</a>";
+    assert(page.load(fragment,strlen(fragment)) && !strcmp(page.title,"A & B"));
+    assert(!strcmp(page.body,"\xe2\x89\x82\xcc\xb8!") && !strcmp(page.links+1,"../doc?x&y"));
+    const char* mixed="x\0y\r\n\xff\xf0\x9f\x8c\x90";
+    assert(page.load(mixed,10) && strstr(page.body,"y") && strstr(page.body,"\xf0\x9f\x8c\x90"));
+    char many[2048]="<p";
+    for(int i=0;i<256;++i)strcat(many," a");
+    strcat(many,">x");
+    assert(page.load(many,strlen(many)));
+    strcpy(many+strlen(many)-2," a>x");
+    assert(!page.load(many,strlen(many)));
+    assert(reader_resolve("https://example.org/a/b", "%2e%2E/c#fragment",out));
+    assert(!strcmp(out,"https://example.org/c"));
+    for(auto ref:blocked)assert(!reader_resolve("https://example.org/",ref,out));
+    assert(!reader_resolve("https://example.org/", "//0x7f000001/",out));
+    puts("PASS: WebCore entities, raw text, attribute limits and WebKit URL checks");
+#endif
     static char big[512*1024];memset(big,'x',sizeof(big));
     assert(page.load(big,sizeof(big))&&page.limited);
     layout.build(page,4,advance);assert(layout.limited);

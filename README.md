@@ -56,9 +56,10 @@ Image preparation and bounded PNG saving run outside the compositor.
 
 ## Build and run
 
-For browser development on `dev/browser`, use `make browser-image` to keep
-the main USB image separate. See [Browser](docs/BROWSER.md) for controls,
-QEMU checks and the WPE port assessment.
+On `dev/browser`, first run `python3 tools/setup_webkit.py` in x86-64 Ubuntu
+WSL to install the project-local C++23 compiler. Use `make browser-image`
+to keep the main USB image separate. See [Browser](docs/BROWSER.md) for
+build options, QEMU tests and the WebKit port status.
 
 Use WSL/Linux with `make`, a native `cc`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,
 `qemu-system-x86_64`, OVMF and e2fsprogs (`mke2fs`, `e2fsck`, `debugfs`).

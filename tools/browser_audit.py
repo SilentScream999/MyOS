@@ -53,6 +53,16 @@ for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/bro
     headers = subprocess.check_output(['readelf','-lW',elf],text=True,stderr=subprocess.PIPE)
     if undefined or re.search(r'^\s*(INTERP|DYNAMIC)\s',headers,re.M):
         sys.exit(f'Unexpected external dependencies in {elf.name}')
+    if elf.name in ('browser.elf', 'probe.elf'):
+        symbols = subprocess.check_output(['nm', '-C', elf], text=True)
+        required = ['WebCore::HTMLTokenizer::processToken(', 'WTF::URLParser::serializeIPv4(']
+        if elf.name == 'probe.elf':
+            required += ['JSC::Yarr::checkSyntax(', 'WebKit::calculateURLCacheDiskCapacity(',
+                         'WebCore::findCSSValueKeyword(', 'JSC::isNonLatin1WhiteSpace(']
+        for symbol in required:
+            if symbol not in symbols:
+                sys.exit(f'Missing WebKit code in {elf.name}: {symbol}')
+        print(f'PASS: WebKit symbols in {elf.name}')
     print(f'PASS: standalone {elf.name}, no interpreter, dynamic section or undefined symbols')
 if missing and '--require-all' in sys.argv:
     sys.exit('Target SDK is incomplete')
