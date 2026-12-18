@@ -248,7 +248,7 @@ static void pmm_zero(uint64_t phys,uint64_t bytes){
     }
 }
 
-uint64_t alloc_phys_page() {
+static uint64_t try_alloc_phys_page() {
     uint64_t phys=0;
     {
         PmmGuard guard;
@@ -271,6 +271,11 @@ uint64_t alloc_phys_page() {
         pmm_zero(phys,PAGE_SIZE);
         return phys;
     }
+    return 0;
+}
+
+uint64_t alloc_phys_page() {
+    if(uint64_t phys=try_alloc_phys_page())return phys;
     print((char*)"PMM: OUT OF MEMORY!");
     hcf();
     return 0;   // unreachable

@@ -768,6 +768,22 @@ static __attribute__((noinline)) uint64_t sys_dispatch_eject(uint64_t a1) {
 }
 
 #include "user_arena.h"
+#include "private_vm.h"
+static __attribute__((noinline)) int64_t sys_private_vm(uint64_t address,uint64_t bytes,uint64_t op){
+    auto* task=g_current_task;
+    if(!task||!task->owns_address_space||!task->cr3||
+       (read_cr3()&PTE_ADDR_MASK)!=task->cr3||!(rdmsr(MSR_EFER)&(1ull<<11)))return -38;
+    struct IO {
+        uint64_t cr3;
+        volatile uint64_t* table(uint64_t phys){return (volatile uint64_t*)(HHDM+phys);}
+        volatile uint64_t* root(){return table(cr3);}
+        uint64_t take(){return try_alloc_phys_page();}
+        void drop(uint64_t phys){free_phys_page(phys);}
+        void flush(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"memory");}
+        void checkpoint(){kernel_gate_checkpoint();}
+    } io{task->cr3};
+    return private_vm::control(io,address,bytes,op);
+}
 static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
     auto* task=g_current_task;
     if(!task||!task->owns_address_space||!task->cr3)return (uint64_t)-1;
@@ -804,6 +820,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_PLATFORM_CLOCK:return (uint64_t)platform_service::clock_control(a1,a2,a3);
         case SYS_SECURE_RANDOM:return (uint64_t)platform_service::random_control(a1,a2,a3);
         case SYS_USER_ALLOC:return sys_user_alloc(a1);
+        case SYS_PRIVATE_VM:return sys_private_vm(a1,a2,a3);
         case SYS_DESKTOP: {
             if(a2>START_STYLE_SET)return (uint64_t)-1;
             bool screenshot=g_current_task&&strcmp(g_current_task->executable,"/bin/screenshot.wiz")==0;
