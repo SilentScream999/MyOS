@@ -1,0 +1,4 @@
+#pragma once
+#define CAIRO_FEATURES_H 1
+#define CAIRO_HAS_IMAGE_SURFACE 1
+#define CAIRO_HAS_USER_FONT 1

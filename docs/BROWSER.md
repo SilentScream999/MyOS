@@ -13,6 +13,7 @@ make -j6 test-browser-runtime
 python3 tools/browser_audit.py
 make -j6 test-browser test-https test-user-memory test-physical-pages test-wiz
 python3 tests/qemu_browser_test.py
+python3 tests/qemu_browser_session.py
 python3 tests/qemu_browser_test.py --public
 python3 tests/qemu_tls_test.py
 ```
@@ -26,7 +27,11 @@ UTC virtual clock, confirm it inside the guest and launch `run /bin/browser.wiz`
 The optional public check visits example.org and the W3C historical website,
 follows a link, exercises Back, scrolls and closes a tab. It depends on live
 content and network access. Captures go in `.storage-test/browser/`.
-The TLS suite runs against local ephemeral certificates in a separate test ISO.
+The session test requires the OpenSSL CLI and relinks the browser with a
+temporary test root in a disposable ISO. It checks two GETs on one TLS
+connection, cookie scope and deletion, then a third GET on a new connection.
+Run the browser QEMU commands sequentially because they share a monitor.
+The separate TLS suite uses local ephemeral certificates.
 
 ## Using the browser
 
@@ -57,14 +62,14 @@ The reader limits displayed text to 192 KiB, link storage to 96 KiB,
 runs to 4096 and layout fragments to 8192. Page text uses UTF-8 and
 the bundled Selawik face. Missing glyphs use the font's replacement
 glyph. Browser controls and tab captions still use the ASCII system atlas.
-Text areas, password entry, cookies, scripts,
+Text areas, password entry, scripts,
 external styles, embedded media, inline images beyond alt text, in-page anchors and
 form submission are outside this version. Use public documents for testing.
 There is no browser-specific sandbox or account sign-in support.
 
 ## Runtime and mappings
 
-Browser 0.5 requires package ABI 42. Applications using IPC messages
+Browser 0.7 requires package ABI 44. Applications using IPC messages
 should declare ABI 43 and those using surface handoff need ABI 44. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
@@ -101,7 +106,8 @@ starts a ring-3 probe in QEMU, and reads its result from guest memory.
 The probe tests page permissions and reuse, joins, mutex contention,
 thread-local values, timers, gzip bounds and corruption, PNG, JPEG and WebP pixels,
 SQLite rollback, IPv4 parsing, nonblocking UDP, TCP listening, cancelled
-socket waits, session replacement, GLib event delivery, normalization,
+socket waits, session replacement, cookie handling, software GL scissoring,
+Cairo transparency and scaling, GLib event delivery, normalization,
 combining marks and clipped antialiased pixels. The probe never ships
 in the USB image. The restricted QEMU network forwards loopback UDP
 port 45462 and TCP port 45463 into the guest. The test checks the TCP
@@ -130,6 +136,7 @@ tokens 3 through 15 for context wakeups. Native sockets start at 16.
 | [SQLite](../third_party/sqlite/WYZAR.md) | Single-threaded, memory-only VFS exercised in the probe. Disk paths, dynamic extensions and WAL are disabled. Browser history is still tab-local. |
 | [GLib](../third_party/glib/WYZAR.md) | Selected core APIs for strings, Unicode, collections, threads, queues, timers and main contexts. The session advances requests on the default main context. |
 | [GObject and GIO](../third_party/glib/WYZAR.md) | GSocket, TCP connections, pollable streams, listeners, datagrams, object lifetime, signals, list models and cancellation. The reader writes HTTPS bodies through a fixed-capacity GMemoryOutputStream. |
+| [Software graphics and keyboard input](BROWSER_GRAPHICS.md) | Cairo image surfaces, Pixman blits, a small libepoxy dispatch table over PortableGL and libxkbcommon keysym conversion. |
 | [libwpe](../third_party/libwpe/WYZAR.md) | Software view backend for window events and frame notifications. |
 | [libffi](../third_party/libffi/WYZAR.md) | Static x86-64 call marshalling for GObject. No executable allocation. |
 | [ICU4C](../third_party/icu/WYZAR.md) | UTF-8 and UTF-16 conversion, case properties and bidirectional text runs from embedded Unicode tables. |
@@ -151,13 +158,37 @@ The browser reuses one SoupSession for direct HTTPS GETs. The Wyzar
 adapter queues up to eight messages and advances one at a time. The UI
 cancels the previous navigation and checks message identity before applying
 a completion. GTask and stream splicing deliver the response as GBytes.
-The session adapter uses Wyzar DNS and GSocket for IPv4 connections.
-GSocketConnection owns the descriptor. Its pollable input and output
-streams carry mbedTLS traffic. Download polls the descriptor, handles
-redirects and checks the clock, host and certificate chain. libsoup builds the request headers. Before a body
+The default GResolver routes IPv4 name lookups to Wyzar DNS. The browser
+uses the cancellable asynchronous path. A synchronous caller can drive a
+private main context. One native lookup can run at a time. IPv6, reverse
+DNS and arbitrary record queries are unavailable.
+
+GSocketConnection owns the descriptor. The static GTlsBackend creates
+GTlsClientConnection streams over the pollable TCP streams. The client
+uses mbedTLS with the bundled CA roots, hostname checks and confirmed UTC.
+The reader advances the nonblocking handshake from its event loop.
+The backend also implements GTask handshake completion. Client certificates,
+custom trust databases and TLS servers are outside the port.
+Download polls the descriptor and handles redirects. libsoup builds the
+request headers. Before a body
 or redirect is accepted, the existing strict parser and libsoup must agree
 on status, framing and any declared length. The separate download tool
 continues to use its native transport. There is no proxy or HTTP/2 support.
+
+The adapter keeps a single idle TLS connection for up to 15 seconds.
+A complete HTTP/1.1 200 response with explicit length or chunked framing
+can return the connection to the pool. A change of host or port, an
+upgrade, a close directive, pending data, a clock change or a socket event
+prevents reuse. The browser can retry a stale connection before any request
+bytes have been sent. There is no pipelining.
+
+The browser shares a 32-entry in-memory cookie jar across tabs. Cookies
+match the exact HTTPS host and port and the request path. The reader
+handles Max-Age, Expires in IMF-fixdate format and deletion. It rejects
+Domain, Partitioned and SameSite=Strict cookies. The outgoing cookie value
+is limited to 767 bytes. Closing the browser clears the jar. This subset
+only supports top-level GETs and needs a site policy before adding scripts
+or embedded resources.
 
 ## Process messaging
 
@@ -239,8 +270,8 @@ A header check does not establish runtime compatibility.
 | Threads and mappings | Design preemption, address-space lifetime and TLB invalidation across CPUs before running workers in parallel. Keep JIT disabled. |
 | Process boundaries | Add kernel readiness notifications, handle passing, frame recycling and renderer crash recovery. |
 | Text and data | Add ICU break iteration and collation, fallback fonts and full libxml2. Add SQLite file locking and persistence separately. |
-| Networking | Add asynchronous GResolver and GTlsBackend, connection pooling, cookies and concurrent subresource fetching. |
-| Rendering | Port libepoxy and xkbcommon. Connect the software backend to a WebKit view, translate native key codes and implement a WebKit buffer exchange. |
+| Networking | Add per-connection TLS state for concurrent subresources and enforce a site policy for cookies. |
+| Rendering | Connect the software backend to a WebKit view, implement buffer exchange and extend GL dispatch and keyboard layout support as needed. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
 A full WPE build and live JavaScript, Gmail and streaming compatibility remain

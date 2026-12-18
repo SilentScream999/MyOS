@@ -1,4 +1,5 @@
 #include "user/native_tools.h"
+#include "user/native_platform.h"
 #include "user/tls/download.h"
 #include "document.h"
 #include "engine.h"
@@ -6,10 +7,6 @@
 #include "network.h"
 #include "display.h"
 #include "raster.h"
-#ifndef BROWSER_ROOTS_HEADER
-#define BROWSER_ROOTS_HEADER "build/tls/roots.h"
-#endif
-#include BROWSER_ROOTS_HEADER
 
 namespace {
 using native_https::Download;
@@ -254,6 +251,7 @@ void content(){
         if(w<1)w=1;
         if(h<1)h=1;
         int x0=(view.w-w)/2,y0=top+(visible()-h)/2;
+        if(browser_scale(view.pixels+y0*view.w+x0,view.w,w,h,&image))return;
         for(int y=0;y<h;++y)for(int x=0;x<w;++x){
             uint32_t p=image.pixels[(y*image.height/h)*image.width+x*image.width/w];
             view.pixels[(y0+y)*view.w+x0+x]=ui_font_blend(paper,p|0xff000000,p>>24);
@@ -413,7 +411,7 @@ extern "C" void _start(){
         [](int first,BrowserReply* reply){
             auto before=transfer.stage;
             if(first){
-                if(!transfer.begin_page(pending,page,sizeof(page),tls_roots,sizeof(tls_roots)))return -1;
+                if(!transfer.begin_page(pending,page,sizeof(page),nullptr,0))return -1;
             }else transfer.step();
             if(before!=transfer.stage)dirty=true;
             if(transfer.active())return 0;
@@ -449,6 +447,7 @@ extern "C" void _start(){
             browser_display_input(e.type,e.x,e.y,e.key,e.mods,e.delta);
         if(done)break;
         browser_session_tick();
+        if(transfer.pooled.stream)transfer.expire(native_monotonic_ms());
         if(raster_tick())dirty=true;
         if(input.cursor.animate(view,win,frame,editing,dirty))dirty=true;
         if(dirty)render();
@@ -458,6 +457,7 @@ extern "C" void _start(){
     browser_display_close();
     browser_session_shutdown();
     transfer.cleanup();
+    transfer.evict();
     browser_page_close();
     browser_text_shutdown();
     browser_runtime_shutdown();

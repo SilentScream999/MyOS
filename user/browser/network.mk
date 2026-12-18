@@ -23,3 +23,10 @@ build/browser/socket_ops.o: user/browser/socket_ops.c
 build/browser.elf build/browser/probe.elf: build/browser/socket_ops.o
 -include build/browser/socket_ops.d
 build/browser/glib/ghostutils.o: ENGINE_C += -DHOST_NAME_MAX=253
+SERVICE_OBJ = build/browser/cookies.o build/browser/resolver.o build/browser/backend.o
+$(SERVICE_OBJ): build/browser/%.o: user/browser/%.c
+	@mkdir -p $(@D)
+	$(CC) $(ENGINE_C) $(FOUNDATION_INC) -Ithird_party/libsoup -c $< -o $@
+build/browser.elf build/browser/probe.elf: $(SERVICE_OBJ)
+build/browser.elf build/browser/probe.elf: build/browser/secure.o
+-include $(SERVICE_OBJ:.o=.d) build/browser/secure.d

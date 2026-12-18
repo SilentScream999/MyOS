@@ -1,6 +1,7 @@
 // Standalone software renderer. The wire format carries coordinates and
 // UTF-8 only. No parent pointers, URLs, TLS buffers or font data cross IPC.
 #include "engine.h"
+#include "graphics.h"
 #include "raster.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -30,7 +31,8 @@ static int serve(void){
         }
         uint32_t* pixels=mmap(NULL,w*h*4,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
         if(pixels==MAP_FAILED)return 4;
-        for(unsigned i=0;i<w*h;++i)pixels[i]=PAINT_PAPER;
+        if(!graphics_clear(pixels,w,h,PAINT_PAPER))
+            for(unsigned i=0;i<w*h;++i)pixels[i]=PAINT_PAPER;
         for(unsigned at=0;at<frame.length;){
             PaintRun run;
             if(frame.length-at<sizeof(run))return 5;

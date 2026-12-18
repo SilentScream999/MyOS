@@ -7,6 +7,9 @@
 #include "user/browser/channel.h"
 #include "user/browser/network.h"
 #include "user/browser/display.h"
+#include "user/browser/graphics.h"
+#include "user/browser/services.h"
+#include "user/browser/media.h"
 #include "user/browser/raster.h"
 extern volatile unsigned browser_probe_result;
 #define CHECK(x) do {browser_probe_result=0x80010000u|__LINE__;if(!(x))return __LINE__;} while(0)
@@ -98,6 +101,23 @@ static void event(unsigned type,int x,int y,unsigned key,unsigned mods,int delta
 }
 static uint32_t painted[256*100];
 int foundation_probe(void){
+    CHECK(graphics_clip_test());
+    uint32_t swatch[]={0xffff0000,0xff0000ff,0x80000000,0};
+    BrowserImage src={swatch,2,2};
+    uint32_t canvas[20];
+    for(int i=0;i<20;i++)canvas[i]=0xffffffff;
+    CHECK(browser_scale(canvas,5,4,4,&src));
+    CHECK(canvas[0]==0xffff0000&&canvas[3]==0xff0000ff&&canvas[4]==0xffffffff);
+    CHECK(canvas[15]==0xff7f7f7f&&canvas[18]==0xffffffff&&swatch[2]==0x80000000);
+    CHECK(canvas[1]!=canvas[0]&&canvas[1]!=canvas[3]);
+    GTlsBackend* tls=g_tls_backend_get_default();
+    CHECK(tls&&g_tls_backend_supports_tls(tls));
+    CHECK(g_type_is_a(g_tls_backend_get_client_connection_type(tls),G_TYPE_TLS_CLIENT_CONNECTION));
+    void* dns=browser_lookup("127.0.0.1");
+    uint32_t ip=0;
+    for(int i=0;i<50&&!browser_lookup_result(dns,&ip);++i)g_main_context_iteration(NULL,FALSE);
+    CHECK(browser_lookup_result(dns,&ip)==1&&ip==0x7f000001u);
+    browser_lookup_close(dns);
     browser_display_init(256,100,event);
     browser_display_resize(500,340);
     browser_display_input(1,9,7,1,0,0);
@@ -204,6 +224,21 @@ int foundation_probe(void){
     g_object_unref(bound);
     g_object_unref(local);
     g_object_unref(any);
+    char jar[200];
+    cookies_store("example.org",443,"/a/b","id=one; Path=/; Secure; HttpOnly",100);
+    cookies_store("example.org",443,"/a/b","id=two; Max-Age=10",100);
+    cookies_store("example.org",443,"/a/b","bad=x; Domain=org",100);
+    cookies_store("example.org",443,"/a/b","old=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT",100);
+    cookies_store("example.org",443,"/a/b","bad=x\r\nExtra: injected",100);
+    cookies_store("example.org",443,"/a/b","__Host-bad=x; Secure",100);
+    CHECK(cookies_get("example.org",443,"/a/b",105,jar,sizeof(jar))&&!strcmp(jar,"id=two; id=one"));
+    CHECK(!cookies_get("example.org",8443,"/a",105,jar,sizeof(jar)));
+    CHECK(!cookies_get("www.example.org",443,"/a",105,jar,sizeof(jar)));
+    CHECK(cookies_get("example.org",443,"/ab",105,jar,sizeof(jar))&&!strcmp(jar,"id=one"));
+    CHECK(cookies_get("example.org",443,"/a",110,jar,sizeof(jar))&&!strcmp(jar,"id=one"));
+    cookies_store("example.org",443,"/a/b","id=; Path=/; Max-Age=0",110);
+    CHECK(!cookies_get("example.org",443,"/",110,jar,sizeof(jar)));
+    cookies_clear();
     browser_session_init((BrowserFetch){fixture,stopped,got_body});
     CHECK(!browser_session_begin("http://example.org/"));
     CHECK(browser_session_begin("https://example.org/old"));
@@ -224,6 +259,9 @@ int foundation_probe(void){
     CHECK(net->request(req,8,"/","host",443,0)==8);
     const char fixed[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n";
     const char chunks[]="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    CHECK(net->response("example.org",443,"/",fixed,sizeof(fixed)-1));
+    const char closing[]="HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\n";
+    CHECK(!net->response("example.org",443,"/",closing,sizeof(closing)-1));
     CHECK(net->headers(fixed,sizeof(fixed)-1,200,0,1,10));
     CHECK(!net->headers(fixed,sizeof(fixed)-1,200,0,1,11));
     CHECK(!net->headers(fixed,sizeof(fixed)-1,302,0,1,10));

@@ -55,3 +55,11 @@ omit Unix socket registration, credential and descriptor passing and
 SIGPIPE handling. The socket availability check uses FIONREAD for UDP
 as well as TCP. See user/browser/socket_ops.c for descriptor operations,
 vector I/O and supported options. Only IPv4 is available.
+
+On 2026-12-18 the browser added GResolver, GSrvTarget, GNetworkAddress,
+GTlsBackend, GTlsConnection and the client, certificate, database and
+interaction types, plus GDateTime and GTimeZone from the same archive.
+The build selects the Wyzar resolver and TLS backend statically. System
+resolver configuration, proxy discovery and dynamic backend discovery are
+omitted. See user/browser/resolver.c, backend.c and secure.cpp for the
+native adapters and docs/BROWSER.md for the supported operations.

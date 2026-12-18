@@ -1,0 +1,100 @@
+"""Exercise authenticated cookie and connection reuse using a disposable guest."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import shlex
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import qemu_browser_test as browser
+from qemu_browser_runtime import make_iso, ROOT
+
+
+def build(directory):
+    # Relink a disposable package with an ephemeral trust anchor. Build
+    # commands and link order come from the same rules as the release ELF.
+    cert, key = directory/'cert.pem', directory/'key.pem'
+    subprocess.run(['openssl', 'req','-new','-x509','-nodes','-newkey','rsa:2048',
+                    '-days','2','-subj','/CN=browser.invalid','-addext','subjectAltName=IP:10.0.2.2',
+                    '-keyout',str(key),'-out',str(cert)],check=True,stderr=subprocess.DEVNULL)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert,key)
+    header = directory/'roots.h'
+    header.write_text('static const unsigned char tls_roots[] = {' +
+                      ','.join(map(str,cert.read_bytes()))+',0};\n')
+    commands = subprocess.check_output(['make','-n','-W','user/browser/secure.cpp',
+                                         'build/browser.elf'],cwd=ROOT,text=True)
+    obj, elf, package = directory/'secure.o',directory/'browser.elf',directory/'browser.wiz'
+    for line in commands.splitlines():
+        if 'user/browser/secure.cpp' in line and ' -c ' in line:
+            args=shlex.split(line)
+            args[args.index('-o')+1]=str(obj)
+            subprocess.run(args+[f'-DBROWSER_ROOTS_HEADER="{header}"'],cwd=ROOT,check=True)
+        if line.startswith('ld.lld ') and ' -o build/browser.elf' in line:
+            args=shlex.split(line)
+            args[args.index('build/browser/secure.o')]=str(obj)
+            args[args.index('-o')+1]=str(elf)
+            subprocess.run(args,cwd=ROOT,check=True)
+    subprocess.run(['python3','tools/wiz_pack.py','pack','--elf',str(elf),
+                    '--manifest','assets/apps/browser/app.manifest','--icons','assets/icons/hicolor',
+                    '-o',str(package)],cwd=ROOT,check=True,stdout=subprocess.DEVNULL)
+    make_iso(package)
+    return context
+
+
+class Reader(BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+
+    def do_GET(self):
+        seen=self.server.seen
+        seen.append((self.client_address,self.headers.get('Cookie')))
+        body=b'<h1>Session probe</h1><p>'+b'Wyzar browser transport test. '*10+b'</p>'
+        self.send_response(200)
+        self.send_header('Content-Type','text/html')
+        if len(seen)==1:
+            self.send_header('Set-Cookie','probe=abc; Path=/; Secure; HttpOnly')
+            self.send_header('Set-Cookie','private=hidden; Path=/other; Secure')
+        elif len(seen)==2:
+            self.send_header('Set-Cookie','probe=; Path=/; Max-Age=0')
+            self.send_header('Connection','close')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self,*args):
+        pass
+
+
+def main():
+    with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(('127.0.0.1',0),Reader) as server:
+        context=build(Path(directory))
+        server.socket=context.wrap_socket(server.socket,server_side=True)
+        server.seen=[]
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        q=browser.machine()
+        try:
+            browser.boot(q)
+            browser.visit(q,f'10.0.2.2:{server.server_port}/')
+            for count in (1,2,3):
+                if count>1:
+                    browser.key(q,'ctrl-r')
+                for _ in range(20):
+                    time.sleep(.5)
+                    pixels=browser.shot(q,'session')
+                    if len(server.seen)>=count and browser.has_paragraph(pixels):
+                        break
+                else:
+                    raise AssertionError(f'GET {count} did not complete')
+                time.sleep(.6)
+            first,second,third=server.seen
+            assert first[0]==second[0] and second[0]!=third[0],server.seen
+            assert [first[1],second[1],third[1]]==[None,'probe=abc',None],server.seen
+            print('PASS: verified HTTPS reuse, path filtering, deletion and Connection close')
+        finally:
+            q.close()
+            server.shutdown()
+
+
+if __name__=='__main__':
+    main()

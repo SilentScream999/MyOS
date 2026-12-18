@@ -1,4 +1,7 @@
 #include "network.h"
+#include "services.h"
+#include "secure.h"
+#include "user/native_platform.h"
 #include "user/native_socket.h"
 #include <gio/gio.h>
 #include <libsoup/soup-headers.h>
@@ -63,7 +66,12 @@ static unsigned request(char* buf,unsigned capacity,const char* target,const cha
     if(n<=0||n>=capacity)return capacity;
     SoupMessageHeaders* h=soup_message_headers_new(SOUP_MESSAGE_HEADERS_REQUEST);
     soup_message_headers_append(h,"Host",authority);
-    soup_message_headers_append(h,"Connection","close");
+    soup_message_headers_append(h,"Connection","keep-alive");
+    char cookie[768];
+    PlatformClockInfo clock;
+    if(native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID)&&
+       cookies_get(host,port,target,clock.utc_seconds,cookie,sizeof(cookie)))
+        soup_message_headers_append(h,"Cookie",cookie);
     soup_message_headers_append(h,"Accept-Encoding",gzip?"gzip":"identity");
     soup_message_headers_append(h,"Accept","text/html, text/plain, image/png, image/jpeg, image/webp");
     const char* agent=outgoing?soup_message_headers_get_one(outgoing,"User-Agent"):NULL;
@@ -96,7 +104,38 @@ static int headers(const char* buf,unsigned n,unsigned status,int chunked,int fi
     soup_message_headers_unref(h);
     return ok;
 }
-const HttpsTransport browser_network={tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,request,headers};
+// Called only after the authenticated response has passed both parsers.
+// Any unusual connection option makes this stream ineligible for reuse.
+static int response(const char* host,uint16_t port,const char* path,const char* raw,unsigned n){
+    SoupMessageHeaders* h=soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+    SoupHTTPVersion version;
+    guint code=0;
+    if(!soup_headers_parse_response(raw,n,h,&version,&code,NULL)){
+        soup_message_headers_unref(h);
+        return 0;
+    }
+    SoupEncoding enc=soup_message_headers_get_encoding(h);
+    int reuse=version==SOUP_HTTP_1_1&&code==200&&
+        (enc==SOUP_ENCODING_CHUNKED||enc==SOUP_ENCODING_CONTENT_LENGTH);
+    PlatformClockInfo clock;
+    int valid=native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID);
+    const char *name,*value;
+    SoupMessageHeadersIter iter;
+    soup_message_headers_iter_init(&iter,h);
+    while(soup_message_headers_iter_next(&iter,&name,&value)){
+        if(!g_ascii_strcasecmp(name,"Connection")&&g_ascii_strcasecmp(value,"keep-alive"))reuse=0;
+        if(!g_ascii_strcasecmp(name,"Upgrade"))reuse=0;
+        if(valid&&!g_ascii_strcasecmp(name,"Set-Cookie"))
+            cookies_store(host,port,path,value,clock.utc_seconds);
+    }
+    soup_message_headers_unref(h);
+    return reuse;
+}
+const HttpsTransport browser_network={
+    tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,request,headers,
+    browser_lookup,browser_lookup_result,browser_lookup_close,
+    browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,response
+};
 
 // GInetAddress stringification for the guest's IPv4 family.
 const char* inet_ntop(int family,const void* src,char* dst,socklen_t len){
@@ -168,7 +207,7 @@ static void completed(GObject* source,GAsyncResult* result,gpointer user){
 void browser_session_init(BrowserFetch fetch){
     driver=fetch;
     session=soup_session_new();
-    soup_session_set_user_agent(session,"WyzarOS-Browser/0.6");
+    soup_session_set_user_agent(session,"WyzarOS-Browser/0.7");
     soup_wyzar_set_driver(session,(SoupWyzarDriver){advance,fetch.cancel});
 }
 int browser_session_begin(const char* url){
@@ -189,5 +228,6 @@ void browser_session_tick(void){
 void browser_session_shutdown(void){
     browser_session_cancel();
     while(callbacks)g_main_context_iteration(NULL,TRUE);
+    cookies_clear();
     g_clear_object(&session);
 }

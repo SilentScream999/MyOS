@@ -1,4 +1,5 @@
 #include "raster.h"
+#include "graphics.h"
 #include <sys/mman.h>
 #include <string.h>
 
@@ -69,7 +70,7 @@ int raster_draw(uint32_t* destination){
         deadline=native_monotonic_ms()+3000;
         collecting=0;
     }else if(cache.address&&!active.revision){
-        memcpy(destination,(void*)cache.address,cache.width*cache.height*4);
+        graphics_copy(destination,(void*)cache.address,cache.width,cache.height);
     }
     return active.revision?RASTER_PENDING:RASTER_READY;
 }

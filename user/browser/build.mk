@@ -38,3 +38,4 @@ include user/browser/foundation.mk
 
 include user/browser/network.mk
 include user/browser/display.mk
+include user/browser/graphics.mk

@@ -19,7 +19,10 @@ splicing and buffered reads. The private object state, class registration,
 queue dispatch and transport adapter are specific to WyzarOS. See
 soup-wyzar.h for the native transport interface. Only the implemented
 subset of the upstream headers is available. There is no synchronous
-send, socket pool, cookie jar, proxy, authentication or HTTP/2 support.
+send, proxy, authentication or HTTP/2 support. Browser 0.7 implements
+cookie storage and one idle connection in the Wyzar transport adapter
+outside the upstream SoupCookieJar and connection manager APIs. See
+user/browser/cookies.c, user/browser/network.c and user/tls/download.h.
 
 The browser links the subset statically. To modify and relink it, use the
 corresponding WyzarOS source tree, edit these files and run

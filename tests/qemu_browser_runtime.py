@@ -21,7 +21,7 @@ def symbols(path):
         ['nm', '-n', '-C', str(path)], text=True).splitlines() if len(p := line.split()) >= 3}
 
 
-def make_iso():
+def make_iso(browser=None):
     with tempfile.TemporaryDirectory() as directory:
         stage = Path(directory)
         boot = stage / 'boot'
@@ -31,15 +31,20 @@ def make_iso():
         with tarfile.open(ROOT/'initrd.tar') as src, tarfile.open(
                 boot/'initrd.tar','w',format=tarfile.USTAR_FORMAT) as dst:
             for item in src:
+                if browser and item.name.lstrip('./') == 'bin/browser.wiz':
+                    data = browser.read_bytes()
+                    item.size = len(data)
+                    dst.addfile(item,io.BytesIO(data))
+                    continue
                 dst.addfile(item, src.extractfile(item) if item.isfile() else None)
-            for name, binary in [('port', PROBE), ('frame', PROBE.with_name('frame.elf'))]:
+            for name, binary in ([] if browser else [('port', PROBE), ('frame', PROBE.with_name('frame.elf'))]):
                 data = binary.read_bytes()
                 item = tarfile.TarInfo(f'bin/{name}.elf')
                 item.size = len(data)
                 dst.addfile(item, io.BytesIO(data))
         for name in ('limine.conf','limine-uefi-cd.bin'):
             (stage/name).write_bytes((ROOT/('limine/'+name if name.endswith('.bin') else name)).read_bytes())
-        smoke.ISO_PATH = OUT/'runtime.iso'
+        smoke.ISO_PATH = OUT/('session.iso' if browser else 'runtime.iso')
         smoke.BOOT_ISO = True
         subprocess.run(['xorriso','-as','mkisofs','--efi-boot','limine-uefi-cd.bin',
                         '-efi-boot-part','--efi-boot-image','--protective-msdos-label',str(stage),
