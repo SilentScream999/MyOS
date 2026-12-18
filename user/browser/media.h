@@ -1,0 +1,12 @@
+#pragma once
+#include <stdint.h>
+typedef struct {uint32_t* pixels; unsigned width,height;} BrowserImage;
+#ifdef __cplusplus
+extern "C" {
+#endif
+int browser_gzip(char* bytes,unsigned* length,unsigned capacity);
+int browser_png(BrowserImage*,const void*,unsigned length);
+void browser_drop_image(BrowserImage*);
+#ifdef __cplusplus
+}
+#endif

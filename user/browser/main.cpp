@@ -1,6 +1,7 @@
 #include "user/native_tools.h"
 #include "user/tls/download.h"
 #include "document.h"
+#include "media.h"
 #ifndef BROWSER_ROOTS_HEADER
 #define BROWSER_ROOTS_HEADER "build/tls/roots.h"
 #endif
@@ -16,6 +17,7 @@ struct Tab {
     Entry history[historyLimit];
     int position,last;
     reader::Document doc;
+    BrowserImage image;
     char status[192];
     bool error;
     Entry& current(){return history[position];}
@@ -85,6 +87,7 @@ void cancel(){
 void closeTab(int i){
     if(count==1){done=true;return;}
     auto* old=order[i];
+    browser_drop_image(&old->image);
     if(old==owner)cancel();
     for(int j=i;j<count-1;++j)order[j]=order[j+1];
     order[--count]=old;
@@ -103,7 +106,7 @@ void navigate(const char* target,int index=-1){
     if(!url[0]){
         if(index>=0)t.position=index;
         else if(t.current().url[0])t.push("");
-        t.doc.clear();t.note("Ready");select(selected);return;
+        browser_drop_image(&t.image);t.doc.clear();t.note("Ready");select(selected);return;
     }
     historyTarget=index;
     native_copy(pending,sizeof(pending),url);
@@ -124,7 +127,10 @@ void submit(){
 void finish(){
     Tab& t=*owner;owner=nullptr;
     char finalUrl[2049];
+    unsigned size=(unsigned)transfer.response.received;
     if(transfer.stage!=Download::Complete)t.note(transfer.message,true);
+    else if(transfer.response.gzip&&!browser_gzip(page,&size,sizeof(page)))
+        t.note("Invalid or oversized gzip response.",true);
     else if(!native_https::resolve(transfer.url,"",finalUrl))t.note("The final address is too long.",true);
     else {
         if(historyTarget<0)t.push(finalUrl);
@@ -132,7 +138,12 @@ void finish(){
             t.position=historyTarget;
             native_copy(t.current().url,sizeof(t.current().url),finalUrl);
         }
-        if(!t.doc.load(page,(unsigned)transfer.response.received,transfer.response.media==native_https::Response::Text)){
+        browser_drop_image(&t.image);
+        if(transfer.response.media==native_https::Response::Png){
+            t.doc.clear();
+            if(browser_png(&t.image,page,size))t.note("HTTPS  /  PNG image");
+            else t.note("Cannot display this PNG. Limit is one megapixel.",true);
+        }else if(!t.doc.load(page,size,transfer.response.media==native_https::Response::Text)){
             t.doc.clear();t.note("Unable to parse the page.",true);
         }else if(!t.doc.used)t.note("No readable text found. This site may need JavaScript.",true);
         else t.note(t.doc.limited?"Page shortened at the reader limit.":"HTTPS  /  Reader view");
@@ -218,6 +229,20 @@ void startPage(){
     }
 }
 void content(){
+    const auto& image=tab().image;
+    if(image.pixels){
+        int w=image.width,h=image.height;
+        if(w>view.w-32){h=h*(view.w-32)/w;w=view.w-32;}
+        if(h>visible()-32){w=w*(visible()-32)/h;h=visible()-32;}
+        if(w<1)w=1;
+        if(h<1)h=1;
+        int x0=(view.w-w)/2,y0=top+(visible()-h)/2;
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            uint32_t p=image.pixels[(y*image.height/h)*image.width+x*image.width/w];
+            view.pixels[(y0+y)*view.w+x0+x]=ui_font_blend(paper,p|0xff000000,p>>24);
+        }
+        return;
+    }
     int dy=top+30-tab().current().scroll;
     for(unsigned i=0;i<layout.count;++i){
         auto& f=layout.pieces[i];int y=dy+f.y,x=left()+f.x;
@@ -341,6 +366,7 @@ void event(const NativeEvent& e){
 }
 }
 extern "C" void _start(){
+    transfer.reader_formats=true;
     win=native_call(200,(uint64_t)"Browser",65,50,900,604);
     if(!win||win==UINT64_MAX){native_call(60,1);for(;;){}}
     view={(uint32_t*)native_call(203,win),900,604};

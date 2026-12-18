@@ -1,3 +1,4 @@
+include user/browser/ports.mk
 XML_ROOT := third_party/libxml2
 XML_NAMES := buf chvalid dict entities encoding error globals hash list parser parserInternals SAX2 threads tree uri valid xmlIO xmlmemory xmlstring HTMLparser HTMLtree
 XML_OBJS := $(addprefix build/browser/xml/,$(addsuffix .o,$(XML_NAMES)))
@@ -9,7 +10,7 @@ build/browser/xml/%.o: $(XML_ROOT)/%.c user/browser/build.mk
 build/browser/%.o: user/browser/%.cpp build/tls/roots.h user/browser/build.mk .storage-test/user-config
 	@mkdir -p $(@D)
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -nostdlibinc -Iuser/tls/libc $(TLS_INC) $(TLS_CONFIG) -MMD -MP -c $< -o $@
-build/browser.elf: build/browser/main.o build/browser/runtime.o $(XML_OBJS) build/browser/xml/tokens.o build/tls/platform.o build/tls/runtime.o build/tls/libmbedtls.a
+build/browser.elf: build/browser/main.o build/browser/runtime.o $(XML_OBJS) build/browser/xml/tokens.o build/tls/platform.o build/tls/runtime.o build/tls/libmbedtls.a $(PORT_RUNTIME) build/browser/libports.a
 	$(LD) --gc-sections -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 $^ -o $@
 build/browser/xml/tokens.o: user/browser/tokens.c
 	@mkdir -p $(@D)
@@ -31,3 +32,4 @@ test-browser: $(XML_HOST)
 	$(CC) $(XML_FLAGS) -O1 -g -fsanitize=address,undefined -c user/browser/tokens.c -o .storage-test/browser/tokens.o
 	$(CXX) -std=c++20 -O1 -g -no-pie -Wl,--gc-sections -fsanitize=address,undefined -I. tests/browser_test.cpp .storage-test/browser/tokens.o $(XML_HOST) -o .storage-test/browser/reader
 	.storage-test/browser/reader
+include user/browser/probe.mk

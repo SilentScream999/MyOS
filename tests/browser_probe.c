@@ -1,0 +1,118 @@
+#include <string.h>
+#include <stddef.h>
+#include <pthread.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <runtime.h>
+#include <sqlite3.h>
+#include <zlib.h>
+#include "user/native_platform.h"
+#include "user/browser/media.h"
+
+volatile unsigned browser_probe_result;
+static void finish(unsigned result){
+    browser_probe_result=result;
+    for(;;)native_platform_call(35,100,0,0);
+}
+#define CHECK(x) do {if(!(x))finish(__LINE__);} while(0)
+static int query(void* p){return native_platform_call(SYS_PRIVATE_VM,(uintptr_t)p,1,VM_QUERY);}
+static void mappings(void){
+    char* p=mmap(NULL,8192,3,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    CHECK(p!=MAP_FAILED&&p[0]==0&&p[8191]==0);
+    p[0]=1;p[8191]=2;
+    CHECK(!mprotect(p,4096,PROT_NONE)&&query(p)==0);
+    CHECK(!mprotect(p,4096,PROT_READ)&&query(p)==1&&p[0]==1);
+    CHECK(mprotect(p,4096,PROT_EXEC)<0&&query(p)==1);
+    CHECK(mprotect(p+1,4096,PROT_READ)<0&&query(p+4096)==3);
+    CHECK(munmap((void*)0x400000,4096)<0);
+    CHECK(!munmap(p+4096,4096)&&query(p+4096)<0);
+    CHECK(munmap(p,8192)<0&&p[0]==1);
+    CHECK(!munmap(p,4096)&&query(p)<0);
+    char* next=mmap(NULL,8192,3,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    CHECK(next==p&&next[0]==0&&next[8191]==0);
+    CHECK(!munmap(next,8192));
+}
+static pthread_key_t key;
+static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cond=PTHREAD_COND_INITIALIZER;
+static pthread_once_t once=PTHREAD_ONCE_INIT;
+static unsigned initialized,departed,waiting,steps;
+static void init(void){++initialized;sched_yield();}
+static void destroy(void* p){CHECK(p!=NULL);++departed;}
+static void handoff(void){CHECK(!sched_yield());}
+extern int cxx_probe(int,void(*)(void));
+extern int cxx_thread_probe(void);
+static void* worker(void* arg){
+    int id=(int)(uintptr_t)arg;
+    CHECK(!pthread_setspecific(key,arg));
+    CHECK(!pthread_once(&once,init));
+    errno=100+id;
+    CHECK(cxx_probe(id,handoff));
+    CHECK(errno==100+id&&pthread_getspecific(key)==arg);
+    CHECK(!pthread_mutex_lock(&mutex));
+    ++waiting;
+    if(waiting==3)CHECK(!pthread_cond_broadcast(&cond));
+    while(waiting<3)CHECK(!pthread_cond_wait(&cond,&mutex));
+    CHECK(!pthread_mutex_unlock(&mutex));
+    for(unsigned i=0;i<30;++i){
+        CHECK(!pthread_mutex_lock(&mutex));
+        unsigned old=steps;
+        handoff();
+        CHECK(steps==old);
+        ++steps;
+        CHECK(!pthread_mutex_unlock(&mutex));
+    }
+    return arg;
+}
+static void threads(void){
+    CHECK(!pthread_key_create(&key,destroy));
+    CHECK(pthread_join(pthread_self(),NULL)==EDEADLK);
+    for(int round=0;round<3;++round){
+        waiting=0;
+        pthread_t ids[3];
+        for(unsigned i=0;i<3;++i)CHECK(!pthread_create(ids+i,NULL,worker,(void*)(uintptr_t)(i+1)));
+        errno=60;
+        for(unsigned i=0;i<3;++i){
+            void* value;
+            CHECK(!pthread_join(ids[i],&value)&&value==(void*)(uintptr_t)(i+1));
+            CHECK(pthread_join(ids[i],NULL)==ESRCH);
+        }
+        CHECK(errno==60&&query((void*)VM_BASE)<0);
+    }
+    CHECK(departed==9&&initialized==1&&steps==270);
+    CHECK(!pthread_key_delete(key)&&!pthread_cond_destroy(&cond)&&!pthread_mutex_destroy(&mutex));
+}
+static void media(void){
+    unsigned char data[128]={31,139,8,0,0,0,0,0,2,255,11,175,172,74,44,242,15,14,167,140,2,0,88,158,100,23,70,0,0,0};
+    unsigned n=30;
+    CHECK(!browser_gzip((char*)data,&n,70)&&n==30);
+    data[22]^=1;
+    CHECK(!browser_gzip((char*)data,&n,sizeof(data)));
+    data[22]^=1;
+    CHECK(browser_gzip((char*)data,&n,71)&&n==70&&data[70]==0&&!memcmp(data,"WyzarOS",7));
+    unsigned char packed[128],plain[128];unsigned long a=128,b=128;
+    CHECK(compress(packed,&a,data,n)==Z_OK&&uncompress(plain,&b,packed,a)==Z_OK&&b==n&&!memcmp(data,plain,n));
+    const unsigned char png[]={137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,248,47,100,242,31,0,5,158,2,69,253,35,216,2,0,0,0,0,73,69,78,68,174,66,96,130};
+    BrowserImage image={0};
+    CHECK(!browser_png(&image,png,44)&&!image.pixels);
+    CHECK(browser_png(&image,png,sizeof(png))&&image.width==1&&image.height==1);
+    CHECK(query(image.pixels)==1&&image.pixels[0]==0xffff1234u);
+    browser_drop_image(&image);
+    CHECK(query((void*)VM_BASE)<0);
+}
+static void sql(void){
+    sqlite3* db=NULL;
+    CHECK(sqlite3_open(":memory:",&db)==SQLITE_OK);
+    CHECK(!sqlite3_exec(db,"CREATE TABLE urls(name TEXT);INSERT INTO urls VALUES('example');"
+        "BEGIN;DELETE FROM urls;ROLLBACK;",NULL,NULL,NULL));
+    sqlite3_stmt* stmt;
+    CHECK(!sqlite3_prepare_v2(db,"SELECT name FROM urls WHERE name=?",-1,&stmt,NULL));
+    CHECK(!sqlite3_bind_text(stmt,1,"example",-1,SQLITE_STATIC));
+    CHECK(sqlite3_step(stmt)==SQLITE_ROW&&!strcmp((const char*)sqlite3_column_text(stmt,0),"example"));
+    CHECK(!sqlite3_finalize(stmt)&&!sqlite3_close(db));
+    CHECK(sqlite3_open("/home/forbidden.db",&db)==SQLITE_CANTOPEN);
+    CHECK(!sqlite3_close(db)&&!sqlite3_shutdown());
+}
+void _start(void){
+    mappings();threads();CHECK(cxx_thread_probe());media();sql();finish(1);
+}

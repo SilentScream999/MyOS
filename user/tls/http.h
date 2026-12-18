@@ -95,7 +95,8 @@ inline bool resolve(const Url& base,const char* ref,char (&out)[2049]){
     return true;
 }
 struct Response {
-    enum Media {Missing,Html,Text,Other};
+    enum Media {Missing,Html,Text,Png,Other};
+    bool allow_gzip=false,gzip=false;
     Media media=Missing;
     enum State {Headers,Fixed,UntilClose,ChunkSize,ChunkData,ChunkEnd,Trailers,Done,Failed};
     State state=Headers;char header[32768]{},line[1024]{},location[2049]{};
@@ -118,7 +119,7 @@ struct Response {
             const char* value=header+first;unsigned n=last-first;
             if(equal(header+at,colon-at,"content-type")){
                 unsigned k=0;while(k<n&&value[k]!=';'&&value[k]!=' '&&value[k]!='\t')++k;
-                media=media!=Missing?Other:equal(value,k,"text/html")?Html:equal(value,k,"text/plain")?Text:Other;
+                media=media!=Missing?Other:equal(value,k,"text/html")?Html:equal(value,k,"text/plain")?Text:equal(value,k,"image/png")?Png:Other;
             }else if(equal(header+at,colon-at,"content-length")){
                 if(known_length||!n)return fail("Invalid or repeated Content-Length");known_length=true;uint64_t size=0;
                 for(unsigned i=0;i<n;++i){if(value[i]<'0'||value[i]>'9'||size>(DownloadLimit-(value[i]-'0'))/10)return fail("Invalid or excessive Content-Length");size=size*10+value[i]-'0';}
@@ -126,7 +127,10 @@ struct Response {
             }else if(equal(header+at,colon-at,"transfer-encoding")){
                 if(transfer||!equal(value,n,"chunked")||header[7]!='1')return fail("Unsupported Transfer-Encoding");transfer=true;
             }else if(equal(header+at,colon-at,"content-encoding")){
-                if(encoding||!equal(value,n,"identity"))return fail("Unsupported Content-Encoding");encoding=true;
+                if(encoding)return fail("Duplicate Content-Encoding");
+                gzip=allow_gzip&&equal(value,n,"gzip");
+                if(!gzip&&!equal(value,n,"identity"))return fail("Unsupported Content-Encoding");
+                encoding=true;
             }else if(equal(header+at,colon-at,"location")){
                 if(located||!n||!copy(location,sizeof(location),value,n))return fail("Invalid redirect location");located=true;
             }

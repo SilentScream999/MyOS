@@ -1,4 +1,4 @@
-"""Probe the native browser target, deliberately excluding the host SDK."""
+"""Probe the standalone C SDK separately from the GNU C++ header adapter."""
 from pathlib import Path
 import re
 import subprocess
@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 groups = {
     'Native': ['stdint.h','stdlib.h','libxml/HTMLparser.h','user/native_socket.h'],
     'POSIX': ['pthread.h','sys/mman.h','sys/socket.h','poll.h','unistd.h'],
-    'C++': ['string','vector','atomic','mutex','thread'],
+    'C++ (GNU headers)': ['string','vector','atomic','mutex','thread','condition_variable'],
     'GLib and IO': ['glib.h','gio/gio.h','libsoup/soup.h','sqlite3.h'],
     'Text': ['ft2build.h','hb.h','unicode/utypes.h'],
     'Graphics': ['epoxy/gl.h','xkbcommon/xkbcommon.h','jpeglib.h','png.h','webp/decode.h','zlib.h'],
@@ -19,21 +19,27 @@ missing = []
 for group, headers in groups.items():
     present, absent = [], []
     for header in headers:
-        result = subprocess.run(['clang++','-std=c++20','-x','c++','-ffreestanding','-target',
-                                 'x86_64-elf','-nostdlibinc','-I.','-Iuser/tls/libc',
-                                 '-Ithird_party/libxml2/include','-fsyntax-only','-'],
+        flags = (['-include','user/browser/cxx_config.h','-femulated-tls','-fno-exceptions',
+                  '-fno-rtti','-D_GLIBCXX_GTHREAD_USE_WEAK=0'] if group.startswith('C++') else
+                 ['-target','x86_64-elf','-nostdlibinc','-Iuser/browser/sdk',
+                  '-Iuser/browser/freestanding','-Iuser/tls/libc','-Ithird_party/libxml2/include',
+                  '-Ithird_party/sqlite','-Ithird_party/zlib','-Ithird_party/libpng'])
+        result = subprocess.run(['clang++','-std=c++20','-x','c++','-ffreestanding','-I.',
+                                 *flags,'-fsyntax-only','-'],
                                 input=f'#include <stddef.h>\n#include <stdio.h>\n#include <{header}>\n',
                                 text=True, cwd=root, capture_output=True)
         (absent if result.returncode else present).append(header)
     missing.extend(absent)
     print(f'{group} | available: {", ".join(present) or "-"} | missing or incomplete: {", ".join(absent) or "-"}')
 
-elf = root/'build/browser.elf'
-if elf.exists():
+for elf in (root/'build/browser.elf', root/'build/browser/probe.elf'):
+    if not elf.exists():
+        print(f'SKIP: {elf.name} has not been built')
+        continue
     undefined = subprocess.check_output(['nm','-u',elf], text=True).strip()
     headers = subprocess.check_output(['readelf','-lW',elf],text=True,stderr=subprocess.PIPE)
     if undefined or re.search(r'^\s*(INTERP|DYNAMIC)\s',headers,re.M):
-        sys.exit('Unexpected external dependencies in browser.elf')
-    print('PASS: standalone ELF, no interpreter, dynamic section or undefined symbols')
+        sys.exit(f'Unexpected external dependencies in {elf.name}')
+    print(f'PASS: standalone {elf.name}, no interpreter, dynamic section or undefined symbols')
 if missing and '--require-all' in sys.argv:
     sys.exit('Target SDK is incomplete')

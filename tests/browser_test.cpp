@@ -21,14 +21,23 @@ int main(){
     for(const char* bad:blocked)
         assert(!native_https::resolve(base,bad,out));
     const char* types[]={"text/html; charset=UTF-8","TEXT/PLAIN","application/octet-stream",
-                         "text/html\r\nContent-Type: text/plain"};
+                         "text/html\r\nContent-Type: text/plain","image/png"};
     using R=native_https::Response;
-    R::Media expected[]={R::Html,R::Text,R::Other,R::Other};
-    for(int i=0;i<4;++i){
+    R::Media expected[]={R::Html,R::Text,R::Other,R::Other,R::Png};
+    for(int i=0;i<5;++i){
         R r;char msg[256];
         int n=snprintf(msg,sizeof(msg),"HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: 1\r\n\r\nz",types[i]);
         for(int j=0;j<n;++j)assert(r.feed((unsigned char*)msg+j,1,[](auto,size_t){return true;}));
         assert(r.media==expected[i]&&r.state==R::Done);
+    }
+    const char* encodings[]={"gzip","GZIP","deflate","gzip, br","gzip\r\nContent-Encoding: identity"};
+    for(int i=0;i<5;++i){
+        R r;r.allow_gzip=true;
+        char msg[256];
+        int n=snprintf(msg,sizeof(msg),"HTTP/1.1 200 OK\r\nContent-Encoding: %s\r\nContent-Length: 0\r\n\r\n",encodings[i]);
+        bool ok=r.feed((unsigned char*)msg,n,[](auto,size_t){return true;});
+        assert(ok==(i<2));
+        if(ok)assert(r.gzip);
     }
     const char* html="<!DOCTYPE html><title>One &amp; two</title><script>leak()</script><style>leak</style>"
         "<h1>Reader</h1><p>Here is <a href='../hello?a=1&amp;b=2'>a link</a>!</p><img alt='cat'>";

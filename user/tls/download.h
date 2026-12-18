@@ -18,6 +18,11 @@ struct Download {
     unsigned char buffer[4096]{};int tls_error=0;uint32_t verify_flags=0;
     char* page=nullptr;
     size_t capacity=0;
+    bool reader_formats=false;
+    bool readable()const{
+        return response.media==Response::Html||response.media==Response::Text||
+               (reader_formats&&response.media==Response::Png);
+    }
     bool active()const{return stage>=Dns&&stage<=Body;}
     void note(const char* text){native_copy(message,sizeof(message),text);}
     static int64_t net(unsigned action,void* p=nullptr,unsigned n=0){return (int64_t)native_call(SYS_NETWORK,action,(uint64_t)p,n);}
@@ -34,7 +39,7 @@ struct Download {
     bool fail(const char* reason){tls_error=tls.error;verify_flags=tls.verify_flags;cleanup();stage=Error;note(reason);return false;}
     void cancel(){if(active()){cleanup();stage=Cancelled;note("Download cancelled.");}}
     bool route(){
-        response={};sent=request_bytes=0;progress=now;
+        response={};response.allow_gzip=page&&reader_formats;sent=request_bytes=0;progress=now;
         if(url.literal)return connect();
         NetworkRequest query{};query.length=(uint16_t)native_length(url.host);memcpy(query.data,url.host,query.length);
         int64_t result=net(NET_RESOLVE,&query,sizeof(query));
@@ -94,7 +99,7 @@ struct Download {
     bool publish(){
         if(!tls.clock_ok()){tls.fail(native_tls::ClockError);return fail(tls_message(native_tls::ClockError));}
         if(page){
-            if(response.media!=Response::Html&&response.media!=Response::Text)return fail("Only HTML and plain text pages are supported.");
+            if(!readable())return fail("Unsupported page format.");
             page[response.received]=0;
             disconnect();stage=Complete;note("Page loaded.");return true;
         }
@@ -130,8 +135,8 @@ struct Download {
         }
         if(stage==Handshake){int result=tls.handshake();if(result<0){fail(tls_message(result));return;}if(result)return;
             request_bytes=(unsigned)(url.port==443?
-                wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host):
-                wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host,(unsigned)url.port));
+                wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept-Encoding: %s\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host,response.allow_gzip?"gzip":"identity"):
+                wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept-Encoding: %s\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host,(unsigned)url.port,response.allow_gzip?"gzip":"identity"));
             if(request_bytes>=sizeof(request)){fail("HTTP request is too long.");return;}stage=Request;progress=now;note("Requesting file...");return;
         }
         if(stage==Request){int result=tls.write((const unsigned char*)request+sent,request_bytes-sent);
@@ -146,8 +151,7 @@ struct Download {
             const char* issue=nullptr;
             if(!response.feed(buffer,(size_t)result,[&](const unsigned char* data,size_t n){
                 if(!page)return sys_write(file,(const char*)data,n)==n;
-                if(response.media!=Response::Html&&response.media!=Response::Text)
-                    issue="Only HTML and plain text pages are supported.";
+                if(!readable())issue="Unsupported page format.";
                 else if(response.content_length>=capacity||n>=capacity-response.received)
                     issue="This page exceeds the browser size limit.";
                 if(issue)return false;
