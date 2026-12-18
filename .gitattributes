@@ -16,3 +16,6 @@
 /third_party/iwl8265/LICENCE.* text eol=lf
 /third_party/iwl8265/*.txt text eol=lf
 /third_party/iwl8265/*.json text eol=lf
+
+/third_party/libsoup/** text eol=lf -whitespace
+/third_party/libwebp/** text eol=lf -whitespace

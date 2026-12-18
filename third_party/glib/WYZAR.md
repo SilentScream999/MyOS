@@ -35,3 +35,13 @@ Unix file descriptor, I/O channel, child and signal watch dispatch for
 the WYZAR_STATIC build. The native adapter supplies selected private
 GLib hooks and the fixed ASCII locale functions. The static library uses
 [libffi](../libffi/WYZAR.md) for generic signal marshalling.
+
+## GIO networking
+
+The port includes GInetAddress, GInetSocketAddress, GSocketConnectable,
+address enumeration, GIOStream and GSimpleIOStream from the same release.
+The networking header comes from gnetworking.h.in with the optional
+nameser compatibility include omitted. On 2026-12-18 WyzarOS selected
+direct enumeration for GSocketAddress in gio/gsocketaddress.c. The port
+uses native IPv4 sockets and provides the Latin-1 to UTF-8 conversion
+needed by the libsoup header code in user/browser/network.c.
