@@ -42,7 +42,7 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 241 | `PLATFORM_CLOCK` | ABI 31. `(action, buffer, size)`. GET=0 reads a 64-byte clock/status snapshot; SAVE=1 atomically saves a 16-byte RTC-to-UTC correction/confirmation profile. Use UTC only with `PLATFORM_CLOCK_UTC_VALID`. Definitions: `src/core/platform_abi.h`; wrappers: `user/native_platform.h`. See [UTC and randomness](../docs/SECURE_PLATFORM.md) for flags, errors and confirmation semantics. |
 | 242 | `SECURE_RANDOM` | ABI 31. `(buffer, size, action)`. GET=0 returns 1–256 hardware random bytes; INFO=1 reads a versioned 48-byte source/health snapshot. Missing sources, bounded retry exhaustion and health failures return errors without modifying byte output. See [UTC and randomness](../docs/SECURE_PLATFORM.md). |
 | 243 | `PRIVATE_VM` | ABI 42. `(address, bytes, operation)`. Zero address allocates private anonymous pages. At an existing aligned address use 0 for no user access, 1 for read, 3 for read/write, 4 to release, or 8 to query first-page permissions after checking the interval. Returns a new address, zero for changes, permissions for a query, or negative errno. See [browser runtime](../docs/BROWSER.md#runtime-and-mappings). |
-| 244 | `IPC` | ABI 43. Packed operation and peer, user pointer, byte count. Creates a child with two message queues, sends, receives or closes the local endpoint. |
+| 244 | `IPC` | ABI 43. Packed operation and peer, user pointer, byte count. Creates a child with two message queues, sends, receives or closes the local endpoint. ABI 44 adds surface transfer. |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
 | 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and per-PID mixed PCM streams, described below. Errors: -1 failed/unavailable hardware or DMA failure; -2 busy/stream slots full/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
@@ -73,6 +73,21 @@ and the spawned child have access.
   peer returns -9. Child exit preserves the parent's unread messages until
   collection. Drain before calling `WAITPID` or `TRYWAIT`. Parent exit
   permits the orphan to drain its inbound queue. Reaping frees the channel.
+- ABI 44 adds a single pending surface per channel. Both operations take
+  an aligned pointer to a 16-byte `IpcSurface` and its size. The fields are
+  a 64-bit address followed by 32-bit width and height. Each tightly packed
+  BGRA row contains four bytes per pixel. Maximum dimensions are 4096 per
+  axis and 1,048,576 pixels in total.
+- `IPC_PUBLISH` (4) takes peer zero in the child. Success (0) removes the
+  entire page-rounded range from its private VM. Use dedicated readable
+  pages with a page-aligned start. Final page padding is cleared.
+  A pending frame returns -11 and a closed parent returns -32.
+- `IPC_ACQUIRE` (5) takes a child PID and writes a descriptor on success (0).
+  The parent owns the same pages, initially read-only and NX. Release
+  them with `VM_RELEASE` or `munmap`. Empty returns -11 while the producer
+  is live and -32 after close or exit. Failed mapping leaves the frame
+  pending. Reaping drops any unclaimed frame. Acquired pages survive
+  reaping and are reclaimed on parent exit if still mapped.
 
 `NETWORK` extensions preserve existing structure sizes:
 

@@ -33,6 +33,7 @@
 #include "heap.h"
 #include "helpers.h"
 #include "vfs.h"
+#include "ipc.h"
 
 #define MAX_FDS 16
 
@@ -272,7 +273,10 @@ static Task* task_create_user(void (*entry)(), uint64_t cr3_phys,
 
 static void task_free(Task* t) {
     if (!t) return;
-    if (t->parent_channel) kfree(t->parent_channel);
+    if (t->parent_channel) {
+        ((ipc::Channel*)t->parent_channel)->discard(free_phys_page);
+        kfree(t->parent_channel);
+    }
     
     for (int i = 0; i < MAX_FDS; i++) {
         if (t->fd_table[i] != nullptr) {

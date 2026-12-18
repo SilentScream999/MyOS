@@ -2,7 +2,7 @@
 #include <array>
 #include <map>
 #include <cstdio>
-#include "../src/core/private_vm.h"
+#include "../src/core/ipc.h"
 
 struct Memory {
     using Page=std::array<uint64_t,512>;
@@ -67,7 +67,31 @@ int main(){
     assert(control(vm,a,8192,VM_RELEASE)==-12&&vm.entry(a));
     assert(control(vm,0,1,1)==a+4096);
     assert(control(vm,a+4096,VM_BYTES-4096,VM_RELEASE)==0);
+    ipc::Channel channel{};
+    vm.budget=9000;
+    IpcSurface s{(uint64_t)a,33,32};
+    assert(channel.surface(vm,true,&s,false)==-12&&vm.entry(a));
+    assert(!control(vm,a,4096,3));
+    assert(channel.surface(vm,true,&s,false)==-12&&vm.entry(a));
+    assert(control(vm,0,4096,3)==a+4096);
+    auto frame=vm.entry(a)&private_vm::mask;
+    auto tail=vm.entry(a+4096)&private_vm::mask;
+    vm.live.at(tail).fill(~0ull);
+    assert(!channel.surface(vm,true,&s,false));
+    assert(!vm.entry(a)&&!vm.entry(a+4096));
+    assert(vm.table(tail)[15]==~0ull&&!vm.table(tail)[16]);
+    assert(channel.surface(vm,true,&s,false)==IPC_AGAIN);
+    assert(control(vm,0,VM_BYTES,3)==a);
+    assert(channel.surface(vm,false,&s,false)==-12&&channel.width==33);
+    assert(!control(vm,a,VM_BYTES,VM_RELEASE));
+    vm.budget=0;
+    assert(!channel.surface(vm,false,&s,true));
+    assert((vm.entry(s.address)&private_vm::mask)==frame&&(vm.entry(s.address)&7)==5);
+    assert((vm.entry(s.address+4096)&private_vm::mask)==tail);
+    assert(!channel.surface(vm,true,&s,false));
+    channel.discard([&](uint64_t page){vm.drop(page);});
+    assert(!vm.live.count(frame)&&!vm.live.count(tail));
     vm.release();
     other.release();
-    puts("PASS: VM bounds, collisions, protection, isolation, rollback and teardown");
+    puts("PASS: VM bounds, collisions, protection, isolation, rollback, surface ownership and teardown");
 }

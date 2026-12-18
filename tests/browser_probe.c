@@ -147,6 +147,10 @@ static void ipc_probe(void){
     CHECK(native_platform_call(SYS_IPC,IPC_SPAWN,(uintptr_t)"bad",3)==IPC_INVALID);
     int64_t peer=browser_spawn("/bin/frame.elf");
     CHECK(peer>0);
+    IpcSurface s={0};
+    CHECK(browser_acquire(0,&s)==IPC_INVALID);
+    CHECK(browser_acquire(peer,NULL)==IPC_BAD_ADDRESS);
+    CHECK(browser_acquire(peer,&s)==IPC_AGAIN);
     CHECK(browser_ipc(peer,IPC_SEND,NULL,4)==IPC_BAD_ADDRESS);
     CHECK(browser_ipc(peer,IPC_CLOSE,frame,4)==IPC_INVALID);
     CHECK(browser_ipc(peer,IPC_RECV,(void*)VM_BASE,4)==IPC_BAD_ADDRESS);
@@ -171,9 +175,16 @@ static void ipc_probe(void){
         if(r==IPC_AGAIN)native_platform_call(35,3,0,0);
     }while(r==IPC_AGAIN&&native_monotonic_ms()<deadline);
     CHECK(r==0&&browser_ipc(peer,IPC_SEND,frame,4)==IPC_CLOSED);
+    CHECK(browser_acquire(peer,&s)==0&&s.width==128&&s.height==97);
+    CHECK(browser_acquire(peer,&s)==IPC_CLOSED);
     uint64_t status=1;
     CHECK(native_platform_call(61,peer,(uintptr_t)&status,0)==peer&&!status);
     CHECK(browser_ipc(peer,IPC_RECV,frame,4)==IPC_BAD_PEER);
+    uint32_t* pixels=(uint32_t*)s.address;
+    CHECK(query(pixels)==VM_READ&&query(pixels+128*96)==VM_READ);
+    for(unsigned y=0;y<s.height;++y)for(unsigned x=0;x<s.width;++x)
+        CHECK(pixels[y*s.width+x]==(0xff000000u|(y<<8)|x));
+    CHECK(!pixels[128*97]&&!munmap(pixels,s.width*s.height*4)&&query(pixels)<0);
 }
 void _start(void){
     browser_probe_result=0x80020000u|__LINE__;

@@ -11,3 +11,12 @@ static inline int64_t browser_spawn(const char* path){
 static inline int browser_ipc(uint32_t peer,unsigned op,void* data,unsigned n){
     return (int)native_platform_call(SYS_IPC,((uint64_t)peer<<32)|op,(uintptr_t)data,n);
 }
+// On success the child no longer owns any page of the submitted range.
+// Parent releases an acquired surface with ordinary munmap.
+static inline int browser_publish(uint32_t* pixels,unsigned width,unsigned height){
+    IpcSurface s={(uintptr_t)pixels,width,height};
+    return browser_ipc(0,IPC_PUBLISH,&s,sizeof(s));
+}
+static inline int browser_acquire(uint32_t peer,IpcSurface* out){
+    return browser_ipc(peer,IPC_ACQUIRE,out,sizeof(*out));
+}

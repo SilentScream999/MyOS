@@ -610,7 +610,7 @@ static uint64_t sys_spawn(uint64_t path_va, bool channel=false) {
     if(channel){
         pair=(ipc::Channel*)kmalloc(sizeof(ipc::Channel));
         if(!pair)return (uint64_t)-12;
-        *pair={};
+        memset(pair,0,sizeof(*pair));
     }
     Task* t = execve_path(path);
     if (!t) {
@@ -631,6 +631,16 @@ static uint64_t sys_spawn(uint64_t path_va, bool channel=false) {
     return (uint64_t)t->pid;
 }
 
+struct PrivateVmIO {
+    uint64_t cr3;
+    volatile uint64_t* table(uint64_t phys){return (volatile uint64_t*)(HHDM+phys);}
+    volatile uint64_t* root(){return table(cr3);}
+    uint64_t take(){return try_alloc_phys_page();}
+    void drop(uint64_t phys){free_phys_page(phys);}
+    void flush(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"memory");}
+    void checkpoint(){kernel_gate_checkpoint();}
+};
+
 static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffer,uint64_t bytes){
     Task* caller=g_current_task;
     if(!caller||!caller->pid||!caller->owns_address_space)return IPC_BAD_PEER;
@@ -643,7 +653,14 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
         for(unsigned i=0;i+1<bytes;++i)if(!path[i])return IPC_INVALID;
         return sys_spawn(buffer,true);
     }
-    if(op==IPC_SEND||op==IPC_RECV){
+    bool surface=op==IPC_PUBLISH||op==IPC_ACQUIRE;
+    if(surface){
+        if((op==IPC_PUBLISH)!=(peer==0)||bytes!=sizeof(IpcSurface)||buffer%alignof(IpcSurface))
+            return IPC_INVALID;
+        if(!user_memory::user_range(buffer,bytes,op==IPC_ACQUIRE))return IPC_BAD_ADDRESS;
+        if(!caller->cr3||(read_cr3()&PTE_ADDR_MASK)!=caller->cr3||
+           !(rdmsr(MSR_EFER)&(1ull<<11)))return -38;
+    }else if(op==IPC_SEND||op==IPC_RECV){
         if(!bytes||bytes>IPC_MAX)return IPC_SIZE;
         if(!user_memory::user_range(buffer,bytes,op==IPC_RECV))return IPC_BAD_ADDRESS;
     }else if(op!=IPC_CLOSE||buffer||bytes)return IPC_INVALID;
@@ -664,7 +681,12 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
     }
     if(!child||!child->parent_channel)return IPC_BAD_PEER;
     bool gone=peer?child->state==TaskState::DEAD:!child->parent_pid;
-    return ((ipc::Channel*)child->parent_channel)->transfer(!peer,op,(uint8_t*)buffer,bytes,gone);
+    auto* channel=(ipc::Channel*)child->parent_channel;
+    if(surface){
+        PrivateVmIO io{caller->cr3};
+        return channel->surface(io,!peer,(IpcSurface*)buffer,gone);
+    }
+    return channel->transfer(!peer,op,(uint8_t*)buffer,bytes,gone);
 }
 
 static uint64_t sys_take_launch(uint64_t dest, uint64_t capacity) {
@@ -820,15 +842,7 @@ static __attribute__((noinline)) int64_t sys_private_vm(uint64_t address,uint64_
     auto* task=g_current_task;
     if(!task||!task->owns_address_space||!task->cr3||
        (read_cr3()&PTE_ADDR_MASK)!=task->cr3||!(rdmsr(MSR_EFER)&(1ull<<11)))return -38;
-    struct IO {
-        uint64_t cr3;
-        volatile uint64_t* table(uint64_t phys){return (volatile uint64_t*)(HHDM+phys);}
-        volatile uint64_t* root(){return table(cr3);}
-        uint64_t take(){return try_alloc_phys_page();}
-        void drop(uint64_t phys){free_phys_page(phys);}
-        void flush(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"memory");}
-        void checkpoint(){kernel_gate_checkpoint();}
-    } io{task->cr3};
+    PrivateVmIO io{task->cr3};
     return private_vm::control(io,address,bytes,op);
 }
 static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){

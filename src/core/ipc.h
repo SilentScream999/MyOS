@@ -1,5 +1,6 @@
 #pragma once
 #include "ipc_abi.h"
+#include "private_vm.h"
 
 // Exactly one endpoint belongs to the child, the other to its direct
 // parent. A direction has its own FIFO, so backpressure is independent.
@@ -29,6 +30,37 @@ struct Queue {
 struct Channel {
     Queue inbox[2];
     bool closed[2];
+    // Only an opt-in child can submit. A pending frame belongs to the
+    // channel until acquired or the child is reaped.
+    uint64_t frames[IPC_MAX_PIXELS/1024];
+    uint32_t width,height;
+    template<class IO>
+    int surface(IO& io,bool child,IpcSurface* descriptor,bool gone){
+        if(closed[child])return IPC_BAD_PEER;
+        if(child){
+            if(gone||closed[0])return IPC_CLOSED;
+            if(width)return IPC_AGAIN;
+            IpcSurface s=*descriptor;
+            if(!s.address||!s.width||!s.height||s.width>4096||s.height>4096||
+               s.width*s.height>IPC_MAX_PIXELS)return IPC_INVALID;
+            int result=private_vm::control(io,s.address,s.width*s.height*4,VM_RELEASE,frames);
+            if(result<0)return result;
+            width=s.width;
+            height=s.height;
+        }else{
+            if(!width)return gone||closed[1]?IPC_CLOSED:IPC_AGAIN;
+            auto address=private_vm::control(io,0,width*height*4,VM_READ,frames);
+            if(address<0)return address;
+            *descriptor={(uint64_t)address,width,height};
+            width=height=0;
+        }
+        return 0;
+    }
+    template<class Drop>
+    void discard(Drop drop){
+        for(unsigned i=0;i<(width*height+1023)/1024;++i)drop(frames[i]);
+        width=height=0;
+    }
     int transfer(bool child,unsigned op,uint8_t* data,unsigned size,bool peer_gone){
         if(closed[child])return IPC_BAD_PEER;
         if(op==IPC_CLOSE){

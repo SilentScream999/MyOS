@@ -12,3 +12,13 @@
 #define IPC_BAD_ADDRESS (-14)
 #define IPC_INVALID (-22)
 #define IPC_SIZE (-90)
+
+// ABI 44. Tight rows of 32-bit BGRA pixels. Publish transfers the entire
+// page-rounded allocation to the channel. Acquire maps it into the parent.
+#define IPC_PUBLISH 4u
+#define IPC_ACQUIRE 5u
+#define IPC_MAX_PIXELS (1024u*1024u)
+typedef struct {
+    uint64_t address;
+    uint32_t width,height;
+} IpcSurface;
