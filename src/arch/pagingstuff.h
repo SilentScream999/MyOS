@@ -511,11 +511,17 @@ void unmap_page(uint64_t va) {
 
 // ── MMIO / ECAM mapping helpers ───────────────────────────────────────────────
 
-void map_ecam_region(uint64_t phys_base, uint64_t virt_base, uint64_t size) {
+void map_ecam_region(uint64_t phys_base, uint64_t virt_base, uint64_t size,
+                     void (*progress)() = nullptr) {
     PagingBatchGuard guard;
-    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
+    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE) {
         map_page(virt_base + offset, phys_base + offset,
                  WRITABLE | CACHE_DISABLE | WRITE_THROUGH);
+        // A full segment is 65,536 pages with IRQs masked. Poll once per
+        // page table without splitting the batch into separate TLB shootdowns.
+        // The callback must not allocate, block or enable interrupts.
+        if (progress && (offset + PAGE_SIZE) % (512 * PAGE_SIZE) == 0) progress();
+    }
 }
 
 void map_mmio_region(uint64_t phys_base, uint64_t virt_base, uint64_t size) {

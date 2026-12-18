@@ -11,6 +11,29 @@ static uint64_t g_boot_splash_frame_ticks = 1;
 static uint32_t g_boot_splash_phase = 0;
 static constexpr uint32_t BOOT_SPLASH_BG = 0xFF0A0F1E;
 
+#if BOOT_DIAGNOSTICS
+// Measure real frame gaps separately from the fractional animation clock.
+// Only the BSP updates these fields, with interrupts masked.
+static struct {
+    const char* stage;
+    const char* slow_stage;
+    uint64_t last_frame, last_irq, longest_gap, gap_irqs;
+    unsigned frames;
+} splash_trace;
+
+static void boot_splash_record_gap(uint64_t now) {
+    auto& trace = splash_trace;
+    uint64_t irq = g_tick_count;
+    if (now >= trace.last_frame && now - trace.last_frame > trace.longest_gap) {
+        trace.longest_gap = now - trace.last_frame;
+        trace.gap_irqs = irq - trace.last_irq;
+        trace.slow_stage = trace.stage;
+    }
+    trace.last_frame = now;
+    trace.last_irq = irq;
+}
+#endif
+
 // Diagnostic text uses the same IRQ exclusion as the splash handoff. Never
 // borrow a terminal backbuffer: boot may already have scheduled other tasks.
 static void boot_splash_diagnostic_line(int32_t y, const char* message) {
@@ -32,6 +55,13 @@ static void boot_splash_diagnostic_line(int32_t y, const char* message) {
 }
 
 static void boot_splash_stage(const char* message) {
+#if BOOT_DIAGNOSTICS
+    if (g_boot_splash_active) {
+        TtyIrqGuard guard;
+        boot_splash_tick(); // Charge an overdue frame to the stage that just ran.
+        splash_trace.stage = message;
+    }
+#endif
     print((char*)message);
     boot_splash_diagnostic_line(8, message);
 }
@@ -95,6 +125,8 @@ void boot_splash_tick() {
         boot_splash_advance(rdtsc(),g_boot_splash_last,g_boot_splash_frame_ticks,g_boot_splash_phase)) {
         boot_splash_render(g_boot_splash_phase);
 #if BOOT_DIAGNOSTICS
+        boot_splash_record_gap(rdtsc());
+        ++splash_trace.frames;
         char status[64] = "Timer interrupt count: ";
         to_str(g_tick_count, status + 23);
         boot_splash_diagnostic_line(20, status);
@@ -107,6 +139,12 @@ static void boot_splash_set_frequency(uint64_t hz) {
     uint64_t flags;__asm__ volatile("pushfq; pop %0; cli":"=r"(flags)::"memory");
     g_boot_splash_frame_ticks=hz/30;if(!g_boot_splash_frame_ticks)g_boot_splash_frame_ticks=1;
     g_boot_splash_last=rdtsc();
+#if BOOT_DIAGNOSTICS
+    // Discard measurements made with the provisional pre-calibration clock.
+    splash_trace = {};
+    splash_trace.last_frame = g_boot_splash_last;
+    splash_trace.last_irq = g_tick_count;
+#endif
     if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
 }
 
@@ -131,6 +169,9 @@ static bool boot_splash_present_desktop(const uint8_t* desktop) {
         if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");
         return false;
     }
+#if BOOT_DIAGNOSTICS
+    boot_splash_record_gap(rdtsc());
+#endif
     g_boot_splash_active = false;
     memcpy_vram_sse_headless(fb->address, desktop, fb->pitch * fb->height);
     vram_fence();

@@ -23,12 +23,14 @@ extern "C" void mouse_process_scroll(int8_t scroll_dy);
 static inline void ps2_wait_write() {
     for (int i = 0; i < 10000; i++) {
         if (!(inb(PS2_STATUS) & 2)) return;
+        if ((i & 63) == 63) boot_splash_tick();
     }
 }
 
 static inline void ps2_wait_read() {
     for (int i = 0; i < 10000; i++) {
         if (inb(PS2_STATUS) & 1) return;
+        if ((i & 63) == 63) boot_splash_tick();
     }
 }
 

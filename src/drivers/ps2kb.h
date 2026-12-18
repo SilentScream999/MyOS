@@ -170,16 +170,21 @@ static constexpr uint8_t ps2_typematic_parameter=0x00;
 static unsigned ps2_typematic_verified=0;
 
 static bool ps2_keyboard_command(uint8_t command,bool boot=false){
+    // Boot polls with IRQs masked so the handler cannot steal an ACK.
+    // An absent keyboard can consume this entire timeout twice (F3, reset).
+    // Keep drawing from the TSC without enabling IRQs or extending the deadline.
     const uint64_t timeout=_usb_tsc_hz()/4;
     for(unsigned attempt=0;attempt<3;++attempt){
         uint64_t start=_usb_rdtsc();
         while(inb(0x64)&2){
             if(_usb_rdtsc()-start>=timeout)return false;
+            if(boot)boot_splash_tick();
             asm volatile("pause");
         }
         outb(0x60,command);
         start=_usb_rdtsc();
         while(_usb_rdtsc()-start<timeout){
+            if(boot)boot_splash_tick();
             uint8_t status=inb(0x64);
             if(!(status&1)){asm volatile("pause");continue;}
             // At boot the touchpad is already active. Preserve its packet
@@ -216,6 +221,7 @@ void ps2kb_init() {
             bool reset=ps2_keyboard_command(0xff,true),bat=false;
             uint64_t start=_usb_rdtsc();
             while(reset&&_usb_rdtsc()-start<_usb_tsc_hz()){
+                boot_splash_tick();
                 uint8_t status=inb(0x64);
                 if(!(status&1)){asm volatile("pause");continue;}
                 if(status&0x20){synaptics_irq_handler();continue;}

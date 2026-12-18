@@ -1490,6 +1490,12 @@ void compositor_thread_main() {
     print((char*)"[boot] First desktop compose/present milliseconds:"); print(boot_elapsed);
     to_str((rdtsc() - g_boot_started_tsc) / (_usb_tsc_hz() / 1000), boot_elapsed);
     print((char*)"[boot] Kernel-to-desktop milliseconds:"); print(boot_elapsed);
+    if (splash_trace.slow_stage) {
+        print((char*)"[boot] Longest splash gap after calibration (ms, timer IRQs, stage):");
+        to_str(splash_trace.longest_gap / (_usb_tsc_hz() / 1000), boot_elapsed); print(boot_elapsed);
+        to_str(splash_trace.gap_irqs, boot_elapsed); print(boot_elapsed);
+        print((char*)splash_trace.slow_stage);
+    }
 #endif
     wm_overlay_update(g_mouse_x, g_mouse_y, g_mouse_buttons);
     g_desktop_ready = true;
@@ -2071,8 +2077,18 @@ extern "C" void kmain(void) {
     g_usb_tsc_frequency.publish(tsc_hz);
     boot_splash_set_frequency(_usb_tsc_hz());
 	boot_splash_stage("[boot] Initializing PS/2 input...");
+#if BOOT_DIAGNOSTICS
+    uint64_t ps2_started = rdtsc();
+    unsigned ps2_frames = splash_trace.frames;
+#endif
 	synaptics_init();
 	ps2kb_init();
+#if BOOT_DIAGNOSTICS
+    char ps2_elapsed[32];
+    to_str((rdtsc() - ps2_started) / (_usb_tsc_hz() / 1000), ps2_elapsed);
+    print((char*)"[boot] PS/2 initialization (ms, splash frames):"); print(ps2_elapsed);
+    to_str(splash_trace.frames - ps2_frames, ps2_elapsed); print(ps2_elapsed);
+#endif
 	print((char*)"Interrupts enabled. Timer running.");
 	boot_splash_stage("[boot] Initializing heap and boot buffers...");
 	init_heap();
@@ -2228,7 +2244,7 @@ extern "C" void kmain(void) {
 		print((char*)"Mapping ECAM");
 		uint64_t ecam_size = (uint64_t)(end - start + 1) * 0x100000ULL;
 		uint64_t virt_base = PCI_ECAM_VA_BASE + (uint64_t)seg * PCI_ECAM_SEG_STRIDE;
-		map_ecam_region(phys_base, virt_base, ecam_size);
+		map_ecam_region(phys_base, virt_base, ecam_size, boot_splash_tick);
 #if GPU_RENDER && GPU_TRACE
         memset(trace_bus_parent,0,sizeof(trace_bus_parent));
 #endif

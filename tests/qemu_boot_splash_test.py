@@ -16,6 +16,7 @@ from run_explorer_tests import save_png
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--diagnostics',action='store_true')
+    parser.add_argument('--no-pit',action='store_true',help='Exercise the local APIC timer fallback')
     parser.add_argument('--iso',type=Path,default=smoke.ROOT/'wyzar.iso')
     parser.add_argument('--kernel',type=Path,default=smoke.ROOT/'wyzar')
     args=parser.parse_args()
@@ -30,7 +31,9 @@ def main():
     label='boot-splash-diagnostics' if args.diagnostics else 'boot-splash-normal'
     state=smoke.OUT/(label+'.bin');ppm=smoke.OUT/(label+'.ppm')
     smoke.BOOT_ISO=True;smoke.ISO_PATH=args.iso.resolve()
-    q=smoke.Qemu(storage=False,resolution=(1024,768),extra_args=('-no-shutdown',))
+    extra=('-no-shutdown',)
+    if args.no_pit:extra+=('-machine','pit=off')
+    q=smoke.Qemu(storage=False,resolution=(1024,768),extra_args=extra)
     q.sock.settimeout(30)
 
     def memory(name,size):
@@ -83,6 +86,17 @@ def main():
             if log and b'[wm] Shell task started inside WM frame.' in log:break
             time.sleep(.2)
         else:raise AssertionError('Shell did not start after desktop handoff')
+        if args.no_pit:assert b'[timer] Local APIC interrupts verified.' in log
+        if args.diagnostics:
+            ps2=re.search(rb'PS/2 initialization \(ms, splash frames\):\n(\d+)\n(\d+)',log)
+            gap=re.search(rb'Longest splash gap after calibration \(ms, timer IRQs, stage\):\n(\d+)\n(\d+)\n\[boot\] (.+)',log)
+            assert ps2 and gap,'Missing splash timing report'
+            elapsed,frames=map(int,ps2.groups())
+            if elapsed>=250:
+                assert frames>=2,'Splash stalled during PS/2 timeout'
+            print(f'PS/2 {elapsed} ms, {frames} frames. Longest gap {int(gap[1])} ms, {int(gap[2])} IRQs during {gap[3].decode()}')
+        else:
+            assert b'Longest splash gap' not in log and b'PS/2 initialization (ms' not in log
         q.type('pwd\n',pause=.2)
         assert q.command('query-status')['running']
         print(f'PASS: {label}, stage text/timer visibility, desktop handoff and shell startup')

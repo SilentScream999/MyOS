@@ -333,6 +333,29 @@ and the retained time profile are checked separately in `boot-timing-splash.log`
 `boot-timing-tls.log`, `boot-timing-artifacts.log` and
 `boot-timing-package-image.log`.
 
+### Brief loading ring pauses
+
+On a `BOOT_DIAGNOSTICS=1` build, compare these entries in `/bootlog.txt`
+between machines using the same image.
+
+- The timer verification line identifies the PIT or local APIC timer.
+- `PS/2 initialization` reports elapsed milliseconds and frames drawn. If
+  the keyboard never responds, repeat setup and reset can each take 250 ms.
+  The keyboard driver masks interrupts to protect replies. The ring should
+  still draw about 15 frames in 500 ms, even with a stationary IRQ count.
+- `Longest splash gap after calibration` gives milliseconds, timer IRQs
+  delivered in the interval and the stage at the end of the gap. This covers
+  the calibrated clock through the start of desktop presentation. Few IRQs
+  during a long gap can indicate a section with interrupts masked. A large
+  count means the timer was advancing while the ring was waiting for CPU time.
+
+Run `python3 tests/qemu_boot_splash_test.py --diagnostics --no-pit` to check
+the local APIC fallback. Omit `--no-pit` for the default PIT. The ordinary
+QEMU keyboard acknowledges commands promptly. In a separate test kernel,
+simulating absent PS/2 ports (reads returned 0xff, writes ignored) reproduced
+about 500 ms with zero frames on either timer before the fix and 15 frames
+afterward. This simulation does not establish the cause on physical machines.
+
 ## UTC and hardware randomness
 
 `make test-platform-security` passes under ASan/UBSan: Gregorian bounds,
