@@ -49,6 +49,7 @@ static void wm_relative_release();
 #include "power_icons.h"
 #include "volume_popup.h"
 #include "battery_icon.h"
+#include "wifi_icon.h"
 #include "desktop_protocol.h"
 static void wm_desktop_close(int id);
 static bool g_snip_requested=false;
@@ -1596,26 +1597,12 @@ static unsigned wm_wifi_strength(){
 static unsigned wm_wifi_phase=0;
 static void wm_draw_wifi_icon(int x,int y,int size,bool connected,int min_y,int max_y){
     const bool off=wm_wifi_status.state==NET_WIFI_SESSION_DISABLED||!wm_wifi_status.available;
-    const unsigned strength=wm_wifi_phase?wm_wifi_phase-1:connected?wm_wifi_strength():0;
-    // Sample a 24 px glyph in quarter-pixel units. Keep all arcs concentric.
+    const WifiTrayIcon icon(off,connected,wm_wifi_strength(),wm_wifi_phase);
     for(int py=0;py<size;++py){
         int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;
         for(int px=0;px<size;++px){
             int xx=x+px;if(xx<g_ui_clip_left||xx>=g_ui_clip_right||xx<0||xx>=(int)fb->width)continue;
-            unsigned alpha=0;
-            for(int j=0;j<4;++j)for(int i=0;i<4;++i){
-                int dx=(px*8+i*2+1)*12/size-48,dy=76-(py*8+j*2+1)*12/size;
-                int d=dx*dx+dy*dy,slash=dx+dy-28;
-                if(off&&slash>=-10&&slash<=10){
-                    if(dx>=-34&&dx<=34&&slash>=-5&&slash<=5)alpha+=4;
-                    continue;
-                }
-                if(d<=49){alpha+=4;continue;}
-                // Extend the fan from 90 to 106 degrees without clipping the tips.
-                if(4*dy<3*(dx<0?-dx:dx))continue;
-                unsigned arc=d>=16*16&&d<=24*24?1:d>=33*33&&d<=41*41?2:d>=50*50&&d<=58*58?3:0;
-                if(arc)alpha+=arc<=strength?4:off?1:2;
-            }
+            unsigned alpha=icon.coverage(px,py,size);
             if(!alpha)continue;
             auto* pixel=(uint32_t*)(g_master_backbuffer+(uint64_t)yy*fb->pitch)+xx;
             uint32_t color=0xff000000;

@@ -325,7 +325,7 @@ SSID appears again. The popup requires selecting a fresh row.
    the first link survives. Submit from the popup, switch back from Settings,
    and check the timing line. Disconnect, reconnect and switch to Ethernet. Check that no background
    survey overrides the change. Turn Wi-Fi off mid-attempt and verify the
-   slashed icon. Turn it on again and check for dim bars while disconnected.
+   slashed icon. Turn it on again and check for a small cross beside the Wi-Fi arcs while disconnected.
 4. Sleep and wake while connected. Verify session reconnect, then disconnect
    and scan again. Report outcomes only, without passwords or network names.
 
@@ -389,8 +389,9 @@ After a usable lease, the service can reconnect up to three times. A new
 lease must stay usable for 30 seconds before that budget resets. The popup
 keeps its list read-only during recovery and leaves reconnects to the service.
 
-The tray shows a slash when disconnected and fills arcs using the current
-signal sample. The popup displays a local network name and distinguishes
+The tray shows a small cross beside the Wi-Fi arcs while the radio is on
+and disconnected. A slash indicates Wi-Fi is off. The arcs animate during
+connection and show signal strength once connected. The popup displays a local network name and distinguishes
 address acquisition from a bound lease. Use Network Settings to choose a network.
 
 ## Persistent connection history (ABI 40)

@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include "src/gui/wifi_picker.h"
+#include "src/gui/wifi_icon.h"
 #include "src/net/wifi_scan_cache.h"
 
 static void recent_mesh_selection(){
@@ -116,7 +117,29 @@ static void switch_survey(){
     s.update(table,0,false);assert(s.count==1&&!s.can_switch(1));
     assert(ConnectionTimes::elapsed(5,15)==10&&ConnectionTimes::elapsed(15,0)==0);
 }
+static void tray_states(){
+    const WifiTrayIcon idle(false,false,0,0),off(true,false,0,0),full(false,true,3,0);
+    const WifiTrayIcon weak(false,true,1,0),unknown(false,true,0,0);
+    assert(idle.disconnected&&!off.disconnected&&!unknown.disconnected);
+    for(int size=13;size<=48;++size){
+        unsigned badge=0;
+        for(int y=0;y<size;++y)for(int x=0;x<size;++x){
+            unsigned a=idle.coverage(x,y,size);
+            assert(a<=64);
+            if(x>=size*2/3&&y>=size*3/4&&a>=32&&
+               !full.coverage(x,y,size)&&!off.coverage(x,y,size))++badge;
+            if(x<size/2)assert(a==full.coverage(x,y,size));
+            for(unsigned phase=1;phase<=4;++phase){
+                WifiTrayIcon anim(false,false,0,phase),bars(false,true,phase-1,0);
+                assert(!anim.disconnected&&anim.coverage(x,y,size)==bars.coverage(x,y,size));
+            }
+        }
+        assert(badge>0);
+    }
+    assert(!weak.disconnected);
+}
 int main(){
+    tray_states();
     switch_survey();
     retry_preview();
     recent_mesh_selection();
