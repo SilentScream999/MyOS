@@ -38,7 +38,65 @@ struct Url {
         return true;
     }
 };
+// Resolve an HTTPS reference against a validated base. Keep escaped path
+// bytes opaque, strip fragments and reject userinfo and other schemes.
+inline bool resolve(const Url& base,const char* ref,char (&out)[2049]){
+    if(!ref)return false;
+    unsigned n=0;
+    while(ref[n]&&ref[n]!='#'){if(n==2048)return false;++n;}
+    unsigned used=0;
+    auto append=[&](const char* p,unsigned len){
+        if(len>2048-used)return false;
+        for(unsigned i=0;i<len;++i)out[used++]=p[i];
+        out[used]=0;return true;
+    };
+    unsigned scheme=0;
+    while(scheme<n&&ref[scheme]!='/'&&ref[scheme]!='?'&&ref[scheme]!=':')++scheme;
+    if(scheme<n&&ref[scheme]==':'){
+        if(!append(ref,n))return false;
+    }else if(n>=2&&ref[0]=='/'&&ref[1]=='/'){
+        if(!append("https:",6)||!append(ref,n))return false;
+    }else{
+        unsigned host=0;while(base.host[host])++host;
+        if(!append("https://",8)||!append(base.host,host))return false;
+        if(base.port!=443){
+            char digits[6];unsigned at=6,port=base.port;
+            do{digits[--at]='0'+port%10;port/=10;}while(port);
+            digits[--at]=':';
+            if(!append(digits+at,6-at))return false;
+        }
+        if(!n||ref[0]!='/'){
+            unsigned prefix=0;
+            while(base.target[prefix]&&(!n||base.target[prefix]!='?'))++prefix;
+            if(n&&ref[0]!='?')while(prefix&&base.target[prefix-1]!='/')--prefix;
+            if(!append(base.target,prefix))return false;
+        }
+        if(!append(ref,n))return false;
+    }
+    Url check;
+    if(!check.parse(out))return false;
+    unsigned root=8;while(root<used&&out[root]!='/'&&out[root]!='?')++root;
+    if(root==used||out[root]=='?')return true;
+    unsigned write=root+1,read=write;
+    while(read<used&&out[read]!='?'){
+        unsigned first=read;
+        while(read<used&&out[read]!='/'&&out[read]!='?')++read;
+        bool slash=read<used&&out[read]=='/';
+        if(read-first==2&&out[first]=='.'&&out[first+1]=='.'){
+            if(write>root+1)--write;
+            while(write>root+1&&out[write-1]!='/')--write;
+        }else if(!(read-first==1&&out[first]=='.')){
+            for(unsigned i=first;i<read;++i)out[write++]=out[i];
+            if(slash)out[write++]='/';
+        }
+        if(slash)++read;
+    }
+    while(read<=used)out[write++]=out[read++];
+    return true;
+}
 struct Response {
+    enum Media {Missing,Html,Text,Other};
+    Media media=Missing;
     enum State {Headers,Fixed,UntilClose,ChunkSize,ChunkData,ChunkEnd,Trailers,Done,Failed};
     State state=Headers;char header[32768]{},line[1024]{},location[2049]{};
     unsigned header_used=0,line_used=0,headers=0,trailer_bytes=0;bool cr=false,chunk_cr=false,chunk_lf=false;
@@ -58,7 +116,10 @@ struct Response {
             unsigned first=colon+1,last=end;while(first<last&&(header[first]==' '||header[first]=='\t'))++first;
             while(last>first&&(header[last-1]==' '||header[last-1]=='\t'))--last;
             const char* value=header+first;unsigned n=last-first;
-            if(equal(header+at,colon-at,"content-length")){
+            if(equal(header+at,colon-at,"content-type")){
+                unsigned k=0;while(k<n&&value[k]!=';'&&value[k]!=' '&&value[k]!='\t')++k;
+                media=media!=Missing?Other:equal(value,k,"text/html")?Html:equal(value,k,"text/plain")?Text:Other;
+            }else if(equal(header+at,colon-at,"content-length")){
                 if(known_length||!n)return fail("Invalid or repeated Content-Length");known_length=true;uint64_t size=0;
                 for(unsigned i=0;i<n;++i){if(value[i]<'0'||value[i]>'9'||size>(DownloadLimit-(value[i]-'0'))/10)return fail("Invalid or excessive Content-Length");size=size*10+value[i]-'0';}
                 content_length=size;

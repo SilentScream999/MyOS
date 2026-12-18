@@ -48,7 +48,13 @@ extern "C" void _start(){
         tls_probe_stage=test+1;auto fixture=tls_cases[test];char address[256],path[256];
         wyzar_tls_snprintf(address,sizeof(address),"https://10.0.2.2:%u%s",fixture.port,fixture.path);
         wyzar_tls_snprintf(path,sizeof(path),"/home/tls-case-%u.bin",test);sys_unlink(path);
-        bool started=transfer.begin(address,path,tls_test_roots,sizeof(tls_test_roots));check(started,100+test);
+        char page[11]={};
+        bool reader=fixture.mode>=5;
+        unsigned capacity=fixture.mode==6?9:10;
+        page[capacity]='!';
+        bool started=reader?transfer.begin_page(address,page,capacity,tls_test_roots,sizeof(tls_test_roots)):
+                            transfer.begin(address,path,tls_test_roots,sizeof(tls_test_roots));
+        check(started,100+test);
         if(fixture.mode==1)native_copy(transfer.url.host,sizeof(transfer.url.host),"native-test.invalid");
         if(fixture.mode==2)transfer.cancel();
         bool changed=false;
@@ -61,7 +67,12 @@ extern "C" void _start(){
         check(transfer.stage==(fixture.mode==2?native_https::Download::Cancelled:fixture.success?native_https::Download::Complete:native_https::Download::Error),300+test);
         if(fixture.flags)check(transfer.tls_error==MBEDTLS_ERR_X509_CERT_VERIFY_FAILED&&(transfer.verify_flags&fixture.flags),350+test);
         if(fixture.mode==4)check(transfer.tls_error==native_tls::ClockError,375+test);
-        if(fixture.success)bytes_equal(path,fixture.patterned);
+        if(reader){
+            file_info stat{};
+            check(page[capacity]=='!'&&sys_stat(path,&stat)!=0,400+test);
+            if(fixture.success)check(!__builtin_memcmp(page,"<p>Hi</p>",10)&&
+                transfer.response.received==9&&transfer.redirects==1,425+test);
+        }else if(fixture.success)bytes_equal(path,fixture.patterned);
         else{file_info stat{};if(fixture.mode==3)check(sys_stat(path,&stat)==0&&stat.size==4,400+test);else check(sys_stat(path,&stat)!=0,400+test);}
         check(transfer.partial[0]==0&&transfer.file==-1&&transfer.socket==0&&!transfer.dns_owned,450+test);
         char partial_prefix[64];wyzar_tls_snprintf(partial_prefix,sizeof(partial_prefix),"tls-case-%u.bin.part.",test);

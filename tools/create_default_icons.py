@@ -39,6 +39,22 @@ def inside(x, y, points):
 def desktop_symbol(name, x, y):
     """Full-size desktop silhouettes, without a padded background tile."""
     color = None
+    if name == 'browser':
+        # A shaded globe with a tilted orbit and one bright satellite.
+        dx, dy = x-32, y-32
+        r = math.hypot(dx, dy)
+        u, v = .8*dx-.6*dy, .6*dx+.8*dy
+        orbit = abs(math.hypot(u/31, v/11)-1) < .15
+        if r < 24:
+            t = (dy+24)/48
+            color = (round(44+78*t), round(195-130*t), round(224-20*t))
+            if abs(math.hypot(dx*2, dy)-24)<1.75 or abs(dy)<1.45:
+                color = (159,222,252)
+        if orbit and (r>=24 or v>0):
+            color = (245,240,255)
+        if math.hypot(x-56,y-13)<4.75:
+            color = (255,201,103)
+        return color
     if name == 'wifi_check':
         radius = math.hypot(x-32, y-54)
         if y < 49 and abs(x-32) <= (54-y)*1.15 and any(abs(radius-r) < 3.2 for r in (18,31,44)):
@@ -233,7 +249,7 @@ def icon(name, size):
             for sy in range(4):
                 for sx in range(4):
                     x, y = (px+(sx+.5)/4)*64/size, (py+(sy+.5)/4)*64/size
-                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https', 'wifi_check'):
+                    if name in ('explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https', 'wifi_check', 'browser'):
                         color = desktop_symbol(name, x, y)
                         if color is not None:
                             for i in range(3): sums[i] += color[i]
@@ -275,7 +291,7 @@ def icon(name, size):
 
 
 def main():
-    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https', 'wifi_check')
+    names = ('terminal', 'application-default', 'visual-test', 'rainbow', 'boot-log', 'counter', 'win_test', 'explorer', 'notepad', 'task_manager', 'image_viewer', 'music_player', 'video_player', 'settings', 'file_search', 'archive_manager', 'https', 'wifi_check', 'browser')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=names, help='Regenerate one icon family')
     args = parser.parse_args()

@@ -97,6 +97,10 @@ def main():
                         elif path=='/loop':wire=b'HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n'
                         elif path=='/oversized':wire=b'HTTP/1.1 200 OK\r\nContent-Length: 67108865\r\n\r\n'
                         elif path=='/ambiguous':wire=b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n'
+                        elif path=='/reader/index':
+                            wire=b'HTTP/1.1 302 Found\r\nLocation: ../article\r\nContent-Length: 0\r\n\r\n'
+                        elif path=='/article':
+                            wire=b'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n<p>\r\n6\r\nHi</p>\r\n0\r\n\r\n'
                         elif path=='/slow':
                             conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 131117\r\n\r\n')
                             for i in range(0,len(body),1024):
@@ -122,7 +126,10 @@ def main():
         (valid13,'/closed',1,0,'0',0),(valid13,'/abrupt',0,0,'0',0),(valid13,'/chunked',1,0,'0',0),
         (valid13,'/downgrade',0,0,'0',0),(valid13,'/redirect',1,1,'0',0),(valid13,'/relative',1,1,'0',0),
         (valid13,'/loop',0,0,'0',0),(valid13,'/oversized',0,0,'0',0),(valid13,'/ambiguous',0,0,'0',0),
-        (valid13,'/fixed',0,0,'0',2),(valid13,'/race',0,0,'0',3),(valid13,'/clock',0,0,'0',4)]
+        (valid13,'/fixed',0,0,'0',2),(valid13,'/race',0,0,'0',3),(valid13,'/clock',0,0,'0',4),
+        (valid13,'/reader/index',1,0,'0',5),(valid13,'/article',0,0,'0',6),
+        (valid13,'/chunked',0,0,'0',5),(valid13,'/downgrade',0,0,'0',5),
+        (wrong,'/article',0,0,'MBEDTLS_X509_BADCERT_CN_MISMATCH',5)]
     config=c_array('tls_test_roots',pem)+'struct TlsCase {unsigned port;const char* path;bool success,patterned;unsigned flags,mode;};\nstatic const TlsCase tls_cases[]={\n'
     config+=''.join(f'{{{server.port},"{path}",{success},{patterned},{flags},{mode}}},\n' for server,path,success,patterned,flags,mode in cases)+'};\n'
     (private/'config.h').write_text(config)

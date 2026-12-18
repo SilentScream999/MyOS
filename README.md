@@ -56,6 +56,10 @@ Image preparation and bounded PNG saving run outside the compositor.
 
 ## Build and run
 
+For browser development on `dev/browser`, use `make browser-image` to keep
+the main USB image separate. See [Browser](docs/BROWSER.md) for controls,
+QEMU checks and the WPE port assessment.
+
 Use WSL/Linux with `make`, a native `cc`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,
 `qemu-system-x86_64`, OVMF and e2fsprogs (`mke2fs`, `e2fsck`, `debugfs`).
 The `limine/` directory must contain the binary release files and installer;

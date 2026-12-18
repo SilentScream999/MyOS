@@ -3,6 +3,7 @@
 /third_party/libxml2/** text eol=lf -whitespace
 /assets/security/cacert.pem text eol=lf
 /assets/apps/https/data/*.txt text eol=lf
+/assets/apps/browser/data/*.txt text eol=lf -whitespace
 /third_party/iwl8265/*.ucode binary
 /third_party/iwl8265/LICENCE.* text eol=lf
 /third_party/iwl8265/*.txt text eol=lf

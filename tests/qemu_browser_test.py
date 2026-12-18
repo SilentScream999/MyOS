@@ -1,0 +1,159 @@
+"""Boot an isolated snapshot. --public contacts example.org and www.w3.org."""
+import datetime
+import sys
+import subprocess
+import time
+import qemu_storage_smoke as smoke
+from run_explorer_tests import save_png
+
+OUT = smoke.OUT / 'browser'
+
+
+def shot(q, name):
+    label = 'browser/' + name
+    log = q.capture(label)
+    save_png(OUT / (name + '.ppm'), OUT / (name + '.png'))
+    assert 'PANIC' not in log, log[-600:]
+    return (OUT / (name + '.ppm')).read_bytes().split(b'\n', 3)[3]
+
+
+def key(q, code):
+    assert not q.monitor('sendkey ' + code + ' 50')
+    time.sleep(.16)
+
+
+def body(pixels):
+    # Compare only the document, excluding the pointer, clock and CPU overlay.
+    return b''.join(pixels[(1280*y+145)*3:(1280*y+885)*3]
+                    for y in range(246,560) if not 392<=y<=425)
+
+
+def click(q, x, y):
+    symbols = {p[-1]:int(p[0],16) for line in subprocess.check_output(
+        ['nm','-n',str(smoke.ROOT/'wyzar')], text=True).splitlines()
+        if len(p:=line.split())>=3 and p[-1] in ('g_mouse_x','g_mouse_y')}
+    def coord(axis):
+        path = OUT/'pointer'
+        assert not q.monitor(f'memsave 0x{symbols["g_mouse_"+axis]:x} 4 "{path}"')
+        return int.from_bytes(path.read_bytes(), 'little')
+    for _ in range(70):
+        dx,dy = x-coord('x'), y-coord('y')
+        if abs(dx)<=2 and abs(dy)<=2:
+            break
+        q.monitor(f'mouse_move {max(-70,min(dx,70))} {max(-70,min(dy,70))}')
+        time.sleep(.04)
+    else:
+        raise AssertionError('Mouse did not reach browser')
+    q.monitor('mouse_button 1')
+    time.sleep(.1)
+    q.monitor('mouse_button 0')
+    time.sleep(.2)
+
+
+def boot(q):
+    q.sock.settimeout(20)
+    for _ in range(90):
+        time.sleep(.5)
+        try:
+            log = q.capture('browser/boot')
+        except AssertionError:
+            continue
+        if '[wm] Shell task started inside WM frame.' in log:
+            break
+    else:
+        raise AssertionError('No shell')
+    time.sleep(1)
+    q.type('time rtc 0\n', pause=.6)
+    q.type('run /bin/browser.wiz\n', pause=2)
+    pixels = shot(q, 'start')
+    assert pixels.count(bytes.fromhex('faf9fc')) > 100000, 'Browser did not open'
+    click(q, 300, 109)
+
+
+def visit(q, address):
+    key(q, 'ctrl-l')
+    for char in address:
+        key(q, {'/':'slash', '.':'dot', ':':'shift-semicolon', '-':'minus'}.get(char, char))
+    shot(q, 'typed')
+    key(q, 'ret')
+
+
+def machine():
+    rtc = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
+    return smoke.Qemu(storage=not smoke.BOOT_ISO, resolution=(1280,800), monitor_port=45459,
+        extra_args=('-snapshot','-netdev','user,id=net','-device','rtl8139,netdev=net',
+                    '-cpu','max','-smp','4','-rtc','base='+rtc))
+
+
+def main():
+    smoke.IMAGE = OUT / 'wyzar-browser.img'
+    q = machine()
+    try:
+        boot(q)
+        if '--public' in sys.argv:
+            visit(q, 'example.org')
+            for _ in range(20):
+                time.sleep(1)
+                pixels = shot(q, 'public')
+                if pixels.count(bytes.fromhex('302c40')) > 400 and pixels.count(bytes.fromhex('efecf6')) < 5000:
+                    break
+            else:
+                raise AssertionError('No public page rendered')
+            key(q, 'ctrl-t')
+            time.sleep(.4)
+            click(q, 471, 399)
+            for _ in range(20):
+                time.sleep(1)
+                pixels = shot(q, 'web')
+                if pixels.count(bytes.fromhex('c3b9ed')) > 150:
+                    break
+            else:
+                raise AssertionError('No links on the second page')
+            click(q,480,220)
+            for _ in range(20):
+                time.sleep(1)
+                linked = shot(q,'linked')
+                if linked.count(bytes.fromhex('c3b9ed')) > 20 and linked[110*1280*3:122*1280*3]!=pixels[110*1280*3:122*1280*3]:
+                    break
+            else:
+                raise AssertionError('Relative link did not navigate')
+            key(q,'alt-left')
+            for _ in range(20):
+                time.sleep(1)
+                if body(shot(q,'back')) == body(pixels):
+                    break
+            else:
+                raise AssertionError('Back navigation failed')
+            key(q,'spc')
+            time.sleep(.6)
+            assert body(pixels) != body(shot(q,'scroll'))
+            key(q,'ctrl-w')
+            time.sleep(.6)
+            assert shot(q,'return').count(bytes.fromhex('302c40')) > 400
+            visit(q,'http://example.org')
+            time.sleep(.5)
+            error = shot(q,'insecure')
+            # Anti-aliased warning text blends into the dark status bar.
+            warning = sum(1 for y in range(632,650) for x in range(78,410)
+                          for i in [(1280*y+x)*3]
+                          if error[i] > 200 and error[i] > error[i+1]+35
+                          and error[i+1] > error[i+2])
+            assert warning > 100, 'Insecure address was not rejected'
+            key(q,'esc')
+            key(q,'ctrl-t')
+            key(q,'tab')
+            key(q,'tab')
+            key(q,'ret')
+            for _ in range(20):
+                time.sleep(1)
+                if body(shot(q,'keyboard')) == body(pixels):
+                    break
+            else:
+                raise AssertionError('Keyboard activation failed')
+        print('PASS: native browser in isolated USB snapshot')
+    finally:
+        q.close()
+
+
+if __name__ == '__main__':
+    main()

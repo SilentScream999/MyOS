@@ -1,0 +1,366 @@
+#include "user/native_tools.h"
+#include "user/tls/download.h"
+#include "document.h"
+#ifndef BROWSER_ROOTS_HEADER
+#define BROWSER_ROOTS_HEADER "build/tls/roots.h"
+#endif
+#include BROWSER_ROOTS_HEADER
+
+namespace {
+using native_https::Download;
+constexpr int top=84,bottom=26,limit=5,historyLimit=16;
+constexpr uint32_t ink=0xffefedf9,muted=0xffb9b3cf,accent=0xffb69afc,
+    toolbar=0xff282437,field=0xff181622,paper=0xfffaf9fc,bodyInk=0xff302c40,blue=0xff5341b1;
+struct Entry {char url[2049];int scroll;};
+struct Tab {
+    Entry history[historyLimit];
+    int position,last;
+    reader::Document doc;
+    char status[192];
+    bool error;
+    Entry& current(){return history[position];}
+    void note(const char* text,bool bad=false){native_copy(status,sizeof(status),text);error=bad;}
+    void init(){position=last=0;history[0]={};doc.clear();note("Ready");}
+    void push(const char* url){
+        if(position==historyLimit-1){
+            for(int i=1;i<historyLimit;++i)history[i-1]=history[i];
+            --position;
+        }
+        last=++position;
+        native_copy(current().url,sizeof(current().url),url);current().scroll=0;
+    }
+};
+static constinit Tab tabs[limit]{};
+static Tab* order[limit];
+static int selected,count;
+static Tab& tab(){return *order[selected];}
+static constinit Download transfer;
+static char page[512*1024+1],address[2049],pending[2049];
+static Tab* owner;
+static int historyTarget;
+static reader::Layout layout;
+static NativeSurface view;
+static NativeTextInput input;
+static uint64_t win;
+static unsigned frame;
+static bool dirty,editing,replace,done;
+static int hover=-1;
+static int keyboardLink=-1;
+static constexpr const char* examples[]={
+    "https://example.org/",
+    "https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html",
+    "https://www.rfc-editor.org/rfc/rfc1149.txt"
+};
+int tabWidth(){int w=(view.w-56)/count;return w<190?w:190;}
+int col(){return view.w>800?720:view.w-80;}
+int left(){return (view.w-col())/2;}
+int visible(){return view.h-top-bottom;}
+int maxScroll(){int n=layout.height+66-visible();return n>0?n:0;}
+void scroll(int64_t y){
+    tab().current().scroll=y<0?0:y>maxScroll()?maxScroll():(int)y;
+    dirty=true;hover=keyboardLink=-1;
+}
+void arrange(){
+    layout.build(tab().doc,col(),[](int size,char c){return ui_font_glyph(ui_font_for_pixels(size),c)->advance;});
+    scroll(tab().current().scroll);
+}
+void restore(){
+    native_copy(address,sizeof(address),owner==&tab()?pending:tab().current().url);
+    editing=replace=false;input={};dirty=true;
+}
+void focus(){
+    hover=keyboardLink=-1;
+    editing=replace=true;input.cursor.reset(frame);dirty=true;
+}
+void select(int index){
+    selected=index;restore();arrange();
+    if(!address[0])focus();
+}
+void cancel(){
+    if(owner){
+        transfer.cancel();owner->note("Loading stopped.");
+        owner=nullptr;restore();
+    }
+}
+void closeTab(int i){
+    if(count==1){done=true;return;}
+    auto* old=order[i];
+    if(old==owner)cancel();
+    for(int j=i;j<count-1;++j)order[j]=order[j+1];
+    order[--count]=old;
+    if(i<selected||selected==count)--selected;
+    select(selected);
+}
+void addTab(){
+    if(count==limit){tab().note("Close a tab before opening another.",true);dirty=true;return;}
+    order[count]->init();++count;select(count-1);
+}
+void navigate(const char* target,int index=-1){
+    char url[2049];
+    native_copy(url,sizeof(url),target);
+    cancel();
+    Tab& t=tab();
+    if(!url[0]){
+        if(index>=0)t.position=index;
+        else if(t.current().url[0])t.push("");
+        t.doc.clear();t.note("Ready");select(selected);return;
+    }
+    historyTarget=index;
+    native_copy(pending,sizeof(pending),url);
+    t.note("Loading...");owner=&t;restore();hover=keyboardLink=-1;
+    if(!transfer.begin_page(pending,page,sizeof(page),tls_roots,sizeof(tls_roots))){
+        t.note(transfer.message,true);owner=nullptr;focus();
+    }
+}
+void submit(){
+    if(!address[0])return;
+    for(unsigned i=0;address[i]&&address[i]!='/'&&address[i]!='?';++i){
+        if(address[i]==':'&&(address[i+1]<'0'||address[i+1]>'9')){navigate(address);return;}
+    }
+    char url[2049];
+    if(native_length(address)>2040){tab().note("Address too long.",true);dirty=true;return;}
+    native_copy(url,sizeof(url),"https://");native_copy(url+8,sizeof(url)-8,address);navigate(url);
+}
+void finish(){
+    Tab& t=*owner;owner=nullptr;
+    char finalUrl[2049];
+    if(transfer.stage!=Download::Complete)t.note(transfer.message,true);
+    else if(!native_https::resolve(transfer.url,"",finalUrl))t.note("The final address is too long.",true);
+    else {
+        if(historyTarget<0)t.push(finalUrl);
+        else{
+            t.position=historyTarget;
+            native_copy(t.current().url,sizeof(t.current().url),finalUrl);
+        }
+        if(!t.doc.load(page,(unsigned)transfer.response.received,transfer.response.media==native_https::Response::Text)){
+            t.doc.clear();t.note("Unable to parse the page.",true);
+        }else if(!t.doc.used)t.note("No readable text found. This site may need JavaScript.",true);
+        else t.note(t.doc.limited?"Page shortened at the reader limit.":"HTTPS  /  Reader view");
+    }
+    if(&t==&tab()){
+        if(!editing){
+            if(t.error&&transfer.stage!=Download::Complete)focus();
+            else restore();
+        }
+        arrange();
+    }
+    dirty=true;
+}
+void history(int offset){
+    int index=tab().position+offset;
+    if(index>=0&&index<=tab().last)navigate(tab().history[index].url,index);
+}
+void reload(){if(owner==&tab())cancel();else if(tab().current().url[0])history(0);}
+bool linkUrl(int id,char (&out)[2049]){
+    native_https::Url base;
+    return id>0&&base.parse(tab().current().url)&&native_https::resolve(base,tab().doc.links+id,out);
+}
+int cardY(){return top+visible()/2-48;}
+int pointed(int x,int y){
+    if(owner==&tab()||y<top||y>=view.h-bottom)return -1;
+    if(!tab().current().url[0]){
+        for(int i=0;i<3;++i)if(tool_hit(x,y,view.w/2-220,cardY()+i*48,440,42))return i+1;
+        return -1;
+    }
+    unsigned id=layout.hit(x-left(),y-top-30+tab().current().scroll);
+    return id?(int)id:-1;
+}
+void activate(int id,bool newTab=false){
+    if(id<=0)return;
+    char url[2049];
+    if(!tab().current().url[0])native_copy(url,sizeof(url),examples[id-1]);
+    else if(!linkUrl(id,url)){tab().note("Only HTTPS links are available.",true);return;}
+    if(newTab){
+        addTab();
+        if(tab().error)return;
+    }
+    navigate(url);
+}
+void nextLink(bool reverse){
+    if(owner==&tab())return;
+    int previous=keyboardLink;
+    restore();
+    if(!tab().current().url[0]){
+        int id=previous<0?(reverse?3:1):previous+(reverse?-1:1);
+        if(id<1||id>3)focus();else hover=keyboardLink=id;
+        return;
+    }
+    for(unsigned i=0;i<layout.count;++i){
+        auto& piece=layout.pieces[reverse?layout.count-1-i:i];
+        int id=piece.link;
+        if(!id||(previous>0&&(reverse?id>=previous:id<=previous)))continue;
+        int y=piece.y+30-tab().current().scroll;
+        if(y<0||y+piece.size+8>visible())scroll(piece.y+30-visible()/3);
+        hover=keyboardLink=id;
+        return;
+    }
+    focus();
+}
+void cross(int x,int y,uint32_t color){
+    view.line(x-4,y-4,x+4,y+4,color);view.line(x+4,y-4,x-4,y+4,color);
+}
+void arrow(int x,int y,int dir,uint32_t color){
+    view.line(x-dir*7,y,x+dir*7,y,color);
+    view.line(x+dir*7,y,x+dir,y-6,color);
+    view.line(x+dir*7,y,x+dir,y+6,color);
+}
+void startPage(){
+    int x=view.w/2-220,y=cardY();
+    view.text(x,y-86,"Browse the web",bodyInk,0,32);
+    view.text(x,y-37,"Enter an HTTPS address or open a page below.",0xff726884,0,16);
+    const char* titles[]={"Example Domain","The first website","RFC 1149"};
+    const char* hosts[]={"example.org","w3.org","rfc-editor.org"};
+    for(int i=0;i<3;++i,y+=48){
+        view.rounded(x,y,440,42,9,hover==i+1?0xffe3dafa:0xffefecf6);
+        view.text(x+16,y+11,titles[i],blue,0,16);
+        view.text(x+397-ui_text_width(ui_font_for_pixels(14),hosts[i]),y+12,hosts[i],0xff716887);
+        arrow(x+417,y+21,1,blue);
+    }
+}
+void content(){
+    int dy=top+30-tab().current().scroll;
+    for(unsigned i=0;i<layout.count;++i){
+        auto& f=layout.pieces[i];int y=dy+f.y,x=left()+f.x;
+        if(y+f.size+8<=top)continue;
+        if(y>=view.h-bottom)break;
+        char text[256];native_https::copy(text,sizeof(text),tab().doc.body+f.start,f.count);
+        view.text(x,y,text,f.link?blue:bodyInk,view.w-12,f.size);
+        if(f.link)view.rect(x,y+ui_font_for_pixels(f.size)->ascent+3,f.width,hover==(int)f.link?2:1,hover==(int)f.link?blue:0xffc3b9ed);
+    }
+    if(maxScroll()){
+        int track=visible()-8,thumb=track*visible()/(maxScroll()+visible());
+        if(thumb<24)thumb=24;
+        view.rounded(view.w-10,top+4+(int)((int64_t)(track-thumb)*tab().current().scroll/maxScroll()),6,thumb,3,0xffc2bbd2);
+    }
+}
+void render(){
+    Tab& t=tab();
+    view.rect(0,0,view.w,view.h,paper);
+    if(owner==&t)view.centered_text(0,top,view.w,visible(),transfer.message,blue,16);
+    else if(t.current().url[0])content();else startPage();
+    view.rect(0,0,view.w,36,field);
+    int tw=tabWidth();
+    for(int i=0;i<count;++i){
+        int x=8+i*tw;
+        if(i==selected){
+            view.rounded(x,5,tw-3,42,8,toolbar);
+            view.rect(x+12,5,tw-27,2,accent);
+        }
+        Tab& a=*order[i];
+        const char* title=owner==&a?"Loading...":a.doc.title[0]?a.doc.title:a.current().url[0]?a.current().url+8:"New tab";
+        char caption[128];unsigned n=0;int width=0;
+        const auto* font=ui_font_for_pixels(12);
+        while(title[n]&&n<sizeof(caption)-4&&width+ui_font_glyph(font,title[n])->advance<=tw-57){
+            width+=ui_font_glyph(font,title[n])->advance;caption[n]=title[n];++n;
+        }
+        if(title[n])for(int k=0;k<3;++k)caption[n++]='.';
+        caption[n]=0;
+        view.text(x+12,13,caption,i==selected?ink:muted,x+tw-33,12);
+        cross(x+tw-18,20,muted);
+    }
+    int plus=tw*count+27;
+    if(count<limit){view.rect(plus-6,20,13,1,ink);view.rect(plus,14,1,13,ink);}
+    view.rect(0,36,view.w,48,toolbar);
+    arrow(23,60,-1,t.position?ink:0xff706980);
+    arrow(57,60,1,t.position<t.last?ink:0xff706980);
+    if(owner==&t)cross(91,60,ink);
+    else{
+        view.rounded(84,53,15,15,7,ink);view.rounded(86,55,11,11,5,toolbar);
+        view.rect(95,53,6,8,toolbar);view.line(97,52,97,57,ink);view.line(97,57,92,57,ink);
+    }
+    view.rounded(112,43,view.w-126,34,10,editing?accent:0xff49405b);
+    view.rounded(113,44,view.w-128,32,9,field);
+    input.cursor.visible=editing;
+    input.draw(view,126,52,view.w-56,address,editing&&replace,14,ink,field);
+    if(!address[0]&&!editing)view.text(126,52,"Enter an HTTPS address",muted);
+    arrow(view.w-34,60,1,accent);
+    view.rect(0,view.h-bottom,view.w,bottom,toolbar);
+    char url[2049];
+    const char* status=t.error?t.status:owner==&t?transfer.message:layout.limited?"Page shortened at the layout limit.":t.status;
+    if(hover>0&&!t.error)status=!t.current().url[0]?examples[hover-1]:linkUrl(hover,url)?url:"Unsupported link";
+    view.text(14,view.h-21,status,t.error?0xffffbfa8:muted,view.w-158,12);
+    view.text(view.w-148,view.h-21,"Ctrl+L   URL    Ctrl+T   Tab",muted,0,12);
+    dirty=(int64_t)native_call(222,win,0)<0;
+}
+void event(const NativeEvent& e){
+    if(e.type==7){done=true;return;}
+    if(e.type==8){if(native_accept_resize(win,view))arrange();return;}
+    if(e.type==3){int id=pointed(e.x,e.y);if(id!=hover){keyboardLink=-1;hover=id;dirty=true;}return;}
+    if(e.type==4){scroll(tab().current().scroll-(int64_t)e.delta*66);return;}
+    if(e.type==5){
+        dirty=true;
+        unsigned k=e.key;
+        if(e.mods&1){
+            if(k=='l'||k=='L'){focus();return;}
+            if(k=='t'||k=='T'){addTab();return;}
+            if(k=='w'||k=='W'){closeTab(selected);return;}
+            if(k=='r'||k=='R'){reload();return;}
+            if(k==9){select((selected+((e.mods&2)?count-1:1))%count);return;}
+        }
+        if((e.mods&4)&&(k==0x1044||k==0x1043)){history(k==0x1044?-1:1);return;}
+        if(k==9){nextLink(e.mods&2);return;}
+        if(k==27){if(owner==&tab())cancel();restore();hover=keyboardLink=-1;return;}
+        if(!editing&&keyboardLink>0&&(k==10||k==13)){activate(keyboardLink,e.mods&1);return;}
+        if(editing){
+            if(k==10||k==13)submit();
+            else if((e.mods&1)&&(k=='v'||k=='V')){
+                char s[2049];auto n=native_clipboard_get(s,sizeof(s));
+                if(n<=0||n>2048)return;
+                for(int i=0;i<n;++i)if(s[i]<32||s[i]>126)return;
+                input.insert(address,sizeof(address),s,n,replace,frame);
+            }else input.key(address,sizeof(address),k,replace,frame,e.mods);
+        }else if(k==0x1041)scroll(tab().current().scroll-44);
+        else if(k==0x1042)scroll(tab().current().scroll+44);
+        else if(k==' ')scroll(tab().current().scroll+visible()-40);
+        else if(k==0x1100)scroll(0);
+        else if(k==0x1101)scroll(maxScroll());
+        else if(k==8)history(-1);
+        return;
+    }
+    if(e.type!=1||e.key!=1)return;
+    keyboardLink=-1;
+    dirty=true;
+    int x=e.x,y=e.y;
+    if(y<36){
+        if(x<8)return;
+        int tw=tabWidth(),i=(x-8)/tw;
+        if(i<count){
+            if((x-8)%tw>=tw-31)closeTab(i);else select(i);
+        }else if(x<tw*count+48)addTab();
+        return;
+    }
+    if(y<top&&x>=112){
+        if(x>=view.w-54){submit();return;}
+        input.click(address,replace,x-126,14,frame,editing,e.mods);editing=true;return;
+    }
+    if(editing)restore();
+    if(y<top){
+        if(x<40)history(-1);else if(x<74)history(1);else reload();
+    }else if(x>=view.w-14&&y<view.h-bottom)scroll((int64_t)(y-top)*maxScroll()/visible());
+    else activate(pointed(x,y),e.mods&1);
+}
+}
+extern "C" void _start(){
+    win=native_call(200,(uint64_t)"Browser",65,50,900,604);
+    if(!win||win==UINT64_MAX){native_call(60,1);for(;;){}}
+    view={(uint32_t*)native_call(203,win),900,604};
+    if(!view.pixels||view.pixels==(uint32_t*)-1){native_call(60,1);for(;;){}}
+    native_enable_resize(win,540,410,view);
+    for(int i=0;i<limit;++i)order[i]=&tabs[i];
+    addTab();
+    while(!done){
+        NativeEvent e{};
+        for(int i=0;i<64&&!done&&native_call(205,win,(uint64_t)&e);++i)event(e);
+        if(done)break;
+        if(owner){
+            auto before=transfer.stage;
+            transfer.step();
+            if(!transfer.active())finish();
+            else if(before!=transfer.stage)dirty=true;
+        }
+        if(input.cursor.animate(view,win,frame,editing,dirty))dirty=true;
+        if(dirty)render();
+        ++frame;native_call(35,owner?1:16);
+    }
+    transfer.cleanup();native_call(202,win);native_call(60,0);for(;;){}
+}

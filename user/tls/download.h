@@ -16,6 +16,8 @@ struct Download {
     int64_t file=-1;bool dns_owned=false;uint64_t started=0,progress=0,now=0;
     const unsigned char* roots=nullptr;size_t root_bytes=0;
     unsigned char buffer[4096]{};int tls_error=0;uint32_t verify_flags=0;
+    char* page=nullptr;
+    size_t capacity=0;
     bool active()const{return stage>=Dns&&stage<=Body;}
     void note(const char* text){native_copy(message,sizeof(message),text);}
     static int64_t net(unsigned action,void* p=nullptr,unsigned n=0){return (int64_t)native_call(SYS_NETWORK,action,(uint64_t)p,n);}
@@ -45,16 +47,27 @@ struct Download {
         if(result!=0&&result!=WSOCK_IN_PROGRESS)return fail("Connection failed. Check the address and network.");
         stage=Connecting;progress=now;note("Connecting...");return true;
     }
-    bool begin(const char* address,const char* target,const unsigned char* trusted,size_t trusted_bytes){
+    bool begin_page(const char* address,char* output,size_t size,const unsigned char* trusted,size_t trusted_bytes){
+        if(!output||!size)return false;
+        return begin(address,nullptr,trusted,trusted_bytes,output,size);
+    }
+    bool begin(const char* address,const char* target,const unsigned char* trusted,size_t trusted_bytes,
+               char* output=nullptr,size_t size=0){
         cleanup();stage=Idle;tls_error=0;verify_flags=0;redirects=0;roots=trusted;root_bytes=trusted_bytes;
+        page=output;capacity=size;
         if(!url.parse(address))return fail("Enter an HTTPS URL with an IPv4 address or ASCII hostname.");
+        PlatformClockInfo clock{};
+        if(wyzar_tls_clock(&clock)<0||!(clock.flags&PLATFORM_CLOCK_UTC_VALID))return fail("Confirm the UTC clock in Terminal first (time rtc ...).");
+        started=progress=now=clock.monotonic_ms;
+        if(page){
+            if(!capacity)return fail("Empty page buffer.");
+            page[0]=0;
+            return route();
+        }
         if(!target||target[0]!='/'||native_length(target)>220||!target[1])return fail("Choose an absolute destination path of at most 220 characters.");
         for(const char* p=target;*p;++p)if((unsigned char)*p<32||(unsigned char)*p==127)return fail("Invalid destination path.");
         native_copy(destination,sizeof(destination),target);file_info info{};
         if(sys_stat(destination,&info)==0)return fail("That destination exists. Choose a new file name.");
-        PlatformClockInfo clock{};
-        if(wyzar_tls_clock(&clock)<0||!(clock.flags&PLATFORM_CLOCK_UTC_VALID))return fail("Confirm the UTC clock in Terminal before downloading (time rtc ...).");
-        started=progress=now=clock.monotonic_ms;
         uint64_t pid=native_call(39);
         for(unsigned attempt=0;attempt<16;++attempt){
             int n=wyzar_tls_snprintf(partial,sizeof(partial),"%s.part.%lu.%u",destination,(unsigned long)pid,++sequence);
@@ -68,7 +81,9 @@ struct Download {
     bool redirected(){
         if(++redirects>3)return fail("Too many HTTPS redirects (limit 3).");
         char next[2049];const char* location=response.location;
-        if(location[0]=='/'&&location[1]!='/'){
+        if(page){
+            if(!resolve(url,location,next))return fail("Unsupported or insecure redirect.");
+        }else if(location[0]=='/'&&location[1]!='/'){
             int n=url.port==443?wyzar_tls_snprintf(next,sizeof(next),"https://%s%s",url.host,location):
                 wyzar_tls_snprintf(next,sizeof(next),"https://%s:%u%s",url.host,(unsigned)url.port,location);
             if(n<0||(unsigned)n>=sizeof(next))return fail("Redirect URL is too long.");
@@ -78,6 +93,11 @@ struct Download {
     }
     bool publish(){
         if(!tls.clock_ok()){tls.fail(native_tls::ClockError);return fail(tls_message(native_tls::ClockError));}
+        if(page){
+            if(response.media!=Response::Html&&response.media!=Response::Text)return fail("Only HTML and plain text pages are supported.");
+            page[response.received]=0;
+            disconnect();stage=Complete;note("Page loaded.");return true;
+        }
         if((int64_t)native_call(74,(uint64_t)file)!=0)return fail("Could not flush the completed download.");
         if(!tls.clock_ok()){tls.fail(native_tls::ClockError);return fail(tls_message(native_tls::ClockError));}
         sys_close(file);file=-1;
@@ -121,7 +141,20 @@ struct Download {
         int result=tls.read(buffer,sizeof(buffer));if(native_tls::retry(result))return;
         if(result==0||result==MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY){if(!response.finish(result==MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)){fail(response.error);return;}}
         else if(result<0){fail(tls_message(result));return;}
-        else{progress=now;if(!response.feed(buffer,(size_t)result,[&](const unsigned char* data,size_t n){return sys_write(file,(const char*)data,n)==n;})){fail(response.error);return;}}
+        else{
+            progress=now;
+            const char* issue=nullptr;
+            if(!response.feed(buffer,(size_t)result,[&](const unsigned char* data,size_t n){
+                if(!page)return sys_write(file,(const char*)data,n)==n;
+                if(response.media!=Response::Html&&response.media!=Response::Text)
+                    issue="Only HTML and plain text pages are supported.";
+                else if(response.content_length>=capacity||n>=capacity-response.received)
+                    issue="This page exceeds the browser size limit.";
+                if(issue)return false;
+                memcpy(page+response.received,data,n);
+                return true;
+            })){fail(issue?issue:response.error);return;}
+        }
         if(response.state==Response::Done){if(response.redirect)redirected();else publish();}
     }
 };

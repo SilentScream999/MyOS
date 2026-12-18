@@ -19,12 +19,13 @@ ISO_PATH = ROOT / 'wyzar.iso'
 
 
 class Qemu:
-    def __init__(self, storage=True, resolution=None, hub_depth=0, extra_args=(), input_devices=True):
+    def __init__(self, storage=True, resolution=None, hub_depth=0, extra_args=(), input_devices=True,
+                 monitor_port=45454):
         command = [
             'qemu-system-x86_64', '-machine', 'q35', '-m', '512M',
             '-bios', '/usr/share/OVMF/OVMF_CODE.fd', '-display', 'none',
             '-device', 'qemu-xhci,id=xhci',
-            '-qmp', 'tcp:127.0.0.1:45454,server=on,wait=off',
+            '-qmp', f'tcp:127.0.0.1:{monitor_port},server=on,wait=off',
             '-no-reboot', '-rtc', 'base=localtime']
         hub_port = '1'
         if hub_depth:
@@ -47,7 +48,7 @@ class Qemu:
         self.proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         for _ in range(100):
             try:
-                self.sock = socket.create_connection(('127.0.0.1', 45454), timeout=2)
+                self.sock = socket.create_connection(('127.0.0.1', monitor_port), timeout=2)
                 break
             except OSError:
                 if self.proc.poll() is not None:
