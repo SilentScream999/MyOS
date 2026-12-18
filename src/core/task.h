@@ -123,6 +123,7 @@ struct Task {
     bool owns_address_space; // Private user PML4; kernel tasks never own theirs.
     uint32_t pinned_cpu; // 0 = BSP; dedicated AP tasks are excluded from BSP selection.
     uint64_t user_arena_used; // explicitly committed pages; reclaimed with CR3
+    void* parent_channel; // optional IPC queues, owned until child reaping
 };
 
 // ── Global PID counter ─────────────────────────────────────────────────────────
@@ -271,6 +272,7 @@ static Task* task_create_user(void (*entry)(), uint64_t cr3_phys,
 
 static void task_free(Task* t) {
     if (!t) return;
+    if (t->parent_channel) kfree(t->parent_channel);
     
     for (int i = 0; i < MAX_FDS; i++) {
         if (t->fd_table[i] != nullptr) {

@@ -42,6 +42,7 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 241 | `PLATFORM_CLOCK` | ABI 31. `(action, buffer, size)`. GET=0 reads a 64-byte clock/status snapshot; SAVE=1 atomically saves a 16-byte RTC-to-UTC correction/confirmation profile. Use UTC only with `PLATFORM_CLOCK_UTC_VALID`. Definitions: `src/core/platform_abi.h`; wrappers: `user/native_platform.h`. See [UTC and randomness](../docs/SECURE_PLATFORM.md) for flags, errors and confirmation semantics. |
 | 242 | `SECURE_RANDOM` | ABI 31. `(buffer, size, action)`. GET=0 returns 1–256 hardware random bytes; INFO=1 reads a versioned 48-byte source/health snapshot. Missing sources, bounded retry exhaustion and health failures return errors without modifying byte output. See [UTC and randomness](../docs/SECURE_PLATFORM.md). |
 | 243 | `PRIVATE_VM` | ABI 42. `(address, bytes, operation)`. Zero address allocates private anonymous pages. At an existing aligned address use 0 for no user access, 1 for read, 3 for read/write, 4 to release, or 8 to query first-page permissions after checking the interval. Returns a new address, zero for changes, permissions for a query, or negative errno. See [browser runtime](../docs/BROWSER.md#runtime-and-mappings). |
+| 244 | `IPC` | ABI 43. Packed operation and peer, user pointer, byte count. Creates a child with two message queues, sends, receives or closes the local endpoint. |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space top damage height, zero for full image. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
 | 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and per-PID mixed PCM streams, described below. Errors: -1 failed/unavailable hardware or DMA failure; -2 busy/stream slots full/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
@@ -53,6 +54,25 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 225 | `FIRMWARE_DIAG` | `(action,arg,buffer,capacity,offset)`. Action 0 arms an owner-scoped Fn trace for arg=1000..45000 ms. Action 1 copies trace bytes starting at arg; zero buffer/capacity returns total trace bytes. Action 2 exports table selector arg: 0=FADT, 1=ECDT, 2=DSDT, 3..34=SSDT occurrences; zero buffer/capacity queries size, otherwise copies from offset. Action 3 marks stage arg=0..15; action 4 disarms. Trace read/mark/stop require the owning PID. Tables are read-only, checksummed, limited to 1 MiB and backed by ACPI memory. Output buffers require user-writable pages and 1..65536-byte capacity. Errors: -1 missing/invalid table or task, -2 capture busy/wrong owner, -4 invalid arguments/buffer |
 | 200–208 | Window operations, including native resizing (206–208, ABI 4) | See [Window API](WindowAPI.md) |
 | 209 | `WIN_ROLE` | Owned window ID, role (0=app, 1=common file dialog); returns 0 or -1. ABI 6; gives common dialogs the Explorer icon without changing ownership |
+
+**Parent and child messaging** uses `src/core/ipc_abi.h`. Put the operation in
+the low 32 bits of the first argument and the direct child's PID in the
+high 32 bits. The child uses zero for its parent. Only the creating parent
+and the spawned child have access.
+
+- `IPC_SPAWN` (0) takes peer zero, a path and its byte count including the
+  trailing NUL (2 to 256 bytes). It returns the child PID. Ordinary
+  `SPAWN` leaves this channel absent.
+- `IPC_SEND` (1) and `IPC_RECV` (2) copy one message of 1 to 2048 bytes.
+  Each direction has two FIFO slots. A successful call returns the byte
+  count. Full sends and empty live reads return -11. A short destination
+  returns -90 and leaves the message queued. Invalid user pages return -14.
+- `IPC_CLOSE` (3) requires zero pointer and size. Further local operations
+  return -9. The peer can read queued messages, then receives EOF (0).
+  Sends to an exited or closed peer return -32. An unknown or unrelated
+  peer returns -9. Child exit preserves the parent's unread messages until
+  collection. Drain before calling `WAITPID` or `TRYWAIT`. Parent exit
+  permits the orphan to drain its inbound queue. Reaping frees the channel.
 
 `NETWORK` extensions preserve existing structure sizes:
 

@@ -1,6 +1,7 @@
 #ifndef syscall_h
 #define syscall_h
 #include "fp_context.h"
+#include "ipc.h"
 
 // ── syscall.h ─────────────────────────────────────────────────────────────────
 //
@@ -597,7 +598,7 @@ static uint64_t sys_sleep(uint64_t ms) {
     return 0;
 }
 
-static uint64_t sys_spawn(uint64_t path_va) {
+static uint64_t sys_spawn(uint64_t path_va, bool channel=false) {
     char path[256];
     if (!get_user_path(path_va, path, sizeof(path))) return (uint64_t)-1;
     // Guard: prevent spawning a duplicate interactive init shell
@@ -605,8 +606,18 @@ static uint64_t sys_spawn(uint64_t path_va) {
         print((char*)"[spawn] Refused: cannot spawn duplicate init shell\n");
         return (uint64_t)-1;
     }
+    ipc::Channel* pair=nullptr;
+    if(channel){
+        pair=(ipc::Channel*)kmalloc(sizeof(ipc::Channel));
+        if(!pair)return (uint64_t)-12;
+        *pair={};
+    }
     Task* t = execve_path(path);
-    if (!t) return (uint64_t)-1;
+    if (!t) {
+        if(pair)kfree(pair);
+        return (uint64_t)-1;
+    }
+    t->parent_channel=pair;
     t->parent_pid = g_current_task ? g_current_task->pid : 0;
     if (g_current_task) {
         strcpy(t->cwd, g_current_task->cwd);
@@ -618,6 +629,42 @@ static uint64_t sys_spawn(uint64_t path_va) {
     if (!t->console && t->parent_pid == g_terminal_shell_pid) g_terminal_foreground_pid = t->pid;
     scheduler_add_task(t);
     return (uint64_t)t->pid;
+}
+
+static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffer,uint64_t bytes){
+    Task* caller=g_current_task;
+    if(!caller||!caller->pid||!caller->owns_address_space)return IPC_BAD_PEER;
+    unsigned op=(uint32_t)command,peer=command>>32;
+    if(op==IPC_SPAWN){
+        if(peer||bytes<2||bytes>256)return IPC_INVALID;
+        if(!user_memory::user_range(buffer,bytes,false))return IPC_BAD_ADDRESS;
+        const char* path=(const char*)buffer;
+        if(path[bytes-1])return IPC_INVALID;
+        for(unsigned i=0;i+1<bytes;++i)if(!path[i])return IPC_INVALID;
+        return sys_spawn(buffer,true);
+    }
+    if(op==IPC_SEND||op==IPC_RECV){
+        if(!bytes||bytes>IPC_MAX)return IPC_SIZE;
+        if(!user_memory::user_range(buffer,bytes,op==IPC_RECV))return IPC_BAD_ADDRESS;
+    }else if(op!=IPC_CLOSE||buffer||bytes)return IPC_INVALID;
+
+    // Keep the endpoint lookup, exit check and bounded copy atomic with
+    // respect to scheduling, orphaning, collection and reaping.
+    TtyIrqGuard guard;
+    Task* child=caller;
+    if(peer){
+        Task* scan=g_task_list;
+        child=nullptr;
+        if(scan)do{
+            if(scan->pid==peer&&scan->parent_pid==caller->pid&&!scan->exit_collected){
+                child=scan;break;
+            }
+            scan=scan->next;
+        }while(scan!=g_task_list);
+    }
+    if(!child||!child->parent_channel)return IPC_BAD_PEER;
+    bool gone=peer?child->state==TaskState::DEAD:!child->parent_pid;
+    return ((ipc::Channel*)child->parent_channel)->transfer(!peer,op,(uint8_t*)buffer,bytes,gone);
 }
 
 static uint64_t sys_take_launch(uint64_t dest, uint64_t capacity) {
@@ -821,6 +868,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_SECURE_RANDOM:return (uint64_t)platform_service::random_control(a1,a2,a3);
         case SYS_USER_ALLOC:return sys_user_alloc(a1);
         case SYS_PRIVATE_VM:return sys_private_vm(a1,a2,a3);
+        case SYS_IPC:return sys_ipc(a1,a2,a3);
         case SYS_DESKTOP: {
             if(a2>START_STYLE_SET)return (uint64_t)-1;
             bool screenshot=g_current_task&&strcmp(g_current_task->executable,"/bin/screenshot.wiz")==0;
