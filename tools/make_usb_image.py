@@ -301,7 +301,7 @@ def main():
     if args.sign_key:
         if args.e470_sleep or args.output.exists() or args.output.resolve() == root / 'wyzar-usb.img':
             parser.error('Use a new, separate output path and the standard boot entry for signing')
-        if args.sign_key.resolve().is_relative_to(root):
+        if str(args.sign_key) != '-' and args.sign_key.resolve().is_relative_to(root):
             parser.error('Keep the private key outside the source tree and image inputs')
     files = {
         'EFI/BOOT/BOOTX64.EFI': 'build/wyzarboot.efi',
@@ -313,9 +313,9 @@ def main():
     }
     boot = Fat16Image(BOOT_SECTORS, 'WYZARBOOT', START)
     if args.sign_key:
-        from secure_boot import boot_files
-        with tempfile.TemporaryDirectory() as tmp:
-            files = boot_files(Path(tmp), args.sign_key.resolve(), args.sign_cert.resolve())
+        from secure_boot import boot_files, signing_key
+        with tempfile.TemporaryDirectory() as tmp, signing_key(args.sign_key) as key:
+            files = boot_files(Path(tmp), key, args.sign_cert.resolve())
     for target, source in files.items():
         data = source if args.sign_key else (root / source).read_bytes()
         if target == 'limine.conf' and args.e470_sleep:

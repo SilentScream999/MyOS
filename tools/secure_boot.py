@@ -1,5 +1,8 @@
 """Build pinned boot files in a private temporary directory with an external signing key."""
 from hashlib import blake2b
+from contextlib import contextmanager
+import os
+import sys
 from pathlib import Path
 import shutil
 import subprocess as sp
@@ -7,6 +10,23 @@ import subprocess as sp
 ROOT = Path(__file__).resolve().parents[1]
 EFI = 'EFI/BOOT/BOOTX64.EFI'
 CHILD = 'EFI/BOOT/LIMINE.EFI'
+
+
+@contextmanager
+def signing_key(path):
+    if str(path) != '-':
+        yield path.resolve()
+        return
+    # The Windows wrapper supplies a PEM over stdin. Only sbsign needs
+    # to open it. No named private key file is created on either disk.
+    with os.fdopen(os.memfd_create('wyzar-signing'), 'wb') as stream:
+        key = sys.stdin.buffer.read(16385)
+        if len(key) > 16384 or not key.startswith(b'-----BEGIN PRIVATE KEY-----'):
+            raise ValueError('Expected a PKCS#8 PEM signing key on stdin')
+        stream.write(key)
+        stream.flush()
+        del key
+        yield Path(f'/proc/{os.getpid()}/fd/{stream.fileno()}')
 
 
 def sign(tmp, binary, key, cert):

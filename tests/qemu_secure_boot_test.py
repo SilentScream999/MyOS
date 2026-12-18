@@ -62,11 +62,13 @@ def qmp(vm, command, **args):
             return msg['return']
 
 
-def check(tmp, files, case, tamper=None):
+def check(tmp, files, case, tamper=None, image=None, variables=None):
     with tempfile.TemporaryDirectory(dir=tmp) as work, ExitStack() as cleanup:
         root = Path(work)
-        disk(root / 'test.img', files, tamper)
-        shutil.copyfile(tmp / 'vars.fd', root / 'vars.fd')
+        if image is None:
+            disk(root / 'test.img', files, tamper)
+            image = root / 'test.img'
+        shutil.copyfile(variables or tmp / 'vars.fd', root / 'vars.fd')
         sim = sp.Popen(['swtpm', 'socket', '--tpm2', '--tpmstate', f'dir={root}',
                         '--ctrl', f'type=unixio,path={root}/ctrl'])
         cleanup.callback(stop, sim)
@@ -81,7 +83,7 @@ def check(tmp, files, case, tamper=None):
                        '-display', 'none', '-serial', f'file:{root}/console',
                        '-nic', 'none', '-no-reboot',
                        '-qmp', 'stdio', '-device', 'qemu-xhci',
-                       '-drive', f'if=none,id=boot,file={root}/test.img,format=raw,readonly=on',
+                       '-drive', f'if=none,id=boot,file={image},format=raw,readonly=on',
                        '-device', 'usb-storage,drive=boot,bootindex=1',
                        '-chardev', f'socket,id=ctrl,path={root}/ctrl', '-tpmdev',
                        'emulator,id=tpm0,chardev=ctrl', '-device', 'tpm-crb,tpmdev=tpm0'],
@@ -104,7 +106,7 @@ def check(tmp, files, case, tamper=None):
             elif case == 'unsigned child':
                 if b'firmware refused or failed to load LIMINE.EFI' in log:
                     break
-            elif case == 'unsigned':
+            elif case in ('unsigned', 'unenrolled signer'):
                 if b'Security Violation' in log and b'Check complete' not in log:
                     break
             elif case == 'OS':
