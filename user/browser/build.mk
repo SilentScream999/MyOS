@@ -33,3 +33,4 @@ test-browser: $(XML_HOST)
 	$(CXX) -std=c++20 -O1 -g -no-pie -Wl,--gc-sections -fsanitize=address,undefined -I. tests/browser_test.cpp .storage-test/browser/tokens.o $(XML_HOST) -o .storage-test/browser/reader
 	.storage-test/browser/reader
 include user/browser/probe.mk
+include user/browser/engine.mk

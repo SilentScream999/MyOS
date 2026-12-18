@@ -1,6 +1,9 @@
 #include <string.h>
 #include <stddef.h>
 #include <pthread.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <unistd.h>
 #include <errno.h>
 #include <sys/mman.h>
 #include <runtime.h>
@@ -8,6 +11,8 @@
 #include <zlib.h>
 #include "user/native_platform.h"
 #include "user/browser/media.h"
+#include "user/browser/engine.h"
+extern int glib_probe(void);
 
 volatile unsigned browser_probe_result;
 static void finish(unsigned result){
@@ -113,6 +118,29 @@ static void sql(void){
     CHECK(sqlite3_open("/home/forbidden.db",&db)==SQLITE_CANTOPEN);
     CHECK(!sqlite3_close(db)&&!sqlite3_shutdown());
 }
+static void sockets(void){
+    CHECK(socket(AF_INET,SOCK_STREAM,0)<0&&errno==EOPNOTSUPP);
+    int fd=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+    CHECK(fd>=16);
+    struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(24567)};
+    CHECK(!bind(fd,(struct sockaddr*)&addr,sizeof(addr)));
+    addr.sin_port=0;
+    socklen_t len=sizeof(addr);
+    CHECK(!getsockname(fd,(struct sockaddr*)&addr,&len)&&len==sizeof(addr));
+    CHECK(ntohs(addr.sin_port)==24567);
+    struct pollfd entries[]={{fd,POLLIN,0},{-1,POLLIN,0}};
+    CHECK(!poll(entries,2,4)&&!entries[0].revents&&!entries[1].revents);
+    char b;
+    CHECK(recv(fd,&b,1,MSG_DONTWAIT)==-1&&errno==EAGAIN);
+    CHECK(!close(fd));
+    CHECK(poll(entries,2,0)==1&&entries[0].revents==POLLNVAL);
+    CHECK(close(fd)==-1&&errno==EBADF);
+}
 void _start(void){
-    mappings();threads();CHECK(cxx_thread_probe());media();sql();finish(1);
+    browser_runtime_init();
+    mappings();threads();CHECK(cxx_thread_probe());media();sql();sockets();
+    int code=glib_probe();
+    if(code)finish(1000+code);
+    browser_runtime_shutdown();
+    finish(1);
 }

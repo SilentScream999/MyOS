@@ -11,6 +11,7 @@
 
 enum { SLOTS=16, KEYS=32, GUARD=4096, STACK=256*1024 };
 enum state { EMPTY, READY, WAIT, FINISHED };
+typedef struct {void (*fn)(void*);void* object;} Destructor;
 typedef struct {
     jmp_buf env;
     enum state state;
@@ -24,7 +25,9 @@ typedef struct {
     const void* waiting;
     uint64_t deadline;
     int timed_out;
-    int joined, error;
+    int joined, detached, error;
+    Destructor cleanup[32];
+    unsigned destructors;
 } Worker;
 static Worker pool[SLOTS]={{.state=READY,.id=SLOTS}};
 static unsigned current;
@@ -33,7 +36,12 @@ static struct {int used; void (*destroy)(void*);} keys[KEYS];
 static Worker* self(void){return &pool[current];}
 int* __errno_location(void){return &self()->error;}
 
-// Clang -femulated-tls, for trivially destructible thread_local variables.
+int __cxa_thread_atexit(void (*fn)(void*),void* obj,void* dso){
+    if(self()->destructors==32)abort();
+    self()->cleanup[self()->destructors++]=(Destructor){fn,obj};
+    return 0;
+}
+// Clang -femulated-tls, one lazily allocated copy per worker.
 typedef struct {size_t size,alignment,index;void* initial;} TlsVariable;
 void* __emutls_get_address(TlsVariable* var){
     static unsigned assigned;
@@ -70,6 +78,16 @@ int munmap(void* addr,size_t size){return vm(addr,size,VM_RELEASE);}
 
 pthread_t pthread_self(void){return self()->id;}
 int pthread_equal(pthread_t a,pthread_t b){return a==b;}
+static void reap(void){
+    // Never unmap the stack we are returning through.
+    for(unsigned i=1;i<SLOTS;++i){
+        Worker* w=&pool[i];
+        if(i!=current&&w->detached&&w->state==FINISHED){
+            if(munmap(w->stack,STACK+GUARD))abort();
+            *w=(Worker){0};
+        }
+    }
+}
 static int schedule(void){
     for(;;){
         uint64_t earliest=UINT64_MAX;
@@ -95,6 +113,7 @@ static int schedule(void){
                 current=next;
                 longjmp(self()->env,1);
             }
+            reap();
             return 0;
         }
         if(self()->state==READY)return 0;
@@ -150,9 +169,12 @@ static void wake(const void* event,int all){
         if(!all)return;
     }
 }
-static void entry(void){pthread_exit(self()->start(self()->arg));}
+static void entry(void){reap();pthread_exit(self()->start(self()->arg));}
+int pthread_attr_init(pthread_attr_t* attr){attr->stack=STACK;return 0;}
+int pthread_attr_destroy(pthread_attr_t* attr){attr->stack=0;return 0;}
 int pthread_create(pthread_t* id,const pthread_attr_t* attr,void*(*fn)(void*),void* arg){
-    if(!id||!fn||attr)return EINVAL;
+    if(!id||!fn||(attr&&attr->stack!=STACK))return EINVAL;
+    reap();
     unsigned i=1;
     while(i<SLOTS&&pool[i].state!=EMPTY)++i;
     if(i==SLOTS)return EAGAIN;
@@ -169,13 +191,20 @@ int pthread_create(pthread_t* id,const pthread_attr_t* attr,void*(*fn)(void*),vo
     *id=w->id;
     return 0;
 }
-void pthread_exit(void* result){
+void browser_thread_cleanup(void){
+    while(self()->destructors){
+        Destructor d=self()->cleanup[--self()->destructors];
+        d.fn(d.object);
+    }
     for(unsigned pass=0;pass<4;++pass){
         for(unsigned i=0;i<KEYS;++i)if(keys[i].used&&keys[i].destroy&&self()->keys[i]){
             void* v=self()->keys[i];self()->keys[i]=NULL;keys[i].destroy(v);
         }
     }
     for(unsigned i=0;i<KEYS;++i){free(self()->tls[i]);self()->tls[i]=NULL;}
+}
+void pthread_exit(void* result){
+    browser_thread_cleanup();
     self()->result=result;
     self()->state=FINISHED;
     wake(self(),1);
@@ -183,11 +212,19 @@ void pthread_exit(void* result){
     native_platform_call(60,0,0,0);
     __builtin_unreachable();
 }
+int pthread_detach(pthread_t id){
+    Worker* w=&pool[id%SLOTS];
+    if(!id||w->id!=id)return ESRCH;
+    if(w==pool||w->joined||w->detached)return EINVAL;
+    w->detached=1;
+    reap();
+    return 0;
+}
 int pthread_join(pthread_t id,void** result){
     Worker* w=&pool[id%SLOTS];
     if(!id||w->id!=id)return ESRCH;
     if(w==self())return EDEADLK;
-    if(w->joined||w==pool)return EINVAL;
+    if(w->joined||w->detached||w==pool)return EINVAL;
     w->joined=1;
     while(w->state!=FINISHED){
         int code=wait_for(w);
@@ -198,18 +235,25 @@ int pthread_join(pthread_t id,void** result){
     *w=(Worker){0};
     return 0;
 }
+int pthread_mutexattr_init(pthread_mutexattr_t* attr){attr->unused=0;return 0;}
+int pthread_mutexattr_destroy(pthread_mutexattr_t* attr){return 0;}
+int pthread_mutexattr_settype(pthread_mutexattr_t* attr,int kind){
+    // GLib requests the GNU adaptive type (3) for normal locks.
+    if(kind!=0&&kind!=PTHREAD_MUTEX_RECURSIVE&&kind!=3)return EINVAL;
+    attr->unused=kind;return 0;
+}
 int pthread_mutex_init(pthread_mutex_t* m,const pthread_mutexattr_t* attr){
-    if(attr)return EINVAL;
-    m->owner=0;return 0;
+    *m=(pthread_mutex_t){.recursive=attr&&attr->unused==PTHREAD_MUTEX_RECURSIVE};return 0;
 }
 int pthread_mutex_destroy(pthread_mutex_t* m){return m->owner?EBUSY:0;}
 int pthread_mutex_trylock(pthread_mutex_t* m){
-    if(m->owner)return EBUSY;
-    m->owner=pthread_self();return 0;
+    if(m->owner&&(!m->recursive||m->owner!=pthread_self()))return EBUSY;
+    if(m->depth==UINT32_MAX)return EAGAIN;
+    m->owner=pthread_self();++m->depth;return 0;
 }
 int pthread_mutex_lock(pthread_mutex_t* m){
     while(m->owner){
-        if(m->owner==pthread_self())return EDEADLK;
+        if(m->owner==pthread_self())return m->recursive?pthread_mutex_trylock(m):EDEADLK;
         int code=wait_for(m);
         if(code)return code;
     }
@@ -217,11 +261,17 @@ int pthread_mutex_lock(pthread_mutex_t* m){
 }
 int pthread_mutex_unlock(pthread_mutex_t* m){
     if(m->owner!=pthread_self())return EPERM;
+    if(--m->depth)return 0;
     m->owner=0;wake(m,1);return 0;
 }
+int pthread_condattr_init(pthread_condattr_t* a){a->unused=CLOCK_REALTIME;return 0;}
+int pthread_condattr_setclock(pthread_condattr_t* a,clockid_t clock){
+    if(clock!=CLOCK_MONOTONIC&&clock!=CLOCK_REALTIME)return EINVAL;
+    a->unused=clock;return 0;
+}
+int pthread_condattr_destroy(pthread_condattr_t* a){return 0;}
 int pthread_cond_init(pthread_cond_t* c,const pthread_condattr_t* attr){
-    if(attr)return EINVAL;
-    c->unused=0;return 0;
+    c->unused=attr?attr->unused:CLOCK_REALTIME;return 0;
 }
 int pthread_cond_destroy(pthread_cond_t* c){
     for(unsigned i=0;i<SLOTS;++i)if(pool[i].waiting==c)return EBUSY;
@@ -234,12 +284,54 @@ int pthread_cond_wait(pthread_cond_t* c,pthread_mutex_t* m){
 }
 int pthread_cond_clockwait(pthread_cond_t* c,pthread_mutex_t* m,clockid_t clock,const struct timespec* when){
     uint64_t deadline;
-    if(clock!=CLOCK_MONOTONIC||millis(when,&deadline))return EINVAL;
+    if(millis(when,&deadline))return EINVAL;
+    if(clock==CLOCK_REALTIME){
+        struct timespec ts;
+        uint64_t now,mono=native_monotonic_ms();
+        if(clock_gettime(clock,&ts)||millis(&ts,&now))return ENOSYS;
+        if(deadline<=now)return ETIMEDOUT;
+        if(deadline-now>=UINT64_MAX-mono)return EINVAL;
+        deadline=mono+(deadline-now);
+    }else if(clock!=CLOCK_MONOTONIC)return EINVAL;
     if(m->owner!=pthread_self())return EPERM;
     if(deadline<=native_monotonic_ms())return ETIMEDOUT;
     pthread_mutex_unlock(m);
     int code=wait_until(c,deadline),lock=pthread_mutex_lock(m);
     return lock?lock:code;
+}
+int pthread_cond_timedwait(pthread_cond_t* c,pthread_mutex_t* m,const struct timespec* when){
+    return pthread_cond_clockwait(c,m,c->unused,when);
+}
+int pthread_rwlock_init(pthread_rwlock_t* l,const void* attr){
+    if(attr)return EINVAL;
+    *l=(pthread_rwlock_t){0};return 0;
+}
+int pthread_rwlock_destroy(pthread_rwlock_t* l){return l->writer||l->readers?EBUSY:0;}
+int pthread_rwlock_tryrdlock(pthread_rwlock_t* l){
+    if(l->writer)return EBUSY;
+    if(l->readers==UINT32_MAX)return EAGAIN;
+    ++l->readers;return 0;
+}
+int pthread_rwlock_trywrlock(pthread_rwlock_t* l){
+    if(l->writer||l->readers)return EBUSY;
+    l->writer=pthread_self();return 0;
+}
+static int rw_lock(pthread_rwlock_t* l,int write){
+    for(;;){
+        int code=write?pthread_rwlock_trywrlock(l):pthread_rwlock_tryrdlock(l);
+        if(code!=EBUSY)return code;
+        if(l->writer==pthread_self())return EDEADLK;
+        if((code=wait_for(l)))return code;
+    }
+}
+int pthread_rwlock_rdlock(pthread_rwlock_t* l){return rw_lock(l,0);}
+int pthread_rwlock_wrlock(pthread_rwlock_t* l){return rw_lock(l,1);}
+int pthread_rwlock_unlock(pthread_rwlock_t* l){
+    if(l->writer==pthread_self())l->writer=0;
+    else if(l->readers)--l->readers;
+    else return EPERM;
+    if(!l->readers)wake(l,1);
+    return 0;
 }
 int pthread_cond_signal(pthread_cond_t* c){wake(c,0);return 0;}
 int pthread_cond_broadcast(pthread_cond_t* c){wake(c,1);return 0;}

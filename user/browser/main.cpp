@@ -1,6 +1,7 @@
 #include "user/native_tools.h"
 #include "user/tls/download.h"
 #include "document.h"
+#include "engine.h"
 #include "media.h"
 #ifndef BROWSER_ROOTS_HEADER
 #define BROWSER_ROOTS_HEADER "build/tls/roots.h"
@@ -39,6 +40,7 @@ static Tab& tab(){return *order[selected];}
 static constinit Download transfer;
 static char page[512*1024+1],address[2049],pending[2049];
 static Tab* owner;
+static bool typography;
 static int historyTarget;
 static reader::Layout layout;
 static NativeSurface view;
@@ -63,7 +65,9 @@ void scroll(int64_t y){
     dirty=true;hover=keyboardLink=-1;
 }
 void arrange(){
-    layout.build(tab().doc,col(),[](int size,char c){return ui_font_glyph(ui_font_for_pixels(size),c)->advance;});
+    layout.build(tab().doc,col(),[](int size,char c){
+        return ui_font_glyph(ui_font_for_pixels(size),c<0?'?':c)->advance;
+    },typography?browser_shape:nullptr);
     scroll(tab().current().scroll);
 }
 void restore(){
@@ -248,9 +252,17 @@ void content(){
         auto& f=layout.pieces[i];int y=dy+f.y,x=left()+f.x;
         if(y+f.size+8<=top)continue;
         if(y>=view.h-bottom)break;
-        char text[256];native_https::copy(text,sizeof(text),tab().doc.body+f.start,f.count);
-        view.text(x,y,text,f.link?blue:bodyInk,view.w-12,f.size);
-        if(f.link)view.rect(x,y+ui_font_for_pixels(f.size)->ascent+3,f.width,hover==(int)f.link?2:1,hover==(int)f.link?blue:0xffc3b9ed);
+        const char* run=tab().doc.body+f.start;
+        if(typography)browser_paint(view.pixels,view.w,view.h,x,y,f.size,run,f.count,f.link?blue:bodyInk);
+        else{
+            char text[256];unsigned n=0;
+            for(unsigned j=0;j<f.count;++j)
+                if((run[j]&192)!=128)text[n++]=run[j]<0?'?':run[j];
+            text[n]=0;
+            view.text(x,y,text,f.link?blue:bodyInk,view.w-12,f.size);
+        }
+        int baseline=typography?f.size:ui_font_for_pixels(f.size)->ascent;
+        if(f.link)view.rect(x,y+baseline+3,f.width,hover==(int)f.link?2:1,hover==(int)f.link?blue:0xffc3b9ed);
     }
     if(maxScroll()){
         int track=visible()-8,thumb=track*visible()/(maxScroll()+visible());
@@ -366,6 +378,8 @@ void event(const NativeEvent& e){
 }
 }
 extern "C" void _start(){
+    browser_runtime_init();
+    typography=browser_text_init();
     transfer.reader_formats=true;
     win=native_call(200,(uint64_t)"Browser",65,50,900,604);
     if(!win||win==UINT64_MAX){native_call(60,1);for(;;){}}
@@ -378,15 +392,18 @@ extern "C" void _start(){
         NativeEvent e{};
         for(int i=0;i<64&&!done&&native_call(205,win,(uint64_t)&e);++i)event(e);
         if(done)break;
-        if(owner){
+        if(owner)browser_dispatch([]{
             auto before=transfer.stage;
             transfer.step();
             if(!transfer.active())finish();
             else if(before!=transfer.stage)dirty=true;
-        }
+        });
         if(input.cursor.animate(view,win,frame,editing,dirty))dirty=true;
         if(dirty)render();
         ++frame;native_call(35,owner?1:16);
     }
-    transfer.cleanup();native_call(202,win);native_call(60,0);for(;;){}
+    transfer.cleanup();
+    browser_text_shutdown();
+    browser_runtime_shutdown();
+    native_call(202,win);native_call(60,0);for(;;){}
 }

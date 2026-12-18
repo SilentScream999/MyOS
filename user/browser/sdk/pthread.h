@@ -8,12 +8,31 @@ typedef unsigned long pthread_t;
 typedef unsigned pthread_key_t;
 typedef unsigned pthread_once_t;
 typedef struct {size_t stack;} pthread_attr_t;
-typedef struct {pthread_t owner;} pthread_mutex_t;
+typedef struct {pthread_t owner;unsigned depth,recursive;} pthread_mutex_t;
+typedef struct {pthread_t writer;unsigned readers;} pthread_rwlock_t;
 typedef struct {unsigned unused;} pthread_cond_t;
 typedef struct {int unused;} pthread_mutexattr_t, pthread_condattr_t;
 #define PTHREAD_MUTEX_INITIALIZER {0}
 #define PTHREAD_COND_INITIALIZER {0}
 #define PTHREAD_ONCE_INIT 0
+#define PTHREAD_MUTEX_RECURSIVE 1
+int pthread_attr_init(pthread_attr_t*);
+int pthread_attr_destroy(pthread_attr_t*);
+int pthread_mutexattr_init(pthread_mutexattr_t*);
+int pthread_mutexattr_settype(pthread_mutexattr_t*,int);
+int pthread_mutexattr_destroy(pthread_mutexattr_t*);
+int pthread_condattr_init(pthread_condattr_t*);
+int pthread_condattr_destroy(pthread_condattr_t*);
+int pthread_condattr_setclock(pthread_condattr_t*,clockid_t);
+int pthread_cond_timedwait(pthread_cond_t*,pthread_mutex_t*,const struct timespec*);
+int pthread_rwlock_init(pthread_rwlock_t*,const void*);
+int pthread_rwlock_destroy(pthread_rwlock_t*);
+int pthread_rwlock_rdlock(pthread_rwlock_t*);
+int pthread_rwlock_wrlock(pthread_rwlock_t*);
+int pthread_rwlock_tryrdlock(pthread_rwlock_t*);
+int pthread_rwlock_trywrlock(pthread_rwlock_t*);
+int pthread_rwlock_unlock(pthread_rwlock_t*);
+int pthread_detach(pthread_t);
 int pthread_create(pthread_t*,const pthread_attr_t*,void*(*)(void*),void*);
 int pthread_join(pthread_t,void**);
 void pthread_exit(void*) __attribute__((noreturn));

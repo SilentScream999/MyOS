@@ -1,6 +1,8 @@
 # SysV AMD64 nonvolatile registers and floating point control state.
 .text
 .global setjmp
+.global _setjmp
+_setjmp:
 setjmp:
     mov %rbx,0(%rdi)
     mov %rbp,8(%rdi)

@@ -24,6 +24,14 @@ for group, headers in groups.items():
                  ['-target','x86_64-elf','-nostdlibinc','-Iuser/browser/sdk',
                   '-Iuser/browser/freestanding','-Iuser/tls/libc','-Ithird_party/libxml2/include',
                   '-Ithird_party/sqlite','-Ithird_party/zlib','-Ithird_party/libpng'])
+        if header in ('glib.h','ft2build.h','hb.h'):
+            # Native ports use GNU declarations. Require the actual vendored
+            # include path before allowing the compiler's standard headers.
+            paths = ['third_party/glib','third_party/glib/glib','third_party/freetype/include','third_party/harfbuzz/src']
+            if not any((root/path/header).exists() for path in paths):
+                absent.append(header)
+                continue
+            flags = ['-Iuser/browser/platform',*['-I'+p for p in paths]]
         result = subprocess.run(['clang++','-std=c++20','-x','c++','-ffreestanding','-I.',
                                  *flags,'-fsyntax-only','-'],
                                 input=f'#include <stddef.h>\n#include <stdio.h>\n#include <{header}>\n',

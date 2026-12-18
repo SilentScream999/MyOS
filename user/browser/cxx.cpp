@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include "user/native_platform.h"
 
-static_assert(sizeof(pthread_t)==8 && sizeof(pthread_mutex_t)>=8 &&
+static_assert(sizeof(pthread_t)==8 && sizeof(pthread_mutex_t)>=16 &&
               alignof(pthread_mutex_t)>=8 && sizeof(pthread_cond_t)>=4);
 namespace std {
 void terminate() noexcept {abort();}
@@ -28,6 +28,10 @@ void thread::join(){
     _M_id=id();
 }
 unsigned thread::hardware_concurrency() noexcept{return 1;}
+void thread::detach(){
+    if(!joinable()||pthread_detach(native_handle()))abort();
+    _M_id=id();
+}
 condition_variable::condition_variable() noexcept=default;
 condition_variable::~condition_variable() noexcept=default;
 void condition_variable::notify_one() noexcept{_M_cond.notify_one();}

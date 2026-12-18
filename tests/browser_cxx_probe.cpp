@@ -7,7 +7,23 @@
 
 // Link template instantiations without a Linux runtime or startup objects.
 static thread_local int local_number=73;
+static int constructed,destroyed;
+struct Marker {
+    Marker(){++constructed;}
+    ~Marker(){++destroyed;}
+};
+static Marker startup;
+static void detached(){
+    static Marker once;
+    static thread_local Marker local;
+}
 extern "C" int cxx_thread_probe(){
+    if(constructed!=1)return 0;
+    for(int i=0;i<40;++i){
+        std::thread(detached).detach();
+        std::this_thread::yield();
+    }
+    if(constructed!=42||destroyed!=40)return 0;
     auto start=std::chrono::steady_clock::now();
     std::mutex mutex;
     std::condition_variable changed;

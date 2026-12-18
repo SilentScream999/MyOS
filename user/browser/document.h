@@ -44,13 +44,30 @@ struct Document {
         if(skip)return;
         for(int i=0;i<n&&!limited;++i){
             unsigned c=(unsigned char)p[i];
-            // The current system atlas covers printable ASCII only.
+            // Keep validated UTF-8 intact in page runs. Tab captions still
+            // use the system ASCII atlas. Never commit a partial code point.
             if(c>=128){
-                unsigned need=c<192?0:c<224?1:c<240?2:3;
-                c&=need==1?31:need==2?15:7;
-                while(need&&i+1<n&&(p[i+1]&192)==128){c=c*64+(p[++i]&63);--need;}
-                c=need?'?':c==160?' ':c==0x2018||c==0x2019?'\'':c==0x201c||c==0x201d?'"':
-                    c==0x2013||c==0x2014?'-':'?';
+                int bytes=c<194?0:c<224?2:c<240?3:c<=244?4:0;
+                unsigned cp=c&(bytes==2?31:bytes==3?15:7);
+                bool ok=bytes&&bytes<=n-i;
+                for(int j=1;ok&&j<bytes;++j){
+                    ok=(p[i+j]&192)==128;
+                    cp=(cp<<6)|(p[i+j]&63);
+                }
+                if(!ok||(bytes==3&&cp<2048)||(bytes==4&&cp<65536)||
+                   (cp>=0xd800&&cp<=0xdfff)||cp>0x10ffff)c='?';
+                else{
+                    const char* start=p+i;
+                    i+=bytes-1;
+                    if(cp<=160)c=' ';
+                    else if(inTitle)c='?';
+                    else{
+                        if(space){add(' ');space=false;}
+                        if(used+bytes>=sizeof(body)){limited=true;return;}
+                        for(int j=0;j<bytes;++j)add(start[j]);
+                        continue;
+                    }
+                }
             }
             if(c<=32||c==127){
                 if(inTitle)add(' ');
@@ -119,7 +136,8 @@ struct Layout {
     unsigned count;
     int height;
     bool limited;
-    template<class Advance> void build(const Document& d,int width,Advance advance){
+    using Shape=int (*)(int,const char*,unsigned,int*);
+    template<class Advance> void build(const Document& d,int width,Advance advance,Shape shape=nullptr){
         int x=0,y=0,row=0;
         count=0;limited=false;
         for(unsigned i=0;i<d.num;++i){
@@ -129,18 +147,25 @@ struct Layout {
             for(unsigned p=r.start;p<end;){
                 if(!x&&!r.preserve)while(p<end&&d.body[p]==' ')++p;
                 if(p==end)break;
-                unsigned q=p,split=p;
+                unsigned q=p,split=p,stop=end-p>255?p+255:end;
+                while(stop<end&&stop>p&&(d.body[stop]&192)==128)--stop;
+                int widths[255];
+                bool shaped=shape&&shape(r.size,d.body+p,stop-p,widths)>=0;
                 int w=0,prior=0;
-                while(q<end&&q-p<255){
+                while(q<stop){
                     if(d.body[q]==' '){split=q;prior=w;}
-                    int a=advance(r.size,d.body[q]);
-                    if(x+w+a>width)break;
+                    int a=shaped?widths[q-p]:advance(r.size,d.body[q]);
+                    if(x+w+a>width&&(x||q>p))break;
                     w+=a;++q;
+                    while(q<stop&&(shaped?widths[q-p]<0:(d.body[q]&192)==128))++q;
                 }
                 if(q<end){
                     if(split>p){q=split;w=prior;}
                     else if(x){x=0;y+=row;row=0;continue;}
-                    else if(q==p){w=advance(r.size,d.body[p]);++q;}
+                }
+                if(shaped&&q<stop){
+                    int exact=shape(r.size,d.body+p,q-p,nullptr);
+                    if(exact>=0)w=exact;
                 }
                 if(count==8192){limited=true;height=y+row;return;}
                 pieces[count++]={p,q-p,r.link,x,y,w,r.size};

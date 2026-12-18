@@ -3,7 +3,7 @@
 ## Build and run
 
 Use the normal x86-64 WSL/Linux environment with Clang and C development
-headers. The optional runtime probe also uses GNU C++ headers, tested with
+headers. The browser and runtime probe also use GNU C++ headers, tested with
 libstdc++ 11. Both ELFs link statically against WyzarOS code. The libraries
 are vendored and the build does not link Linux runtime binaries.
 
@@ -53,17 +53,18 @@ the tabs. Starting another cancels the previous request. The reader accepts
 200 HTML, plain text and standalone PNG responses with identity or gzip
 encoding. Both transferred and decompressed bodies are capped at 512 KiB.
 PNG decoding permits up to 1,048,576 pixels and 4096 per dimension.
-The reader
-limits displayed text to 192 KiB, link storage to 96 KiB, runs to 4096 and
-layout fragments to 8192. The glyph atlas is printable ASCII. Unsupported
-characters use substitutes. Text areas, password entry, cookies, scripts,
+The reader limits displayed text to 192 KiB, link storage to 96 KiB,
+runs to 4096 and layout fragments to 8192. Page text uses UTF-8 and
+the bundled Selawik face. Missing glyphs use the font's replacement
+glyph. Browser controls and tab captions still use the ASCII system atlas.
+Text areas, password entry, cookies, scripts,
 external styles, embedded media, inline images beyond alt text, in-page anchors and
 form submission are outside this version. Use public documents for testing.
 There is no browser-specific sandbox or account sign-in support.
 
 ## Runtime and mappings
 
-Browser 0.2 requires package ABI 42. The private mapping syscall reserves
+Browser 0.3 requires package ABI 42. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
 round up to 4 KiB. Pages start zeroed. The kernel requires NX and allows
@@ -73,20 +74,23 @@ Overlaps with a pre-existing top-level slot fail. There is no fixed-address,
 shared, file-backed or executable mapping support. The kernel relies on
 one active task per address space.
 
-The user runtime provides up to 15 joinable workers plus the initial thread,
+The user runtime provides up to 15 joinable or detached workers plus the initial thread,
 each worker with a 256 KiB stack and a 4 KiB guard. Workers run cooperatively.
 Yield, contended locks, condition waits, sleeps and joins can reschedule.
 CPU-bound code must yield explicitly. A blocking kernel call stalls the group.
 Monotonic waits have millisecond resolution. The scheduler sleeps the task
-when only timers can wake it. Up to 32 pthread keys and 32 trivially
-destructible, at most 16-byte-aligned emulated TLS variables are supported.
-Use the C headers and flags from `user/browser/ports.mk` and `probe.mk`.
+when only timers can wake it. A worker can use 32 pthread keys, 32 emulated
+TLS variables aligned up to 16 bytes and 32 C++ thread-local destructors.
+Detached stacks are reclaimed after switching to another stack.
+Use the headers and flags from `user/browser/ports.mk`, `probe.mk` and
+`engine.mk`.
 
 The optional C++ adapter implements the GNU thread hooks needed for the
 probe, including join, mutexes, condition variables and steady-clock waits.
 The probe instantiates string, vector and atomic templates. It also tests
-Clang's `-femulated-tls`. This is a limited ABI-specific subset. Detached
-threads, exceptions, RTTI, native ELF TLS and a complete standard library
+Clang's `-femulated-tls`, global constructors, local static guards,
+detached workers and thread-local destruction. The runtime keeps up to
+128 exit handlers. Exceptions, RTTI, native ELF TLS and a complete standard library
 remain unsupported. Throwing allocation or thread-creation failure aborts
 the application. The C interfaces can report resource errors to the caller.
 
@@ -94,14 +98,33 @@ The host VM test injects low-memory failures and checks rollback, isolation
 and ownership cleanup. The runtime target builds a separate read-only ISO,
 starts a ring-3 probe in QEMU, and reads its result from guest memory.
 The probe tests page permissions and reuse, joins, mutex contention,
-thread-local values, timers, gzip bounds and corruption, PNG pixels and
-SQLite rollback. The probe never ships in the USB image.
+thread-local values, timers, gzip bounds and corruption, PNG pixels,
+SQLite rollback, nonblocking UDP, GLib event delivery, normalization,
+combining marks and clipped antialiased pixels. The probe never ships
+in the USB image.
+
+The browser SDK accepts IPv4 TCP and UDP sockets with `SOCK_NONBLOCK`.
+It converts endpoint byte order and maps native errors to worker-local
+`errno`. The adapter supports client connections, binding, endpoint
+queries, connected send/receive, shutdown and close. Its `read` and
+`write` use socket handles, with console output on 1 and 2. There is no
+shared file descriptor table. Polling accepts up to 32 entries and
+checks for readiness in cooperative waits of up to 5 ms. GLib reserves
+tokens 3 through 15 for context wakeups. Native sockets start at 16.
 
 | Library | Native scope |
 | --- | --- |
 | [zlib](../third_party/zlib/WYZAR.md) | In-memory deflate and inflate. The browser enables gzip for page requests. File downloads still request identity encoding. |
 | [libpng](../third_party/libpng/WYZAR.md) | Fixed-point, memory-only decoder. The browser protects completed image buffers read-only and releases them on navigation or tab close. |
 | [SQLite](../third_party/sqlite/WYZAR.md) | Single-threaded, memory-only VFS exercised in the probe. Disk paths, dynamic extensions and WAL are disabled. Browser history is still tab-local. |
+| [GLib](../third_party/glib/WYZAR.md) | Selected core APIs for strings, Unicode, collections, threads, queues, timers and main contexts. The browser dispatches each active HTTPS step through an idle source on a private context. |
+| [HarfBuzz](../third_party/harfbuzz/WYZAR.md) | OpenType shaping on the UI thread using the embedded Selawik font. |
+| [FreeType](../third_party/freetype/WYZAR.md) | TrueType memory face with a 384-entry grayscale glyph cache. The browser never loads page-supplied fonts. |
+
+GLib uses a UTF-8 locale and the Wyzar console and clock adapters.
+The build selects individual functions through link-time section removal.
+Some APIs declared by upstream headers have no implementation in this build.
+GObject, GIO, Unix signal handling and subprocess sources are outside the port.
 
 ## Architecture and WPE feasibility
 
@@ -109,9 +132,12 @@ The app reuses the existing IPv4, DNS, socket, mbedTLS and HTTP framing code.
 The page sink keeps data private until a complete verified response arrives.
 The HTML tokenizer uses libxml2 2.15.4 SAX callbacks and denies external
 resources. Only offsets into bounded text and link storage survive parsing.
-The application renders fragments using the system glyph advances, with
-identical geometry for clicks and drawing. A private 8 MiB heap supplies
-the parser and decoder workspaces. Decoded pixels use separate mappings.
+The application uses shaped advances for wrapping and hit testing. Each
+fragment holds up to 255 bytes. Wrapping respects UTF-8 sequences and the
+clusters reported within each shaping window. Full paragraph bidi,
+script itemization and fallback fonts are still pending. If font startup
+fails the page falls back to the system atlas. A private 8 MiB heap supplies
+the parser, font and decoder workspaces. Decoded pixels use separate mappings.
 
 The long-term target is [WPE WebKit](https://wpewebkit.org/about/architecture.html).
 The current reader is its own implementation. It does not run WebCore,
@@ -129,11 +155,11 @@ A header check does not establish runtime compatibility.
 
 | Area | Gap and next test |
 | --- | --- |
-| Target runtime | Replace remaining host declarations with a complete target sysroot, extend C++ ABI coverage and test dynamic initialization. |
+| Target runtime | Replace remaining host declarations with a complete target sysroot and extend C++ ABI coverage for the engine. |
 | Threads and mappings | Design preemption, address-space lifetime and TLB invalidation across CPUs before running workers in parallel. Keep JIT disabled. |
-| Process boundaries | Spawn and wait exist. WPE needs bidirectional IPC, a GLib event loop, descriptor lifetimes and buffer sharing. Verify two child processes can exchange a frame and recover from peer exit. |
-| Text and data | Build ICU, FreeType, HarfBuzz and full libxml2 for the target. Test font shaping against a bundled font. Add SQLite file locking and persistence separately. |
-| Networking | GLib/GIO, libsoup 3, TLS backend and certificate integration need a socket and polling compatibility layer. Keep the current verified reader working separately. |
+| Process boundaries | Spawn and wait exist. WPE needs bidirectional IPC, descriptor lifetimes and buffer sharing. Verify two child processes can exchange a frame and recover from peer exit. |
+| Text and data | Build ICU and full libxml2 for the target. Test mixed scripts and fallback fonts. Add SQLite file locking and persistence separately. |
+| Networking | Extend the socket adapter for GObject, GIO and libsoup 3. Integrate the TLS backend and certificate checks. |
 | Rendering | Port JPEG, WebP, libepoxy and xkbcommon. Evaluate the WPE headless backend and a Wyzar display adapter. Verify buffer presentation and input without depending on a Linux desktop. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 

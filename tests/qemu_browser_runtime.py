@@ -64,7 +64,8 @@ def main():
     address = symbols(PROBE)['browser_probe_result']
     cr3_at,next_at,exec_at = layout()
     q = smoke.Qemu(storage=False,resolution=(1280,800),monitor_port=45461,
-                   extra_args=('-cpu','max','-smp','4','-snapshot'))
+                   extra_args=('-cpu','max','-smp','4','-snapshot',
+                               '-netdev','user,id=net,restrict=on','-device','rtl8139,netdev=net'))
     q.sock.settimeout(20)
     def memory(addr,size):
         path = OUT/'runtime.bin'
@@ -92,13 +93,24 @@ def main():
             entry = number(base+table+((address>>shift)&511)*8)
             assert entry&1
             table = entry&0x000ffffffffff000
+        last=0
         for _ in range(180):
             result = number(base+table+(address&4095),4)
-            if result:
+            if result&0x80000000:
+                # Every probe operation normally takes less than a second.
+                # Keep a breadcrumb if a source or worker never wakes up.
+                if result!=last:
+                    since=time.monotonic()
+                last=result
+                if time.monotonic()-since>5:
+                    raise AssertionError(f'Stalled near tests/browser_glib_probe.c line {result&0x7fffffff}')
+            elif result:
                 break
             time.sleep(.1)
+        if result>=1000:
+            raise AssertionError(f'Probe failed on tests/browser_glib_probe.c line {result-1000}')
         assert result==1, f'Probe failed on tests/browser_probe.c line {result} (0 means timeout)'
-        print('PASS: user mappings, guarded workers, C++ containers, thread-local storage, gzip, PNG and SQLite')
+        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG, SQLite, GLib threads/timers, HarfBuzz and FreeType')
     finally:
         try:
             q.capture('browser/runtime-end')

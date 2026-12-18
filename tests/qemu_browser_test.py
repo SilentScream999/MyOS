@@ -22,6 +22,15 @@ def key(q, code):
     time.sleep(.16)
 
 
+def has_paragraph(pixels):
+    # Count ink in the document, including partially covered FreeType pixels.
+    # Ignore chrome and the centered loading indicator.
+    ink = sum(1 for y in range(153,275) for x in range(155,875)
+              for i in [(1280*y+x)*3]
+              if pixels[i]<155 and pixels[i+1]<155 and pixels[i+2]<175)
+    return ink>800 and pixels.count(bytes.fromhex('efecf6'))<5000
+
+
 def body(pixels):
     # Compare only the document, excluding the pointer, clock and CPU overlay.
     return b''.join(pixels[(1280*y+145)*3:(1280*y+885)*3]
@@ -95,7 +104,7 @@ def main():
             for _ in range(20):
                 time.sleep(1)
                 pixels = shot(q, 'public')
-                if pixels.count(bytes.fromhex('302c40')) > 400 and pixels.count(bytes.fromhex('efecf6')) < 5000:
+                if has_paragraph(pixels):
                     break
             else:
                 raise AssertionError('No public page rendered')
@@ -129,7 +138,7 @@ def main():
             assert body(pixels) != body(shot(q,'scroll'))
             key(q,'ctrl-w')
             time.sleep(.6)
-            assert shot(q,'return').count(bytes.fromhex('302c40')) > 400
+            assert has_paragraph(shot(q,'return'))
             visit(q,'http://example.org')
             time.sleep(.5)
             error = shot(q,'insecure')

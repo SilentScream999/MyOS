@@ -55,6 +55,28 @@ int main(){
     assert(found);
     int narrow=layout.height;layout.build(page,480,advance);assert(layout.height<narrow);
     assert(page.load("<a>plain</a>",12,true)&&!strcmp(page.body,"<a>plain</a>"));
+    const char* unicode="<a href='/'>Cafe\xcc\x81 &amp; \xc3\xa9</a>";
+    assert(page.load(unicode,strlen(unicode))&&!strcmp(page.body,"Cafe\xcc\x81 & \xc3\xa9"));
+    auto measure=[](int,const char* s,unsigned n,int* widths){
+        int w=0;
+        for(unsigned i=0;i<n;++i){
+            // Simulate a combining mark clustered with the previous e.
+            bool continuation=(s[i]&192)==128||(unsigned char)s[i]==0xcc;
+            if(widths)widths[i]=continuation?-1:6;
+            if(!continuation)w+=6;
+        }
+        return w;
+    };
+    layout.build(page,6,advance,measure);
+    assert(layout.pieces[3].start==3&&layout.pieces[3].count==3);
+    assert(layout.pieces[3].width==6&&layout.hit(5,layout.pieces[3].y)==1);
+    assert(page.load("\xc0\x80\xed\xa0\x80\xf4\x90\x80\x80",9,true));
+    assert(!strcmp(page.body,"?????????"));
+    char boundary[258];memset(boundary,'z',254);
+    memcpy(boundary+254,"\xf0\x9f\x8c\x90",4);
+    assert(page.load(boundary,sizeof(boundary),true));
+    layout.build(page,3000,advance,measure);
+    assert(layout.count==2&&layout.pieces[0].count==254&&layout.pieces[1].count==4);
     static char big[512*1024];memset(big,'x',sizeof(big));
     assert(page.load(big,sizeof(big))&&page.limited);
     layout.build(page,4,advance);assert(layout.limited);
