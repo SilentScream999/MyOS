@@ -1,0 +1,10 @@
+WyzarOS Browser uses GLib 2.86.5 under the GNU Lesser General Public
+License (see glib-license.txt), HarfBuzz 12.3.2 (harfbuzz-license.txt)
+and FreeType 2.14.1 (freetype-license.txt).
+
+Portions of this software are copyright © 1996–2025 The FreeType Project
+(https://freetype.org). All rights reserved.
+
+The corresponding WyzarOS source tree includes the GLib sources, changes
+and relinking instructions in third_party/glib/WYZAR.md. The browser
+embeds Selawik from the system font package. See /share/fonts for its license.
