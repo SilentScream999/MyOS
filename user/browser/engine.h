@@ -1,9 +1,12 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
 void browser_runtime_init(void);
+int browser_page_write(char*,size_t,size_t,const unsigned char*,size_t);
+void browser_page_close(void);
 void browser_runtime_shutdown(void);
 int browser_text_init(void);
 void browser_text_shutdown(void);

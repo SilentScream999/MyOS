@@ -97,15 +97,13 @@ int __cxa_guard_acquire(uint64_t* guard){
 void __cxa_guard_release(uint64_t* guard){__atomic_store_n(guard,1,__ATOMIC_RELEASE);}
 void __cxa_guard_abort(uint64_t* guard){*guard=0;}
 extern void (*__init_array_start[])(void),(*__init_array_end[])(void);
-extern void g_quark_init(void);
-extern void g_error_init(void);
+extern void glib_init(void);
 extern void browser_thread_cleanup(void);
 extern void browser_dispatch_shutdown(void);
 void browser_runtime_init(void){
     // Match GLib's core initialization order before any application
     // constructor can intern a string or allocate a GError.
-    g_quark_init();
-    g_error_init();
+    glib_init();
     for(void (**it)(void)=__init_array_start;it<__init_array_end;++it)(*it)();
 }
 void browser_runtime_shutdown(void){

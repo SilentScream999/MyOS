@@ -84,7 +84,7 @@ void select(int index){
 }
 void cancel(){
     if(owner){
-        transfer.cancel();owner->note("Loading stopped.");
+        transfer.cancel();browser_page_close();owner->note("Loading stopped.");
         owner=nullptr;restore();
     }
 }
@@ -129,6 +129,7 @@ void submit(){
     native_copy(url,sizeof(url),"https://");native_copy(url+8,sizeof(url)-8,address);navigate(url);
 }
 void finish(){
+    browser_page_close();
     Tab& t=*owner;owner=nullptr;
     char finalUrl[2049];
     unsigned size=(unsigned)transfer.response.received;
@@ -381,6 +382,7 @@ extern "C" void _start(){
     browser_runtime_init();
     typography=browser_text_init();
     transfer.reader_formats=true;
+    transfer.page_write=browser_page_write;
     win=native_call(200,(uint64_t)"Browser",65,50,900,604);
     if(!win||win==UINT64_MAX){native_call(60,1);for(;;){}}
     view={(uint32_t*)native_call(203,win),900,604};
@@ -403,6 +405,7 @@ extern "C" void _start(){
         ++frame;native_call(35,owner?1:16);
     }
     transfer.cleanup();
+    browser_page_close();
     browser_text_shutdown();
     browser_runtime_shutdown();
     native_call(202,win);native_call(60,0);for(;;){}

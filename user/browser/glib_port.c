@@ -83,7 +83,22 @@ int gettimeofday(struct timeval* tv,void* zone){
     tv->tv_sec=t.tv_sec;tv->tv_usec=t.tv_nsec/1000;return 0;
 }
 const gchar* g_getenv(const gchar* name){return NULL;}
-gboolean g_mem_gc_friendly=FALSE;
+#include <glib/glib-private.h>
+#include <glib/glib-init.h>
+extern gpointer g_datalist_id_update_atomic(GData**,GQuark,gboolean,GDataListUpdateAtomicFunc,gpointer);
+// The cooperative port services task-pool management on the default context.
+// Only publish private functions used by the selected GObject/GIO modules.
+const GLibPrivateVTable* glib__private__(void){
+    static const GLibPrivateVTable api={
+        .glib_init=glib_init,
+        .g_datalist_id_update_atomic=g_datalist_id_update_atomic,
+        .g_wakeup_new=g_wakeup_new,.g_wakeup_free=g_wakeup_free,
+        .g_wakeup_get_pollfd=g_wakeup_get_pollfd,.g_wakeup_signal=g_wakeup_signal,
+        .g_wakeup_acknowledge=g_wakeup_acknowledge,
+        .g_get_worker_context=g_main_context_default
+    };
+    return &api;
+}
 gboolean g_get_console_charset(const char** charset){
     if(charset)*charset="UTF-8";
     return TRUE;
@@ -154,4 +169,28 @@ void browser_dispatch(void (*step)(void)){
         g_source_unref(idle);
     }
     g_main_context_iteration(ctx,FALSE);
+}
+
+#include <locale.h>
+#include <strings.h>
+struct lconv* localeconv(void){
+    static struct lconv fixed={.decimal_point=".",.thousands_sep="",.grouping=""};
+    return &fixed;
+}
+char* strpbrk(const char* s,const char* chars){
+    for(;*s;++s)if(strchr(chars,*s))return (char*)s;
+    return NULL;
+}
+int strcasecmp(const char* a,const char* b){return g_ascii_strcasecmp(a,b);}
+int g_snprintf(char* dst,gulong n,const char* fmt,...){
+    va_list ap;va_start(ap,fmt);int result=vsnprintf(dst,n,fmt,ap);va_end(ap);
+    return result;
+}
+void g_return_if_fail_warning(const char* domain,const char* func,const char* expr){
+    g_log(domain,G_LOG_LEVEL_CRITICAL,"%s: %s",func,expr);
+}
+void g_assertion_message_cmpint(const char* domain,const char* file,int line,const char* func,
+                                const char* expr,guint64 a,const char* cmp,guint64 b,char type){
+    g_log(domain,G_LOG_LEVEL_ERROR,"%s(%d) %s",file,line,expr);
+    abort();
 }

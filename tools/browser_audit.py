@@ -7,11 +7,11 @@ import sys
 root = Path(__file__).resolve().parents[1]
 # A passing header check indicates declaration availability only.
 groups = {
-    'Native': ['stdint.h','stdlib.h','libxml/HTMLparser.h','user/native_socket.h'],
+    'Native': ['stdint.h','stdlib.h','libxml/HTMLparser.h','user/native_socket.h','user/browser/ipc.h'],
     'POSIX': ['pthread.h','sys/mman.h','sys/socket.h','poll.h','unistd.h'],
     'C++ (GNU headers)': ['string','vector','atomic','mutex','thread','condition_variable'],
-    'GLib and IO': ['glib.h','gio/gio.h','libsoup/soup.h','sqlite3.h'],
-    'Text': ['ft2build.h','hb.h','unicode/utypes.h'],
+    'GLib and IO': ['glib.h','glib-object.h','gio/gio.h','libsoup/soup.h','sqlite3.h'],
+    'Text': ['ft2build.h','hb.h','unicode/utypes.h','unicode/ubidi.h','unicode/ustring.h'],
     'Graphics': ['epoxy/gl.h','xkbcommon/xkbcommon.h','jpeglib.h','png.h','webp/decode.h','zlib.h'],
     'Media': ['gst/gst.h'],
 }
@@ -24,10 +24,11 @@ for group, headers in groups.items():
                  ['-target','x86_64-elf','-nostdlibinc','-Iuser/browser/sdk',
                   '-Iuser/browser/freestanding','-Iuser/tls/libc','-Ithird_party/libxml2/include',
                   '-Ithird_party/sqlite','-Ithird_party/zlib','-Ithird_party/libpng'])
-        if header in ('glib.h','ft2build.h','hb.h'):
+        if header in ('glib.h','glib-object.h','gio/gio.h','ft2build.h','hb.h') or header.startswith('unicode/'):
             # Native ports use GNU declarations. Require the actual vendored
             # include path before allowing the compiler's standard headers.
-            paths = ['third_party/glib','third_party/glib/glib','third_party/freetype/include','third_party/harfbuzz/src']
+            paths = ['third_party/glib','third_party/glib/glib','third_party/glib/gmodule',
+                     'third_party/freetype/include','third_party/harfbuzz/src','third_party/icu/source/common']
             if not any((root/path/header).exists() for path in paths):
                 absent.append(header)
                 continue
@@ -40,7 +41,7 @@ for group, headers in groups.items():
     missing.extend(absent)
     print(f'{group} | available: {", ".join(present) or "-"} | missing or incomplete: {", ".join(absent) or "-"}')
 
-for elf in (root/'build/browser.elf', root/'build/browser/probe.elf'):
+for elf in (root/'build/browser.elf', root/'build/browser/probe.elf', root/'build/browser/frame.elf'):
     if not elf.exists():
         print(f'SKIP: {elf.name} has not been built')
         continue

@@ -1,0 +1,139 @@
+#include <gio/gio.h>
+#include <unicode/ubidi.h>
+#include <unicode/ustring.h>
+#include <unicode/uchar.h>
+#include <string.h>
+#include "user/browser/engine.h"
+#include "user/browser/channel.h"
+extern volatile unsigned browser_probe_result;
+#define CHECK(x) do {browser_probe_result=0x80010000u|__LINE__;if(!(x))return __LINE__;} while(0)
+
+static void changed(GListModel* model,guint start,guint removed,guint added,gpointer data){
+    *(int*)data+=added-removed;
+}
+static void done(GObject* source,GAsyncResult* result,gpointer data){
+    *(int*)data=g_input_stream_read_finish(G_INPUT_STREAM(source),result,NULL);
+}
+typedef struct {
+    uint32_t peers[2],pixels[IPC_MAX/4];
+    int stage[2],error,closed;
+} Relay;
+static gboolean relay(uint32_t peer,int result,GBytes* message,gpointer data){
+    Relay* state=data;
+    int i=peer==state->peers[0]?0:1;
+    const void* bytes=message?g_bytes_get_data(message,NULL):NULL;
+    switch(state->stage[i]++){
+    case 0:
+        if(result!=IPC_MAX)break;
+        if(i==0){
+            if(browser_ipc(state->peers[1],IPC_SEND,(void*)bytes,result)!=result)break;
+        }else if(memcmp(bytes,state->pixels,sizeof(state->pixels)))break;
+        return G_SOURCE_CONTINUE;
+    case 1:{
+        uint32_t marker;
+        if(result!=sizeof(marker))break;
+        memcpy(&marker,bytes,sizeof(marker));
+        if(marker!=0x77aa)break;
+        return G_SOURCE_CONTINUE;
+    }
+    case 2:
+        if(result!=0||message)break;
+        ++state->closed;
+        return G_SOURCE_REMOVE;
+    }
+    state->error=1;
+    return G_SOURCE_REMOVE;
+}
+static int frame_exchange(void){
+    Relay state={0};
+    GMainContext* context=g_main_context_new();
+    for(unsigned i=0;i<2;++i){
+        int64_t pid=browser_spawn("/bin/frame.elf");
+        CHECK(pid>0);
+        state.peers[i]=pid;
+        GSource* watch=browser_channel_source(pid,relay,&state,NULL);
+        g_source_attach(watch,context);
+        g_source_unref(watch);
+    }
+    for(unsigned i=0;i<IPC_MAX/4;++i)state.pixels[i]=0xff004000u+i;
+    CHECK(browser_ipc(state.peers[0],IPC_SEND,state.pixels,sizeof(state.pixels))==IPC_MAX);
+    gint64 end=g_get_monotonic_time()+4000000;
+    while(!state.error&&state.closed<2&&g_get_monotonic_time()<end)
+        g_main_context_iteration(context,TRUE);
+    CHECK(!state.error&&state.closed==2);
+    g_main_context_unref(context);
+    for(unsigned i=0;i<2;++i){
+        uint64_t status=1;
+        CHECK(native_platform_call(61,state.peers[i],(uintptr_t)&status,0)==state.peers[i]&&!status);
+    }
+    return 0;
+}
+int foundation_probe(void){
+    int count=0;
+    GListStore* store=g_list_store_new(G_TYPE_INPUT_STREAM);
+    CHECK(store);
+    g_signal_connect(store,"items-changed",G_CALLBACK(changed),&count);
+    GInputStream* stream=g_memory_input_stream_new_from_data("Wyzar",5,NULL);
+    CHECK(stream);
+    g_list_store_append(store,stream);
+    g_object_unref(stream);
+    CHECK(count==1&&g_list_model_get_n_items(G_LIST_MODEL(store))==1);
+    stream=g_list_model_get_item(G_LIST_MODEL(store),0);
+    g_list_store_remove(store,0);
+    CHECK(!count);
+    g_object_unref(store);
+    char s[8]={0};
+    gsize n;
+    CHECK(g_input_stream_read_all(stream,s,2,&n,NULL,NULL)&&n==2);
+    int got=-1;
+    g_input_stream_read_async(stream,s+2,3,G_PRIORITY_DEFAULT,NULL,done,&got);
+    for(int i=0;i<8&&got<0;++i)g_main_context_iteration(NULL,FALSE);
+    CHECK(got==3&&!strcmp(s,"Wyzar"));
+    CHECK(g_input_stream_close(stream,NULL,NULL));
+    g_object_unref(stream);
+    GCancellable* cancel=g_cancellable_new();
+    GPollFD token;
+    CHECK(g_cancellable_make_pollfd(cancel,&token));
+    CHECK(!g_poll(&token,1,0));
+    g_cancellable_cancel(cancel);
+    CHECK(g_poll(&token,1,0)==1&&(token.revents&G_IO_IN));
+    g_cancellable_release_fd(cancel);
+    g_object_unref(cancel);
+    char out[6]={0};
+    CHECK(browser_page_write(out,6,0,(unsigned char*)s,2));
+    CHECK(!browser_page_write(out,6,3,(unsigned char*)s,2));
+    CHECK(!browser_page_write(out,8,2,(unsigned char*)s,2));
+    CHECK(browser_page_write(out,6,2,(unsigned char*)s+2,3));
+    CHECK(!browser_page_write(out,6,5,(unsigned char*)s,1));
+    browser_page_close();
+    CHECK(!strcmp(out,"Wyzar"));
+    UErrorCode status=U_ZERO_ERROR;
+    const char mixed[]="A \xd7\x90\xd7\x91 \xf0\x9f\x8c\x90";
+    UChar utf16[16];
+    int32_t length;
+    u_strFromUTF8(utf16,16,&length,mixed,-1,&status);
+    CHECK(U_SUCCESS(status)&&length==7&&u_foldCase('Q',0)=='q');
+    char back[20];
+    u_strToUTF8(back,sizeof(back),NULL,utf16,length,&status);
+    CHECK(U_SUCCESS(status)&&!strcmp(back,mixed));
+    UBiDi* bidi=ubidi_openSized(16,16,&status);
+    CHECK(U_SUCCESS(status)&&bidi);
+    ubidi_setPara(bidi,utf16,length,UBIDI_DEFAULT_LTR,NULL,&status);
+    CHECK(ubidi_countRuns(bidi,&status)==3&&U_SUCCESS(status));
+    int32_t start,size;
+    CHECK(ubidi_getVisualRun(bidi,1,&start,&size)==UBIDI_RTL&&start==2&&size==2);
+    ubidi_close(bidi);
+    CHECK(browser_text_init());
+    int widths[sizeof(mixed)];
+    int total=browser_shape(16,mixed,sizeof(mixed)-1,widths);
+    CHECK(total>0&&widths[2]>=0&&widths[3]<0&&widths[4]>=0&&widths[5]<0);
+    CHECK(widths[7]>=0&&widths[8]<0&&widths[9]<0&&widths[10]<0);
+    int sum=0;
+    for(unsigned i=0;i<sizeof(mixed)-1;++i)if(widths[i]>0)sum+=widths[i];
+    CHECK(sum==total);
+    CHECK(browser_shape(16,"\xff",1,NULL)==-1);
+    browser_text_shutdown();
+    u_strFromUTF8(utf16,16,NULL,"\xc0\x80",2,&status);
+    CHECK(status==U_INVALID_CHAR_FOUND);
+    return frame_exchange();
+}

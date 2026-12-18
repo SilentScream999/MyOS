@@ -34,3 +34,4 @@ test-browser: $(XML_HOST)
 	.storage-test/browser/reader
 include user/browser/probe.mk
 include user/browser/engine.mk
+include user/browser/foundation.mk

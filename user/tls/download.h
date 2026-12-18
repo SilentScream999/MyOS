@@ -17,6 +17,7 @@ struct Download {
     const unsigned char* roots=nullptr;size_t root_bytes=0;
     unsigned char buffer[4096]{};int tls_error=0;uint32_t verify_flags=0;
     char* page=nullptr;
+    int (*page_write)(char*,size_t,size_t,const unsigned char*,size_t)=nullptr;
     size_t capacity=0;
     bool reader_formats=false;
     bool readable()const{
@@ -155,7 +156,12 @@ struct Download {
                 else if(response.content_length>=capacity||n>=capacity-response.received)
                     issue="This page exceeds the browser size limit.";
                 if(issue)return false;
-                memcpy(page+response.received,data,n);
+                if(page_write){
+                    if(!page_write(page,capacity,response.received,data,n)){
+                        issue="Could not write page stream.";
+                        return false;
+                    }
+                }else memcpy(page+response.received,data,n);
                 return true;
             })){fail(issue?issue:response.error);return;}
         }

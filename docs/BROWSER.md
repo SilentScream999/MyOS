@@ -4,7 +4,7 @@
 
 Use the normal x86-64 WSL/Linux environment with Clang and C development
 headers. The browser and runtime probe also use GNU C++ headers, tested with
-libstdc++ 11. Both ELFs link statically against WyzarOS code. The libraries
+libstdc++ 11. The browser and both test executables link statically. The libraries
 are vendored and the build does not link Linux runtime binaries.
 
 ```sh
@@ -64,7 +64,8 @@ There is no browser-specific sandbox or account sign-in support.
 
 ## Runtime and mappings
 
-Browser 0.3 requires package ABI 42. The private mapping syscall reserves
+Browser 0.4 still requires package ABI 42. Applications using the new IPC
+syscall should declare ABI 43. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
 round up to 4 KiB. Pages start zeroed. The kernel requires NX and allows
@@ -82,8 +83,8 @@ Monotonic waits have millisecond resolution. The scheduler sleeps the task
 when only timers can wake it. A worker can use 32 pthread keys, 32 emulated
 TLS variables aligned up to 16 bytes and 32 C++ thread-local destructors.
 Detached stacks are reclaimed after switching to another stack.
-Use the headers and flags from `user/browser/ports.mk`, `probe.mk` and
-`engine.mk`.
+Use the headers and flags from `user/browser/ports.mk`, `probe.mk`,
+`engine.mk` and `foundation.mk`.
 
 The optional C++ adapter implements the GNU thread hooks needed for the
 probe, including join, mutexes, condition variables and steady-clock waits.
@@ -118,13 +119,42 @@ tokens 3 through 15 for context wakeups. Native sockets start at 16.
 | [libpng](../third_party/libpng/WYZAR.md) | Fixed-point, memory-only decoder. The browser protects completed image buffers read-only and releases them on navigation or tab close. |
 | [SQLite](../third_party/sqlite/WYZAR.md) | Single-threaded, memory-only VFS exercised in the probe. Disk paths, dynamic extensions and WAL are disabled. Browser history is still tab-local. |
 | [GLib](../third_party/glib/WYZAR.md) | Selected core APIs for strings, Unicode, collections, threads, queues, timers and main contexts. The browser dispatches each active HTTPS step through an idle source on a private context. |
+| [GObject and GIO](../third_party/glib/WYZAR.md) | Types, object lifetime, signals, list models, cancellation and memory streams. The reader writes HTTPS bodies through a fixed-capacity GMemoryOutputStream. |
+| [libffi](../third_party/libffi/WYZAR.md) | Static x86-64 call marshalling for GObject. No executable allocation. |
+| [ICU4C](../third_party/icu/WYZAR.md) | UTF-8 and UTF-16 conversion, case properties and bidirectional text runs from embedded Unicode tables. |
 | [HarfBuzz](../third_party/harfbuzz/WYZAR.md) | OpenType shaping on the UI thread using the embedded Selawik font. |
 | [FreeType](../third_party/freetype/WYZAR.md) | TrueType memory face with a 384-entry grayscale glyph cache. The browser never loads page-supplied fonts. |
 
 GLib uses a UTF-8 locale and the Wyzar console and clock adapters.
 The build selects individual functions through link-time section removal.
 Some APIs declared by upstream headers have no implementation in this build.
-GObject, GIO, Unix signal handling and subprocess sources are outside the port.
+The probe checks GObject signal delivery, list-store ownership, asynchronous
+memory reads, GCancellable polling and the page stream's bounds. The GTask
+pool manager uses the default main context. Unix signal sources, GIO file
+and socket backends, D-Bus, module loading and general subprocess support
+are outside this port.
+
+## Process messaging
+
+The [native IPC interface](../APIDocs/Syscalls.md) launches a child with
+two independent queues. Each direction can hold two messages of up to
+2048 bytes each. The kernel validates the sender's relationship to the
+peer and the caller's pages. A short receive leaves the message queued.
+The reader itself remains single-process.
+
+Use `browser_spawn` and `browser_ipc` from `user/browser/ipc.h`. The
+optional `browser_channel_source` in `user/browser/channel.h` polls one
+message every 5 ms when attached to an iterating GLib context. The
+callback may retain the immutable GBytes with a reference. Close and
+exit deliver EOF after pending messages. Collect a child only after
+draining its replies. The source removes itself on EOF or error.
+
+`make test-browser-ipc` runs the host queue tests with sanitizers.
+`make test-browser-runtime` also boots a test ISO and launches separate
+ELFs. One child inverts a 32 by 16 pixel frame. The parent forwards
+the result to another child through a GLib source, compares the returned
+pixels and waits for both exit codes. Tests cover both explicit channel
+closure and process exit. The test programs stay out of the browser image.
 
 ## Architecture and WPE feasibility
 
@@ -132,6 +162,9 @@ The app reuses the existing IPv4, DNS, socket, mbedTLS and HTTP framing code.
 The page sink keeps data private until a complete verified response arrives.
 The HTML tokenizer uses libxml2 2.15.4 SAX callbacks and denies external
 resources. Only offsets into bounded text and link storage survive parsing.
+For non-ASCII fragments, ICU resolves the order and direction of visual
+runs. The browser maps UTF-16 indices back to UTF-8 bytes before shaping
+each run with HarfBuzz. ASCII uses a single left-to-right run.
 The application uses shaped advances for wrapping and hit testing. Each
 fragment holds up to 255 bytes. Wrapping respects UTF-8 sequences and the
 clusters reported within each shaping window. Full paragraph bidi,
@@ -157,9 +190,9 @@ A header check does not establish runtime compatibility.
 | --- | --- |
 | Target runtime | Replace remaining host declarations with a complete target sysroot and extend C++ ABI coverage for the engine. |
 | Threads and mappings | Design preemption, address-space lifetime and TLB invalidation across CPUs before running workers in parallel. Keep JIT disabled. |
-| Process boundaries | Spawn and wait exist. WPE needs bidirectional IPC, descriptor lifetimes and buffer sharing. Verify two child processes can exchange a frame and recover from peer exit. |
-| Text and data | Build ICU and full libxml2 for the target. Test mixed scripts and fallback fonts. Add SQLite file locking and persistence separately. |
-| Networking | Extend the socket adapter for GObject, GIO and libsoup 3. Integrate the TLS backend and certificate checks. |
+| Process boundaries | Add kernel readiness notifications, handle passing, shared surfaces and crash recovery. The current channels copy small messages. |
+| Text and data | Add ICU break iteration and collation, fallback fonts and full libxml2. Add SQLite file locking and persistence separately. |
+| Networking | Port the GIO socket and resolver APIs and libsoup 3. Integrate the TLS backend and certificate checks. |
 | Rendering | Port JPEG, WebP, libepoxy and xkbcommon. Evaluate the WPE headless backend and a Wyzar display adapter. Verify buffer presentation and input without depending on a Linux desktop. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 

@@ -30,10 +30,11 @@ def make_iso():
                 boot/'initrd.tar','w',format=tarfile.USTAR_FORMAT) as dst:
             for item in src:
                 dst.addfile(item, src.extractfile(item) if item.isfile() else None)
-            data = PROBE.read_bytes()
-            item = tarfile.TarInfo('bin/port.elf')
-            item.size = len(data)
-            dst.addfile(item, io.BytesIO(data))
+            for name, binary in [('port', PROBE), ('frame', PROBE.with_name('frame.elf'))]:
+                data = binary.read_bytes()
+                item = tarfile.TarInfo(f'bin/{name}.elf')
+                item.size = len(data)
+                dst.addfile(item, io.BytesIO(data))
         for name in ('limine.conf','limine-uefi-cd.bin'):
             (stage/name).write_bytes((ROOT/('limine/'+name if name.endswith('.bin') else name)).read_bytes())
         smoke.ISO_PATH = OUT/'runtime.iso'
@@ -102,15 +103,18 @@ def main():
                 if result!=last:
                     since=time.monotonic()
                 last=result
-                if time.monotonic()-since>5:
-                    raise AssertionError(f'Stalled near tests/browser_glib_probe.c line {result&0x7fffffff}')
+                if time.monotonic()-since>10:
+                    unit = ['glib_probe', 'foundation', 'probe'][(result >> 16) & 255]
+                    raise AssertionError(f'Stalled near tests/browser_{unit}.c line {result&65535}')
             elif result:
                 break
             time.sleep(.1)
+        if result>=2000:
+            raise AssertionError(f'Probe failed on tests/browser_foundation.c line {result-2000}')
         if result>=1000:
             raise AssertionError(f'Probe failed on tests/browser_glib_probe.c line {result-1000}')
         assert result==1, f'Probe failed on tests/browser_probe.c line {result} (0 means timeout)'
-        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG, SQLite, GLib threads/timers, HarfBuzz and FreeType')
+        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG, SQLite, GLib, HarfBuzz, FreeType, GObject, GIO, ICU and IPC')
     finally:
         try:
             q.capture('browser/runtime-end')

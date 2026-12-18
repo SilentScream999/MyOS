@@ -12,6 +12,8 @@
 #include "user/native_platform.h"
 #include "user/browser/media.h"
 #include "user/browser/engine.h"
+#include "user/browser/ipc.h"
+extern int foundation_probe(void);
 extern int glib_probe(void);
 
 volatile unsigned browser_probe_result;
@@ -136,11 +138,54 @@ static void sockets(void){
     CHECK(poll(entries,2,0)==1&&entries[0].revents==POLLNVAL);
     CHECK(close(fd)==-1&&errno==EBADF);
 }
+static void ipc_probe(void){
+    uint32_t frame[IPC_MAX/4];
+    for(unsigned i=0;i<IPC_MAX/4;++i)frame[i]=0xff000000u+i;
+    CHECK(browser_ipc(0,IPC_SEND,frame,4)==IPC_BAD_PEER);
+    CHECK(browser_ipc(0xffffffffu,IPC_RECV,frame,4)==IPC_BAD_PEER);
+    CHECK(native_platform_call(SYS_IPC,IPC_SPAWN,0,4)==IPC_BAD_ADDRESS);
+    CHECK(native_platform_call(SYS_IPC,IPC_SPAWN,(uintptr_t)"bad",3)==IPC_INVALID);
+    int64_t peer=browser_spawn("/bin/frame.elf");
+    CHECK(peer>0);
+    CHECK(browser_ipc(peer,IPC_SEND,NULL,4)==IPC_BAD_ADDRESS);
+    CHECK(browser_ipc(peer,IPC_CLOSE,frame,4)==IPC_INVALID);
+    CHECK(browser_ipc(peer,IPC_RECV,(void*)VM_BASE,4)==IPC_BAD_ADDRESS);
+    CHECK(browser_ipc(peer,IPC_SEND,frame,sizeof(frame)+1)==IPC_SIZE);
+    CHECK(browser_ipc(peer,IPC_SEND,frame,sizeof(frame))==sizeof(frame));
+    uint64_t deadline=native_monotonic_ms()+4000;
+    int r;
+    do{
+        r=browser_ipc(peer,IPC_RECV,frame,1);
+        if(r==IPC_AGAIN)native_platform_call(35,3,0,0);
+    }while(r==IPC_AGAIN&&native_monotonic_ms()<deadline);
+    CHECK(r==IPC_SIZE);
+    CHECK(browser_ipc(peer,IPC_RECV,frame,sizeof(frame))==sizeof(frame));
+    for(unsigned i=0;i<IPC_MAX/4;++i)CHECK(frame[i]==((0xff000000u+i)^0xffffff));
+    do{
+        r=browser_ipc(peer,IPC_RECV,frame,4);
+        if(r==IPC_AGAIN)native_platform_call(35,3,0,0);
+    }while(r==IPC_AGAIN&&native_monotonic_ms()<deadline);
+    CHECK(r==4&&frame[0]==0x77aa);
+    do{
+        r=browser_ipc(peer,IPC_RECV,frame,4);
+        if(r==IPC_AGAIN)native_platform_call(35,3,0,0);
+    }while(r==IPC_AGAIN&&native_monotonic_ms()<deadline);
+    CHECK(r==0&&browser_ipc(peer,IPC_SEND,frame,4)==IPC_CLOSED);
+    uint64_t status=1;
+    CHECK(native_platform_call(61,peer,(uintptr_t)&status,0)==peer&&!status);
+    CHECK(browser_ipc(peer,IPC_RECV,frame,4)==IPC_BAD_PEER);
+}
 void _start(void){
+    browser_probe_result=0x80020000u|__LINE__;
     browser_runtime_init();
+    browser_probe_result=0x80020000u|__LINE__;
     mappings();threads();CHECK(cxx_thread_probe());media();sql();sockets();
     int code=glib_probe();
     if(code)finish(1000+code);
+    code=foundation_probe();
+    if(code)finish(2000+code);
+    browser_probe_result=0x80020000u|__LINE__;
+    ipc_probe();
     browser_runtime_shutdown();
     finish(1);
 }
