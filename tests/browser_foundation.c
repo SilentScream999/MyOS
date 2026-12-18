@@ -6,6 +6,8 @@
 #include "user/browser/engine.h"
 #include "user/browser/channel.h"
 #include "user/browser/network.h"
+#include "user/browser/display.h"
+#include "user/browser/raster.h"
 extern volatile unsigned browser_probe_result;
 #define CHECK(x) do {browser_probe_result=0x80010000u|__LINE__;if(!(x))return __LINE__;} while(0)
 
@@ -69,7 +71,151 @@ static int frame_exchange(void){
     }
     return 0;
 }
+static int completed,started;
+static int fixture(int first,BrowserReply* reply){
+    if(first){started++;return 0;}
+    static const char head[]="HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n";
+    strcpy(reply->url,"https://example.org/page");
+    reply->headers=head;
+    reply->header_size=sizeof(head)-1;
+    reply->bytes="abc";
+    reply->size=3;
+    return 1;
+}
+static void stopped(void){}
+static void got_body(int ok,const void* data,size_t size){
+    completed=ok&&size==3&&!memcmp(data,"abc",3)?1:-1;
+}
+static gboolean datagram_ready(GSocket* socket,GIOCondition condition,gpointer user){
+    *(int*)user=condition;
+    return G_SOURCE_REMOVE;
+}
+static unsigned input_mask;
+static void event(unsigned type,int x,int y,unsigned key,unsigned mods,int delta){
+    if(type==1&&x==9&&y==7&&key==1)input_mask|=1;
+    if(type==5&&key==65&&mods==1)input_mask|=2;
+    if(type==4&&delta==-3)input_mask|=4;
+}
+static uint32_t painted[256*100];
 int foundation_probe(void){
+    browser_display_init(256,100,event);
+    browser_display_resize(500,340);
+    browser_display_input(1,9,7,1,0,0);
+    browser_display_input(5,0,0,65,1,0);
+    browser_display_input(4,1,2,0,0,-3);
+    browser_display_present();
+    CHECK(browser_display_frames()==1&&input_mask==7);
+    browser_display_close();
+    for(unsigned serial=1;serial<=2;++serial){
+        CHECK(raster_begin(serial,256,100));
+        for(unsigned i=0;i<240;++i)
+            raster_text(i%24*10,i/24*10,10,"A",1,0xff111111u);
+        CHECK(raster_draw(painted)==RASTER_PENDING);
+        uint64_t end=native_monotonic_ms()+4000;
+        while(!raster_tick()&&native_monotonic_ms()<end)native_platform_call(35,2,0,0);
+        CHECK(raster_begin(serial,256,100));
+        CHECK(raster_draw(painted)==RASTER_READY);
+        unsigned ink=0;
+        for(unsigned i=0;i<25600;++i)if(painted[i]!=PAINT_PAPER)++ink;
+        CHECK(ink>500&&ink<24000);
+    }
+    raster_close();
+    GError* error=NULL;
+    GInetAddress* parsed=g_inet_address_new_from_string("192.0.2.255");
+    CHECK(parsed&&g_inet_address_get_family(parsed)==G_SOCKET_FAMILY_IPV4);
+    char* numeric=g_inet_address_to_string(parsed);
+    CHECK(numeric&&!strcmp(numeric,"192.0.2.255"));
+    g_free(numeric);
+    g_object_unref(parsed);
+    CHECK(!g_inet_address_new_from_string("1.2.3.256"));
+    CHECK(!g_inet_address_new_from_string("012.0.0.1"));
+    CHECK(!g_inet_address_new_from_string("127.1"));
+    GSocket* udp=g_socket_new(G_SOCKET_FAMILY_IPV4,G_SOCKET_TYPE_DATAGRAM,G_SOCKET_PROTOCOL_UDP,&error);
+    CHECK(udp&&!error);
+    g_socket_set_blocking(udp,FALSE);
+    GInetAddress* any=g_inet_address_new_any(G_SOCKET_FAMILY_IPV4);
+    GSocketAddress* local=g_inet_socket_address_new(any,24568);
+    CHECK(g_socket_bind(udp,local,FALSE,&error));
+    GSocketAddress* bound=g_socket_get_local_address(udp,&error);
+    CHECK(bound&&g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound))==24568);
+    CHECK(!g_socket_get_available_bytes(udp));
+    char byte;
+    CHECK(g_socket_receive(udp,&byte,1,NULL,&error)==-1);
+    CHECK(g_error_matches(error,G_IO_ERROR,G_IO_ERROR_WOULD_BLOCK));
+    g_clear_error(&error);
+    GSocket* server=g_socket_new(G_SOCKET_FAMILY_IPV4,G_SOCKET_TYPE_STREAM,G_SOCKET_PROTOCOL_TCP,&error);
+    CHECK(server&&!error);
+    GSocketAddress* addr=g_inet_socket_address_new(any,24569);
+    CHECK(g_socket_bind(server,addr,FALSE,&error));
+    CHECK(g_socket_listen(server,&error));
+    g_socket_set_blocking(server,FALSE);
+    CHECK(!g_socket_accept(server,NULL,&error)&&g_error_matches(error,G_IO_ERROR,G_IO_ERROR_WOULD_BLOCK));
+    g_clear_error(&error);
+    GCancellable* wait_cancel=g_cancellable_new();
+    g_cancellable_cancel(wait_cancel);
+    CHECK(!g_socket_condition_timed_wait(server,G_IO_IN,20000,wait_cancel,&error)&&
+          g_error_matches(error,G_IO_ERROR,G_IO_ERROR_CANCELLED));
+    g_clear_error(&error);
+    g_object_unref(wait_cancel);
+    g_object_unref(addr);
+    GSocketListener* listener=g_socket_listener_new();
+    CHECK(g_socket_listener_add_socket(listener,server,NULL,&error));
+    // Let the host initiate both exchanges after the two binds. QEMU
+    // forwards only from loopback and still restricts outbound traffic.
+    int ready=0;
+    GSource* watch=g_socket_create_source(udp,G_IO_IN,NULL);
+    g_source_set_callback(watch,G_SOURCE_FUNC(datagram_ready),&ready,NULL);
+    g_source_attach(watch,NULL);
+    browser_probe_result=0x80030000u;
+    uint64_t until=native_monotonic_ms()+5000;
+    while(!ready&&native_monotonic_ms()<until){
+        g_main_context_iteration(NULL,FALSE);
+        native_platform_call(35,1,0,0);
+    }
+    g_source_destroy(watch);
+    g_source_unref(watch);
+    CHECK(ready&G_IO_IN);
+    char payload[8]={0};
+    GInputVector in[]={{payload,2},{payload+2,6}};
+    GSocketAddress* from=NULL;
+    CHECK(g_socket_get_available_bytes(udp)==4);
+    CHECK(g_socket_receive_message(udp,&from,in,2,NULL,NULL,NULL,NULL,&error)==4);
+    CHECK(from&&!memcmp(payload,"ping",4));
+    GOutputVector reply_vec[]={{"po",2},{"ng",2}};
+    CHECK(g_socket_send_message(udp,from,reply_vec,2,NULL,0,0,NULL,&error)==4);
+    g_object_unref(from);
+    CHECK(g_socket_condition_timed_wait(server,G_IO_IN,5000000,NULL,&error));
+    GSocketConnection* accepted=g_socket_listener_accept(listener,NULL,NULL,&error);
+    CHECK(accepted&&G_IS_TCP_CONNECTION(accepted));
+    g_socket_set_timeout(g_socket_connection_get_socket(accepted),4);
+    GIOStream* io=G_IO_STREAM(accepted);
+    gsize nb=0;
+    CHECK(g_input_stream_read_all(g_io_stream_get_input_stream(io),payload,4,&nb,NULL,&error));
+    CHECK(nb==4&&!memcmp(payload,"send",4));
+    CHECK(g_output_stream_write_all(g_io_stream_get_output_stream(io),"done",4,&nb,NULL,&error)&&nb==4);
+    CHECK(g_io_stream_close(io,NULL,&error));
+    g_object_unref(accepted);
+    g_socket_listener_close(listener);
+    CHECK(g_socket_is_closed(server));
+    g_object_unref(listener);
+    g_object_unref(server);
+    CHECK(g_socket_close(udp,&error)&&g_socket_is_closed(udp));
+    g_object_unref(udp);
+    g_object_unref(bound);
+    g_object_unref(local);
+    g_object_unref(any);
+    browser_session_init((BrowserFetch){fixture,stopped,got_body});
+    CHECK(!browser_session_begin("http://example.org/"));
+    CHECK(browser_session_begin("https://example.org/old"));
+    browser_session_cancel();
+    CHECK(browser_session_begin("https://example.org/page"));
+    gint64 deadline=g_get_monotonic_time()+3000000;
+    while(!completed&&g_get_monotonic_time()<deadline){
+        browser_session_tick();
+        native_platform_call(35,1,0,0);
+    }
+    CHECK(completed==1&&started==1);
+    browser_session_shutdown();
     char req[512];
     const HttpsTransport* net=&browser_network;
     unsigned len=net->request(req,sizeof(req),"/a","example.org",8443,1);

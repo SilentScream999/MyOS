@@ -10,9 +10,9 @@ groups = {
     'Native': ['stdint.h','stdlib.h','libxml/HTMLparser.h','user/native_socket.h','user/browser/ipc.h'],
     'POSIX': ['pthread.h','sys/mman.h','sys/socket.h','poll.h','unistd.h'],
     'C++ (GNU headers)': ['string','vector','atomic','mutex','thread','condition_variable'],
-    'GLib and IO': ['glib.h','glib-object.h','gio/gio.h','libsoup/soup-headers.h','sqlite3.h'],
+    'GLib and IO': ['glib.h','glib-object.h','gio/gio.h','libsoup/soup-headers.h','libsoup/soup-session.h','sqlite3.h'],
     'Text': ['ft2build.h','hb.h','unicode/utypes.h','unicode/ubidi.h','unicode/ustring.h'],
-    'Graphics': ['epoxy/gl.h','xkbcommon/xkbcommon.h','stb/stb_image.h','png.h','webp/decode.h','zlib.h'],
+    'Graphics': ['wpe/view-backend.h','epoxy/gl.h','xkbcommon/xkbcommon.h','stb/stb_image.h','png.h','webp/decode.h','zlib.h'],
     'Media': ['gst/gst.h'],
 }
 missing = []
@@ -24,16 +24,18 @@ for group, headers in groups.items():
                  ['-target','x86_64-elf','-nostdlibinc','-Iuser/browser/sdk',
                   '-Iuser/browser/freestanding','-Iuser/tls/libc','-Ithird_party/libxml2/include',
                   '-Ithird_party/sqlite','-Ithird_party/zlib','-Ithird_party/libpng'])
-        if header in ('glib.h','glib-object.h','gio/gio.h','ft2build.h','hb.h') or header.startswith(('unicode/','libsoup/','webp/','stb/')):
+        if header in ('glib.h','glib-object.h','gio/gio.h','ft2build.h','hb.h') or header.startswith(('unicode/','wpe/','libsoup/','webp/','stb/')):
             # Native ports use GNU declarations. Require the actual vendored
             # include path before allowing the compiler's standard headers.
-            paths = ['third_party','third_party/libsoup','third_party/libwebp/src',
+            paths = ['third_party','third_party/libwpe/include','third_party/libsoup','third_party/libwebp/src',
                      'third_party/glib','third_party/glib/glib','third_party/glib/gmodule',
                      'third_party/freetype/include','third_party/harfbuzz/src','third_party/icu/source/common']
             if not any((root/path/header).exists() for path in paths):
                 absent.append(header)
                 continue
             flags = ['-Iuser/browser/platform',*['-I'+p for p in paths]]
+            if header.startswith('wpe/'):
+                flags.append('-DWPE_COMPILATION')
         result = subprocess.run(['clang++','-std=c++20','-x','c++','-ffreestanding','-I.',
                                  *flags,'-fsyntax-only','-'],
                                 input=f'#include <stddef.h>\n#include <stdio.h>\n#include <{header}>\n',
@@ -42,7 +44,7 @@ for group, headers in groups.items():
     missing.extend(absent)
     print(f'{group} | available: {", ".join(present) or "-"} | missing or incomplete: {", ".join(absent) or "-"}')
 
-for elf in (root/'build/browser.elf', root/'build/browser/probe.elf', root/'build/browser/frame.elf'):
+for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/browser/probe.elf', root/'build/browser/frame.elf'):
     if not elf.exists():
         print(f'SKIP: {elf.name} has not been built')
         continue

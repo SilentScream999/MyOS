@@ -19,3 +19,4 @@
 
 /third_party/libsoup/** text eol=lf -whitespace
 /third_party/libwebp/** text eol=lf -whitespace
+/third_party/libwpe/** text eol=lf -whitespace

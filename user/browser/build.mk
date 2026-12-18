@@ -37,3 +37,4 @@ include user/browser/engine.mk
 include user/browser/foundation.mk
 
 include user/browser/network.mk
+include user/browser/display.mk

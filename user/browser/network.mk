@@ -17,3 +17,9 @@ build/browser/network.o: user/browser/network.c user/browser/network.mk
 	$(CC) $(ENGINE_C) $(FOUNDATION_INC) -Ithird_party/libsoup -c $< -o $@
 build/browser.elf build/browser/probe.elf: build/browser/network.o
 -include build/browser/network.d
+build/browser/socket_ops.o: user/browser/socket_ops.c
+	@mkdir -p $(@D)
+	$(CC) $(ENGINE_C) $(FOUNDATION_INC) -c $< -o $@
+build/browser.elf build/browser/probe.elf: build/browser/socket_ops.o
+-include build/browser/socket_ops.d
+build/browser/glib/ghostutils.o: ENGINE_C += -DHOST_NAME_MAX=253

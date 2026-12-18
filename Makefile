@@ -272,7 +272,7 @@ APP_ELFS := $(addprefix build/,archive_manager.elf browser.elf bundle_demo.elf c
              doom.elf explorer.elf extract.elf file_search.elf fn_diag.elf fn_special_diag.elf \
              glass_test.elf gpu_test.elf https.elf image_viewer.elf init.elf mp3_player.elf music_player.elf \
              notepad.elf power_diag.elf screenshot.elf settings.elf task_manager.elf \
-             video_player.elf wifi_check.elf win_test.elf)
+             video_player.elf webpaint.elf wifi_check.elf win_test.elf)
 $(APP_ELFS): | build
 build:
 	@mkdir -p $@
@@ -902,7 +902,7 @@ test-audio:
 
 
 clean:
-	rm -rf build/tls build/https.elf build/browser build/browser.elf
+	rm -rf build/tls build/https.elf build/browser build/browser.elf build/webpaint.elf
 	rm -f user/screenshot.o build/screenshot.elf
 	rm -f build/video_player.elf video_player.wiz
 	rm -rf build/video

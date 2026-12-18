@@ -40,7 +40,7 @@ struct Download {
         int result=self->stream?self->transport->receive(self->stream,data,n):native_socket_recv(self->socket,data,n);
         return result==WSOCK_AGAIN?MBEDTLS_ERR_SSL_WANT_READ:result<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:result;
     }
-    void disconnect(){tls.close();if(stream){transport->detach(stream);stream=nullptr;}if(socket){native_socket_close(socket);socket=0;}if(dns_owned){net(NET_CANCEL);dns_owned=false;}}
+    void disconnect(){tls.close();if(stream){transport->detach(stream);stream=nullptr;socket=0;}if(socket){native_socket_close(socket);socket=0;}if(dns_owned){net(NET_CANCEL);dns_owned=false;}}
     void cleanup(){disconnect();if(file>=0){sys_close(file);file=-1;}if(partial[0]){sys_unlink(partial);partial[0]=0;}}
     bool fail(const char* reason){tls_error=tls.error;verify_flags=tls.verify_flags;cleanup();stage=Error;note(reason);return false;}
     void cancel(){if(active()){cleanup();stage=Cancelled;note("Download cancelled.");}}
@@ -53,8 +53,14 @@ struct Download {
         dns_owned=true;stage=Dns;note("Resolving host...");return true;
     }
     bool connect(){
-        int64_t fd=native_socket_open(WSOCK_STREAM);if(fd<=0)return fail("Could not create a network socket.");socket=(uint32_t)fd;
-        int result=transport?transport->connect(&stream,socket,url.address,url.port):native_socket_connect(socket,url.address,url.port);
+        int result;
+        if(transport)result=transport->connect(&stream,&socket,url.address,url.port);
+        else{
+            int64_t fd=native_socket_open(WSOCK_STREAM);
+            if(fd<=0)return fail("Could not create a network socket.");
+            socket=(uint32_t)fd;
+            result=native_socket_connect(socket,url.address,url.port);
+        }
         if(result!=0&&result!=WSOCK_IN_PROGRESS)return fail("Connection failed. Check the address and network.");
         stage=Connecting;progress=now;note("Connecting...");return true;
     }
@@ -136,6 +142,7 @@ struct Download {
         if(stage==Connecting){SocketPoll poll{socket,WSOCK_OUT,0};int result=native_socket_poll(&poll,1);
             if(result<0||(poll.revents&(WSOCK_ERR|WSOCK_HUP|WSOCK_NVAL))){fail("The server connection failed.");return;}
             if(!(poll.revents&WSOCK_OUT))return;
+            if(stream&&!transport->connected(stream)){fail("Socket connection failed.");return;}
             result=tls.begin(url.host,roots,root_bytes,this,send,receive);
             if(result<0){fail(tls_message(result));return;}stage=Handshake;progress=now;note("Verifying the secure connection...");return;
         }

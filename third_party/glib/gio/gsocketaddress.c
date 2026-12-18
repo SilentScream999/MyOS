@@ -264,6 +264,7 @@ g_socket_address_new_from_native (gpointer native,
       return sockaddr;
     }
 
+#ifndef WYZAR_STATIC
   if (family == AF_UNIX)
     {
       struct sockaddr_un *addr = (struct sockaddr_un *) native;
@@ -298,6 +299,7 @@ g_socket_address_new_from_native (gpointer native,
 	return g_unix_socket_address_new (addr->sun_path);
     }
 
+#endif
   return g_native_socket_address_new (native, len);
 }
 

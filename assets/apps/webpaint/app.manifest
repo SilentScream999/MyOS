@@ -1,0 +1,7 @@
+id=webpaint
+name=Browser Renderer
+version=0.6.0
+abi=44
+type=gui
+icon=browser
+description=Draw browser text into an IPC surface.

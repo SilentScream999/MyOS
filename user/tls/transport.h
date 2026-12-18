@@ -3,9 +3,10 @@
 #include <stddef.h>
 
 // Optional browser backend. The download tool retains the native default.
-// All socket ownership stays with Download, including failed connects.
+// A successful or pending connect transfers descriptor cleanup to detach.
 typedef struct {
-    int (*connect)(void** stream,uint32_t fd,uint32_t address,uint16_t port);
+    int (*connect)(void** stream,uint32_t* fd,uint32_t address,uint16_t port);
+    int (*connected)(void* stream);
     int (*send)(void* stream,const unsigned char*,unsigned);
     int (*receive)(void* stream,unsigned char*,unsigned);
     void (*detach)(void* stream);

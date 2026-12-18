@@ -4,6 +4,8 @@
 #include "engine.h"
 #include "media.h"
 #include "network.h"
+#include "display.h"
+#include "raster.h"
 #ifndef BROWSER_ROOTS_HEADER
 #define BROWSER_ROOTS_HEADER "build/tls/roots.h"
 #endif
@@ -13,7 +15,7 @@ namespace {
 using native_https::Download;
 constexpr int top=84,bottom=26,limit=5,historyLimit=16;
 constexpr uint32_t ink=0xffefedf9,muted=0xffb9b3cf,accent=0xffb69afc,
-    toolbar=0xff282437,field=0xff181622,paper=0xfffaf9fc,bodyInk=0xff302c40,blue=0xff5341b1;
+    toolbar=0xff282437,field=0xff181622,paper=PAINT_PAPER,bodyInk=0xff302c40,blue=0xff5341b1;
 struct Entry {char url[2049];int scroll;};
 struct Tab {
     Entry history[historyLimit];
@@ -61,7 +63,9 @@ int col(){return view.w>800?720:view.w-80;}
 int left(){return (view.w-col())/2;}
 int visible(){return view.h-top-bottom;}
 int maxScroll(){int n=layout.height+66-visible();return n>0?n:0;}
+static uint64_t revision=1;
 void scroll(int64_t y){
+    ++revision;
     tab().current().scroll=y<0?0:y>maxScroll()?maxScroll():(int)y;
     dirty=true;hover=keyboardLink=-1;
 }
@@ -85,7 +89,7 @@ void select(int index){
 }
 void cancel(){
     if(owner){
-        transfer.cancel();browser_page_close();owner->note("Loading stopped.");
+        browser_session_cancel();transfer.cancel();browser_page_close();owner->note("Loading stopped.");
         owner=nullptr;restore();
     }
 }
@@ -116,8 +120,11 @@ void navigate(const char* target,int index=-1){
     historyTarget=index;
     native_copy(pending,sizeof(pending),url);
     t.note("Loading...");owner=&t;restore();hover=keyboardLink=-1;
-    if(!transfer.begin_page(pending,page,sizeof(page),tls_roots,sizeof(tls_roots))){
-        t.note(transfer.message,true);owner=nullptr;focus();
+    native_https::Url check;
+    transfer.note("Connecting...");
+    if(!check.parse(pending)||!browser_session_begin(pending)){
+        t.note("Enter an HTTPS URL with an IPv4 address or ASCII hostname.",true);
+        owner=nullptr;focus();
     }
 }
 void submit(){
@@ -254,13 +261,25 @@ void content(){
         return;
     }
     int dy=top+30-tab().current().scroll;
+    int remote=0;
+    if(typography&&layout.count&&raster_begin(revision,view.w,visible())){
+        for(unsigned i=0;i<layout.count;++i){
+            const auto& f=layout.pieces[i];
+            int y=dy+f.y-top;
+            if(y+f.size+8<=0)continue;
+            if(y>=visible())break;
+            raster_text(left()+f.x,y,f.size,tab().doc.body+f.start,f.count,f.link?blue:bodyInk);
+        }
+        remote=raster_draw(view.pixels+top*view.w);
+        if(remote==RASTER_PENDING)return;
+    }
     for(unsigned i=0;i<layout.count;++i){
         auto& f=layout.pieces[i];int y=dy+f.y,x=left()+f.x;
         if(y+f.size+8<=top)continue;
         if(y>=view.h-bottom)break;
         const char* run=tab().doc.body+f.start;
-        if(typography)browser_paint(view.pixels,view.w,view.h,x,y,f.size,run,f.count,f.link?blue:bodyInk);
-        else{
+        if(typography&&!remote)browser_paint(view.pixels,view.w,view.h,x,y,f.size,run,f.count,f.link?blue:bodyInk);
+        if(!typography){
             char text[256];unsigned n=0;
             for(unsigned j=0;j<f.count;++j)
                 if((run[j]&192)!=128)text[n++]=run[j]<0?'?':run[j];
@@ -324,10 +343,11 @@ void render(){
     view.text(14,view.h-21,status,t.error?0xffffbfa8:muted,view.w-158,12);
     view.text(view.w-148,view.h-21,"Ctrl+L   URL    Ctrl+T   Tab",muted,0,12);
     dirty=(int64_t)native_call(222,win,0)<0;
+    if(!dirty)browser_display_present();
 }
 void event(const NativeEvent& e){
     if(e.type==7){done=true;return;}
-    if(e.type==8){if(native_accept_resize(win,view))arrange();return;}
+    if(e.type==8){if(native_accept_resize(win,view)){browser_display_resize(view.w,view.h);arrange();}return;}
     if(e.type==3){int id=pointed(e.x,e.y);if(id!=hover){keyboardLink=-1;hover=id;dirty=true;}return;}
     if(e.type==4){scroll(tab().current().scroll-(int64_t)e.delta*66);return;}
     if(e.type==5){
@@ -389,27 +409,54 @@ extern "C" void _start(){
     transfer.reader_formats=true;
     transfer.transport=&browser_network;
     transfer.page_write=browser_page_write;
+    browser_session_init({
+        [](int first,BrowserReply* reply){
+            auto before=transfer.stage;
+            if(first){
+                if(!transfer.begin_page(pending,page,sizeof(page),tls_roots,sizeof(tls_roots)))return -1;
+            }else transfer.step();
+            if(before!=transfer.stage)dirty=true;
+            if(transfer.active())return 0;
+            if(transfer.stage!=Download::Complete||
+               !native_https::resolve(transfer.url,"",reply->url))return -1;
+            reply->headers=transfer.response.header;
+            reply->header_size=transfer.response.header_used;
+            reply->bytes=page;
+            reply->size=transfer.response.received;
+            return 1;
+        },
+        []{transfer.cancel();browser_page_close();},
+        [](int ok,const void* data,size_t size){
+            if(!ok||size!=transfer.response.received||size>=sizeof(page)){
+                if(transfer.stage!=Download::Error)transfer.fail("Session did not complete.");
+            }else if(size)memcpy(page,data,size);
+            finish();
+        }
+    });
     win=native_call(200,(uint64_t)"Browser",65,50,900,604);
     if(!win||win==UINT64_MAX){native_call(60,1);for(;;){}}
     view={(uint32_t*)native_call(203,win),900,604};
     if(!view.pixels||view.pixels==(uint32_t*)-1){native_call(60,1);for(;;){}}
     native_enable_resize(win,540,410,view);
+    browser_display_init(view.w,view.h,[](unsigned type,int x,int y,unsigned key,unsigned mods,int delta){
+        event({type,x,y,key,mods,delta});
+    });
     for(int i=0;i<limit;++i)order[i]=&tabs[i];
     addTab();
     while(!done){
         NativeEvent e{};
-        for(int i=0;i<64&&!done&&native_call(205,win,(uint64_t)&e);++i)event(e);
+        for(int i=0;i<64&&!done&&native_call(205,win,(uint64_t)&e);++i)
+            browser_display_input(e.type,e.x,e.y,e.key,e.mods,e.delta);
         if(done)break;
-        if(owner)browser_dispatch([]{
-            auto before=transfer.stage;
-            transfer.step();
-            if(!transfer.active())finish();
-            else if(before!=transfer.stage)dirty=true;
-        });
+        browser_session_tick();
+        if(raster_tick())dirty=true;
         if(input.cursor.animate(view,win,frame,editing,dirty))dirty=true;
         if(dirty)render();
         ++frame;native_call(35,owner?1:16);
     }
+    raster_close();
+    browser_display_close();
+    browser_session_shutdown();
     transfer.cleanup();
     browser_page_close();
     browser_text_shutdown();

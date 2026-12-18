@@ -1,6 +1,6 @@
 # libsoup 3.6.6
 
-HTTP header subset from the [GNOME source release](https://download.gnome.org/sources/libsoup/3.6/libsoup-3.6.6.tar.xz).
+HTTP client subset from the [GNOME source release](https://download.gnome.org/sources/libsoup/3.6/libsoup-3.6.6.tar.xz).
 Archive SHA-256 `51ed0ae06f9d5a40f401ff459e2e5f652f9a510b7730e1359ee66d14d4872740`.
 See [COPYING](COPYING) and the individual source notices.
 
@@ -10,8 +10,16 @@ header name lookup. The version header comes from the release's
 On 2026-12-18 the port replaced umbrella includes with specific header
 includes, copied the message body declarations from the server directory,
 and extracted the case-insensitive hash, equality and character table
-from soup-misc.c into soup-char.c. The port has no SoupSession, socket
-pool, cookies or automatic authentication.
+from soup-misc.c into soup-char.c.
+
+On 2026-12-18 WyzarOS added the queue item implementation and adapted
+soup-message.c and soup-session.c for a static HTTPS GET client. These
+files retain selected upstream methods including asynchronous stream
+splicing and buffered reads. The private object state, class registration,
+queue dispatch and transport adapter are specific to WyzarOS. See
+soup-wyzar.h for the native transport interface. Only the implemented
+subset of the upstream headers is available. There is no synchronous
+send, socket pool, cookie jar, proxy, authentication or HTTP/2 support.
 
 The browser links the subset statically. To modify and relink it, use the
 corresponding WyzarOS source tree, edit these files and run

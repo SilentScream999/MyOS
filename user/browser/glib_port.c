@@ -194,3 +194,21 @@ void g_assertion_message_cmpint(const char* domain,const char* file,int line,con
     g_log(domain,G_LOG_LEVEL_ERROR,"%s(%d) %s",file,line,expr);
     abort();
 }
+
+#include <unistd.h>
+long sysconf(int name){
+    if(name==_SC_HOST_NAME_MAX)return 253;
+    if(name==_SC_PAGESIZE)return 4096;
+    errno=EINVAL;
+    return -1;
+}
+char* setlocale(int category,const char* locale){
+    static char fixed[]="C";
+    if(locale&&*locale&&strcmp(locale,"C")&&strcmp(locale,"POSIX"))return NULL;
+    return fixed;
+}
+gint g_strcmp0(const char* a,const char* b){
+    if(!a||!b)return !!a-!!b;
+    return strcmp(a,b);
+}
+int fflush(FILE* file){return 0; /* no stdio buffering */}

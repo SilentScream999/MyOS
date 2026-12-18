@@ -7,47 +7,30 @@
 #include <stdio.h>
 #include <string.h>
 
-// Nonblocking GIO streams borrow the connection. TLS drives retries from
-// the browser's main context, so a busy peer never blocks the UI thread.
-typedef struct { GInputStream parent; uint32_t fd; } TcpInput;
-typedef struct { GOutputStream parent; uint32_t fd; } TcpOutput;
-typedef GInputStreamClass TcpInputClass;
-typedef GOutputStreamClass TcpOutputClass;
-G_DEFINE_TYPE(TcpInput,tcp_input,G_TYPE_INPUT_STREAM)
-G_DEFINE_TYPE(TcpOutput,tcp_output,G_TYPE_OUTPUT_STREAM)
-static gssize io_result(int r,GError** error){
-    if(r>=0)return r;
-    g_set_error_literal(error,G_IO_ERROR,r==WSOCK_AGAIN?G_IO_ERROR_WOULD_BLOCK:G_IO_ERROR_FAILED,"TCP I/O");
-    return -1;
-}
-static gssize read_tcp(GInputStream* s,void* buf,gsize n,GCancellable* c,GError** error){
-    return io_result(native_socket_recv(((TcpInput*)s)->fd,buf,MIN(n,WSOCK_IO_MAX)),error);
-}
-static gssize write_tcp(GOutputStream* s,const void* buf,gsize n,GCancellable* c,GError** error){
-    return io_result(native_socket_send(((TcpOutput*)s)->fd,buf,MIN(n,WSOCK_IO_MAX)),error);
-}
-static void tcp_input_class_init(TcpInputClass* cls){cls->read_fn=read_tcp;}
-static void tcp_output_class_init(TcpOutputClass* cls){cls->write_fn=write_tcp;}
-static void tcp_input_init(TcpInput* s){}
-static void tcp_output_init(TcpOutput* s){}
-static int tcp_connect(void** handle,uint32_t fd,uint32_t ip,uint16_t port){
+// The GSocketConnection owns its native descriptor until TLS is closed.
+static int tcp_connect(void** handle,uint32_t* fd,uint32_t ip,uint16_t port){
+    GSocket* socket=g_socket_new(G_SOCKET_FAMILY_IPV4,G_SOCKET_TYPE_STREAM,G_SOCKET_PROTOCOL_TCP,NULL);
+    if(!socket)return -1;
+    g_socket_set_blocking(socket,FALSE);
     guint32 bytes=g_htonl(ip);
     GInetAddress* address=g_inet_address_new_from_bytes((guint8*)&bytes,G_SOCKET_FAMILY_IPV4);
     GSocketAddress* remote=g_inet_socket_address_new(address,port);
-    struct sockaddr_in endpoint={0};
-    gboolean ok=g_socket_address_to_native(remote,&endpoint,sizeof(endpoint),NULL);
+    GError* error=NULL;
+    gboolean connected=g_socket_connect(socket,remote,NULL,&error);
+    gboolean pending=g_error_matches(error,G_IO_ERROR,G_IO_ERROR_PENDING);
+    g_clear_error(&error);
     g_object_unref(remote);
     g_object_unref(address);
-    if(!ok)return -1;
-    int result=connect(fd,(struct sockaddr*)&endpoint,sizeof(endpoint))<0?-errno:0;
-    if(result&&result!=WSOCK_IN_PROGRESS)return result;
-    TcpInput* in=g_object_new(tcp_input_get_type(),NULL);
-    TcpOutput* out=g_object_new(tcp_output_get_type(),NULL);
-    in->fd=out->fd=fd;
-    *handle=g_simple_io_stream_new(G_INPUT_STREAM(in),G_OUTPUT_STREAM(out));
-    g_object_unref(in);
-    g_object_unref(out);
-    return result;
+    if(connected||pending){
+        *handle=g_socket_connection_factory_create_connection(socket);
+        *fd=g_socket_get_fd(socket);
+    }
+    g_object_unref(socket);
+    return connected?0:pending?WSOCK_IN_PROGRESS:-1;
+}
+static int tcp_connected(void* stream){
+    GSocket* socket=g_socket_connection_get_socket(stream);
+    return g_socket_check_connect_result(socket,NULL);
 }
 static int finish(gssize n,GError* error){
     if(g_error_matches(error,G_IO_ERROR,G_IO_ERROR_WOULD_BLOCK))n=WSOCK_AGAIN;
@@ -56,18 +39,21 @@ static int finish(gssize n,GError* error){
 }
 static int tcp_send(void* handle,const unsigned char* buf,unsigned len){
     GError* error=NULL;
-    gssize n=g_output_stream_write(g_io_stream_get_output_stream(handle),buf,len,NULL,&error);
+    gssize n=g_pollable_output_stream_write_nonblocking(
+        G_POLLABLE_OUTPUT_STREAM(g_io_stream_get_output_stream(handle)),buf,len,NULL,&error);
     return finish(n,error);
 }
 static int tcp_receive(void* handle,unsigned char* buf,unsigned len){
     GError* error=NULL;
-    gssize n=g_input_stream_read(g_io_stream_get_input_stream(handle),buf,len,NULL,&error);
+    gssize n=g_pollable_input_stream_read_nonblocking(
+        G_POLLABLE_INPUT_STREAM(g_io_stream_get_input_stream(handle)),buf,len,NULL,&error);
     return finish(n,error);
 }
 static void tcp_detach(void* handle){
     g_io_stream_close(handle,NULL,NULL);
     g_object_unref(handle);
 }
+static SoupMessageHeaders* outgoing;
 static unsigned request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
     char authority[264];
     int n=port==443?snprintf(authority,sizeof(authority),"%s",host):
@@ -80,7 +66,8 @@ static unsigned request(char* buf,unsigned capacity,const char* target,const cha
     soup_message_headers_append(h,"Connection","close");
     soup_message_headers_append(h,"Accept-Encoding",gzip?"gzip":"identity");
     soup_message_headers_append(h,"Accept","text/html, text/plain, image/png, image/jpeg, image/webp");
-    soup_message_headers_append(h,"User-Agent","WyzarOS-HTTPS/1");
+    const char* agent=outgoing?soup_message_headers_get_one(outgoing,"User-Agent"):NULL;
+    soup_message_headers_append(h,"User-Agent",agent?agent:"WyzarOS-HTTPS/1");
     SoupMessageHeadersIter iter;
     soup_message_headers_iter_init(&iter,h);
     const char *name,*value;
@@ -109,7 +96,7 @@ static int headers(const char* buf,unsigned n,unsigned status,int chunked,int fi
     soup_message_headers_unref(h);
     return ok;
 }
-const HttpsTransport browser_network={tcp_connect,tcp_send,tcp_receive,tcp_detach,request,headers};
+const HttpsTransport browser_network={tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,request,headers};
 
 // GInetAddress stringification for the guest's IPv4 family.
 const char* inet_ntop(int family,const void* src,char* dst,socklen_t len){
@@ -138,4 +125,69 @@ gchar* g_convert_with_fallback(const gchar* s,gssize len,const gchar* to,const g
     if(read)*read=n;
     if(written)*written=out->len;
     return g_string_free(out,FALSE);
+}
+
+#include <libsoup/soup-wyzar.h>
+
+// A single session per browser. All requests and callbacks run on the
+// default context. Cancellation can race a queued completion, so match
+// the exact message before publishing a result into a new tab.
+static SoupSession* session;
+static SoupMessage* current;
+static BrowserFetch driver;
+static unsigned callbacks;
+
+static GInputStream* advance(SoupMessage* message,gboolean first,GError** error){
+    BrowserReply reply={0};
+    outgoing=soup_message_get_request_headers(message);
+    int result=driver.step(first,&reply);
+    outgoing=NULL;
+    if(!result)return NULL;
+    if(result<0||!soup_wyzar_response(message,reply.url,reply.headers,reply.header_size)){
+        g_set_error_literal(error,G_IO_ERROR,G_IO_ERROR_FAILED,"HTTPS response failed");
+        return NULL;
+    }
+    GBytes* body=g_bytes_new(reply.bytes,reply.size);
+    GInputStream* input=g_memory_input_stream_new_from_bytes(body);
+    g_bytes_unref(body);
+    return input;
+}
+static void completed(GObject* source,GAsyncResult* result,gpointer user){
+    GError* error=NULL;
+    GBytes* bytes=soup_session_send_and_read_finish(SOUP_SESSION(source),result,&error);
+    if(current==user){
+        g_clear_object(&current);
+        gsize size=0;
+        const void* data=bytes?g_bytes_get_data(bytes,&size):NULL;
+        driver.finish(bytes!=NULL,data,size);
+    }
+    g_clear_error(&error);
+    g_clear_pointer(&bytes,g_bytes_unref);
+    --callbacks;
+}
+void browser_session_init(BrowserFetch fetch){
+    driver=fetch;
+    session=soup_session_new();
+    soup_session_set_user_agent(session,"WyzarOS-Browser/0.6");
+    soup_wyzar_set_driver(session,(SoupWyzarDriver){advance,fetch.cancel});
+}
+int browser_session_begin(const char* url){
+    if(!session||current)return 0;
+    current=soup_message_new("GET",url);
+    if(!current)return 0;
+    ++callbacks;
+    soup_session_send_and_read_async(session,current,G_PRIORITY_DEFAULT,NULL,completed,current);
+    return 1;
+}
+void browser_session_cancel(void){
+    g_clear_object(&current);
+    if(session)soup_session_abort(session);
+}
+void browser_session_tick(void){
+    if(callbacks)g_main_context_iteration(NULL,FALSE);
+}
+void browser_session_shutdown(void){
+    browser_session_cancel();
+    while(callbacks)g_main_context_iteration(NULL,TRUE);
+    g_clear_object(&session);
 }

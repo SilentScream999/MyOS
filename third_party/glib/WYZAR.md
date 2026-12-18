@@ -45,3 +45,13 @@ nameser compatibility include omitted. On 2026-12-18 WyzarOS selected
 direct enumeration for GSocketAddress in gio/gsocketaddress.c. The port
 uses native IPv4 sockets and provides the Latin-1 to UTF-8 conversion
 needed by the libsoup header code in user/browser/network.c.
+
+On 2026-12-18 the static build added GSocket, GSocketListener, stream
+and TCP connection types, GDatagramBased, GInitable, GAsyncInitable,
+GFileDescriptorBased, native socket addresses and host utilities from
+the same archive. glib/gfileerror.c extracts errno mapping from
+gfileutils.c. The socket, connection, address and control message sources
+omit Unix socket registration, credential and descriptor passing and
+SIGPIPE handling. The socket availability check uses FIONREAD for UDP
+as well as TCP. See user/browser/socket_ops.c for descriptor operations,
+vector I/O and supported options. Only IPv4 is available.

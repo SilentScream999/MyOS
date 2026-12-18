@@ -1,7 +1,7 @@
 id=browser
 name=Browser
-version=0.5.0
-abi=42
+version=0.6.0
+abi=44
 type=gui
 icon=browser
 description=Read HTTPS pages and follow links in tabs.

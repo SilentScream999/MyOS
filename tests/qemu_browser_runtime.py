@@ -1,6 +1,8 @@
 """Exercise the runtime as a ring-3 ELF on a disposable, read-only test ISO."""
 import io
 import re
+import socket
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -58,15 +60,37 @@ def layout():
     return map(int,subprocess.check_output([str(binary)]).split())
 
 
+def udp_reply(capture, port):
+    # Restricted slirp can drop outbound UDP after the virtual NIC. Check
+    # the actual Ethernet frame emitted by the guest, including both ports.
+    data = capture.read_bytes()
+    assert data[:4] == b'\xd4\xc3\xb2\xa1'
+    pos = 24
+    while pos + 16 <= len(data):
+        size = struct.unpack_from('<I', data, pos + 8)[0]
+        pos += 16
+        frame = data[pos:pos+size]
+        pos += size
+        if len(frame) < 46 or frame[12:15] != b'\x08\x00\x45' or frame[23] != 17:
+            continue
+        if (struct.unpack_from('!HHH',frame,34) == (24568,port,12)
+                and frame[42:46] == b'pong'):
+            return True
+    return False
+
+
 def main():
     OUT.mkdir(parents=True,exist_ok=True)
     make_iso()
     kernel = symbols(ROOT/'wyzar')
     address = symbols(PROBE)['browser_probe_result']
     cr3_at,next_at,exec_at = layout()
+    capture = OUT / "runtime.pcap"
     q = smoke.Qemu(storage=False,resolution=(1280,800),monitor_port=45461,
                    extra_args=('-cpu','max','-smp','4','-snapshot',
-                               '-netdev','user,id=net,restrict=on','-device','rtl8139,netdev=net'))
+                               '-netdev','user,id=net,restrict=on,hostfwd=udp:127.0.0.1:45462-:24568,'
+                               'hostfwd=tcp:127.0.0.1:45463-:24569','-device','rtl8139,netdev=net',
+                               '-object',f'filter-dump,id=gio,netdev=net,file={capture}'))
     q.sock.settimeout(20)
     def memory(addr,size):
         path = OUT/'runtime.bin'
@@ -94,9 +118,27 @@ def main():
             entry = number(base+table+((address>>shift)&511)*8)
             assert entry&1
             table = entry&0x000ffffffffff000
+        exchanged = False
         last=0
         for _ in range(180):
             result = number(base+table+(address&4095),4)
+            if result == 0x80030000 and not exchanged:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                    udp.connect(('127.0.0.1',45462))
+                    port = udp.getsockname()[1]
+                    udp.send(b'ping')
+                    try:
+                        with socket.create_connection(('127.0.0.1',45463),timeout=6) as tcp:
+                            tcp.sendall(b'send')
+                            assert tcp.recv(4, socket.MSG_WAITALL) == b'done'
+                    except (TimeoutError, ConnectionError) as exc:
+                        code = number(base+table+(address&4095),4)
+                        raise AssertionError(f'Socket exchange failed, guest result {code:#x}') from exc
+                exchanged = True
+                continue
+            if result == 0x80030000:
+                time.sleep(.1)
+                continue
             if result&0x80000000:
                 # Every probe operation normally takes less than a second.
                 # Keep a breadcrumb if a source or worker never wakes up.
@@ -114,7 +156,10 @@ def main():
         if result>=1000:
             raise AssertionError(f'Probe failed on tests/browser_glib_probe.c line {result-1000}')
         assert result==1, f'Probe failed on tests/browser_probe.c line {result} (0 means timeout)'
-        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG/JPEG/WebP, SQLite, GLib, HarfBuzz, FreeType, GObject, GIO, libsoup headers, ICU, IPC and surface handoff')
+        assert exchanged, 'Missing GSocket TCP and UDP exchanges'
+        assert udp_reply(capture,port), 'Missing scatter/gather UDP response on guest NIC'
+        print('PASS: GSocket source, scatter/gather UDP frame and TCP listener echo')
+        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG/JPEG/WebP, SQLite, GLib, HarfBuzz, FreeType, GObject, GSocket, SoupSession, ICU, IPC, libwpe and remote rasterization')
     finally:
         try:
             q.capture('browser/runtime-end')

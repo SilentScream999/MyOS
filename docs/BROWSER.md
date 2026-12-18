@@ -4,7 +4,7 @@
 
 Use the normal x86-64 WSL/Linux environment with Clang and C development
 headers. The browser and runtime probe also use GNU C++ headers, tested with
-libstdc++ 11. The browser and both test executables link statically. The libraries
+libstdc++ 11. The browser, renderer and test executables link statically. The libraries
 are vendored and the build does not link Linux runtime binaries.
 
 ```sh
@@ -100,14 +100,21 @@ and ownership cleanup. The runtime target builds a separate read-only ISO,
 starts a ring-3 probe in QEMU, and reads its result from guest memory.
 The probe tests page permissions and reuse, joins, mutex contention,
 thread-local values, timers, gzip bounds and corruption, PNG, JPEG and WebP pixels,
-SQLite rollback, nonblocking UDP, GLib event delivery, normalization,
+SQLite rollback, IPv4 parsing, nonblocking UDP, TCP listening, cancelled
+socket waits, session replacement, GLib event delivery, normalization,
 combining marks and clipped antialiased pixels. The probe never ships
-in the USB image.
+in the USB image. The restricted QEMU network forwards loopback UDP
+port 45462 and TCP port 45463 into the guest. The test checks the TCP
+reply on the host and the vectored UDP reply at the guest NIC in
+`.storage-test/browser/runtime.pcap`.
 
 The browser SDK accepts IPv4 TCP and UDP sockets with `SOCK_NONBLOCK`.
 It converts endpoint byte order and maps native errors to worker-local
 `errno`. The adapter supports client connections, binding, endpoint
-queries, connected send/receive, shutdown and close. Its `read` and
+queries, listening with up to four pending connections, accept, vectored
+I/O, shutdown and close. GSocket implements blocking waits over nonblocking
+descriptors. IPv6, Unix sockets, multicast membership, ancillary data
+and enabling keepalive or address reuse are unsupported. Its `read` and
 `write` use socket handles, with console output on 1 and 2. There is no
 shared file descriptor table. Polling accepts up to 32 entries and
 checks for readiness in cooperative waits of up to 5 ms. GLib reserves
@@ -119,13 +126,14 @@ tokens 3 through 15 for context wakeups. Native sockets start at 16.
 | [libpng](../third_party/libpng/WYZAR.md) | Fixed-point, memory-only decoder. The browser protects completed image buffers read-only and releases them on navigation or tab close. |
 | [stb_image](../third_party/stb/README.md) | JPEG-only memory decoder. The browser checks dimensions before decoding and converts RGB into the same BGRA layout as PNG. |
 | [libwebp](../third_party/libwebp/WYZAR.md) | Static lossless and lossy WebP decoding into bounded BGRA pages. |
-| [libsoup](../third_party/libsoup/WYZAR.md) | Request header construction and response validation for HTTP/1.x. |
+| [libsoup](../third_party/libsoup/WYZAR.md) | Asynchronous SoupSession and SoupMessage for HTTPS GET, HTTP/1.x request headers and response validation. |
 | [SQLite](../third_party/sqlite/WYZAR.md) | Single-threaded, memory-only VFS exercised in the probe. Disk paths, dynamic extensions and WAL are disabled. Browser history is still tab-local. |
-| [GLib](../third_party/glib/WYZAR.md) | Selected core APIs for strings, Unicode, collections, threads, queues, timers and main contexts. The browser dispatches each active HTTPS step through an idle source on a private context. |
-| [GObject and GIO](../third_party/glib/WYZAR.md) | Types, object lifetime, signals, list models, cancellation and memory streams. The reader writes HTTPS bodies through a fixed-capacity GMemoryOutputStream. |
+| [GLib](../third_party/glib/WYZAR.md) | Selected core APIs for strings, Unicode, collections, threads, queues, timers and main contexts. The session advances requests on the default main context. |
+| [GObject and GIO](../third_party/glib/WYZAR.md) | GSocket, TCP connections, pollable streams, listeners, datagrams, object lifetime, signals, list models and cancellation. The reader writes HTTPS bodies through a fixed-capacity GMemoryOutputStream. |
+| [libwpe](../third_party/libwpe/WYZAR.md) | Software view backend for window events and frame notifications. |
 | [libffi](../third_party/libffi/WYZAR.md) | Static x86-64 call marshalling for GObject. No executable allocation. |
 | [ICU4C](../third_party/icu/WYZAR.md) | UTF-8 and UTF-16 conversion, case properties and bidirectional text runs from embedded Unicode tables. |
-| [HarfBuzz](../third_party/harfbuzz/WYZAR.md) | OpenType shaping on the UI thread using the embedded Selawik font. |
+| [HarfBuzz](../third_party/harfbuzz/WYZAR.md) | OpenType shaping in the UI and renderer using the embedded Selawik font. |
 | [FreeType](../third_party/freetype/WYZAR.md) | TrueType memory face with a 384-entry grayscale glyph cache. The browser never loads page-supplied fonts. |
 
 GLib uses a UTF-8 locale and the Wyzar console and clock adapters.
@@ -139,11 +147,14 @@ this port.
 
 ### HTTPS transport
 
-The browser resolves names with Wyzar DNS and uses GInetAddress and
-GInetSocketAddress to construct an IPv4 TCP endpoint. Nonblocking
-GInputStream and GOutputStream subclasses carry mbedTLS traffic. Download
-owns and polls the socket, handles redirects and checks the clock, host
-and certificate chain. libsoup builds the request headers. Before a body
+The browser reuses one SoupSession for direct HTTPS GETs. The Wyzar
+adapter queues up to eight messages and advances one at a time. The UI
+cancels the previous navigation and checks message identity before applying
+a completion. GTask and stream splicing deliver the response as GBytes.
+The session adapter uses Wyzar DNS and GSocket for IPv4 connections.
+GSocketConnection owns the descriptor. Its pollable input and output
+streams carry mbedTLS traffic. Download polls the descriptor, handles
+redirects and checks the clock, host and certificate chain. libsoup builds the request headers. Before a body
 or redirect is accepted, the existing strict parser and libsoup must agree
 on status, framing and any declared length. The separate download tool
 continues to use its native transport. There is no proxy or HTTP/2 support.
@@ -154,7 +165,21 @@ The [native IPC interface](../APIDocs/Syscalls.md) launches a child with
 two independent queues. Each direction can hold two messages of up to
 2048 bytes each. The kernel validates the sender's relationship to the
 peer and the caller's pages. A short receive leaves the message queued.
-The reader itself remains single-process.
+The browser lazily launches /share/system/webpaint.wiz for visible page
+text. The UI sends a viewport and up to 64 KiB of positioned text runs
+through these queues. The child shapes and paints into a BGRA surface.
+The UI caches one read-only result by revision and dimensions, rejects
+stale results after scrolling or navigation, and composites links and
+chrome. Parsing, layout, networking and image decoding remain in the UI.
+A failed helper, a three-second timeout, or a viewport above 1,048,576
+pixels triggers local painting. The child is a separate address space.
+It has no dedicated security sandbox.
+
+The software libwpe view backend dispatches size changes, pointer events,
+keyboard presses and scrolling to the reader. Successful native window
+submission triggers the frame notification. The guest tests exercise
+those events and verify rendered pixels from two multi-packet requests
+to the production helper. No GPU or EGL renderer is needed for this path.
 
 For larger frames the child calls `browser_publish` with a page-aligned,
 dedicated BGRA allocation. The parent calls `browser_acquire` before
@@ -214,8 +239,8 @@ A header check does not establish runtime compatibility.
 | Threads and mappings | Design preemption, address-space lifetime and TLB invalidation across CPUs before running workers in parallel. Keep JIT disabled. |
 | Process boundaries | Add kernel readiness notifications, handle passing, frame recycling and renderer crash recovery. |
 | Text and data | Add ICU break iteration and collation, fallback fonts and full libxml2. Add SQLite file locking and persistence separately. |
-| Networking | Extend direct GIO streams to GSocket, asynchronous GResolver and SoupSession. Implement GTlsBackend integration for these APIs. |
-| Rendering | Port libepoxy and xkbcommon. Evaluate the WPE headless backend and a Wyzar display adapter. Verify buffer presentation and input without depending on a Linux desktop. |
+| Networking | Add asynchronous GResolver and GTlsBackend, connection pooling, cookies and concurrent subresource fetching. |
+| Rendering | Port libepoxy and xkbcommon. Connect the software backend to a WebKit view, translate native key codes and implement a WebKit buffer exchange. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
 A full WPE build and live JavaScript, Gmail and streaming compatibility remain
