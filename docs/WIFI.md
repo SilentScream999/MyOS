@@ -175,7 +175,21 @@ TPM2_GetCapability command through the firmware
 [TCG2 protocol](https://github.com/tianocore/edk2/blob/master/MdePkg/Include/Protocol/Tcg2Protocol.h).
 The E470 query passed with Secure Boot disabled. The follow-up run confirmed
 that both the TPM and UEFI list SHA-1 and SHA-256, with only the SHA-1 PCR
-bank active. Keep Wi-Fi credentials in RAM on this configuration.
+bank active. Intel PTT was enabled. The Security Reporting Options submenu
+showed only SMBIOS Reporting. Keep Wi-Fi credentials in RAM on this configuration.
+
+The diagnostic checks the UEFI active bank query separately from the
+capability bitmap. On TCG2 1.1 it reports whether the bank change entry
+point exists and reads the firmware result of any previous request.
+A present entry point may be a stub or require physical confirmation.
+The diagnostic never calls SetActivePcrBanks. Leave TPM and boot settings
+unchanged during diagnosis.
+
+On the E470, GetActivePcrBanks confirmed SHA-1 alone. Windows reported
+TPMDigestAlgID 4. The firmware exposed the bank change entry point and
+reported no previous request. The diagnostic requires agreement between
+the two UEFI queries and TPM inventory for SHA-1 and SHA-256 before
+running the read-only boot PCR check.
 
 For other machines, record the TPM listed/active and UEFI supported/active
 lines or the unavailable message. No PCR values are displayed. Leave bank
@@ -185,6 +199,35 @@ Success checks the pre-boot transport only. WyzarOS still needs a trusted
 boot and credential release design before automatic unlock can be enabled.
 Run `python3 tests/qemu_tpm_probe_test.py` with OVMF and swtpm to exercise
 USB boot with no TPM, TIS and CRB.
+
+### Secure Boot test in QEMU
+
+Run `make test-secure-boot` from the project root in WSL. In addition to
+the OS toolchain, the test uses a C compiler, OpenSSL, QEMU x86, OVMF
+with the 4 MiB Secure Boot firmware, swtpm, sbsigntool and
+`virt-fw-vars` from python3-virt-firmware. It creates a private temporary
+directory for a disposable signing key, VM variable stores and boot disks.
+It leaves the normal USB image, physical TPM and platform keys alone.
+
+Each run enrolls a new test certificate in a temporary OVMF store. A
+signed copy of the diagnostic must report Secure Boot enabled and an
+active SHA-256 PCR bank. The unsigned diagnostic must be rejected.
+The test embeds a digest of the generated configuration into a copy of
+Limine before signing it. The configuration disables editing and pins the
+kernel, initrd and init executable with [Limine file hashes](https://github.com/Limine-Bootloader/Limine/blob/v11.1.0/CONFIG.md).
+The intact image must reach the WyzarOS shell. Four separate boots change
+one byte in the configuration or one of those three files. A timeout
+fails the test. Each case requires an explicit integrity rejection.
+
+The signed loader is trusted only in that virtual machine. This test
+covers the boot files through init. It does not authenticate later files
+from writable storage, demonstrate PCR-bound unlock on hardware or make
+the standard USB bootable with Secure Boot enabled.
+
+On the E470, inspect Security > Security Chip and Security > Secure Boot
+in [ThinkPad Setup](https://download.lenovo.com/pccbbs/mobiles_pdf/e470_e470c_ug_en.pdf).
+Record which PCR bank options are visible and exit without saving. Keep
+recovery keys private. [Changing PCR banks can affect BitLocker](https://learn.microsoft.com/en-us/windows/security/hardware-security/tpm/switch-pcr-banks-on-tpm-2-0-devices).
 
 ## Hardware-backed storage groundwork
 
@@ -196,15 +239,41 @@ It accepts writable FixedMemory32, single-base Memory32, and fixed,
 untranslated consumer memory in DWord, QWord and extended QWord descriptors
 below 4 GiB. It reports missing or undecodable _CRS separately from read-only,
 unsupported, empty or absent memory. The E470 first reported "no writable
-fixed resources", which could have meant any of those cases. Once the
+fixed resources", which could have meant any of those cases. The later
+E470 run identified read-only memory. The kernel stops before bank
+selection because even a PCR read needs a writable command buffer.
+The standalone `build/tpm-probe.img` confirmed SHA-1 PCRs 0, 4 and 7
+were readable on the E470 through UEFI.
+
+Normal USB images now start `build/wyzarboot.efi` as `EFI/BOOT/BOOTX64.EFI`.
+It runs the same read-only check without prompting, publishes a versioned
+status in an EFI configuration table, and starts `EFI/BOOT/LIMINE.EFI`
+on the same partition. No PCR values, credentials or firmware variables
+are saved. Limine passes the system table and EFI memory map to the
+kernel. The kernel accepts the report only from runtime data and displays
+it in the boot log and `net wifi` with a `UEFI:` prefix. This result
+describes the probe before Limine starts. Later boot measurements can
+change the PCR values. This unsigned USB path is separate from the signed
+QEMU experiment. Keep firmware settings unchanged.
+
+Run `python3 tests/qemu_tpm_handoff_test.py` after `make usb-image`
+to boot disposable snapshots with CRB, no TPM and TIS. If no valid report
+is available (including direct Limine boots), the kernel retains its
+original ACPI checks. Once the
 resources and _DSM start function are verified, it sends a single TPM2_GetCapability
-request for the PCR banks. It uses the [MSFT0101 start convention](https://github.com/torvalds/linux/blob/master/drivers/char/tpm/tpm_crb.c)
+request for the PCR banks and, if eligible, one TPM2_PCR_Read.
+It uses the [MSFT0101 start convention](https://github.com/torvalds/linux/blob/master/drivers/char/tpm/tpm_crb.c)
 and bounds the wait for completion. It does not provision the TPM or change
 PCRs. The other start methods report inventory only.
 
 Run `net wifi` before connecting and report only the TPM2 interface and
-capabilities lines. An active SHA-256 bank leaves the boot trust question
-open. The current boot path has no verified policy covering the kernel,
+capabilities lines. Both probes prefer SHA-256 when PCRs 0, 4 and 7 are
+allocated together, otherwise they accept SHA-1 with the same coverage.
+They verify the returned selection and digest lengths without printing
+values. A read error ends the check without trying a weaker bank.
+This checks readability only. WyzarOS does not yet verify the measured
+boot log or extend the chosen PCR bank. The current boot path has no
+verified policy covering the kernel,
 initrd, modules and credential consumers. Before saving credentials, verify
 those measurements, bind release to the approved boot chain, and test
 update and recovery behavior. No password or PMK should be stored alongside
@@ -212,7 +281,9 @@ an unprotected unlock key.
 
 For offline testing, `python3 tests/wifi_tpm_policy_test.py` uses swtpm and
 tpm2-tools with a private Unix socket and random test input. It checks
-reboot, alternate TPM, and changed-policy cases. PCR 16 is a synthetic
+SHA-256 preference and SHA-1 compatibility using separate disposable
+simulators. Both use SHA-256 policy digests and check reboot, wrong bank,
+alternate TPM and changed-PCR cases. PCR 16 is a synthetic
 test register only. `python3 tests/qemu_tpm_inventory_test.py` boots the
 ISO with two emulated transports. Run these separately from other QEMU tests.
 

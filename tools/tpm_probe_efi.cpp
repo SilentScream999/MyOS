@@ -3,10 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "src/arch/tpm_capability.h"
+#include "src/arch/tpm_handoff.h"
 
 namespace {
 using Status=uint64_t;
-struct Guid {uint32_t a;uint16_t b,c;uint8_t d[8];};
+using tpm_handoff::Guid;
 struct Key {uint16_t scan,character;};
 struct Input {void* reset;Status (*read)(Input*,Key*);void* event;};
 struct Output {void* reset;Status (*text)(Output*,const char16_t*);};
@@ -22,13 +23,26 @@ struct Tcg2 {
     Status (*capability)(Tcg2*,Capability*);
     void *log,*extend;
     Status (*submit)(Tcg2*,uint32_t,uint8_t*,uint32_t,uint8_t*);
+    Status (*active_banks)(Tcg2*,uint32_t*);
+    void* set_banks; // Presence only. Never call the bank-change operation.
+    Status (*last_change)(Tcg2*,uint32_t*,uint32_t*);
 };
+static_assert(offsetof(Tcg2,active_banks)==32&&offsetof(Tcg2,last_change)==48);
 // UEFI 2.x table prefixes, with unused function pointers skipped.
 struct Boot {
     uint8_t header[24];
-    void* before_wait[9];
+    void* before_pool[5];
+    Status (*pool)(uint32_t,uint64_t,void**);
+    Status (*release)(void*);
+    void* events[2];
     Status (*wait)(uint64_t,void**,uint64_t*);
-    void* before_locate[27];
+    void* before_handle[6];
+    Status (*handle)(void*,Guid*,void**);
+    void* before_table[4];
+    Status (*install)(Guid*,void*);
+    Status (*load)(uint8_t,void*,void*,void*,uint64_t,void**);
+    Status (*start)(void*,uint64_t*,void**);
+    void* before_locate[13];
     Status (*locate)(Guid*,void*,void**);
 };
 struct Runtime {
@@ -60,26 +74,57 @@ const char* secure_boot(Runtime* rt){
     return active?"enabled":"disabled";
 }
 struct Report {
+    tpm_handoff::Result result=tpm_handoff::unavailable;
     tpm_capability::Banks banks{};
     Capability firmware{};
-    bool has_firmware=false;
+    bool has_firmware=false,has_active=false;
+    uint32_t active=0;
+    const char* change="unknown";
+    const char* prior="unavailable";
+    const char* selection="unavailable";
 };
 const char* check(Boot* boot,Report& report){
     Guid protocol{0x607f766c,0x7455,0x42be,{0x93,0x0b,0xe4,0xd7,0x6d,0xb2,0x72,0x0f}};
     void* interface=nullptr;
     if(boot->locate(&protocol,nullptr,&interface)||!interface)return "TCG2 protocol unavailable";
     auto* tpm=static_cast<Tcg2*>(interface);
+    report.result=tpm_handoff::failed;
     auto& fw=report.firmware;
     fw.size=sizeof(fw);
     report.has_firmware=tpm->capability&&!tpm->capability(tpm,&fw)&&
         fw.major==1&&fw.minor>=1&&fw.size>=sizeof(fw)&&fw.present;
+    // Older TCG2 tables can end at SubmitCommand.
+    if(report.has_firmware&&fw.protocol_major==1&&fw.protocol_minor>=1){
+        report.has_active=tpm->active_banks&&!tpm->active_banks(tpm,&report.active);
+        report.change=tpm->set_banks?"present (untested)":"absent";
+        uint32_t present=0,response=0;
+        if(tpm->last_change&&!tpm->last_change(tpm,&present,&response))
+            report.prior=!present?"none":response?"nonzero response":"success";
+    }
     using namespace tpm_capability;
     uint8_t command[sizeof(request)],reply[limit];
     for(unsigned i=0;i<sizeof(request);++i)command[i]=request[i];
     for(auto& b:reply)*(volatile uint8_t*)&b=0;
     if(!tpm->submit||tpm->submit(tpm,sizeof(command),command,sizeof(reply),reply))
         return "TCG2 request failed";
-    return parse(reply,sizeof(reply),&report.banks);
+    auto status=parse(reply,sizeof(reply),&report.banks);
+    auto bank=report.banks.select();
+    if(bank==Bank::none)return status;
+    if(!report.has_active||((fw.active^report.banks.active)&3)||
+       ((report.active^fw.active)&3)||(fw.active&~fw.supported&3)){
+        report.selection="UEFI bank state unconfirmed";
+        return status;
+    }
+    Read read(bank);
+    for(auto& b:reply)*(volatile uint8_t*)&b=0;
+    if(tpm->submit(tpm,sizeof(read.data),read.data,sizeof(reply),reply))
+        report.selection="PCR read failed";
+    else if(!read.valid(reply,sizeof(reply)))report.selection="invalid PCR read response";
+    else{
+        report.selection=read_status(bank);
+        report.result=bank==Bank::sha256?tpm_handoff::sha256:tpm_handoff::sha1;
+    }
+    return status;
 }
 void print(Output* out,const char* line){
     char16_t buf[128];
@@ -99,6 +144,65 @@ void list(Output* out,const char* title,uint32_t bits){
     if(bits&~31u)print(out," other");
 }
 }
+#ifdef WYZAR_USB_STAGE
+// Append a file path to the same partition's device path. Let firmware
+// load and authenticate the child according to its normal image policy.
+struct Loaded {uint32_t revision;void *parent,*system,*device;};
+static_assert(offsetof(Loaded,device)==24&&offsetof(Boot,load)==200);
+static Status launch(void* image,Boot* b){
+    Guid loaded{0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
+    Guid path{0x09576e91,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
+    void *info=nullptr,*raw=nullptr;
+    constexpr Status invalid=(1ull<<63)|2;
+    if(b->handle(image,&loaded,&info)||!info||
+       b->handle(((Loaded*)info)->device,&path,&raw)||!raw)return invalid;
+    auto* src=(uint8_t*)raw;
+    unsigned n=0;
+    while(n<=4092){
+        unsigned len=src[n+2]+256u*src[n+3];
+        if(len<4||len>4096-n)return invalid;
+        if(src[n]==127){
+            if(src[n+1]!=255||len!=4)return invalid;
+            break;
+        }
+        n+=len;
+    }
+    if(n>4092)return invalid;
+    constexpr char16_t file[]=u"\\EFI\\BOOT\\LIMINE.EFI";
+    constexpr unsigned size=4+sizeof(file);
+    void* buffer=nullptr;
+    auto rc=b->pool(2,n+size+4,&buffer);
+    if(rc)return rc;
+    auto* dst=(uint8_t*)buffer;
+    for(unsigned i=0;i<n;++i)dst[i]=src[i];
+    dst[n]=4;dst[n+1]=4;dst[n+2]=size;dst[n+3]=0;
+    for(unsigned i=0;i<sizeof(file);++i)dst[n+4+i]=((const uint8_t*)file)[i];
+    for(unsigned i=0;i<4;++i)dst[n+size+i]=src[n+i];
+    void* child=nullptr;
+    rc=b->load(0,image,buffer,nullptr,0,&child);
+    b->release(buffer);
+    return rc?rc:b->start(child,nullptr,nullptr);
+}
+extern "C" Status efi_main(void* image,System* system){
+    auto* b=system->boot;
+    Report report;
+    check(b,report);
+    auto key=tpm_handoff::id;
+    void* data=nullptr;
+    bool installed=false;
+    if(!b->pool(6,sizeof(tpm_handoff::Record),&data)){ // EfiRuntimeServicesData
+        tpm_handoff::Record record;
+        record.result=report.result;
+        *(tpm_handoff::Record*)data=record;
+        installed=!b->install(&key,data);
+        if(!installed)b->release(data);
+    }
+    auto rc=launch(image,b);
+    if(installed&&!b->install(&key,nullptr))b->release(data);
+    if(rc)print(system->output,"WyzarOS: could not start EFI/BOOT/LIMINE.EFI\r\n");
+    return rc;
+}
+#else
 extern "C" Status efi_main(void*,System* system){
     if(!system||!system->boot||!system->output)return 1ull<<63|2;
     auto* out=system->output;
@@ -114,6 +218,12 @@ extern "C" Status efi_main(void*,System* system){
     if(report.has_firmware){
         list(out,"\r\nUEFI supported:",report.firmware.supported);
         list(out,"\r\nUEFI active:",report.firmware.active);
+        if(report.has_active)list(out,"\r\nDirect bank query:",report.active);
+        else print(out,"\r\nDirect bank query: unavailable");
+        print(out,"\r\nBank change interface: ");print(out,report.change);
+        print(out,"\r\nPrevious bank request: ");print(out,report.prior);
+        print(out,"\r\nBoot PCR check: ");print(out,report.selection);
+        print(out,"\r\nRead-only check. No bank change requested.");
     }else print(out,"\r\nUEFI bank list unavailable");
     print(out,"\r\n\r\nCheck complete. Press a key to return to firmware.\r\n");
     if(system->input&&system->input->event){
@@ -124,3 +234,4 @@ extern "C" Status efi_main(void*,System* system){
     }
     return 0;
 }
+#endif

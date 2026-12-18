@@ -279,7 +279,7 @@ $(notdir $(APP_ELFS)): %.elf: build/%.elf
 	@:
 .PHONY: $(notdir $(APP_ELFS))
 
-all: wyzar build/init.elf build/counter.elf build/win_test.elf build/gpu_test.elf initrd.tar
+all: wyzar build/init.elf build/counter.elf build/win_test.elf build/gpu_test.elf initrd.tar build/wyzarboot.efi
 
 initrd.tar: $(IWL8265_ASSETS)
 
@@ -936,13 +936,18 @@ font-atlas:
 .PHONY: font-atlas
 
 # Independent firmware diagnostic. Keep the normal Limine boot path intact.
+.PHONY: test-secure-boot
+test-secure-boot: all build/tpmcheck.efi
+	python3 tests/qemu_secure_boot_test.py
+
 .PHONY: tpm-probe
 tpm-probe: build/tpm-probe.img
 
-build/tpmcheck.efi: tools/tpm_probe_efi.cpp src/arch/tpm_capability.h
+build/wyzarboot.efi: EFI_STAGE_FLAGS=-DWYZAR_USB_STAGE
+build/tpmcheck.efi build/wyzarboot.efi: tools/tpm_probe_efi.cpp src/arch/tpm_capability.h src/arch/tpm_handoff.h
 	@mkdir -p build
-	$(CXX) -target x86_64-pc-windows-msvc -I. -std=c++20 -O2 -ffreestanding -fno-stack-protector -fno-exceptions -fno-rtti -mno-red-zone -c $< -o build/tpmcheck.obj
-	lld-link /nodefaultlib /machine:x64 /subsystem:efi_application /entry:efi_main /out:$@ build/tpmcheck.obj
+	$(CXX) $(EFI_STAGE_FLAGS) -target x86_64-pc-windows-msvc -I. -std=c++20 -O2 -ffreestanding -fno-stack-protector -fno-exceptions -fno-rtti -mno-red-zone -c $< -o $(@:.efi=.obj)
+	lld-link /nodefaultlib /machine:x64 /subsystem:efi_application /entry:efi_main /out:$@ $(@:.efi=.obj)
 
 build/tpm-probe.img: build/tpmcheck.efi tools/make_tpm_probe.py tools/make_usb_image.py
 	python3 tools/make_tpm_probe.py

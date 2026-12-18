@@ -33,6 +33,8 @@ int main(){
     r.type=UACPI_RESOURCE_TYPE_FIXED_MEMORY32;
     r.fixed_memory32={UACPI_NON_WRITABLE,0xf0000000,4096};
     d.collect(r);assert(!d.count&&strstr(d.problem(UACPI_STATUS_OK),"read-only"));
+    assert(strstr(d.problem(UACPI_STATUS_OK),"PCRs unchecked"));
+    assert(strstr(d.problem(UACPI_STATUS_OK),"UEFI TPM probe"));
     r.fixed_memory32.write_status=UACPI_WRITABLE;
     d.collect(r);assert(d.count==1);
     r.type=UACPI_RESOURCE_TYPE_MEMORY32;

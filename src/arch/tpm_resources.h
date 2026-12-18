@@ -53,7 +53,7 @@ struct Resources {
         if(status!=UACPI_STATUS_OK)return "_CRS evaluation or decoding failed";
         if(overflow)return "too many TPM memory ranges";
         if(count)return nullptr;
-        if(readonly)return "_CRS memory marked read-only";
+        if(readonly)return "_CRS read-only, PCRs unchecked. Use UEFI TPM probe";
         if(unsupported)return "_CRS unsupported memory descriptor";
         if(empty)return "_CRS empty or out-of-range memory";
         return "_CRS lists no memory ranges";

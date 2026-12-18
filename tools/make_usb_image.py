@@ -295,7 +295,8 @@ def main():
         parser.error('--debug uses a fixed 256 MiB root')
     root = Path(__file__).resolve().parent.parent
     files = {
-        'EFI/BOOT/BOOTX64.EFI': 'limine/BOOTX64.EFI',
+        'EFI/BOOT/BOOTX64.EFI': 'build/wyzarboot.efi',
+        'EFI/BOOT/LIMINE.EFI': 'limine/BOOTX64.EFI',
         'limine.conf': 'limine.conf',
         'boot/wyzar': 'wyzar',
         'boot/initrd.tar': 'initrd.tar',

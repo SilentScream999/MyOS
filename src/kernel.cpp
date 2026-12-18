@@ -292,6 +292,7 @@ static void refresh_tray_scan(){
 #include "drivers/power_diag_collect.h"
 #include "drivers/battery_acpi.h"
 #include "drivers/tpm_acpi.h"
+#include "arch/tpm_handoff.h"
 #include "drivers/acpi_s1.h"
 #ifdef NETWORK_IRQ_TEST
 #include "../tests/network_irq_backend.h"
@@ -826,6 +827,31 @@ volatile struct limine_efi_system_table_request efi_st_req = {
     .id = LIMINE_EFI_SYSTEM_TABLE_REQUEST,
     .revision = 0
 };
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_efi_memmap_request efi_map_req = {
+    .id = LIMINE_EFI_MEMMAP_REQUEST, .revision = 0
+};
+
+static const char* boot_tpm_report(){
+    auto* m=efi_map_req.response;
+    if(!efi_st_req.response||!m||!m->memmap||m->desc_size<40||m->desc_size%8||
+       m->memmap_size>0x100000||m->memmap_size%m->desc_size)return nullptr;
+    // Limine base revision 4 passes the system table as a physical address.
+    // Only follow pointers entirely inside EFI runtime data pages.
+    return tpm_handoff::lookup((uint64_t)efi_st_req.response->address,
+        [m](uint64_t p,uint64_t size)->void*{
+            if(!p||(p&7)||p>=0x100000000000ULL||size>0x100000000000ULL-p)return nullptr;
+            for(uint64_t i=0;i<m->memmap_size;i+=m->desc_size){
+                auto* d=(const uint64_t*)((const uint8_t*)m->memmap+i);
+                if((uint32_t)d[0]!=6||p<d[1]||d[3]>0x100000000ULL||
+                   d[3]*4096<size||p-d[1]>d[3]*4096-size)continue;
+                auto* ptr=uacpi_kernel_map(p,size);
+                return ptr==UACPI_MAP_FAILED?nullptr:ptr;
+            }
+            return nullptr;
+        });
+}
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_stack_size_request stack_size_req = {
@@ -2141,7 +2167,11 @@ extern "C" void kmain(void) {
     boot_splash_stage("[boot] Discovering PCI through ACPI (XSDT/RSDT)...");
     auto* tpm_table=find_acpi_table("TPM2");
     wifi::tpm_interface=tpm_inventory::inspect((const uint8_t*)tpm_table,tpm_table?tpm_table->length:0);
-    if(wifi::tpm_interface==tpm_inventory::acpi)wifi::tpm_probe=tpm_acpi::probe((const uint8_t*)tpm_table);
+    if(auto* report=boot_tpm_report()){
+        wifi::tpm_probe=report;
+        print((char*)"[boot] TPM handoff");
+        print((char*)report);
+    }else if(wifi::tpm_interface==tpm_inventory::acpi)wifi::tpm_probe=tpm_acpi::probe((const uint8_t*)tpm_table);
     volatile struct MCFGHeader *mcfg = (volatile struct MCFGHeader*)find_acpi_table("MCFG");
     if (!mcfg || mcfg->header.length < sizeof(struct ACPISDTHeader) + 8) {
         print((char*)"[boot] ERROR: No valid ACPI MCFG table.");

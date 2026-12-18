@@ -46,9 +46,13 @@ def check(device):
         expected = b'passed, SHA-256 bank active' if device else b'TCG2 protocol unavailable'
         assert expected in output and b'Secure Boot: disabled' in output, output[-400:]
         if device:
-            for label in (b'TPM listed:', b'TPM active:', b'UEFI supported:', b'UEFI active:'):
+            for label in (b'TPM listed:', b'TPM active:', b'UEFI supported:', b'UEFI active:', b'Direct bank query:'):
                 assert label in output and b'SHA-256' in output.split(label, 1)[1].split(b'\r')[0],output[-550:]
+            assert b'Bank change interface: present (untested)' in output, output[-550:]
+            assert b'SHA-256 PCRs 0/4/7 readable' in output, output[-650:]
+            assert b'Previous bank request:' in output and b'No bank change requested.' in output
         else:
+            assert b'Bank change interface:' not in output
             assert b'TPM active:' not in output and b'UEFI bank list unavailable' in output
         print('PASS: UEFI diagnostic', device or 'without TPM', flush=True)
 
