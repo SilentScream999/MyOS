@@ -228,6 +228,38 @@ Use a new output name for each build. The ordinary USB target is unsigned.
 Neither builder enrolls keys or changes firmware. Never use the test
 keys on hardware.
 
+### Windows signing workstation and E470 preflight
+
+Build with `make all` first. From PowerShell 7.4 or later on a trusted
+workstation, use `./tools/sign_usb.ps1 -Initialize` once to generate the
+USB signer and build `wyzar-signed.img`. For future builds omit
+`-Initialize` and pass a new name such as `-Image wyzar-signed-2.img`.
+The WSL distribution needs sbsigntool or a trusted directory containing
+sbsign and sbverify specified with `-SigningBin`.
+
+The Windows account protects the RSA signing key with CurrentUser DPAPI
+under `%LOCALAPPDATA%\WyzarOS\SecureBoot`. This development key depends on
+the Windows profile. The same user can decrypt it. Only run reviewed code
+on the signing host. Plaintext signing material passes through memory in
+PowerShell and WSL. Keep private material off USB media and out of Git.
+The public certificate is exported to `build/secure-boot/usb-v1.cer`.
+
+Run `python3 tests/qemu_signed_usb_test.py` in WSL to test the actual
+read-only image against disposable firmware before and after adding the
+certificate to db. The original test signer must still boot afterward.
+This does not test Windows or Lenovo firmware.
+
+On the E470, put `tools/check_secure_boot.ps1` and the public CER together.
+Run `./check_secure_boot.ps1` from elevated Windows PowerShell in that
+directory. This inventories trust and checks for the exact certificate.
+Names alone cannot establish that a particular Windows binary will boot.
+Keep recovery material private. Preserve PK, KEK, dbx and existing db
+entries. If the firmware offers only reset or replacement operations,
+stop. The intended change is an authorized addition to db only.
+Until enrollment and recovery have been resolved, leave Secure Boot
+unchanged. A signed image launched with enforcement disabled does not
+validate hardware Secure Boot.
+
 ### Secure Boot test in QEMU
 
 Run `make test-secure-boot` from the project root in WSL. In addition to
