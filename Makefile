@@ -943,11 +943,17 @@ test-secure-boot: all build/tpmcheck.efi
 .PHONY: tpm-probe
 tpm-probe: build/tpm-probe.img
 
+EFI_HASH = build/efi-sha1.obj build/efi-sha256.obj
+build/efi-%.obj: $(TLS_CRYPTO)/drivers/builtin/src/%.c user/wifi/crypto_config.h Makefile
+	@mkdir -p build
+	$(CC) -target x86_64-pc-windows-msvc -U_MSC_VER -O2 -ffreestanding -fno-stack-protector -mno-red-zone -nostdlibinc -Iuser/tls/libc $(TLS_INC) $(WIFI_CRYPTO_CONFIG) -c $< -o $@
+
 build/wyzarboot.efi: EFI_STAGE_FLAGS=-DWYZAR_USB_STAGE
 build/tpmcheck.efi build/wyzarboot.efi: tools/tpm_probe_efi.cpp src/arch/tpm_capability.h src/arch/tpm_handoff.h
 	@mkdir -p build
 	$(CXX) $(EFI_STAGE_FLAGS) -target x86_64-pc-windows-msvc -I. -std=c++20 -O2 -ffreestanding -fno-stack-protector -fno-exceptions -fno-rtti -mno-red-zone -c $< -o $(@:.efi=.obj)
-	lld-link /nodefaultlib /machine:x64 /subsystem:efi_application /entry:efi_main /out:$@ $(@:.efi=.obj)
+	lld-link /nodefaultlib /machine:x64 /subsystem:efi_application /entry:efi_main /out:$@ $(@:.efi=.obj) $(EFI_HASH)
+build/tpmcheck.efi build/wyzarboot.efi: $(EFI_HASH) src/arch/tpm_replay.h
 
 build/tpm-probe.img: build/tpmcheck.efi tools/make_tpm_probe.py tools/make_usb_image.py
 	python3 tools/make_tpm_probe.py

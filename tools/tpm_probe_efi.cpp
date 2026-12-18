@@ -4,6 +4,18 @@
 #include <stdint.h>
 #include "src/arch/tpm_capability.h"
 #include "src/arch/tpm_handoff.h"
+#include "src/arch/tpm_replay.h"
+extern "C" int mbedtls_sha1(const uint8_t*,size_t,uint8_t*);
+extern "C" int mbedtls_sha256(const uint8_t*,size_t,uint8_t*,int);
+extern "C" void* memcpy(void* d,const void* s,size_t n){
+    for(size_t i=0;i<n;++i)((volatile uint8_t*)d)[i]=((const uint8_t*)s)[i];
+    return d;
+}
+extern "C" void* memset(void* d,int v,size_t n){
+    for(size_t i=0;i<n;++i)((volatile uint8_t*)d)[i]=v;
+    return d;
+}
+extern "C" void mbedtls_platform_zeroize(void* d,size_t n){memset(d,0,n);}
 
 namespace {
 using Status=uint64_t;
@@ -21,7 +33,8 @@ struct Capability {
 static_assert(offsetof(Capability,supported)==8&&offsetof(Capability,active)==32&&sizeof(Capability)==36);
 struct Tcg2 {
     Status (*capability)(Tcg2*,Capability*);
-    void *log,*extend;
+    Status (*log)(Tcg2*,uint32_t,uint64_t*,uint64_t*,uint8_t*);
+    void *extend;
     Status (*submit)(Tcg2*,uint32_t,uint8_t*,uint32_t,uint8_t*);
     Status (*active_banks)(Tcg2*,uint32_t*);
     void* set_banks; // Presence only. Never call the bank-change operation.
@@ -31,7 +44,8 @@ static_assert(offsetof(Tcg2,active_banks)==32&&offsetof(Tcg2,last_change)==48);
 // UEFI 2.x table prefixes, with unused function pointers skipped.
 struct Boot {
     uint8_t header[24];
-    void* before_pool[5];
+    void* before_map[4];
+    Status (*map)(uint64_t*,void*,uint64_t*,uint64_t*,uint32_t*);
     Status (*pool)(uint32_t,uint64_t,void**);
     Status (*release)(void*);
     void* events[2];
@@ -65,15 +79,43 @@ struct System {
 static_assert(offsetof(System,boot)==96&&offsetof(Boot,locate)==320);
 static_assert(offsetof(Runtime,get)==72&&offsetof(Tcg2,submit)==24);
 
-const char* secure_boot(Runtime* rt){
+tpm_handoff::Secure secure_boot(Runtime* rt){
     Guid global{0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0,0xe0,0x98,3,0x2b,0x8c}};
     uint64_t n=1;
     uint8_t active=0;
     if(!rt||!rt->get||rt->get(u"SecureBoot",&global,nullptr,&n,&active)||n!=1||active>1)
-        return "unknown";
-    return active?"enabled":"disabled";
+        return tpm_handoff::unknown;
+    return active?tpm_handoff::enabled:tpm_handoff::disabled;
+}
+static tpm_handoff::Replay replay(Boot* b,Tcg2* t,uint32_t formats,unsigned alg,const uint8_t* expected){
+    using namespace tpm_handoff;
+    unsigned format=(formats&2)?2:(alg==4?formats&1:0);
+    uint64_t first=0,last=0;
+    uint8_t cut=0;
+    if(!format||!t->log||t->log(t,format,&first,&last,&cut)||!first)return unchecked;
+    if(cut)return truncated;
+    if(last<=first||last-first>=0x400000)return malformed;
+    // GetEventLog supplies the final record's start. Bound that record
+    // by the containing firmware allocation and a hard maximum.
+    static uint64_t descriptors[8192];
+    uint64_t bytes=sizeof(descriptors),key=0,stride=0;
+    uint32_t version=0;
+    if(b->map(&bytes,descriptors,&key,&stride,&version)||bytes>sizeof(descriptors)||
+       stride<40||stride%8||bytes%stride)return unchecked;
+    for(unsigned i=0;i<bytes;i+=stride){
+        auto d=descriptors+i/8;
+        if(first<d[1]||d[3]>0x100000000ULL||last-d[1]>=d[3]*4096)continue;
+        uint64_t len=d[3]*4096-(first-d[1]);
+        if(len>0x400000)len=0x400000;
+        return tpm_replay::verify({(const uint8_t*)first,(unsigned)len},last-first,format==1,
+            alg,expected,[alg](const uint8_t* data,unsigned n,uint8_t* out){
+                return !(alg==4?mbedtls_sha1(data,n,out):mbedtls_sha256(data,n,out,0));
+            });
+    }
+    return malformed;
 }
 struct Report {
+    tpm_handoff::Replay replay_state=tpm_handoff::unchecked;
     tpm_handoff::Result result=tpm_handoff::unavailable;
     tpm_capability::Banks banks{};
     Capability firmware{};
@@ -123,6 +165,7 @@ const char* check(Boot* boot,Report& report){
     else{
         report.selection=read_status(bank);
         report.result=bank==Bank::sha256?tpm_handoff::sha256:tpm_handoff::sha1;
+        report.replay_state=replay(boot,tpm,fw.logs,unsigned(bank),reply+30);
     }
     return status;
 }
@@ -149,7 +192,7 @@ void list(Output* out,const char* title,uint32_t bits){
 // load and authenticate the child according to its normal image policy.
 struct Loaded {uint32_t revision;void *parent,*system,*device;};
 static_assert(offsetof(Loaded,device)==24&&offsetof(Boot,load)==200);
-static Status launch(void* image,Boot* b){
+static Status load_child(void* image,Boot* b,void** child){
     Guid loaded{0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
     Guid path{0x09576e91,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
     void *info=nullptr,*raw=nullptr;
@@ -178,13 +221,18 @@ static Status launch(void* image,Boot* b){
     dst[n]=4;dst[n+1]=4;dst[n+2]=size;dst[n+3]=0;
     for(unsigned i=0;i<sizeof(file);++i)dst[n+4+i]=((const uint8_t*)file)[i];
     for(unsigned i=0;i<4;++i)dst[n+size+i]=src[n+i];
-    void* child=nullptr;
-    rc=b->load(0,image,buffer,nullptr,0,&child);
+    rc=b->load(0,image,buffer,nullptr,0,child);
     b->release(buffer);
-    return rc?rc:b->start(child,nullptr,nullptr);
+    return rc;
 }
 extern "C" Status efi_main(void* image,System* system){
     auto* b=system->boot;
+    void* child=nullptr;
+    auto rc=load_child(image,b,&child);
+    if(rc){
+        print(system->output,"WyzarOS: firmware refused or failed to load LIMINE.EFI\r\n");
+        return rc;
+    }
     Report report;
     check(b,report);
     auto key=tpm_handoff::id;
@@ -193,11 +241,13 @@ extern "C" Status efi_main(void* image,System* system){
     if(!b->pool(6,sizeof(tpm_handoff::Record),&data)){ // EfiRuntimeServicesData
         tpm_handoff::Record record;
         record.result=report.result;
+        record.replay=report.replay_state;
+        record.secure=secure_boot(system->runtime);
         *(tpm_handoff::Record*)data=record;
         installed=!b->install(&key,data);
         if(!installed)b->release(data);
     }
-    auto rc=launch(image,b);
+    rc=b->start(child,nullptr,nullptr);
     if(installed&&!b->install(&key,nullptr))b->release(data);
     if(rc)print(system->output,"WyzarOS: could not start EFI/BOOT/LIMINE.EFI\r\n");
     return rc;
@@ -207,7 +257,7 @@ extern "C" Status efi_main(void*,System* system){
     if(!system||!system->boot||!system->output)return 1ull<<63|2;
     auto* out=system->output;
     print(out,"\r\nWyzarOS   /   Firmware check\r\n\r\nSecure Boot: ");
-    print(out,secure_boot(system->runtime));
+    print(out,tpm_handoff::secure_name(secure_boot(system->runtime)));
     print(out,"\r\nTPM2 capabilities: ");
     Report report;
     print(out,check(system->boot,report));
@@ -223,6 +273,7 @@ extern "C" Status efi_main(void*,System* system){
         print(out,"\r\nBank change interface: ");print(out,report.change);
         print(out,"\r\nPrevious bank request: ");print(out,report.prior);
         print(out,"\r\nBoot PCR check: ");print(out,report.selection);
+        print(out,"\r\nEvent log: ");print(out,tpm_handoff::replay_name(report.replay_state));
         print(out,"\r\nRead-only check. No bank change requested.");
     }else print(out,"\r\nUEFI bank list unavailable");
     print(out,"\r\n\r\nCheck complete. Press a key to return to firmware.\r\n");

@@ -15,6 +15,8 @@
 
 namespace wifi {
 static const char* tpm_probe="unprobed transport";
+static const char* boot_security="unknown";
+static const char* boot_replay="unavailable";
 static tpm_inventory::Interface tpm_interface=tpm_inventory::absent;
 static bool disabled=false;
 namespace fw=net::iwl8265::fw;
@@ -124,6 +126,8 @@ __attribute__((noinline)) static void publish_report(){
     append("Wyzar Wi-Fi bring-up v1\nRegister values are a boot snapshot; connection fields update at checkpoints.\n");
     append("TPM2 interface: ");append(tpm_inventory::name(tpm_interface));append(" (credentials in RAM only)\n");
     append("TPM2 capabilities: ");append(tpm_probe);append("\n");
+    append("Secure Boot: ");append(boot_security);append("\n");
+    append("UEFI event log: ");append(boot_replay);append("\n");
     if(!found)append("Controller: no Intel 8265 PCI candidate found.\n");
     else{
         append("Controller: Intel Dual Band Wireless-AC 8265\nPCI\\VEN_");hex(selected.vendor_id,4);append("&DEV_");hex(selected.device_id,4);

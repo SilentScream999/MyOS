@@ -1,6 +1,5 @@
 """Disposable Secure Boot test. Never use these keys or images on real hardware."""
 from contextlib import ExitStack
-from hashlib import blake2b
 import json
 from pathlib import Path
 import re
@@ -17,7 +16,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from make_usb_image import Fat16Image, START, SECTOR, BOOT_SECTORS
 
 OVMF = Path('/usr/share/OVMF')
-EFI = 'EFI/BOOT/BOOTX64.EFI'
+from secure_boot import EFI, CHILD, sign, boot_files
 
 
 def provision(tmp):
@@ -29,34 +28,6 @@ def provision(tmp):
     sp.run(['virt-fw-vars', '-i', OVMF / 'OVMF_VARS_4M.fd', '-o', tmp / 'vars.fd',
             '--set-pk', owner, cert, '--add-kek', owner, cert,
             '--add-db', owner, cert, '--sb', '--no-microsoft'], check=True)
-
-
-def sign(tmp, binary):
-    signed = tmp / 'signed.efi'
-    cert = tmp / 'test.pem'
-    sp.run(['sbsign', '--key', tmp / 'test.key', '--cert', cert,
-            '--output', signed, binary], check=True)
-    sp.run(['sbverify', '--cert', cert, signed], check=True)
-    return signed.read_bytes()
-
-
-def boot_files(tmp):
-    files = {'boot/wyzar': (ROOT / 'wyzar').read_bytes(),
-             'boot/initrd.tar': (ROOT / 'initrd.tar').read_bytes(),
-             'boot/init.elf': (ROOT / 'build/init.elf').read_bytes()}
-    config = ['timeout: 0', 'editor_enabled: no', 'hash_mismatch_panic: yes',
-              'serial: yes', '/WyzarOS', '    protocol: limine']
-    for path, data in files.items():
-        field = 'path' if path == 'boot/wyzar' else 'module_path'
-        config.append(f'    {field}: boot():/{path}#{blake2b(data).hexdigest()}')
-    files['limine.conf'] = ('\n'.join(config) + '\n').encode('ascii')
-    loader = tmp / 'loader.efi'
-    shutil.copyfile(ROOT / 'limine/BOOTX64.EFI', loader)
-    sp.run(['cc', '-O2', ROOT / 'limine/limine.c', '-o', tmp / 'limine'], check=True)
-    sp.run([tmp / 'limine', 'enroll-config', loader,
-            blake2b(files['limine.conf']).hexdigest()], check=True)
-    files[EFI] = sign(tmp, loader)
-    return files
 
 
 def disk(path, files, tamper=None):
@@ -130,6 +101,9 @@ def check(tmp, files, case, tamper=None):
                     if b'Secure Boot: enabled' not in log or b'passed, SHA-256 bank active' not in log:
                         raise AssertionError('Expected Secure Boot and an active SHA-256 PCR bank')
                     break
+            elif case == 'unsigned child':
+                if b'firmware refused or failed to load LIMINE.EFI' in log:
+                    break
             elif case == 'unsigned':
                 if b'Security Violation' in log and b'Check complete' not in log:
                     break
@@ -137,6 +111,8 @@ def check(tmp, files, case, tamper=None):
                 error = qmp(vm, 'human-monitor-command',
                             **{'command-line': f'memsave 0x{address:x} 65536 "{root}/kernel.log"'})
                 if not error and b'[wm] Shell task started inside WM frame.' in (root / 'kernel.log').read_bytes():
+                    klog = (root / 'kernel.log').read_bytes()
+                    assert b'[boot] Secure Boot and UEFI event log\nenabled\nPCRs 0/4/7 match' in klog, klog[klog.find(b'[boot] Secure Boot'):][:180]
                     break
             elif tamper == 'limine.conf':
                 if b'PANIC: !!! CHECKSUM MISMATCH FOR CONFIG FILE' in log and b'System halted' in log:
@@ -154,9 +130,10 @@ if __name__ == '__main__':
         tmp = Path(temp)
         provision(tmp)
         probe = ROOT / 'build/tpmcheck.efi'
-        check(tmp, {EFI: sign(tmp, probe)}, 'probe')
+        check(tmp, {EFI: sign(tmp, probe, tmp / 'test.key', tmp / 'test.pem')}, 'probe')
         check(tmp, {EFI: probe.read_bytes()}, 'unsigned')
-        files = boot_files(tmp)
+        files = boot_files(tmp, tmp / 'test.key', tmp / 'test.pem')
+        check(tmp, {**files, CHILD: (ROOT / 'limine/BOOTX64.EFI').read_bytes()}, 'unsigned child')
         check(tmp, files, 'OS')
         for path in ('limine.conf', 'boot/wyzar', 'boot/initrd.tar', 'boot/init.elf'):
             check(tmp, files, 'tampered ' + path, path)

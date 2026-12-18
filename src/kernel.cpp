@@ -833,7 +833,7 @@ static volatile struct limine_efi_memmap_request efi_map_req = {
     .id = LIMINE_EFI_MEMMAP_REQUEST, .revision = 0
 };
 
-static const char* boot_tpm_report(){
+static const char* boot_tpm_report(tpm_handoff::Record& record){
     auto* m=efi_map_req.response;
     if(!efi_st_req.response||!m||!m->memmap||m->desc_size<40||m->desc_size%8||
        m->memmap_size>0x100000||m->memmap_size%m->desc_size)return nullptr;
@@ -850,7 +850,7 @@ static const char* boot_tpm_report(){
                 return ptr==UACPI_MAP_FAILED?nullptr:ptr;
             }
             return nullptr;
-        });
+        },&record);
 }
 
 __attribute__((used, section(".limine_requests")))
@@ -2167,7 +2167,13 @@ extern "C" void kmain(void) {
     boot_splash_stage("[boot] Discovering PCI through ACPI (XSDT/RSDT)...");
     auto* tpm_table=find_acpi_table("TPM2");
     wifi::tpm_interface=tpm_inventory::inspect((const uint8_t*)tpm_table,tpm_table?tpm_table->length:0);
-    if(auto* report=boot_tpm_report()){
+    tpm_handoff::Record boot_record;
+    if(auto* report=boot_tpm_report(boot_record)){
+        wifi::boot_security=tpm_handoff::secure_name(boot_record.secure);
+        wifi::boot_replay=tpm_handoff::replay_name(boot_record.replay);
+        print((char*)"[boot] Secure Boot and UEFI event log");
+        print((char*)wifi::boot_security);
+        print((char*)wifi::boot_replay);
         wifi::tpm_probe=report;
         print((char*)"[boot] TPM handoff");
         print((char*)report);

@@ -3,7 +3,39 @@
 #include <cstring>
 #include "src/arch/tpm_capability.h"
 #include "src/arch/tpm_handoff.h"
+#include "src/arch/tpm_replay.h"
 using namespace tpm_capability;
+static void test_replay(bool legacy){
+    using namespace tpm_handoff;
+    uint8_t log[512]{},expected[102]{};
+    unsigned pos=0,last=0,width=legacy?20:32;
+    auto put=[&](unsigned v,unsigned n=4){
+        for(unsigned i=0;i<n;++i)log[pos++]=uint8_t(v>>(8*i));
+    };
+    if(!legacy){
+        put(0);put(3);pos+=20;put(33);
+        memcpy(log+pos,"Spec ID Event03",16);pos+=24;
+        put(1);put(11,2);put(32,2);put(0,1);
+    }
+    for(unsigned i=0;i<3;++i){
+        last=pos;
+        put(i==0?0:i==1?4:7);put(1);
+        if(!legacy){put(1);put(11,2);}
+        expected[i*(width+2)]=log[pos]=i+1;
+        pos+=width;put(0);
+    }
+    // Check framing and PCR ordering independently of the hash implementation.
+    auto verify=[&](unsigned n){
+        return tpm_replay::verify({log,n},last,legacy,legacy?4:11,expected,
+            [](auto in,unsigned len,auto out){memcpy(out,in+len/2,len/2);return true;});
+    };
+    assert(verify(pos)==matched);
+    for(unsigned i=0;i<pos;++i)assert(verify(i)==malformed);
+    log[pos-4-width]^=1;
+    assert(verify(pos)==mismatch);
+    log[pos-1]=255;
+    assert(verify(pos)==malformed);
+}
 static void test_handoff(){
     using namespace tpm_handoff;
     Table system{0x5453595320494249ULL,{},1,0x2000};
@@ -21,7 +53,7 @@ static void test_handoff(){
     report.result=failed;assert(strstr(query_report(),"failed"));
     report.result=sha1;assert(strstr(query_report(),"SHA-1 compatibility"));
     report.result=sha256;assert(strstr(query_report(),"SHA-256"));
-    report.version=2;assert(!query_report());report.version=1;
+    report.version=1;assert(!query_report());report.version=2;
     report.size--;assert(!query_report());report.size++;
     report.magic++;assert(!query_report());report.magic--;
     entry.address++;assert(!query_report());entry.address--;
@@ -67,6 +99,8 @@ struct Controller {
     }
 };
 int main(){
+    test_replay(true);
+    test_replay(false);
     test_handoff();
     // SHA-1 active, SHA-256 present but unallocated, SHA-384 active.
     uint8_t reply[]={128,1,0,0,0,37,0,0,0,0,0,0,0,0,5,0,0,0,3,

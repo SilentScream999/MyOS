@@ -200,6 +200,34 @@ boot and credential release design before automatic unlock can be enabled.
 Run `python3 tests/qemu_tpm_probe_test.py` with OVMF and swtpm to exercise
 USB boot with no TPM, TIS and CRB.
 
+### Measured boot and Secure Boot
+
+The USB stage loads Limine through firmware before reading the TPM. It
+replays the selected bank's event digests for PCRs 0, 4 and 7 and compares
+all three results with TPM2_PCR_Read. It supports TCG 2 crypto-agile logs
+and legacy SHA-1 logs. The standalone diagnostic covers its own boot only.
+The E470 has confirmed PCR readability. Replay on the laptop still needs
+hardware testing.
+
+`net wifi` reports Secure Boot and UEFI event log status independently.
+A match only shows consistency with the TPM at that point. It does not
+authenticate event descriptions or establish an approved baseline.
+Missing, malformed, truncated or mismatching logs never count as a match.
+The check is diagnostic and leaves credentials in RAM.
+
+For a separate signed image, run `make all` then use the following in WSL
+with a dedicated signing key outside the repository. The corresponding
+certificate must already be trusted for firmware to accept both stages.
+
+```sh
+python3 tools/make_usb_image.py --output wyzar-signed.img \
+    --sign-key /external/boot.key --sign-cert /external/boot.pem
+```
+
+Use a new output name for each build. The ordinary USB target is unsigned.
+Neither builder enrolls keys or changes firmware. Never use the test
+keys on hardware.
+
 ### Secure Boot test in QEMU
 
 Run `make test-secure-boot` from the project root in WSL. In addition to
@@ -215,7 +243,9 @@ active SHA-256 PCR bank. The unsigned diagnostic must be rejected.
 The test embeds a digest of the generated configuration into a copy of
 Limine before signing it. The configuration disables editing and pins the
 kernel, initrd and init executable with [Limine file hashes](https://github.com/Limine-Bootloader/Limine/blob/v11.1.0/CONFIG.md).
-The intact image must reach the WyzarOS shell. Four separate boots change
+Both the USB stage and Limine are signed. An unsigned child must be rejected.
+The intact image must reach the WyzarOS shell with Secure Boot enabled and
+matching PCRs. Four separate boots change
 one byte in the configuration or one of those three files. A timeout
 fails the test. Each case requires an explicit integrity rejection.
 
@@ -252,7 +282,7 @@ on the same partition. No PCR values, credentials or firmware variables
 are saved. Limine passes the system table and EFI memory map to the
 kernel. The kernel accepts the report only from runtime data and displays
 it in the boot log and `net wifi` with a `UEFI:` prefix. This result
-describes the probe before Limine starts. Later boot measurements can
+describes the probe after Limine loads and before it executes. Later boot measurements can
 change the PCR values. This unsigned USB path is separate from the signed
 QEMU experiment. Keep firmware settings unchanged.
 
@@ -271,8 +301,8 @@ capabilities lines. Both probes prefer SHA-256 when PCRs 0, 4 and 7 are
 allocated together, otherwise they accept SHA-1 with the same coverage.
 They verify the returned selection and digest lengths without printing
 values. A read error ends the check without trying a weaker bank.
-This checks readability only. WyzarOS does not yet verify the measured
-boot log or extend the chosen PCR bank. The current boot path has no
+The ACPI fallback checks readability only. The UEFI probe also replays
+the event log as described above. The current boot path has no
 verified policy covering the kernel,
 initrd, modules and credential consumers. Before saving credentials, verify
 those measurements, bind release to the approved boot chain, and test

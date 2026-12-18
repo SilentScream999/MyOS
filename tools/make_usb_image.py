@@ -284,6 +284,8 @@ def write_partition(destination, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path('wyzar-usb.img'))
+    parser.add_argument('--sign-key', type=Path, help='External UEFI signing private key')
+    parser.add_argument('--sign-cert', type=Path, help='Matching firmware-trusted certificate')
     parser.add_argument('--root-mib', type=int, help='Root capacity for new/fresh images (default 256 MiB)')
     parser.add_argument('--debug', action='store_true', help='Fixed 256 MiB root; skip automatic first-boot setup')
     parser.add_argument('--e470-sleep', action='store_true', help='Add diagnostic E470 entries; supported S3 platforms are selected automatically in normal boot')
@@ -294,6 +296,13 @@ def main():
     if args.debug and args.root_mib not in (None, 256):
         parser.error('--debug uses a fixed 256 MiB root')
     root = Path(__file__).resolve().parent.parent
+    if bool(args.sign_key) != bool(args.sign_cert):
+        parser.error('Supply both --sign-key and --sign-cert')
+    if args.sign_key:
+        if args.e470_sleep or args.output.exists() or args.output.resolve() == root / 'wyzar-usb.img':
+            parser.error('Use a new, separate output path and the standard boot entry for signing')
+        if args.sign_key.resolve().is_relative_to(root):
+            parser.error('Keep the private key outside the source tree and image inputs')
     files = {
         'EFI/BOOT/BOOTX64.EFI': 'build/wyzarboot.efi',
         'EFI/BOOT/LIMINE.EFI': 'limine/BOOTX64.EFI',
@@ -303,8 +312,12 @@ def main():
         'boot/init.elf': 'build/init.elf',
     }
     boot = Fat16Image(BOOT_SECTORS, 'WYZARBOOT', START)
+    if args.sign_key:
+        from secure_boot import boot_files
+        with tempfile.TemporaryDirectory() as tmp:
+            files = boot_files(Path(tmp), args.sign_key.resolve(), args.sign_cert.resolve())
     for target, source in files.items():
-        data = (root / source).read_bytes()
+        data = source if args.sign_key else (root / source).read_bytes()
         if target == 'limine.conf' and args.e470_sleep:
             config = data.decode().replace('\r\n', '\n').replace('timeout: 0', 'timeout: 8').replace('quiet: yes', 'quiet: no')
             entry = config[config.index('/WyzarOS\n'):]
