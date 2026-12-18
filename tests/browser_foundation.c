@@ -5,6 +5,7 @@
 #include <string.h>
 #include "user/browser/engine.h"
 #include "user/browser/channel.h"
+#include "user/browser/network.h"
 extern volatile unsigned browser_probe_result;
 #define CHECK(x) do {browser_probe_result=0x80010000u|__LINE__;if(!(x))return __LINE__;} while(0)
 
@@ -69,6 +70,19 @@ static int frame_exchange(void){
     return 0;
 }
 int foundation_probe(void){
+    char req[512];
+    const HttpsTransport* net=&browser_network;
+    unsigned len=net->request(req,sizeof(req),"/a","example.org",8443,1);
+    CHECK(len<sizeof(req)&&len==strlen(req)&&strstr(req,"Host: example.org:8443\r\n"));
+    CHECK(strstr(req,"Accept-Encoding: gzip\r\n")&&strstr(req,"image/webp"));
+    CHECK(net->request(req,8,"/","host",443,0)==8);
+    const char fixed[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n";
+    const char chunks[]="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    CHECK(net->headers(fixed,sizeof(fixed)-1,200,0,1,10));
+    CHECK(!net->headers(fixed,sizeof(fixed)-1,200,0,1,11));
+    CHECK(!net->headers(fixed,sizeof(fixed)-1,302,0,1,10));
+    CHECK(net->headers(chunks,sizeof(chunks)-1,200,1,0,0));
+    CHECK(!net->headers(chunks,sizeof(chunks)-1,200,0,1,10));
     int count=0;
     GListStore* store=g_list_store_new(G_TYPE_INPUT_STREAM);
     CHECK(store);

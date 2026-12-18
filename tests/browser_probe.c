@@ -104,6 +104,35 @@ static void media(void){
     CHECK(!browser_png(&image,png,44)&&!image.pixels);
     CHECK(browser_png(&image,png,sizeof(png))&&image.width==1&&image.height==1);
     CHECK(query(image.pixels)==1&&image.pixels[0]==0xffff1234u);
+    // One gray 8x8 JPEG block with zero DC and EOB. Both Huffman tables
+    // have just one symbol. The lossless WebP fixture has alpha 128.
+    unsigned char jpeg[]={
+        255,216,255,219,0,67,0,[71]=255,192,0,11,8,0,8,0,8,1,1,17,0,
+        255,196,0,38,0,1,[106]=16,1,[124]=255,218,0,8,1,1,0,0,63,0,63,255,217
+    };
+    memset(jpeg+7,1,64);
+    const unsigned char webp[]={82,73,70,70,30,0,0,0,87,69,66,80,86,80,56,76,17,0,0,0,
+        47,1,64,0,16,7,80,137,254,151,166,128,129,136,232,127,0,0};
+    CHECK(!browser_jpeg(&image,jpeg,sizeof(jpeg)-1)&&image.width==1);
+    CHECK(browser_jpeg(&image,jpeg,sizeof(jpeg))&&image.width==8&&image.height==8);
+    CHECK(query(image.pixels)==1&&image.pixels[63]==0xff808080u);
+    jpeg[76]=jpeg[78]=8;
+    CHECK(!browser_jpeg(&image,jpeg,sizeof(jpeg))&&image.width==8);
+    CHECK(!browser_webp(&image,webp,22)&&image.width==8);
+    CHECK(browser_webp(&image,webp,sizeof(webp))&&image.width==2&&image.height==2);
+    CHECK(query(image.pixels)==1&&image.pixels[3]==0x80ff1234u);
+    const unsigned char lossy[]={82,73,70,70,62,0,0,0,87,69,66,80,86,80,56,32,50,0,0,0,
+        208,1,0,157,1,42,2,0,2,0,1,0,28,37,160,2,116,186,1,248,0,3,176,0,254,240,133,15,255,
+        83,143,201,199,228,227,250,251,127,250,20,63,161,67,250,20,63,250,46,0,0};
+    CHECK(browser_webp(&image,lossy,sizeof(lossy))&&image.width==2&&image.height==2);
+    CHECK(query(image.pixels)==1&&(image.pixels[0]>>24)==255);
+    CHECK(((image.pixels[0]>>16)&255)>200&&(image.pixels[0]&255)<40);
+    unsigned char oversized[sizeof(webp)];
+    memcpy(oversized,webp,sizeof(webp));
+    oversized[21]=255;
+    oversized[22]=255;
+    oversized[23]=255;
+    CHECK(!browser_webp(&image,oversized,sizeof(oversized))&&image.width==2);
     browser_drop_image(&image);
     CHECK(query((void*)VM_BASE)<0);
 }

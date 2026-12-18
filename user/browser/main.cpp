@@ -3,6 +3,7 @@
 #include "document.h"
 #include "engine.h"
 #include "media.h"
+#include "network.h"
 #ifndef BROWSER_ROOTS_HEADER
 #define BROWSER_ROOTS_HEADER "build/tls/roots.h"
 #endif
@@ -144,10 +145,14 @@ void finish(){
             native_copy(t.current().url,sizeof(t.current().url),finalUrl);
         }
         browser_drop_image(&t.image);
-        if(transfer.response.media==native_https::Response::Png){
+        if(transfer.response.image()){
             t.doc.clear();
-            if(browser_png(&t.image,page,size))t.note("HTTPS  /  PNG image");
-            else t.note("Cannot display this PNG. Limit is one megapixel.",true);
+            using Response=native_https::Response;
+            auto media=transfer.response.media;
+            auto decode=media==Response::Png?browser_png:media==Response::Jpeg?browser_jpeg:browser_webp;
+            if(decode(&t.image,page,size))
+                t.note(media==Response::Png?"HTTPS  /  PNG image":media==Response::Jpeg?"HTTPS  /  JPEG image":"HTTPS  /  WebP image");
+            else t.note("Cannot display this image. Limit is one megapixel. Animation is unsupported.",true);
         }else if(!t.doc.load(page,size,transfer.response.media==native_https::Response::Text)){
             t.doc.clear();t.note("Unable to parse the page.",true);
         }else if(!t.doc.used)t.note("No readable text found. This site may need JavaScript.",true);
@@ -382,6 +387,7 @@ extern "C" void _start(){
     browser_runtime_init();
     typography=browser_text_init();
     transfer.reader_formats=true;
+    transfer.transport=&browser_network;
     transfer.page_write=browser_page_write;
     win=native_call(200,(uint64_t)"Browser",65,50,900,604);
     if(!win||win==UINT64_MAX){native_call(60,1);for(;;){}}

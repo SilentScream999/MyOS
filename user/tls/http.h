@@ -95,7 +95,9 @@ inline bool resolve(const Url& base,const char* ref,char (&out)[2049]){
     return true;
 }
 struct Response {
-    enum Media {Missing,Html,Text,Png,Other};
+    enum Media {Missing,Html,Text,Png,Jpeg,WebP,Other};
+    bool image()const{return media==Png||media==Jpeg||media==WebP;}
+    int (*validate)(const char*,unsigned,unsigned,int,int,uint64_t)=nullptr;
     bool allow_gzip=false,gzip=false;
     Media media=Missing;
     enum State {Headers,Fixed,UntilClose,ChunkSize,ChunkData,ChunkEnd,Trailers,Done,Failed};
@@ -119,7 +121,8 @@ struct Response {
             const char* value=header+first;unsigned n=last-first;
             if(equal(header+at,colon-at,"content-type")){
                 unsigned k=0;while(k<n&&value[k]!=';'&&value[k]!=' '&&value[k]!='\t')++k;
-                media=media!=Missing?Other:equal(value,k,"text/html")?Html:equal(value,k,"text/plain")?Text:equal(value,k,"image/png")?Png:Other;
+                media=media!=Missing?Other:equal(value,k,"text/html")?Html:equal(value,k,"text/plain")?Text:equal(value,k,"image/png")?Png:
+                    equal(value,k,"image/jpeg")?Jpeg:equal(value,k,"image/webp")?WebP:Other;
             }else if(equal(header+at,colon-at,"content-length")){
                 if(known_length||!n)return fail("Invalid or repeated Content-Length");known_length=true;uint64_t size=0;
                 for(unsigned i=0;i<n;++i){if(value[i]<'0'||value[i]>'9'||size>(DownloadLimit-(value[i]-'0'))/10)return fail("Invalid or excessive Content-Length");size=size*10+value[i]-'0';}
@@ -137,6 +140,8 @@ struct Response {
             at=end+2;
         }
         if(transfer&&known_length)return fail("Ambiguous HTTP body framing");
+        if(validate&&!validate(header,header_used,status,transfer,known_length,content_length))
+            return fail("HTTP response header mismatch");
         redirect=status==301||status==302||status==303||status==307||status==308;
         if(redirect){if(!located)return fail("Redirect has no Location");state=Done;return true;}
         if(status!=200)return fail("Server returned an unsuccessful HTTP status");

@@ -21,10 +21,10 @@ int main(){
     for(const char* bad:blocked)
         assert(!native_https::resolve(base,bad,out));
     const char* types[]={"text/html; charset=UTF-8","TEXT/PLAIN","application/octet-stream",
-                         "text/html\r\nContent-Type: text/plain","image/png"};
+                         "text/html\r\nContent-Type: text/plain","image/png","image/jpeg; x=1","IMAGE/WEBP","image/jpg"};
     using R=native_https::Response;
-    R::Media expected[]={R::Html,R::Text,R::Other,R::Other,R::Png};
-    for(int i=0;i<5;++i){
+    R::Media expected[]={R::Html,R::Text,R::Other,R::Other,R::Png,R::Jpeg,R::WebP,R::Other};
+    for(int i=0;i<8;++i){
         R r;char msg[256];
         int n=snprintf(msg,sizeof(msg),"HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: 1\r\n\r\nz",types[i]);
         for(int j=0;j<n;++j)assert(r.feed((unsigned char*)msg+j,1,[](auto,size_t){return true;}));

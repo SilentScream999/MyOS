@@ -114,7 +114,7 @@ def main():
         if result>=1000:
             raise AssertionError(f'Probe failed on tests/browser_glib_probe.c line {result-1000}')
         assert result==1, f'Probe failed on tests/browser_probe.c line {result} (0 means timeout)'
-        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG, SQLite, GLib, HarfBuzz, FreeType, GObject, GIO, ICU and IPC')
+        print('PASS: mappings, workers, C++ lifetime, sockets, gzip, PNG/JPEG/WebP, SQLite, GLib, HarfBuzz, FreeType, GObject, GIO, libsoup headers, ICU, IPC and surface handoff')
     finally:
         try:
             q.capture('browser/runtime-end')

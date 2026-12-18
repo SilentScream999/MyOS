@@ -5,6 +5,7 @@
 #include "src/core/network_abi.h"
 #include "user/tls/client.h"
 #include "user/tls/http.h"
+#include "user/tls/transport.h"
 #include "user/tls/crypto_config.h"
 
 namespace native_https {
@@ -18,29 +19,33 @@ struct Download {
     unsigned char buffer[4096]{};int tls_error=0;uint32_t verify_flags=0;
     char* page=nullptr;
     int (*page_write)(char*,size_t,size_t,const unsigned char*,size_t)=nullptr;
+    const HttpsTransport* transport=nullptr;
+    void* stream=nullptr;
     size_t capacity=0;
     bool reader_formats=false;
     bool readable()const{
         return response.media==Response::Html||response.media==Response::Text||
-               (reader_formats&&response.media==Response::Png);
+               (reader_formats&&response.image());
     }
     bool active()const{return stage>=Dns&&stage<=Body;}
     void note(const char* text){native_copy(message,sizeof(message),text);}
     static int64_t net(unsigned action,void* p=nullptr,unsigned n=0){return (int64_t)native_call(SYS_NETWORK,action,(uint64_t)p,n);}
     static int send(void* context,const unsigned char* data,size_t size){
-        auto* self=(Download*)context;int result=native_socket_send(self->socket,data,(unsigned)(size>4096?4096:size));
+        auto* self=(Download*)context;unsigned n=size>4096?4096:size;
+        int result=self->stream?self->transport->send(self->stream,data,n):native_socket_send(self->socket,data,n);
         return result==WSOCK_AGAIN?MBEDTLS_ERR_SSL_WANT_WRITE:result<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:result;
     }
     static int receive(void* context,unsigned char* data,size_t size){
-        auto* self=(Download*)context;int result=native_socket_recv(self->socket,data,(unsigned)(size>4096?4096:size));
+        auto* self=(Download*)context;unsigned n=size>4096?4096:size;
+        int result=self->stream?self->transport->receive(self->stream,data,n):native_socket_recv(self->socket,data,n);
         return result==WSOCK_AGAIN?MBEDTLS_ERR_SSL_WANT_READ:result<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:result;
     }
-    void disconnect(){tls.close();if(socket){native_socket_close(socket);socket=0;}if(dns_owned){net(NET_CANCEL);dns_owned=false;}}
+    void disconnect(){tls.close();if(stream){transport->detach(stream);stream=nullptr;}if(socket){native_socket_close(socket);socket=0;}if(dns_owned){net(NET_CANCEL);dns_owned=false;}}
     void cleanup(){disconnect();if(file>=0){sys_close(file);file=-1;}if(partial[0]){sys_unlink(partial);partial[0]=0;}}
     bool fail(const char* reason){tls_error=tls.error;verify_flags=tls.verify_flags;cleanup();stage=Error;note(reason);return false;}
     void cancel(){if(active()){cleanup();stage=Cancelled;note("Download cancelled.");}}
     bool route(){
-        response={};response.allow_gzip=page&&reader_formats;sent=request_bytes=0;progress=now;
+        response={};if(transport)response.validate=transport->headers;response.allow_gzip=page&&reader_formats;sent=request_bytes=0;progress=now;
         if(url.literal)return connect();
         NetworkRequest query{};query.length=(uint16_t)native_length(url.host);memcpy(query.data,url.host,query.length);
         int64_t result=net(NET_RESOLVE,&query,sizeof(query));
@@ -49,7 +54,7 @@ struct Download {
     }
     bool connect(){
         int64_t fd=native_socket_open(WSOCK_STREAM);if(fd<=0)return fail("Could not create a network socket.");socket=(uint32_t)fd;
-        int result=native_socket_connect(socket,url.address,url.port);
+        int result=transport?transport->connect(&stream,socket,url.address,url.port):native_socket_connect(socket,url.address,url.port);
         if(result!=0&&result!=WSOCK_IN_PROGRESS)return fail("Connection failed. Check the address and network.");
         stage=Connecting;progress=now;note("Connecting...");return true;
     }
@@ -135,7 +140,7 @@ struct Download {
             if(result<0){fail(tls_message(result));return;}stage=Handshake;progress=now;note("Verifying the secure connection...");return;
         }
         if(stage==Handshake){int result=tls.handshake();if(result<0){fail(tls_message(result));return;}if(result)return;
-            request_bytes=(unsigned)(url.port==443?
+            request_bytes=transport?transport->request(request,sizeof(request),url.target,url.host,url.port,response.allow_gzip):(unsigned)(url.port==443?
                 wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept-Encoding: %s\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host,response.allow_gzip?"gzip":"identity"):
                 wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept-Encoding: %s\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host,(unsigned)url.port,response.allow_gzip?"gzip":"identity"));
             if(request_bytes>=sizeof(request)){fail("HTTP request is too long.");return;}stage=Request;progress=now;note("Requesting file...");return;

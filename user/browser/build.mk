@@ -35,3 +35,5 @@ test-browser: $(XML_HOST)
 include user/browser/probe.mk
 include user/browser/engine.mk
 include user/browser/foundation.mk
+
+include user/browser/network.mk

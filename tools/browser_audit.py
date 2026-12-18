@@ -10,9 +10,9 @@ groups = {
     'Native': ['stdint.h','stdlib.h','libxml/HTMLparser.h','user/native_socket.h','user/browser/ipc.h'],
     'POSIX': ['pthread.h','sys/mman.h','sys/socket.h','poll.h','unistd.h'],
     'C++ (GNU headers)': ['string','vector','atomic','mutex','thread','condition_variable'],
-    'GLib and IO': ['glib.h','glib-object.h','gio/gio.h','libsoup/soup.h','sqlite3.h'],
+    'GLib and IO': ['glib.h','glib-object.h','gio/gio.h','libsoup/soup-headers.h','sqlite3.h'],
     'Text': ['ft2build.h','hb.h','unicode/utypes.h','unicode/ubidi.h','unicode/ustring.h'],
-    'Graphics': ['epoxy/gl.h','xkbcommon/xkbcommon.h','jpeglib.h','png.h','webp/decode.h','zlib.h'],
+    'Graphics': ['epoxy/gl.h','xkbcommon/xkbcommon.h','stb/stb_image.h','png.h','webp/decode.h','zlib.h'],
     'Media': ['gst/gst.h'],
 }
 missing = []
@@ -24,10 +24,11 @@ for group, headers in groups.items():
                  ['-target','x86_64-elf','-nostdlibinc','-Iuser/browser/sdk',
                   '-Iuser/browser/freestanding','-Iuser/tls/libc','-Ithird_party/libxml2/include',
                   '-Ithird_party/sqlite','-Ithird_party/zlib','-Ithird_party/libpng'])
-        if header in ('glib.h','glib-object.h','gio/gio.h','ft2build.h','hb.h') or header.startswith('unicode/'):
+        if header in ('glib.h','glib-object.h','gio/gio.h','ft2build.h','hb.h') or header.startswith(('unicode/','libsoup/','webp/','stb/')):
             # Native ports use GNU declarations. Require the actual vendored
             # include path before allowing the compiler's standard headers.
-            paths = ['third_party/glib','third_party/glib/glib','third_party/glib/gmodule',
+            paths = ['third_party','third_party/libsoup','third_party/libwebp/src',
+                     'third_party/glib','third_party/glib/glib','third_party/glib/gmodule',
                      'third_party/freetype/include','third_party/harfbuzz/src','third_party/icu/source/common']
             if not any((root/path/header).exists() for path in paths):
                 absent.append(header)

@@ -50,9 +50,9 @@ A bare hostname defaults to HTTPS. Click a reader link to follow it.
 Each of five tabs keeps a parsed document and up to 16 navigation entries
 in memory. Back and Forward fetch again. One request can be active across
 the tabs. Starting another cancels the previous request. The reader accepts
-200 HTML, plain text and standalone PNG responses with identity or gzip
+200 HTML, plain text and standalone PNG, JPEG and static WebP responses with identity or gzip
 encoding. Both transferred and decompressed bodies are capped at 512 KiB.
-PNG decoding permits up to 1,048,576 pixels and 4096 per dimension.
+Each image decoder permits up to 1,048,576 pixels and 4096 per dimension.
 The reader limits displayed text to 192 KiB, link storage to 96 KiB,
 runs to 4096 and layout fragments to 8192. Page text uses UTF-8 and
 the bundled Selawik face. Missing glyphs use the font's replacement
@@ -64,8 +64,8 @@ There is no browser-specific sandbox or account sign-in support.
 
 ## Runtime and mappings
 
-Browser 0.4 still requires package ABI 42. Applications using the new IPC
-syscall should declare ABI 43. The private mapping syscall reserves
+Browser 0.5 requires package ABI 42. Applications using IPC messages
+should declare ABI 43 and those using surface handoff need ABI 44. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
 round up to 4 KiB. Pages start zeroed. The kernel requires NX and allows
@@ -99,7 +99,7 @@ The host VM test injects low-memory failures and checks rollback, isolation
 and ownership cleanup. The runtime target builds a separate read-only ISO,
 starts a ring-3 probe in QEMU, and reads its result from guest memory.
 The probe tests page permissions and reuse, joins, mutex contention,
-thread-local values, timers, gzip bounds and corruption, PNG pixels,
+thread-local values, timers, gzip bounds and corruption, PNG, JPEG and WebP pixels,
 SQLite rollback, nonblocking UDP, GLib event delivery, normalization,
 combining marks and clipped antialiased pixels. The probe never ships
 in the USB image.
@@ -117,6 +117,9 @@ tokens 3 through 15 for context wakeups. Native sockets start at 16.
 | --- | --- |
 | [zlib](../third_party/zlib/WYZAR.md) | In-memory deflate and inflate. The browser enables gzip for page requests. File downloads still request identity encoding. |
 | [libpng](../third_party/libpng/WYZAR.md) | Fixed-point, memory-only decoder. The browser protects completed image buffers read-only and releases them on navigation or tab close. |
+| [stb_image](../third_party/stb/README.md) | JPEG-only memory decoder. The browser checks dimensions before decoding and converts RGB into the same BGRA layout as PNG. |
+| [libwebp](../third_party/libwebp/WYZAR.md) | Static lossless and lossy WebP decoding into bounded BGRA pages. |
+| [libsoup](../third_party/libsoup/WYZAR.md) | Request header construction and response validation for HTTP/1.x. |
 | [SQLite](../third_party/sqlite/WYZAR.md) | Single-threaded, memory-only VFS exercised in the probe. Disk paths, dynamic extensions and WAL are disabled. Browser history is still tab-local. |
 | [GLib](../third_party/glib/WYZAR.md) | Selected core APIs for strings, Unicode, collections, threads, queues, timers and main contexts. The browser dispatches each active HTTPS step through an idle source on a private context. |
 | [GObject and GIO](../third_party/glib/WYZAR.md) | Types, object lifetime, signals, list models, cancellation and memory streams. The reader writes HTTPS bodies through a fixed-capacity GMemoryOutputStream. |
@@ -131,8 +134,19 @@ Some APIs declared by upstream headers have no implementation in this build.
 The probe checks GObject signal delivery, list-store ownership, asynchronous
 memory reads, GCancellable polling and the page stream's bounds. The GTask
 pool manager uses the default main context. Unix signal sources, GIO file
-and socket backends, D-Bus, module loading and general subprocess support
-are outside this port.
+backends, D-Bus, module loading and general subprocess support are outside
+this port.
+
+### HTTPS transport
+
+The browser resolves names with Wyzar DNS and uses GInetAddress and
+GInetSocketAddress to construct an IPv4 TCP endpoint. Nonblocking
+GInputStream and GOutputStream subclasses carry mbedTLS traffic. Download
+owns and polls the socket, handles redirects and checks the clock, host
+and certificate chain. libsoup builds the request headers. Before a body
+or redirect is accepted, the existing strict parser and libsoup must agree
+on status, framing and any declared length. The separate download tool
+continues to use its native transport. There is no proxy or HTTP/2 support.
 
 ## Process messaging
 
@@ -141,6 +155,14 @@ two independent queues. Each direction can hold two messages of up to
 2048 bytes each. The kernel validates the sender's relationship to the
 peer and the caller's pages. A short receive leaves the message queued.
 The reader itself remains single-process.
+
+For larger frames the child calls `browser_publish` with a page-aligned,
+dedicated BGRA allocation. The parent calls `browser_acquire` before
+collecting the child, then uses `munmap` when finished. One frame may
+be pending per channel. Physical pages move between processes without a
+pixel copy. Exclusive ownership keeps the producer from writing after
+publication. The guest probe checks a 128 by 97 frame, including page
+padding, read-only delivery and retention across child collection.
 
 Use `browser_spawn` and `browser_ipc` from `user/browser/ipc.h`. The
 optional `browser_channel_source` in `user/browser/channel.h` polls one
@@ -190,10 +212,10 @@ A header check does not establish runtime compatibility.
 | --- | --- |
 | Target runtime | Replace remaining host declarations with a complete target sysroot and extend C++ ABI coverage for the engine. |
 | Threads and mappings | Design preemption, address-space lifetime and TLB invalidation across CPUs before running workers in parallel. Keep JIT disabled. |
-| Process boundaries | Add kernel readiness notifications, handle passing, shared surfaces and crash recovery. The current channels copy small messages. |
+| Process boundaries | Add kernel readiness notifications, handle passing, frame recycling and renderer crash recovery. |
 | Text and data | Add ICU break iteration and collation, fallback fonts and full libxml2. Add SQLite file locking and persistence separately. |
-| Networking | Port the GIO socket and resolver APIs and libsoup 3. Integrate the TLS backend and certificate checks. |
-| Rendering | Port JPEG, WebP, libepoxy and xkbcommon. Evaluate the WPE headless backend and a Wyzar display adapter. Verify buffer presentation and input without depending on a Linux desktop. |
+| Networking | Extend direct GIO streams to GSocket, asynchronous GResolver and SoupSession. Implement GTlsBackend integration for these APIs. |
+| Rendering | Port libepoxy and xkbcommon. Evaluate the WPE headless backend and a Wyzar display adapter. Verify buffer presentation and input without depending on a Linux desktop. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
 A full WPE build and live JavaScript, Gmail and streaming compatibility remain
