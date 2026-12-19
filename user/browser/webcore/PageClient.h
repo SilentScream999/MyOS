@@ -13,6 +13,9 @@ struct Surface {
     NativeBuffer<uint32_t,width*height> pixels;
     Reply info;
     reader::Session worker;
+    uint64_t nextTick;
+    unsigned requests;
+    bool active;
     void clear(reader::Client& client){
         client.retire(worker);
         pixels.reset();
@@ -72,9 +75,10 @@ struct Client {
         refreshing=&s;
         load.view=view;
         native_copy(load.url,sizeof(load.url),url);
-        load.allowActive=0; // No new requests on a viewport update.
+        load.allowActive=s.active;
         stage=Repaint;
-        offset=requests=0;
+        requests=s.requests;
+        offset=0;
         deadline=native_monotonic_ms()+7000;
     }
     void fetch(){
@@ -83,8 +87,15 @@ struct Client {
         stage=Size;
         Url origin,target;
         if(!load.allowActive||message.url[sizeof(message.url)-1]||!origin.parse(load.url)||
-           !target.parse(message.url)||target.port!=origin.port||
-           !equal(target.host,native_length(target.host),origin.host))return;
+           !target.parse(message.url))return;
+        bool same=target.port==origin.port&&equal(target.host,native_length(target.host),origin.host);
+        download.publicOnly=!same;
+#ifdef WYZAR_ASSET_TEST_PORT
+        // Only the temporary test CA and its second fixture listener.
+        if(target.literal && target.address==0x0a000202 && target.port==WYZAR_ASSET_TEST_PORT)
+            download.publicOnly=false;
+#endif
+        if(download.publicOnly && target.port!=443)return;
         download.transport=&browser_resources;
         download.reader_formats=download.subresource=true;
         if(download.begin_page(message.url,asset,sizeof(asset),nullptr,0))stage=Fetch;
@@ -117,6 +128,9 @@ struct Client {
         surface.pixels=next;
         surface.info=reply;
         surface.worker.peer=pid;
+        surface.active=load.allowActive;
+        surface.requests=requests;
+        surface.nextTick=native_monotonic_ms()+200;
         pid=0;
         return 1;
     }
@@ -140,6 +154,13 @@ struct Client {
             case Start: stage=Html;break;
             case Repaint: case Body: case Html: stage=Request;break;
             case Request:
+                if(message.kind==Unchanged&&refreshing){
+                    refreshing->worker.peer=pid;
+                    refreshing->requests=requests;
+                    refreshing->nextTick=native_monotonic_ms()+300;
+                    pid=0;
+                    return 2;
+                }
                 if(message.kind==Paint)stage=Metadata;
                 else if(message.kind<Style||message.kind>Script||++requests>maxResources)return -1;
                 else fetch();

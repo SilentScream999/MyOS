@@ -29,6 +29,7 @@
 #include "CachedResource.h"
 #include "NetworkLoadMetrics.h"
 #include "ResourceError.h"
+#include "ResourceLoaderOptions.h"
 namespace WebCore {
 Vector<uint8_t> encodeGuestPNG(const uint8_t*, int, int, int, bool, bool);
 extern void (*guestLoad)(LocalFrame&, CachedResource&, ResourceRequest&&, const ResourceLoaderOptions&,
@@ -78,7 +79,7 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
     auto type=resource.type();
     Kind kind=type==CachedResource::Type::ImageResource ? WebFrame::Image :
         type==CachedResource::Type::CSSStyleSheet ? WebFrame::Style : Script;
-    if (queued>=maxResources || !request.allowActive || !resourceRequest.url().protocolIs("https"_s)
+    if (options.mode!=FetchOptions::Mode::NoCors || queued>=maxResources || !request.allowActive || !resourceRequest.url().protocolIs("https"_s)
         || resourceRequest.httpMethod()!="GET"_s || (kind==Script && type!=CachedResource::Type::Script)) {
         done(nullptr);
         return;
@@ -141,6 +142,8 @@ bool drain()
 
 bool paint(Document* document, LocalFrameView* view)
 {
+    static uint32_t lastFrame;
+    bool repeat=reply.bytes;
     reply={};
     auto viewport=request.view;
     view->resize(viewport.columns,viewport.rows);
@@ -184,6 +187,16 @@ bool paint(Document* document, LocalFrameView* view)
     cairo_surface_destroy(surface);
     if (!painted) return false;
     reply.version=magic;
+    // Suppress redundant IPC and compression when the visible frame,
+    // links and title are unchanged after a timer tick.
+    auto checksum=crc32(0,reinterpret_cast<const uint8_t*>(&reply),sizeof(reply));
+    checksum=crc32(checksum,reinterpret_cast<const uint8_t*>(pixels),reply.columns*reply.rows*4);
+    if (repeat && lastFrame==checksum) {
+        Message unchanged{Unchanged,{}};
+        reply.bytes=1;
+        return web_transfer(1,&unchanged,sizeof(unchanged));
+    }
+    lastFrame=checksum;
     uLongf size=sizeof(compressed);
     if (compress2(compressed,&size,reinterpret_cast<const uint8_t*>(pixels),reply.columns*reply.rows*4,Z_BEST_SPEED)!=Z_OK)
         return false;
@@ -242,6 +255,14 @@ bool loadPage()
     if (!document->renderView() || frame->view() != view.ptr())
         return false;
     do {
+        // The UI supplies a foreground tick even when the viewport is
+        // stationary. Limit each turn so IPC and navigation can progress.
+        for (unsigned i=0;i<4;++i) {
+            WTF::RunLoop::cycle();
+            if (!drain()) return false;
+        }
+        if (frame->document()!=document.get()) return false;
+        document->serviceRequestAnimationFrameCallbacks();
         if (!request.view.valid() || frame->document()!=document.get() || frame->view()!=view.ptr()
             || !paint(document.get(),view.ptr()))
             return false;

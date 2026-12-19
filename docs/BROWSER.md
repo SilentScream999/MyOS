@@ -482,10 +482,17 @@ behaviors.
   its background through the DOM. Back and Forward repeat the navigation.
 * The session cookie stays out of asset requests. A redirect target and a
   script on a page with a Content Security Policy header receive no requests.
+* A second TLS listener serves a stylesheet, image and classic script
+  without credentials. A repeating timer changes the visible background
+  twice while the mouse and keyboard remain idle. The second update uses
+  requestAnimationFrame.
 
-The temporary trust anchor lives only in the test package. The opt-in
+The temporary trust anchor and second listener exception live only in
+the local test package. The opt-in
 `make test-browser-webcore-public` uses the regular CA bundle to visit
-example.org. Its pixel checks depend on the site's styling. Both tests
+example.org. It checks the body, scrolls to the end and checks for the
+blue link inserted by the site's script. This depends on the live page's
+content and styling. Both tests
 store screenshots under `.storage-test/browser/webcore-*.png`.
 
 The disposable ISOs use 1536 MiB of guest RAM. Only their test kernel
@@ -505,14 +512,20 @@ Policy header. If the header is present it disables scripts and external
 resources together. This conservative behavior does not implement the
 full policy language.
 
-Browser owns HTTPS, history and the cookie jar. It validates the host and
-port against the final document URL before fetching each asset. Asset
+Browser owns HTTPS, history and the cookie jar. It compares each asset
+with the final document origin. Cross-origin embeds require HTTPS port
+443 and a public IPv4 destination checked after resolution. Only WebCore
+no-CORS image, stylesheet and classic script loads are accepted. There is
+no cross-origin fetch API or CORS preflight implementation. Asset
 requests omit cookies, ignore Set-Cookie, reject redirects and require a
 matching media type. Each document can request up to 24 assets in serial.
 The HTML and each asset have a 512 KiB limit. The worker converts bounded
 JPEG and static WebP images to PNG for WebCore's guest image decoder.
 
-The worker stays alive after painting. Resize and scroll requests carry
+The worker stays alive after painting. The visible tab periodically
+requests an event loop turn. RunLoop cycles service timers and newly
+queued loads. The document also services animation frame callbacks. Unchanged frames skip compression and transmission.
+Background tabs pause until selected again. Resize and scroll requests carry
 the current viewport and vertical offset. WebCore lays out the existing
 DOM and paints only the viewport. The UI validates the compressed frame,
 dimensions and up to 64 visible link rectangles. Paints are bounded to
@@ -525,13 +538,14 @@ elements. Closing a tab releases its worker and pixel buffer.
 The test browser uses Wyzar IPC. The separate upstream WebKit link
 includes generated serializers and receivers, message dispatch tables,
 WebFrame and WebPage components. Run `make webkit-webcore-link-report`
-to see unresolved references retained by WebPage::loadRequest. Native
-IPC::Connection transport, shared memory handles, drawing area integration
-and multiple WebProcess services remain unfinished. The normal WPE
+to see unresolved references retained by WebPage::loadRequest. The GLib
+IPC::Connection backend compiles. Native socket and descriptor passing,
+shared memory handles, drawing area integration and multiple WebProcess
+services remain unfinished. The normal WPE
 WebProcess cannot launch yet.
 
-The worker runs bounded initial event loop cycles. Continuous timers,
-asynchronous applications, arbitrary DOM input, cross-origin resources,
+The foreground tick is throttled and does not provide display-rate
+animation. General asynchronous applications, arbitrary DOM input,
 forms and full browser security policy enforcement remain outside this
 test. Use controlled pages without credentials.
 

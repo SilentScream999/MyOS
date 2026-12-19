@@ -59,7 +59,7 @@ struct Download {
         return true;
     }
     size_t capacity=0;
-    bool reader_formats=false,subresource=false;
+    bool reader_formats=false,subresource=false,publicOnly=false;
     bool readable()const{
         if(subresource)return response.media==Response::Css||response.media==Response::Javascript||response.image();
         return response.media==Response::Html||response.media==Response::Text||
@@ -100,6 +100,8 @@ struct Download {
         dns_owned=true;stage=Dns;note("Resolving host...");return true;
     }
     bool connect(){
+        // Check the actual DNS result immediately before opening the socket.
+        if(publicOnly&&!publicAssetAddress(url.address))return fail("Restricted resource address.");
         int result;
         if(transport)result=transport->connect(&stream,&socket,url.address,url.port);
         else{

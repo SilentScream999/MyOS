@@ -166,7 +166,7 @@ make('bmalloc_CopyHeaders', 'bmalloc_CopyPrivateHeaders', 'WTF_CopyHeaders',
 make('-f', 'Source/WebKit/CMakeFiles/WebKit.dir/build.make',
      *['WebKit/DerivedSources/' + name + '.h' for name in (
          'WebPageMessages', 'SharedPreferencesForWebProcess', 'GeneratedSerializers',
-         'WebKitLogDefinitions', 'AutomationProtocolObjects', 'WebDriverBidiProtocolObjects')])
+         'WebAutomationSessionProxyScriptSource', 'WebKitLogDefinitions', 'AutomationProtocolObjects', 'WebDriverBidiProtocolObjects')])
 
 
 def forward(directory, header):
@@ -214,6 +214,7 @@ write(api / 'wpe/WPEEnumTypes.h', enums.encode())
 # units rather than unity files to make missing port dependencies visible.
 units = {
     'WebCore': '''
+        platform/graphics/cairo/ShareableBitmapCairo
         bindings/js/JSDOMGlobalObject dom/DOMImplementation dom/DocumentFragment dom/ContainerNode
         dom/ScriptExecutionContext dom/EventLoop dom/WindowEventLoop dom/EventTarget
         platform/ThreadGlobalData platform/ThreadTimers platform/Timer xml/DOMParser
@@ -278,6 +279,95 @@ units = {
         DerivedSources/GeneratedSerializersSharedWebCoreArgumentCodersAuth
         DerivedSources/WebProcess/WebProcessMessageReceiver
         DerivedSources/WebProcess/WebPage/WebPageMessageReceiver DerivedSources/UIProcess/WebPageProxyMessageReceiver
+        Platform/IPC/glib/ConnectionGLib
+        Shared/API/APIDictionary
+        Shared/API/APIURLRequest
+        Shared/ContextMenuContextData
+        Shared/EditingRange
+        Shared/EditorState
+        Shared/JSHandleInfo
+        Shared/PrintInfo
+        Shared/ScriptTrackingPrivacyFilter
+        Shared/WebContextMenuItemData
+        Shared/WebEvent
+        Shared/WebFoundTextRange
+        Shared/WebKeyboardEvent
+        Shared/WebMouseEvent
+        Shared/WebWheelEvent
+        Shared/WebsiteData/WebsiteData
+        Shared/WebsitePoliciesData
+        WebProcess/Automation/WebAutomationSessionProxy
+        WebProcess/Databases/WebDatabaseProvider
+        WebProcess/GPU/graphics/ImageBufferShareableBitmapBackend
+        WebProcess/InjectedBundle/InjectedBundleHitTestResult
+        WebProcess/Inspector/BackendResourceDataStore
+        WebProcess/Inspector/FrameNetworkAgentProxy
+        WebProcess/Inspector/PageAgentProxy
+        WebProcess/Inspector/RemoteWebInspectorUI
+        WebProcess/Inspector/UIProcessForwardingFrontendChannel
+        WebProcess/Inspector/WebInspectorBackendClient
+        WebProcess/Inspector/WebInspectorUI
+        WebProcess/Model/WebModelPlayerProvider
+        WebProcess/Network/NetworkProcessConnection
+        WebProcess/Network/WebLoaderStrategy
+        WebProcess/Network/WebSocketProvider
+        WebProcess/Notifications/NotificationPermissionRequestManager
+        WebProcess/Notifications/WebNotificationManager
+        WebProcess/Plugins/WebPluginInfoProvider
+        WebProcess/Storage/WebSWContextManagerConnection
+        WebProcess/Storage/WebServiceWorkerProvider
+        WebProcess/Storage/WebSharedWorkerContextManagerConnection
+        WebProcess/Storage/WebSharedWorkerProvider
+        WebProcess/UserContent/SharedMemoryJSBuffer
+        WebProcess/WebCoreSupport/RemoteWebLockRegistry
+        WebProcess/WebCoreSupport/WebChromeClient
+        WebProcess/WebCoreSupport/WebCryptoClient
+        WebProcess/WebCoreSupport/WebDiagnosticLoggingClient
+        WebProcess/WebCoreSupport/WebDocumentSyncClient
+        WebProcess/WebCoreSupport/WebGeolocationClient
+        WebProcess/WebCoreSupport/WebLocalFrameLoaderClient
+        WebProcess/WebCoreSupport/WebMessagePortChannelProvider
+        WebProcess/WebCoreSupport/WebNotificationClient
+        WebProcess/WebCoreSupport/WebPerformanceLoggingClient
+        WebProcess/WebCoreSupport/WebPlatformStrategies
+        WebProcess/WebCoreSupport/WebPopupMenu
+        WebProcess/WebCoreSupport/WebProgressTrackerClient
+        WebProcess/WebCoreSupport/WebRemoteFrameClient
+        WebProcess/WebCoreSupport/WebResourceLoadObserver
+        WebProcess/WebCoreSupport/WebSpeechRecognitionConnection
+        WebProcess/WebCoreSupport/WebStorageConnection
+        WebProcess/WebPage/PageBanner
+        WebProcess/WebPage/VisitedLinkTableController
+        WebProcess/WebPage/WebBackForwardListProxy
+        WebProcess/WebPage/WebCookieJar
+        WebProcess/WebPage/WebHistoryItemClient
+        WebProcess/WebPage/WebPageTesting
+        WebProcess/WebPage/WebUndoStep
+        WebProcess/WebStorage/WebStorageNamespaceProvider
+        Shared/DebuggableInfoData
+        Shared/SharedStringHashTableReadOnly
+        Shared/WebPopupItem
+        WebProcess/Automation/WebAutomationDOMWindowObserver
+        WebProcess/Cache/WebCacheStorageProvider
+        WebProcess/Databases/IndexedDB/WebIDBConnectionToServer
+        WebProcess/InjectedBundle/DOM/InjectedBundleNodeHandle
+        WebProcess/Network/WebResourceLoader
+        WebProcess/Network/WebSocketChannel
+        WebProcess/Network/WebSocketChannelManager
+        WebProcess/Network/WebTransportSession
+        WebProcess/Storage/WebSWClientConnection
+        WebProcess/Storage/WebSharedWorkerObjectConnection
+        WebProcess/WebCoreSupport/WebBroadcastChannelRegistry
+        WebProcess/WebCoreSupport/WebFileSystemStorageConnection
+        WebProcess/WebCoreSupport/WebFrameLoaderClient
+        WebProcess/WebCoreSupport/WebPasteboardOverrides
+        WebProcess/WebCoreSupport/WebSearchPopupMenu
+        WebProcess/WebCoreSupport/WebWorkerClient
+        WebProcess/WebPage/WebCookieCache
+        WebProcess/WebStorage/StorageAreaMap
+        WebProcess/WebStorage/StorageNamespaceImpl
+        DerivedSources/WebPageUpdatePreferences
+        DerivedSources/AutomationProtocolObjects
         Platform/IPC/Connection Platform/IPC/MessageSender
         Platform/IPC/MessageReceiverMap Platform/IPC/MessageReceiveQueueMap Platform/IPC/MessageLog
         Platform/IPC/TransferString Platform/IPC/FormDataReference Shared/glib/ArgumentCodersGLib
@@ -331,6 +421,11 @@ for kind, paths in units.items():
         wrapper = obj / 'SharedCairo.cpp'
         write(wrapper, ('#include "config.h"\n' + f'#include "{PORT}/FontIPC.h"\n#include "{shared}"\n').encode())
         sources.append(wrapper)
+        network = build / 'WebKit/DerivedSources/GeneratedSerializersNetworkProcess.cpp'
+        wrapper = obj / 'NetworkSoup.cpp'
+        write(wrapper, ('#include "config.h"\n' + f'#include "{PORT}/ProxyIPC.h"\n#include "{network}"\n').encode())
+        sources.append(wrapper)
+        sources.append(PORT / 'WebPageWyzar.cpp')
     for path in sources:
         target = path.stem + '.o'
         if target in objects:
@@ -339,6 +434,10 @@ for kind, paths in units.items():
         if kind == "WebCore":
             core_objects.append(target)
         test_includes = ' -iquote ' + shlex.quote(str(ROOT)) if path.parent == ROOT / 'tests' else ''
+        if kind == 'WebKit':
+            for directory in ('WebKit/WebProcess/WebCoreSupport/soup', 'WebCore/platform/network',
+                              'WebKit/WebProcess/InjectedBundle/API/glib'):
+                test_includes += ' -iquote ' + shlex.quote(str(source / directory))
         rules.extend([f'all: {target}', f'{target}: {path} {kind}.flags',
                       '\t@echo Compiling $@',
                       f'\t@{command}{test_includes} -MD -MP -c "$<" -o "$@"'])

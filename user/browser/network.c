@@ -143,10 +143,16 @@ static int response(const char* host,uint16_t port,const char* path,const char* 
 static int resource_response(const char* host,uint16_t port,const char* path,const char* raw,unsigned n){
     return check_response(host,port,path,raw,n,1);
 }
+// Asset loads run after the SoupSession callback has finished. Its
+// session tick no longer drives the GResolver task at that point.
+static int resource_resolved(void* lookup,uint32_t* address){
+    g_main_context_iteration(NULL,FALSE);
+    return browser_lookup_result(lookup,address);
+}
 // Resource requests from a sandboxed page never read or mutate the session cookie jar.
 const HttpsTransport browser_resources={
     tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,resource_request,headers,
-    browser_lookup,browser_lookup_result,browser_lookup_close,
+    browser_lookup,resource_resolved,browser_lookup_close,
     browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response
 };
 const HttpsTransport browser_network={

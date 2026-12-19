@@ -4,10 +4,10 @@
 // One navigation per restricted process, x86-64 little endian. No pointers,
 // ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x32504657, width=1440, height=1024, maxLinks=64;
+constexpr unsigned magic=0x33504657, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
 constexpr unsigned maxResource=512*1024, maxResources=24;
-enum Kind : uint32_t { Paint=1, Style, Image, Script };
+enum Kind : uint32_t { Paint=1, Style, Image, Script, Unchanged };
 struct Message {
     uint32_t kind;
     char url[1536];

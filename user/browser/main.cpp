@@ -96,7 +96,7 @@ void repaintWeb(){
     auto& s=t.surface;
     if(owner||web.pid||!s.worker.peer)return;
     auto v=viewport(t.current().scroll);
-    if(v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
+    if((s.active && native_monotonic_ms()>=s.nextTick)||v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
         web.repaint(s,v,t.current().url);
 }
 #endif
@@ -181,6 +181,8 @@ void buildPage(const char* url,unsigned size,bool scripts){
 #ifdef WYZAR_WEBCORE_BROWSER
     if(!scripts){
         int first=historyTarget<0?0:owner->history[historyTarget].scroll;
+        // The TLS engine has one slot. Retire the navigation stream before assets.
+        transfer.evict();
         if(web.start(url,size,viewport(first),!transfer.response.content_policy))transfer.note("Rendering in WebCore...");
         else {owner->note("Cannot start WebCore.",true);owner=nullptr;restore();}
         dirty=true;
@@ -213,12 +215,13 @@ void receivePage(){
         int result=web.pump(page,*surface,client);
         if(!result)return;
         if(surface==&tab().surface){
+            if(result>0)native_copy(tab().doc.title,sizeof(tab().doc.title),surface->info.title);
             if(result<0)tab().note("WebCore stopped. Reload to retry.",true);
             else if(unsigned(tab().current().scroll)==web.load.view.scroll)
                 tab().current().scroll=surface->info.scroll;
         }
         web.close(client);
-        dirty=true;
+        if(result!=2)dirty=true;
         return;
     }
     if(web.pid){
@@ -238,7 +241,7 @@ void receivePage(){
             t.discardSource();t.doc.clear();
             native_copy(t.doc.title,sizeof(t.doc.title),t.surface.info.title);
             t.current().scroll=t.surface.info.scroll;
-            t.note(web.load.allowActive?"HTTPS  /  WebCore  /  Same-origin resources":"HTTPS  /  WebCore  /  Restricted by policy");
+            t.note(web.load.allowActive?"HTTPS  /  WebCore  /  Cookie-free assets":"HTTPS  /  WebCore  /  Restricted by policy");
         }
         if(&t==&tab()){if(!editing)restore();arrange();}
         dirty=true;

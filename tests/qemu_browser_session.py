@@ -11,7 +11,7 @@ import qemu_browser_test as browser
 from qemu_browser_runtime import make_iso, ROOT
 
 
-def build(directory, worker=None, public=False):
+def build(directory, worker=None, public=False, asset_port=None):
     # Relink a disposable package with an ephemeral trust anchor. Build
     # commands and link order come from the same rules as the release ELF.
     cert, key = directory/'cert.pem', directory/'key.pem'
@@ -30,6 +30,8 @@ def build(directory, worker=None, public=False):
         if worker and 'user/browser/main.cpp' in line and ' -c ' in line:
             args=shlex.split(line)
             args[args.index('-o')+1]=str(directory/'main.o')
+            if not public and asset_port:
+                args.append(f'-DWYZAR_ASSET_TEST_PORT={asset_port}')
             subprocess.run(args+['-DWYZAR_WEBCORE_BROWSER'],cwd=ROOT,check=True)
         if not public and 'user/browser/secure.cpp' in line and ' -c ' in line:
             args=shlex.split(line)

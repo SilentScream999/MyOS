@@ -12,6 +12,11 @@ static bool decode(const std::string& wire,std::string& output,size_t step,bool 
     return response.finish(notify);
 }
 int main(){
+    static_assert(publicAssetAddress(0x08080808) && publicAssetAddress(0xac200001));
+    for(uint32_t ip:{0u,0x0a000202u,0x7f000001u,0xa9fea9feu,0xac100000u,0xac1fffffu,
+                     0xc0a80001u,0x64400001u,0x647fffffu,0xc0000201u,0xc6120001u,
+                     0xc6336401u,0xcb007101u,0xe0000001u,0xffffffffu})
+        assert(!publicAssetAddress(ip));
     Url url;assert(url.parse("https://Example.org:8443/path?q=1#fragment")&&!strcmp(url.host,"example.org")&&!strcmp(url.target,"/path?q=1")&&url.port==8443);
     assert(url.parse("https://example.org?key=1")&&!strcmp(url.target,"/?key=1"));
     assert(url.parse("https://192.0.2.1/")&&url.literal&&url.address==0xc0000201);

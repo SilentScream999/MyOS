@@ -1,5 +1,6 @@
 #include "config.h"
 #include "user/browser/webcore/channel.h"
+#include "user/browser/webcore/ProxyIPC.h"
 #include "WebPageMessages.h"
 #include "WebPageProxyMessages.h"
 #include <wpe/WPEKeyUnicode.h>
@@ -54,6 +55,26 @@ extern "C" unsigned jsc_test_page()
     double measured = 0;
     if (unsigned failure = webcore_measure(1, &measured))
         return failure;
+    using Proxy = WebCore::SoupNetworkProxySettings;
+    Proxy settings(Proxy::Mode::Custom);
+    settings.defaultProxyURL = CString("https://proxy.invalid");
+    settings.ignoreHosts.append(CString("local.invalid"));
+    settings.proxyMap.add(CString("https"), settings.defaultProxyURL);
+    IPC::Encoder record(Scale::name(), pageID);
+    record << settings;
+    auto reader = IPC::Decoder::create(record.span(), { });
+    if (!reader)
+        return 0x214;
+    auto restored = reader->decode<Proxy>();
+    if (!restored || restored->mode != settings.mode || restored->defaultProxyURL != settings.defaultProxyURL
+        || restored->ignoreHosts != settings.ignoreHosts || restored->proxyMap != settings.proxyMap
+        || reader->currentBufferOffset() != record.span().size())
+        return 0x215;
+    IPC::Encoder invalid(Scale::name(), pageID);
+    invalid << static_cast<uint8_t>(255);
+    auto malformed = IPC::Decoder::create(invalid.span(), { });
+    if (!malformed || malformed->decode<Proxy>())
+        return 0x216;
     IPC::Encoder encoder(Scale::name(), pageID);
     Scale(1.25).encode(encoder);
     auto bytes = encoder.span();

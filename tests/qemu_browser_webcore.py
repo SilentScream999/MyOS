@@ -21,7 +21,22 @@ class Site(BaseHTTPRequestHandler):
             self.send_header('Content-Length','0')
             self.end_headers()
             return
-        if self.path=='/theme.css':
+        if self.path=='/timer':
+            origin=f'https://10.0.2.2:{self.server.asset_port}'
+            page=f"""<!doctype html><title>Timer</title>
+<link rel="stylesheet" href="{origin}/theme.css">
+<body><img width="100" height="80" src="{origin}/pixel.png">
+<script src="{origin}/timer.js"></script>""".encode()
+        elif self.path=='/timer.js':
+            mime='text/javascript'
+            page=b"""let n=0; const id=setInterval(()=>{
+                document.title='Tick '+(++n);
+                if(n===3) document.body.style.background='#2a6055';
+                if(n===7) {clearInterval(id); requestAnimationFrame(()=>{
+                    document.body.style.background='#552244';
+                });}
+            },500);"""
+        elif self.path=='/theme.css':
             mime='text/css'
             page=b'body{background:#36538e} @media(min-width:950px){body{background:#894196}}'
         elif self.path=='/change.js':
@@ -82,9 +97,14 @@ def has_public_text(pixels):
 
 
 def main(worker, public):
-    with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(('127.0.0.1',0),Site) as server:
+    with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(('127.0.0.1',0),Site) as server, \
+            ThreadingHTTPServer(('127.0.0.1',0),Site) as assets:
         server.requests=[]
-        context=build(Path(directory),worker,public)
+        assets.requests=[]
+        server.asset_port=assets.server_port
+        context=build(Path(directory),worker,public,assets.server_port)
+        assets.socket=context.wrap_socket(assets.socket,server_side=True)
+        threading.Thread(target=assets.serve_forever,daemon=True).start()
         server.socket=context.wrap_socket(server.socket,server_side=True)
         threading.Thread(target=server.serve_forever,daemon=True).start()
         q=browser.machine('1536M',browser.OUT/'wyzar-webcore')
@@ -96,8 +116,19 @@ def main(worker, public):
                     time.sleep(.6)
                     pixels=browser.shot(q,'webcore-public')
                     if pixels.count(bytes.fromhex('eeeeee'))>180000 and has_public_text(pixels):
-                        print('PASS: public HTTPS example.org')
-                        return
+                        browser.key(q,'end')
+                        for _ in range(35):
+                            time.sleep(.4)
+                            end=browser.shot(q,'webcore-public-end')
+                            # The site inserts its Learn more link via /s.js.
+                            # Only examine the document, excluding desktop and chrome.
+                            blue=sum(1 for y in range(280,625) for x in range(360,670)
+                                     for i in [(1280*y+x)*3]
+                                     if end[i+2]>160 and end[i+2]>end[i]+75)
+                            if blue>80:
+                                print('PASS: public HTTPS example.org and script-created link')
+                                return
+                        raise AssertionError('Public script-created link missing')
                 raise AssertionError('Public page not verified')
             browser.visit(q,f'10.0.2.2:{server.server_port}/')
             first=wait_page(q,'webcore-first','36538e')
@@ -127,17 +158,24 @@ def main(worker, public):
             wait_page(q,'webcore-end','7b3422')
             browser.visit(q,f'10.0.2.2:{server.server_port}/policy')
             wait_page(q,'webcore-policy','416372')
+            browser.visit(q,f'10.0.2.2:{server.server_port}/timer')
+            initial=wait_page(q,'webcore-assets','894196')
+            assert initial.count(bytes.fromhex('ffc341'))>7000
+            wait_page(q,'webcore-tick3','2a6055')
+            wait_page(q,'webcore-tick7','552244')
+            assert sorted(assets.requests)==[('/pixel.png',None),('/theme.css',None),('/timer.js',None)]
             for path,cookie in server.requests:
                 assert path not in ('/blocked.js','/blocked.png')
-                if path not in ('/','/next','/policy'):
+                if path not in ('/','/next','/policy','/timer'):
                     assert cookie is None, path
             assert any(path=='/redirect.png' for path,_ in server.requests)
             assert any(path=='/next' and cookie=='test=private' for path,cookie in server.requests)
             assert sum(path=='/change.js' for path,_ in server.requests)==2
-            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history and policy')
+            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds and JS intervals')
         finally:
             q.close()
             server.shutdown()
+            assets.shutdown()
 
 
 if __name__=='__main__':

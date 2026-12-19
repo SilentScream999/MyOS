@@ -9,6 +9,15 @@ inline char lower(char c){return c>='A'&&c<='Z'?c+32:c;}
 inline bool equal(const char* a,size_t n,const char* b){size_t i=0;while(b[i]){if(i==n||lower(a[i])!=b[i])return false;++i;}return i==n;}
 inline bool copy(char* output,size_t capacity,const char* input,size_t n){if(n>=capacity)return false;for(size_t i=0;i<n;++i)output[i]=input[i];output[n]=0;return true;}
 inline int hex(char c){if(c>='0'&&c<='9')return c-'0';c=lower(c);return c>='a'&&c<='f'?c-'a'+10:-1;}
+// Conservative IPv4 destinations for anonymous third-party embeds.
+constexpr bool publicAssetAddress(uint32_t ip){
+    unsigned a=ip>>24,b=(ip>>16)&255,c=(ip>>8)&255;
+    return a && a!=10 && a!=127 && a<224 && !(a==100 && b>=64 && b<=127)
+        && !(a==169 && b==254) && !(a==172 && b>=16 && b<=31)
+        && !(a==192 && (b==168 || (b==0 && (c==0 || c==2)) || (b==88 && c==99)))
+        && !(a==198 && (b==18 || b==19 || (b==51 && c==100)))
+        && !(a==203 && b==0 && c==113);
+}
 struct Url {
     char host[254]{},target[2049]{};uint16_t port=443;uint32_t address=0;bool literal=false;
     bool parse(const char* input){
