@@ -74,7 +74,7 @@ static unsigned build_request(char* buf,unsigned capacity,const char* target,con
         soup_message_headers_append(h,"Cookie",cookie);
     soup_message_headers_append(h,"Accept-Encoding",gzip?"gzip":"identity");
     if(resource==2)soup_message_headers_append(h,"Origin","null");
-    soup_message_headers_append(h,"Accept",resource==2?"application/json, text/plain":resource?"text/css, text/javascript, application/javascript, image/png, image/jpeg, image/webp, image/svg+xml":"text/html, text/plain, image/png, image/jpeg, image/webp");
+    soup_message_headers_append(h,"Accept",resource==2?"application/json, text/plain, text/css":resource?"text/css, text/javascript, application/javascript, image/png, image/jpeg, image/webp, image/svg+xml":"text/html, text/plain, image/png, image/jpeg, image/webp");
     const char* agent=outgoing?soup_message_headers_get_one(outgoing,"User-Agent"):NULL;
     soup_message_headers_append(h,"User-Agent",agent?agent:"WyzarOS-HTTPS/1");
     SoupMessageHeadersIter iter;

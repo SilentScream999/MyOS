@@ -16,6 +16,24 @@ namespace WebCore {
 
 FontCustomPlatformData::~FontCustomPlatformData() = default;
 
+// The bundled family is implicit in the Cairo port. Its style, size
+// and orientation travel separately in the generated FontMetadata.
+FontPlatformData::IPCData FontPlatformData::toIPCData() const
+{
+    return FontPlatformSerializedData { };
+}
+
+std::optional<FontPlatformData> FontPlatformData::fromIPCData(const FontMetadata& metadata, IPCData&& data)
+{
+    if (!std::holds_alternative<FontPlatformSerializedData>(data)
+        || !(metadata.pointSize>0 && metadata.pointSize<=4096))
+        return std::nullopt;
+    FontPlatformData result(metadata.pointSize,metadata.isSyntheticBold,metadata.isSyntheticOblique,
+        metadata.orientation,metadata.widthVariant,metadata.textRenderingMode);
+    if (!result.scaledFont()) return std::nullopt;
+    return result;
+}
+
 Vector<String> FontCache::systemFontFamilies()
 {
     return { "Selawik"_s };

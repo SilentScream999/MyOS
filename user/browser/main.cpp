@@ -1,4 +1,5 @@
 #include "user/native_tools.h"
+#include "src/gui/window_input.h"
 #include "user/native_platform.h"
 #include "user/tls/download.h"
 #include "content_client.h"
@@ -11,6 +12,11 @@
 
 #ifdef WYZAR_WEBCORE_BROWSER
 #include "webcore/PageClient.h"
+#include "webcore/Profile.h"
+static WebFrame::Profile profile;
+#ifdef WYZAR_ASSET_TEST_PORT
+#include "tests/browser_profile.h"
+#endif
 #endif
 namespace {
 using native_https::Download;
@@ -53,7 +59,12 @@ static Tab* order[limit];
 static int selected,count;
 static Tab& tab(){return *order[selected];}
 static constinit Download transfer;
-static char page[512*1024+1],address[2049],pending[2049];
+#ifdef WYZAR_WEBCORE_BROWSER
+static char page[WebFrame::maxDocument+1];
+#else
+static char page[512*1024+1];
+#endif
+static char address[2049],pending[2049];
 #ifdef WYZAR_WEBCORE_BROWSER
 static constinit WebFrame::Client web{};
 #endif
@@ -89,14 +100,14 @@ int visible(){return view.h-top-bottom;}
 #ifdef WYZAR_WEBCORE_BROWSER
 WebFrame::Viewport viewport(int scroll){
     return {unsigned(view.w)<WebFrame::width?unsigned(view.w):WebFrame::width,
-        unsigned(visible())<WebFrame::height?unsigned(visible()):WebFrame::height,unsigned(scroll),0,0};
+        unsigned(visible())<WebFrame::height?unsigned(visible()):WebFrame::height,unsigned(scroll),0,0,{}};
 }
 void repaintWeb(){
     auto& t=tab();
     auto& s=t.surface;
     if(owner||web.pid||!s.worker.peer)return;
     auto v=viewport(t.current().scroll);
-    if(s.clickX||(s.active && native_monotonic_ms()>=s.nextTick)||v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
+    if(s.clickX||s.keyCount||((s.active||s.info.more) && native_monotonic_ms()>=s.nextTick)||v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
         web.repaint(s,v,t.current().url);
 }
 #endif
@@ -186,7 +197,10 @@ void buildPage(const char* url,unsigned size,bool scripts){
         // Keep the last pixels for display, but close the old worker
         // before granting the replacement its own page heap.
         client.retire(owner->surface.worker);
-        if(web.start(url,size,viewport(first),transfer.response))transfer.note("Rendering in WebCore...");
+        if(web.start(url,size,viewport(first),transfer.response)){
+            if(profile.blocked(url))web.load.allowActive=0;
+            transfer.note("Rendering in WebCore...");
+        }
         else {owner->note("Cannot start WebCore.",true);owner=nullptr;restore();}
         dirty=true;
         return;
@@ -210,6 +224,7 @@ void runInline(){
     owner=&t;restore();hover=keyboardLink=-1;
     buildPage(pending,t.sourceLength,true);
 }
+void navigate(const char* target,int index);
 void receivePage(){
     client.reap();
 #ifdef WYZAR_WEBCORE_BROWSER
@@ -218,6 +233,13 @@ void receivePage(){
         int result=web.pump(page,*surface,client);
         if(!result)return;
         if(surface==&tab().surface){
+            if(result==3){
+                char url[sizeof(web.message.url)];
+                native_copy(url,sizeof(url),web.message.url);
+                web.close(client);
+                navigate(url,-1);
+                return;
+            }
             if(result>0)native_copy(tab().doc.title,sizeof(tab().doc.title),surface->info.title);
             if(result<0)tab().note("WebCore stopped. Reload to retry.",true);
             else if(unsigned(tab().current().scroll)==web.load.view.scroll)
@@ -614,12 +636,50 @@ void render(){
         view.rounded(view.w-154,view.h-24,146,22,6,0xff54437b);
         view.centered_text(view.w-154,view.h-24,146,22,"Run inline JS   Ctrl+J",ink,12);
     }else view.text(view.w-148,view.h-21,"Ctrl+L   URL    Ctrl+T   Tab",muted,0,12);
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(profile.prompt){
+        view.rect(0,top,view.w,visible(),toolbar);
+        view.centered_text(0,top+30,view.w,40,"Open or create encrypted profile",ink,18);
+        view.centered_text(0,top+80,view.w,32,"Enter a random 32-digit hex key. Enter to confirm, Esc to cancel.",muted,14);
+        char mask[33]{};
+        for(unsigned i=0;i<profile.digits;++i)mask[i]='*';
+        view.centered_text(0,top+125,view.w,32,mask,accent,18);
+    }
+#endif
     dirty=(int64_t)native_call(222,win,0)<0;
     if(!dirty)browser_display_present();
 }
 void event(const NativeEvent& e){
     if(e.type==7){done=true;return;}
     if(e.type==8){if(native_accept_resize(win,view)){browser_display_resize(view.w,view.h);arrange();}return;}
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(profile.prompt){
+        if(e.type!=5)return;
+        dirty=true;
+        if(e.key==27)profile.reset();
+        else if(e.key==10||e.key==13){
+            if(profile.open())tab().note("Profile unlocked. Ctrl+Shift+P saves changes.");
+            else {profile.reset();tab().note("Cannot open profile. Check key, clock and storage.",true);}
+        }else if(!(e.mods&5))profile.type(e.key);
+        return;
+    }
+    if(e.type==5&&(e.mods&7)==3&&(e.key=='p'||e.key=='P')){
+        dirty=true;
+        if(owner||web.pid){tab().note("Wait for the page to finish loading.");return;}
+        transfer.evict();
+        if(profile.unlocked){
+            bool ok=profile.save();
+            tab().note(ok?"Profile saved.":"Could not save profile.",!ok);
+        }else if(count==1&&!tab().current().url[0])profile.prompt=true;
+        else tab().note("Open your profile in a fresh browser window.");
+        return;
+    }
+    if(e.type==5&&(e.mods&7)==3&&(e.key=='k'||e.key=='K')&&!owner&&tab().current().url[0]){
+        profile.blocked(tab().current().url,true);
+        reload();
+        return;
+    }
+#endif
     if(e.type==3){int id=pointed(e.x,e.y);if(id!=hover){keyboardLink=-1;hover=id;dirty=true;}return;}
     if(e.type==4){scroll(tab().current().scroll-(int64_t)e.delta*66);return;}
     if(e.type==5){
@@ -637,6 +697,27 @@ void event(const NativeEvent& e){
         if(k==9){nextLink(e.mods&2);return;}
         if(k==27){if(owner==&tab())cancel();restore();hover=keyboardLink=-1;return;}
         if(!editing&&keyboardLink>0&&(k==10||k==13)){activate(keyboardLink,e.mods&1);return;}
+#ifdef WYZAR_WEBCORE_BROWSER
+        auto& s=tab().surface;
+        if(!editing&&!owner&&!(e.mods&4)&&(s.worker.peer||web.refreshing==&s)&&
+           (s.info.textFocus||s.clickX||(web.refreshing==&s&&web.load.view.clickX))){
+            if(e.mods&1){
+                if(k=='a'||k=='A')s.enqueue(3);
+                else if(k=='v'||k=='V'){
+                    char text[65];
+                    auto n=native_clipboard_get(text,sizeof(text));
+                    if(n<=0||n>int(sizeof(s.keys)-s.keyCount))return;
+                    for(int i=0;i<n;++i)if(text[i]<32||text[i]>126)return;
+                    for(int i=0;i<n;++i)s.enqueue(text[i]);
+                }
+                return;
+            }
+            if(k==0x1044||k==0x1043)s.enqueue(k==0x1044?1:2);
+            else if((k>=32&&k<=126)||k==8||k==10||k==13)s.enqueue(k==10?13:k);
+            else if(k==WIN_KEY_PAGE_DOWN||k==WIN_KEY_PAGE_UP)scroll(tab().current().scroll+(k==WIN_KEY_PAGE_DOWN?1:-1)*(visible()-40));
+            return;
+        }
+#endif
         if(editing){
             if(k==10||k==13)submit();
             else if((e.mods&1)&&(k=='v'||k=='V')){
@@ -647,7 +728,8 @@ void event(const NativeEvent& e){
             }else input.key(address,sizeof(address),k,replace,frame,e.mods);
         }else if(k==0x1041)scroll(tab().current().scroll-44);
         else if(k==0x1042)scroll(tab().current().scroll+44);
-        else if(k==' ')scroll(tab().current().scroll+visible()-40);
+        else if(k==' '||k==WIN_KEY_PAGE_DOWN)scroll(tab().current().scroll+visible()-40);
+        else if(k==WIN_KEY_PAGE_UP)scroll(tab().current().scroll-visible()+40);
         else if(k==0x1100)scroll(0);
         else if(k==0x1101)scroll(maxScroll());
         else if(k==8)history(-1);
@@ -720,6 +802,12 @@ extern "C" void wyzar_document_window_loop(){
 #else
 extern "C" void _start(){
     browser_runtime_init();
+#ifdef WYZAR_ASSET_TEST_PORT
+    if(unsigned failure=profileProbe()){
+        native_call(60,100+failure);
+        for(;;){}
+    }
+#endif
     typography=browser_text_init();
     transfer.reader_formats=true;
     transfer.transport=&browser_network;
@@ -783,9 +871,13 @@ extern "C" void _start(){
     for(int i=0;i<count;++i)stopEvents(*order[i]);
     raster_close();
     browser_display_close();
-    browser_session_shutdown();
     transfer.cleanup();
     transfer.evict();
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(profile.unlocked)profile.save();
+    profile.reset();
+#endif
+    browser_session_shutdown();
     browser_page_close();
     browser_text_shutdown();
     browser_runtime_shutdown();

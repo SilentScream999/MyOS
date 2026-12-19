@@ -53,12 +53,37 @@ struct Channel {
     // channel until acquired or the child is reaped.
     uint64_t frames[IPC_MAX_PIXELS/1024];
     uint32_t width,height;
+    // The channel owns either a frame or a resource, never both.
+    uint32_t resourceBytes,resourceTag;
+    template<class IO>
+    int resource(IO& io,bool child,IpcResource* descriptor,bool gone){
+        if(!webCoreWorker||closed[child])return IPC_BAD_PEER;
+        IpcResource r=*descriptor;
+        if(!r.tag||!r.bytes||r.bytes>IPC_RESOURCE_LIMIT)return IPC_INVALID;
+        if(!child){
+            if(gone||closed[1])return IPC_CLOSED;
+            if(resourceBytes||width)return IPC_AGAIN;
+            if(!r.address)return IPC_INVALID;
+            int result=private_vm::control(io,r.address,r.bytes,VM_RELEASE,frames);
+            if(result<0)return result;
+            resourceBytes=r.bytes;
+            resourceTag=r.tag;
+        }else{
+            if(!resourceBytes)return gone||closed[0]?IPC_CLOSED:IPC_AGAIN;
+            if(r.tag!=resourceTag||r.bytes!=resourceBytes)return IPC_INVALID;
+            auto address=private_vm::control(io,0,resourceBytes,VM_READ,frames);
+            if(address<0)return address;
+            descriptor->address=address;
+            resourceBytes=resourceTag=0;
+        }
+        return 0;
+    }
     template<class IO>
     int surface(IO& io,bool child,IpcSurface* descriptor,bool gone){
         if(closed[child])return IPC_BAD_PEER;
         if(child){
             if(gone||closed[0])return IPC_CLOSED;
-            if(width)return IPC_AGAIN;
+            if(width||resourceBytes)return IPC_AGAIN;
             IpcSurface s=*descriptor;
             if(!s.address||!s.width||!s.height||s.width>4096||s.height>4096||
                s.width*s.height>IPC_MAX_PIXELS)return IPC_INVALID;
@@ -77,7 +102,9 @@ struct Channel {
     }
     template<class Drop>
     void discard(Drop drop){
-        for(unsigned i=0;i<(width*height+1023)/1024;++i)drop(frames[i]);
+        unsigned bytes=resourceBytes?resourceBytes:width*height*4;
+        for(unsigned i=0;i<(bytes+4095)/4096;++i)drop(frames[i]);
+        resourceBytes=resourceTag=0;
         width=height=0;
     }
     int transfer(bool child,unsigned op,uint8_t* data,unsigned size,bool peer_gone){

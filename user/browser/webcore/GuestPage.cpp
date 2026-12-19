@@ -43,17 +43,28 @@ extern void (*guestLoad)(LocalFrame&, CachedResource&, ResourceRequest&&, const 
 #include <wtf/RunLoop.h>
 #include <cairo.h>
 extern "C" int web_publish(const uint32_t*, unsigned, unsigned);
+extern "C" int web_resource(void*, unsigned, unsigned);
 extern "C" int web_transfer(unsigned, void*, unsigned);
 #include <zlib.h>
 extern "C" void wyzarInstallStrategies();
 namespace WebKit { void InitializeWebKit2(); }
 
+#include "HTMLInputElement.h"
+#include "HTMLTextAreaElement.h"
+#include "HTMLFormElement.h"
+#include "HTMLNames.h"
+#include "DOMFormData.h"
+#include "FormData.h"
+#include "KeyboardEvent.h"
+#include "EventListener.h"
+#include "SubmitEvent.h"
+#include "EventNames.h"
 using namespace WebCore;
 namespace {
 using namespace WebFrame;
 Load request;
 Reply reply;
-uint8_t html[512*1024], compressed[maxBytes];
+uint8_t html[maxDocument], compressed[maxBytes];
 uint32_t pixels[WebFrame::width*WebFrame::height];
 
 bool asciiCopy(char* dst, size_t capacity, const String& text)
@@ -87,7 +98,10 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
         && options.credentials!=FetchOptions::Credentials::Include;
     Kind kind=dataRequest ? PublicData : type==CachedResource::Type::ImageResource ? WebFrame::Image :
         type==CachedResource::Type::CSSStyleSheet ? WebFrame::Style : Script;
-    if ((!dataRequest && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || (!request.allowActive && (kind==Script || dataRequest)) || !resourceRequest.url().protocolIs("https"_s)
+    if (kind==WebFrame::Style && options.mode==FetchOptions::Mode::Cors
+        && options.credentials!=FetchOptions::Credentials::Include)
+        kind=PublicStyle;
+    if ((!dataRequest && kind!=PublicStyle && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || (!request.allowActive && (kind==Script || dataRequest)) || !resourceRequest.url().protocolIs("https"_s)
         || resourceRequest.httpMethod()!="GET"_s || (kind==Script && type!=CachedResource::Type::Script)) {
         done(nullptr);
         return;
@@ -100,9 +114,11 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
         });
 }
 
+unsigned remaining;
 bool drain()
 {
-    while (consumed<queued) {
+    while (consumed<queued && remaining) {
+        --remaining;
         auto item=WTF::move(pending[consumed++]);
         auto& loader=item.loader;
         if (!loader || loader->reachedTerminalState())
@@ -113,7 +129,7 @@ bool drain()
         auto& length=received.length;
         if (asciiCopy(ask.url,sizeof(ask.url),url.string())) {
             if (!web_transfer(1,&ask,sizeof(ask)) || !web_transfer(0,&received,sizeof(received))
-                || length>sizeof(asset) || !web_transfer(0,asset,length))
+                || length>sizeof(asset) || !(received.descriptor ? web_resource(asset,length,received.descriptor) : web_transfer(0,asset,length)))
                 return false;
         }
         // WebCore's guest decoder consumes PNG. Keep JPEG/WebP parsing
@@ -135,11 +151,11 @@ bool drain()
             loader->didFail(ResourceError("Wyzar"_s,1,url,"Resource unavailable"_s));
             continue;
         }
-        String mime=item.kind==PublicData ? (received.plainText ? "text/plain"_s : "application/json"_s) : item.kind==WebFrame::Image ? (received.svg ? "image/svg+xml"_s : "image/png"_s) : item.kind==WebFrame::Style ? "text/css"_s : "text/javascript"_s;
+        String mime=item.kind==PublicData ? (received.plainText ? "text/plain"_s : "application/json"_s) : item.kind==WebFrame::Image ? (received.svg ? "image/svg+xml"_s : "image/png"_s) : (item.kind==WebFrame::Style || item.kind==PublicStyle) ? "text/css"_s : "text/javascript"_s;
         ResourceResponse response(WTF::move(url),WTF::move(mime),length,"UTF-8"_s);
         response.setHTTPStatusCode(200);
         response.setHTTPHeaderField(HTTPHeaderName::ContentType,response.mimeType());
-        if (item.kind==PublicData)
+        if (item.kind==PublicData || item.kind==PublicStyle)
             response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin,"*"_s);
         auto buffer=SharedBuffer::create(bytes);
         loader->didReceiveResponse(WTF::move(response),[loader,buffer,length] {
@@ -152,11 +168,12 @@ bool drain()
     return true;
 }
 
-bool paint(Document* document, LocalFrameView* view)
+bool paint(Document* document, LocalFrameView* view, bool focused)
 {
     static uint32_t lastFrame;
     bool repeat=reply.bytes;
     reply={};
+    reply.textFocus=focused;
     auto viewport=request.view;
     view->resize(viewport.columns,viewport.rows);
     document->updateLayoutIgnorePendingStylesheets();
@@ -202,6 +219,7 @@ bool paint(Document* document, LocalFrameView* view)
     reply.version=magic;
     // Suppress redundant IPC and compression when the visible frame,
     // links and title are unchanged after a timer tick.
+    reply.more=consumed<queued;
     auto checksum=crc32(0,reinterpret_cast<const uint8_t*>(&reply),sizeof(reply));
     checksum=crc32(checksum,reinterpret_cast<const uint8_t*>(pixels),reply.columns*reply.rows*4);
     if (repeat && lastFrame==checksum) {
@@ -222,6 +240,74 @@ bool paint(Document* document, LocalFrameView* view)
     Message message{Paint,{}};
     return reply.valid() && web_transfer(1,&message,sizeof(message)) &&
         web_transfer(1,&reply,sizeof(reply)) && web_transfer(1,compressed,reply.bytes);
+}
+
+class Submission final : public EventListener {
+public:
+    Submission() : EventListener(CPPEventListenerType) { }
+    RefPtr<SubmitEvent> event;
+    void handleEvent(ScriptExecutionContext&, Event& current) final
+    {
+        if (current.isTrusted()) event=dynamicDowncast<SubmitEvent>(current);
+    }
+};
+
+// Only explicit user actions can request navigation. The broker checks
+// origin and user input independently before starting a top-level GET.
+bool submitSearch(Document& document, HTMLFormControlElement& control, bool button)
+{
+    RefPtr form=control.form();
+    if (!form || !request.allowActive) return false;
+    auto listener=adoptRef(*new Submission);
+    form->addEventListener(eventNames().submitEvent,listener.copyRef());
+    if (button) control.click();
+    else form->submitIfPossible(nullptr);
+    form->removeEventListener(eventNames().submitEvent,listener.get(),{});
+    if (!listener->event || listener->event->defaultPrevented() || !form->isConnected()
+        || form->method()!="get"_s || control.form()!=form.get())
+        return false;
+    if (button && (control.hasAttribute(HTMLNames::formactionAttr) || control.hasAttribute(HTMLNames::formmethodAttr)))
+        return false;
+    auto sensitive=document.querySelector("input[type=password],input[type=file],meta[http-equiv]"_s);
+    if (sensitive.hasException() || sensitive.releaseReturnValue()) return false;
+    URL target {document.url(),form->action()};
+    if (!protocolHostAndPortAreEqual(target,document.url())) return false;
+    auto result=DOMFormData::create(document,form.get(),button ? &control : nullptr);
+    if (result.hasException()) return false;
+    auto data=result.releaseReturnValue();
+    target.setQuery(FormData::create(data.get())->flattenToString());
+    Message message{FormGet,{}};
+    return asciiCopy(message.url,sizeof(message.url),target.string()) && web_transfer(1,&message,sizeof(message));
+}
+
+bool editField(Document& document, HTMLTextFormControlElement& field, uint8_t key)
+{
+    if (!field.isConnected() || field.isDisabledFormControl() || field.hasAttribute(HTMLNames::readonlyAttr))
+        return false;
+    KeyboardEvent::Init init{};
+    init.bubbles=true;
+    init.cancelable=true;
+    init.key=key==13?"Enter"_s:key==8?"Backspace"_s:key==1?"ArrowLeft"_s:key==2?"ArrowRight"_s:String::fromUTF8(std::span<const uint8_t>(&key,1));
+    auto down=KeyboardEvent::create(eventNames().keydownEvent,init);
+    field.dispatchEvent(down);
+    if (!down->defaultPrevented() && field.isConnected()) {
+        unsigned start=field.selectionStart(), end=field.selectionEnd(), size=field.value()->length();
+        if (key==13 && is<HTMLInputElement>(field)) return submitSearch(document,field,false);
+        if (key==3) field.setSelectionRange(0,size);
+        else if (key==1 || key==2) {
+            unsigned at=key==1 ? start-(start==end && start) : end+(start==end && end<size);
+            field.setSelectionRange(at,at);
+        } else if (key!=8 || start || end) {
+            if (key==8 && start==end) --start;
+            String replacement=key==8?emptyString():key==13?String("\n"_s):init.key;
+            int limit=field.maxLength();
+            if ((key==8 || (size-(end-start)<4096 && (limit<0 || size-(end-start)<unsigned(limit))))
+                && !field.setRangeText(replacement,start,end,"end"_s).hasException())
+                field.dispatchInputEvent();
+        }
+    }
+    field.dispatchEvent(KeyboardEvent::create(eventNames().keyupEvent,init));
+    return false;
 }
 
 bool loadPage()
@@ -262,6 +348,7 @@ bool loadPage()
     if (!writer.begin(url))
         return false;
     auto bytes = SharedBuffer::create(std::span<const uint8_t>(html, request.length));
+    remaining=4;
     writer.addData(bytes.get());
     if (!drain()) return false;
     writer.end();
@@ -276,14 +363,30 @@ bool loadPage()
     document->updateLayoutIgnorePendingStylesheets();
     if (!document->renderView() || frame->view() != view.ptr())
         return false;
+    RefPtr<HTMLTextFormControlElement> field;
     do {
+        remaining=4;
         auto input=request.view;
         if (input.clickX && input.clickY && input.clickX<=input.columns && input.clickY<=input.rows) {
             RefPtr target=document->elementFromPoint(input.clickX-1,input.clickY-1);
             while (target && !is<HTMLElement>(*target))
                 target=target->parentElement();
-            if (auto* element=dynamicDowncast<HTMLElement>(target.get()))
-                element->click();
+            field=nullptr;
+            if (auto* element=dynamicDowncast<HTMLElement>(target.get())) {
+                auto* inputElement=dynamicDowncast<HTMLInputElement>(element);
+                if (is<HTMLTextAreaElement>(*element) || (inputElement && (inputElement->isText() || inputElement->isSearchField()))) {
+                    field=dynamicDowncast<HTMLTextFormControlElement>(element);
+                    if (field) field->focus();
+                }
+                auto* button=dynamicDowncast<HTMLFormControlElement>(element);
+                if (button && button->isSubmitButton() && button->form() && !button->isDisabledFormControl()) {
+                    if (submitSearch(*document,*button,true)) return true;
+                } else element->click();
+            }
+        }
+        for (auto key:input.keys) {
+            if (!key || !field) break;
+            if (editField(*document,*field,key)) return true;
         }
         // The UI supplies a foreground tick even when the viewport is
         // stationary. Limit each turn so IPC and navigation can progress.
@@ -294,7 +397,7 @@ bool loadPage()
         if (frame->document()!=document.get()) return false;
         document->serviceRequestAnimationFrameCallbacks();
         if (!request.view.valid() || frame->document()!=document.get() || frame->view()!=view.ptr()
-            || !paint(document.get(),view.ptr()))
+            || !paint(document.get(),view.ptr(),field && field->isConnected()))
             return false;
     } while (web_transfer(0,&request.view,sizeof(request.view)));
     return true;

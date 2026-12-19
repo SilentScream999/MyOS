@@ -34,6 +34,7 @@ static void resized(void* data,uint32_t width,uint32_t height){
 static void displayed(void* data){((Display*)data)->frames++;}
 // Wyzar delivers translated keys, not physical scan codes.
 static const struct {unsigned native; xkb_keysym_t sym;} keys[]={
+    {0x204b,XKB_KEY_Page_Up},{0x204e,XKB_KEY_Page_Down},
     {0x1041,XKB_KEY_Up},{0x1042,XKB_KEY_Down},{0x1043,XKB_KEY_Right},{0x1044,XKB_KEY_Left},
     {0x1100,XKB_KEY_Home},{0x1101,XKB_KEY_End},{8,XKB_KEY_BackSpace},{9,XKB_KEY_Tab},
     {13,XKB_KEY_Return},{10,XKB_KEY_Return},{27,XKB_KEY_Escape},{127,XKB_KEY_Delete}

@@ -17,6 +17,12 @@ int web_publish(const uint32_t* pixels,unsigned width,unsigned height){
 #include <JavaScriptCore/JSContextRef.h>
 extern void browser_runtime_init(void);
 extern unsigned render_web_frame(void);
+int web_resource(void* buffer,unsigned bytes,unsigned tag){
+    IpcResource resource={0,bytes,tag};
+    if(browser_ipc(0,IPC_TAKE_RESOURCE,&resource,sizeof(resource)))return 0;
+    memcpy(buffer,(const void*)resource.address,bytes);
+    return !native_platform_call(SYS_PRIVATE_VM,resource.address,bytes,VM_RELEASE);
+}
 int web_transfer(unsigned send,void* buffer,unsigned bytes){
     unsigned char* data=buffer;
     unsigned wait=1;

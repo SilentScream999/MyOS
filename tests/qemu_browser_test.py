@@ -95,9 +95,9 @@ def visit(q, address):
     key(q, 'ret')
 
 
-def machine(memory='512M', kernel=smoke.ROOT/'wyzar'):
+def machine(memory='512M', kernel=smoke.ROOT/'wyzar', monitor_port=45459):
     rtc = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
-    return smoke.Qemu(storage=not smoke.BOOT_ISO, resolution=(1280,800), monitor_port=45459, memory=memory, kernel=kernel,
+    return smoke.Qemu(storage=not smoke.BOOT_ISO, resolution=(1280,800), monitor_port=monitor_port, memory=memory, kernel=kernel,
         extra_args=('-snapshot','-netdev','user,id=net','-device','rtl8139,netdev=net',
                     '-cpu','max','-smp','4','-rtc','base='+rtc))
 

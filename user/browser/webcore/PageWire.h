@@ -4,14 +4,16 @@
 // One navigation per restricted process, x86-64 little endian. No pointers,
 // ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x36504657, width=1440, height=1024, maxLinks=64;
+constexpr unsigned magic=0x39504657, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
+constexpr unsigned maxDocument=4*1024*1024;
 constexpr unsigned maxResource=512*1024, maxResources=48;
-enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, Unchanged, SurfaceReady };
+enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, Unchanged, SurfaceReady, FormGet };
 struct AssetReply {
     uint32_t length;
     uint32_t plainText;
     uint32_t svg;
+    uint32_t descriptor;
 };
 struct Message {
     uint32_t kind;
@@ -20,6 +22,7 @@ struct Message {
 struct Viewport {
     uint32_t columns, rows, scroll;
     uint16_t clickX, clickY; // One-based. Zero means no input.
+    uint8_t keys[64];
     bool valid() const { return columns && columns<=width && rows && rows<=height && scroll<=0x3fffffff; }
 };
 struct Load {
@@ -35,11 +38,11 @@ struct Link {
 };
 struct Reply {
     uint32_t version, bytes, count, rows;
-    uint32_t columns, scroll, total;
+    uint32_t columns, scroll, total, textFocus, more;
     char title[128];
     Link links[maxLinks];
     bool valid() const {
-        if(version!=magic||!bytes||bytes>maxBytes||count>maxLinks||!rows||rows>height)return false;
+        if(textFocus>1||more>1||version!=magic||!bytes||bytes>maxBytes||count>maxLinks||!rows||rows>height)return false;
         if(!columns||columns>width||total<rows||total>0x3fffffff||scroll>total-rows)return false;
         for(unsigned i=0;i<count;++i){
             const auto& a=links[i];
@@ -50,5 +53,5 @@ struct Reply {
         return !title[127];
     }
 };
-static_assert(sizeof(Load)==2080 && sizeof(Reply)==33436);
+static_assert(sizeof(Load)==2144 && sizeof(Reply)==33444);
 }

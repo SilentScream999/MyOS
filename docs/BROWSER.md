@@ -509,6 +509,12 @@ blue link inserted by the site's script. This depends on the live page's
 content and styling. Both tests
 store screenshots under `.storage-test/browser/webcore-*.png`.
 
+After building the public test package, run
+`python3 tests/qemu_browser_sites.py "$WEBCORE_BUILD"` to capture a live
+Google query, Wikipedia article and GitHub homepage in fresh guests.
+Optional site names are `google`, `wikipedia` and `github`. Review these
+screenshots manually. A redirect page is not a successful search.
+
 The disposable ISOs use 1536 MiB of guest RAM. Only their test kernel
 permits a 64 MiB ELF at `/share/system/webcore-page.elf`. The regular
 kernel retains its 32 MiB limit. The USB image and installed browser
@@ -548,9 +554,17 @@ matching media type. Each document can request up to 48 assets in serial.
 Completed asset requests can extend the initial 45-second timeout up to
 120 seconds overall. The software view requests images eagerly, paints
 synchronously and passes SVG image responses to WebCore.
-The HTML and each asset have a 512 KiB limit. The worker converts bounded
+The WebCore browser accepts up to 4 MiB of HTML after decompression.
+Each asset has a 512 KiB limit. The worker yields between batches of
+four resources for progressive painting. The parent offers each resource
+as a tagged transfer of private pages. The child takes the mapping once,
+copies it into its decoder buffer and releases it. If an offer fails, the
+public build falls back to datagrams. The local fixture requires successful
+page transfers. Anonymous CORS stylesheets require a wildcard response
+and a CSS media type. The worker converts bounded
 JPEG and static WebP images to PNG for WebCore's guest image decoder.
 
+Page Up and Page Down scroll by a viewport with a 40-pixel overlap.
 The worker stays alive after painting. The visible tab periodically
 requests an event loop turn. RunLoop cycles service timers and newly
 queued loads. The document also services animation frame callbacks. Unchanged frames skip compression and transmission.
@@ -568,6 +582,34 @@ use compressed IPC. The UI validates up to 64 visible link rectangles. Paints ar
 1440 by 1024 pixels. Tall pages scroll beyond that buffer. Larger windows
 can leave unused space. Link rectangles are approximate for overlapping
 elements. Closing a tab releases its worker and pixel buffer.
+
+#### Input and private profiles
+
+Click a text input, search field or textarea to type printable ASCII.
+Backspace, left and right arrows, Ctrl+A and short ASCII pastes work
+through the foreground worker. The queue holds 64 bytes. Enter in a
+single-line field and submit buttons can navigate to a same-origin
+HTTPS GET. WebCore runs form validation, the submit event and form data
+serialization. The parent independently checks the gesture and origin.
+Forms are disabled on restricted pages and on documents containing
+password or file inputs or HTTP-equivalent metadata. POST, file upload,
+password entry and input methods remain unsupported.
+
+Profiles are optional. In a fresh WebCore browser window, Ctrl+Shift+P
+opens a masked prompt for a separate random 128-bit key entered as 32
+hex digits. Keep the key outside Wyzar. Losing it loses the profile.
+Ctrl+Shift+K toggles restricted loading for the current origin and reloads
+the page. This blocks scripts, data requests, forms and external assets
+without a matching policy. The profile stores up to 16 origin restrictions
+and the unexpired persistent subset of the 32-cookie jar. Session cookies
+stay in memory. Ctrl+Shift+P saves an unlocked profile. A clean exit also
+attempts to save. The file is `/home/.browser-profile`, authenticated and
+encrypted using PSA AES-GCM with a fresh nonce per write. Remove it after
+closing the browser to forget the profile. Only a persistent writable
+home directory retains the file across reboots. The disposable test uses
+a separate temporary file and checks wrong-key and tamper rejection.
+There is no OS keyring integration, rollback protection, automatic unlock,
+multi-writer coordination, DOM localStorage or IndexedDB support.
 
 #### Remaining integration
 
@@ -588,7 +630,7 @@ WebProcess cannot launch yet.
 
 The foreground tick is throttled and does not provide display-rate
 animation. General asynchronous applications, arbitrary DOM input,
-forms and full browser security policy enforcement remain outside this
+general form submission and full browser security policy enforcement remain outside this
 test. Use controlled pages without credentials.
 
 ### Source-built JavaScriptCore

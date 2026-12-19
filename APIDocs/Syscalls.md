@@ -111,6 +111,17 @@ and the spawned child have access.
   is live and -32 after close or exit. Failed mapping leaves the frame
   pending. Reaping drops any unclaimed frame. Acquired pages survive
   reaping and are reclaimed on parent exit if still mapped.
+- In the disposable WebCore kernel, a parent can send a resource to its
+  restricted WebCore child using `IPC_OFFER_RESOURCE` (9) and the child's
+  PID. Pass an aligned `IpcResource` containing a private page-aligned
+  address, an exact length of 1 to 524288 bytes and a nonzero tag.
+  Success transfers the pages and clears the final page padding.
+- The child calls `IPC_TAKE_RESOURCE` (10) with peer zero, the same length
+  and tag, and a writable descriptor. Success fills in the read-only NX
+  mapping address and consumes the offer. Release with `VM_RELEASE`.
+  A mismatch returns -22 and leaves the offer pending. Resources and
+  frames share one channel slot. A second offer returns -11. Reaping
+  releases unclaimed pages.
 
 `NETWORK` extensions preserve existing structure sizes:
 

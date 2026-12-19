@@ -21,7 +21,20 @@ class Site(BaseHTTPRequestHandler):
             self.send_header('Content-Length','0')
             self.end_headers()
             return
-        if self.path=='/data':
+        if self.path=='/form':
+            page=(f'<!doctype html><link rel="stylesheet" crossorigin="anonymous" '
+                  f'href="https://10.0.2.2:{self.server.asset_port}/form.css"><body>').encode()+b'''
+            <form action="/results"><input type=hidden name=lang value=en>
+            <input name=q style="width:400px;height:110px"></form>
+            <script>document.forms[0].onsubmit=function(event){
+                if(this.elements.q.value==='hi'){
+                    event.preventDefault();
+                    document.body.style.background='#604895';
+                }
+            }</script>'''
+        elif self.path=='/results?lang=en&q=hi+there':
+            page=b'<!doctype html><body style="background:#286735">Found'
+        elif self.path=='/data':
             origin=f'https://10.0.2.2:{self.server.asset_port}'
             page=f"""<!doctype html><style>
             body{{font:24px sans-serif;color:white;padding:24px}}
@@ -44,6 +57,10 @@ class Site(BaseHTTPRequestHandler):
             }}
             verify().catch(()=>document.body.style.background='red');
             </script>""".encode()
+        elif self.path=='/form.css':
+            assert self.headers.get('Origin')=='null' and self.headers.get('Cookie') is None
+            mime='text/css'
+            page=b'body { background:#412599 }'
         elif self.path=='/message.txt':
             mime='text/plain'
             page=b'Hello from Wyzar'
@@ -113,7 +130,7 @@ a{{color:white;display:block;width:250px;background:#502760;padding:20px}}</styl
 <p>Sent by a live HTTPS server.</p><div style="height:2100px"></div>
 <footer style="height:500px;background:#7b3422">End of document</footer>{script}""".encode()
         self.send_response(200)
-        if self.path in ('/open.json','/message.txt'):
+        if self.path in ('/open.json','/message.txt','/form.css'):
             self.send_header('Access-Control-Allow-Origin','*')
         if self.path=='/':
             self.send_header('Set-Cookie','test=private; Secure; Path=/')
@@ -193,6 +210,12 @@ def main(worker, public):
             browser.move_pointer(q,1082,490)
             q.monitor('mouse_button 0')
             wait_page(q,'webcore-resized','894196')
+            for _ in range(7):
+                browser.key(q,'pgdn')
+            wait_page(q,'webcore-page-down','7b3422')
+            for _ in range(7):
+                browser.key(q,'pgup')
+            wait_page(q,'webcore-page-up','894196')
             browser.key(q,'end')
             wait_page(q,'webcore-bottom','7b3422')
             browser.key(q,'home')
@@ -238,14 +261,25 @@ def main(worker, public):
             wait_page(q,'webcore-survived','146155')
             browser.visit(q,f'10.0.2.2:{server.server_port}/policy')
             wait_page(q,'webcore-recovered','416372')
+            browser.visit(q,f'10.0.2.2:{server.server_port}/form')
+            wait_page(q,'webcore-form','412599')
+            browser.click(q,180,205)
+            for key in ['h','a','backspace','i','ret']:
+                browser.key(q,key)
+            wait_page(q,'webcore-prevented','604895')
+            assert not any(path.startswith('/results?') for path,_ in server.requests)
+            for key in ['spc','t','h','e','r','e','ret']:
+                browser.key(q,key)
+            wait_page(q,'webcore-results','286735')
+            assert ('/results?lang=en&q=hi+there','test=private') in server.requests
             for path,cookie in server.requests:
                 assert path not in ('/blocked.js','/blocked.png')
-                if path not in ('/','/next','/policy','/timer','/data','/fault'):
+                if path not in ('/','/next','/policy','/timer','/data','/fault','/form','/results?lang=en&q=hi+there'):
                     assert cookie is None, path
             assert any(path=='/redirect.png' for path,_ in server.requests)
             assert any(path=='/next' and cookie=='test=private' for path,cookie in server.requests)
             assert sum(path=='/change.js' for path,_ in server.requests)==2
-            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds, JS intervals and JSON access control, isolated tab fault and recovery')
+            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds, JS intervals and JSON access control, isolated tab fault and recovery, encrypted profile, edited and cancelled GET forms')
         finally:
             q.close()
             server.shutdown()

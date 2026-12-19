@@ -21,6 +21,11 @@ struct Surface {
     PassivePolicy policy;
     unsigned mappedBytes;
     uint16_t clickX,clickY;
+    uint8_t keys[64];
+    unsigned keyCount;
+    void enqueue(uint8_t k){
+        if(keyCount<sizeof(keys))keys[keyCount++]=k;
+    }
     void clear(reader::Client& client){
         client.retire(worker);
         if(mappedBytes){
@@ -29,6 +34,7 @@ struct Surface {
             mappedBytes=0;
         }else pixels.reset();
         clickX=clickY=0;
+        keyCount=0;
         info={};
     }
     int hit(int x,int y) const {
@@ -69,7 +75,7 @@ struct Client {
     bool start(const char* url,unsigned size,Viewport view,const native_https::Response& response){
         bool active=!response.content_policy;
         policy.capture(response);
-        if(pid||!size||size>512*1024)return false;
+        if(pid||!size||size>maxDocument)return false;
         unsigned slots=0;
         for(auto p:reader::Client::retired)if(!p)++slots;
         if(slots<7)return false;
@@ -97,6 +103,8 @@ struct Client {
         load.view=view;
         load.view.clickX=s.clickX;
         load.view.clickY=s.clickY;
+        for(unsigned i=0;i<s.keyCount;++i)load.view.keys[i]=s.keys[i];
+        s.keyCount=0;
         s.clickX=s.clickY=0;
         native_copy(load.url,sizeof(load.url),url);
         load.allowActive=s.active;
@@ -111,12 +119,14 @@ struct Client {
         using namespace native_https;
         length=0;
         stage=Size;
+        received={};
         Url origin,target;
         if(message.url[sizeof(message.url)-1]||!origin.parse(load.url)||
            !target.parse(message.url))return;
         bool same=target.port==origin.port&&equal(target.host,native_length(target.host),origin.host);
-        if(!load.allowActive && ((message.kind!=Style && message.kind!=Image) ||
-            !policy.permits(message.kind==Style,same,target)))return;
+        bool style=message.kind==Style||message.kind==PublicStyle;
+        if(!load.allowActive && ((!style && message.kind!=Image) ||
+            !policy.permits(style,same,target)))return;
         download.publicOnly=!same;
 #ifdef WYZAR_ASSET_TEST_PORT
         // Only the temporary test CA and its second fixture listener.
@@ -124,9 +134,20 @@ struct Client {
             download.publicOnly=false;
 #endif
         if(download.publicOnly && target.port!=443)return;
-        download.transport=message.kind==PublicData?&browser_public_data:&browser_resources;
+        download.transport=(message.kind==PublicData||message.kind==PublicStyle)?&browser_public_data:&browser_resources;
         download.reader_formats=download.subresource=true;
         if(download.begin_page(message.url,asset,sizeof(asset),nullptr,0))stage=Fetch;
+    }
+    void offer(){
+        received={length,unsigned(length&&download.response.media==native_https::Response::Text),
+            unsigned(length&&download.response.media==native_https::Response::Svg),0};
+        if(!length)return;
+        auto address=native_platform_call(SYS_PRIVATE_VM,0,length,VM_READ|VM_WRITE);
+        if((int64_t)address<=0)return;
+        memcpy((void*)address,asset,length);
+        IpcResource resource{uint64_t(address),length,requests};
+        if(!browser_ipc(pid,IPC_OFFER_RESOURCE,&resource,sizeof(resource)))received.descriptor=requests;
+        else native_platform_call(SYS_PRIVATE_VM,address,length,VM_RELEASE);
     }
     void progress(){
         using namespace native_https;
@@ -140,7 +161,8 @@ struct Client {
         auto& r=download.response;
         if(download.stage!=Download::Complete||(r.content_policy && (message.kind==Script||message.kind==PublicData))||
            (message.kind==PublicData&&(!r.publicRead||(r.media!=Response::Json&&r.media!=Response::Text)))||
-           (message.kind==Style&&r.media!=Response::Css)||
+           (message.kind==PublicStyle&&!r.publicRead)||
+           ((message.kind==Style||message.kind==PublicStyle)&&r.media!=Response::Css)||
            (message.kind==Image&&!r.image()&&r.media!=Response::Svg)||
            (message.kind==Script&&r.media!=Response::Javascript))return;
         length=r.received;
@@ -150,6 +172,7 @@ struct Client {
             if((r.media==Response::Png&&first!=137)||(r.media==Response::Jpeg&&first!=255)||
                 (r.media==Response::WebP&&first!='R'))length=0;
         }
+        offer();
     }
     int present(Surface& surface,reader::Client& client){
         NativeBuffer<uint32_t,width*height> next;
@@ -172,8 +195,10 @@ struct Client {
             ||bytes!=reply.rows*reply.columns*4){next.reset();return -1;}
         // A second click can arrive while the worker paints this frame.
         auto pendingX=surface.clickX, pendingY=surface.clickY;
+        unsigned pendingCount=surface.keyCount;
         surface.clear(client);
         if(refreshing==&surface){
+            surface.keyCount=pendingCount;
             surface.clickX=pendingX;
             surface.clickY=pendingY;
         }
@@ -191,8 +216,14 @@ struct Client {
     int pump(char* html,Surface& surface,reader::Client& client){
         if(native_monotonic_ms()>deadline)return -2;
         for(unsigned budget=0;budget<16;++budget){
-            if(stage==Fetch){progress();return 0;}
-            if(stage==Size)received={length,unsigned(length&&download.response.media==native_https::Response::Text),unsigned(length&&download.response.media==native_https::Response::Svg)};
+            if(stage==Fetch){
+                progress();
+#ifdef WYZAR_ASSET_TEST_PORT
+                if(stage==Size&&length&&!received.descriptor)return -1;
+#endif
+                return 0;
+            }
+
             void* parts[]={&load,html,&message,nullptr,&received,asset,&reply,compressed,&load.view};
             unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(received),length,sizeof(reply),reply.bytes,sizeof(load.view)};
             unsigned left=sizes[stage]-offset;
@@ -209,6 +240,15 @@ struct Client {
             case Start: stage=Html;break;
             case Repaint: case Body: case Html: stage=Request;break;
             case Request:
+                if(message.kind==FormGet && refreshing){
+                    bool gesture=load.view.clickX;
+                    for(auto k:load.view.keys)if(k==13)gesture=true;
+                    native_https::Url from,to;
+                    if(!gesture||!load.allowActive||message.url[sizeof(message.url)-1]||
+                       !from.parse(load.url)||!to.parse(message.url)||from.port!=to.port||
+                       !native_https::equal(to.host,native_length(to.host),from.host))return -1;
+                    return 3;
+                }
                 if(message.kind==Unchanged&&refreshing){
                     refreshing->worker.peer=pid;
                     refreshing->requests=requests;
@@ -217,10 +257,10 @@ struct Client {
                     return 2;
                 }
                 if(message.kind==Paint||message.kind==SurfaceReady)stage=Metadata;
-                else if(message.kind<Style||message.kind>PublicData||++requests>maxResources)return -1;
+                else if(message.kind<Style||message.kind>PublicStyle||++requests>maxResources)return -1;
                 else fetch();
                 break;
-            case Size: stage=length?Body:Request;break;
+            case Size: stage=length&&!received.descriptor?Body:Request;break;
             case Metadata:
                 if(!reply.valid()||reply.columns!=load.view.columns||reply.rows!=load.view.rows)return -1;
                 if(message.kind==SurfaceReady)return present(surface,client);

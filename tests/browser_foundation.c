@@ -234,6 +234,13 @@ int foundation_probe(void){
     CHECK(cookies_get("example.org",443,"/a/b",105,jar,sizeof(jar))&&!strcmp(jar,"id=two; id=one"));
     CHECK(!cookies_get("example.org",8443,"/a",105,jar,sizeof(jar)));
     CHECK(!cookies_get("www.example.org",443,"/a",105,jar,sizeof(jar)));
+    static unsigned char snapshot[COOKIE_SNAPSHOT_BYTES];
+    cookies_export(snapshot,105);
+    CHECK(cookies_import(snapshot,105));
+    CHECK(cookies_get("example.org",443,"/a/b",105,jar,sizeof(jar))&&!strcmp(jar,"id=two"));
+    CHECK(!cookies_get("example.org",443,"/a/b",110,jar,sizeof(jar)));
+    CHECK(!cookies_get("example.org",443,"/ab",105,jar,sizeof(jar)));
+    cookies_store("example.org",443,"/","id=one; Path=/; Secure; HttpOnly",105);
     CHECK(cookies_get("example.org",443,"/ab",105,jar,sizeof(jar))&&!strcmp(jar,"id=one"));
     CHECK(cookies_get("example.org",443,"/a",110,jar,sizeof(jar))&&!strcmp(jar,"id=one"));
     cookies_store("example.org",443,"/a/b","id=; Path=/; Max-Age=0",110);

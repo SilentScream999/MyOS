@@ -142,8 +142,12 @@ void browser_runtime_shutdown(void){
     browser_thread_cleanup();
     __cxa_finalize(NULL);
 }
+void _exit(int status){
+    native_platform_call(60,status,0,0);
+    for(;;){}
+}
 void exit(int status){
     browser_runtime_shutdown();
-    native_platform_call(60,status,0,0);
+    _exit(status);
     for(;;){}
 }

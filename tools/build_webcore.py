@@ -93,6 +93,14 @@ cairo = archive('cairo-1.18.4', '445ed8208a6e4823de1226a74ca319d3600e83f6369f99b
 with tarfile.open(cairo) as files:
     write(out / 'cairo-ft-font.c', files.extractfile('cairo-1.18.4/src/cairo-ft-font.c').read())
 write(inc / 'WyzarFont.h', (PORT / 'WyzarFont.h').read_bytes())
+# No upstream drawing backend is enabled for the software-only guest.
+# Keep the missing factory visible in link reports. Without this guard
+# Clang emits a zero-byte function for the empty conditional body.
+drawing = 'WebKit/WebProcess/WebPage/DrawingArea.cpp'
+factory = 'RefPtr<DrawingArea> DrawingArea::create('
+constructor = 'DrawingArea::DrawingArea(DrawingAreaIdentifier'
+patch(drawing, factory, '#if USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER) || USE(GRAPHICS_LAYER_WC)\n' + factory)
+patch(drawing, constructor, '#endif // platform factory\n' + constructor)
 font_data = 'WebCore/platform/graphics/FontPlatformData.cpp'
 # With OpenType math disabled the non-special constructor still needs
 # an ordinary body. C++ cannot default a constructor taking FontPlatformData.
@@ -343,6 +351,7 @@ units = {
         WebProcess/WebCoreSupport/WebResourceLoadObserver
         WebProcess/WebCoreSupport/WebSpeechRecognitionConnection
         WebProcess/WebCoreSupport/WebStorageConnection
+        WebProcess/WebPage/DrawingArea
         WebProcess/WebPage/PageBanner
         WebProcess/WebPage/VisitedLinkTableController
         WebProcess/WebPage/WebBackForwardListProxy

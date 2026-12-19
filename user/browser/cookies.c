@@ -143,3 +143,35 @@ unsigned cookies_get(const char* host,uint16_t port,const char* target,uint64_t 
     out[used]=0;
     return used;
 }
+
+// Private v1 profile layout (x86-64). Only import authenticated bytes.
+// Never serialize a session cookie, a stale record, or an expired value.
+_Static_assert(sizeof(jar)==COOKIE_SNAPSHOT_BYTES,"profile ABI changed");
+void cookies_export(void* bytes,uint64_t now){
+    memset(bytes,0,sizeof(jar));
+    for(unsigned i=0;i<SLOTS;++i){
+        const Cookie* c=jar+i;
+        if(c->order&&c->expiry>now&&c->expiry!=UINT64_MAX)
+            memcpy((char*)bytes+i*sizeof(Cookie),c,sizeof(Cookie));
+    }
+}
+int cookies_import(const void* bytes,uint64_t now){
+    Cookie c;
+    for(unsigned i=0;i<SLOTS;++i){
+        memcpy(&c,(const char*)bytes+i*sizeof(c),sizeof(c));
+        if(!c.order)continue;
+        if(!c.port||!c.host[0]||c.host[sizeof(c.host)-1]||c.path[0]!='/'||
+           c.path[sizeof(c.path)-1]||c.pair[sizeof(c.pair)-1]||
+           !c.name||c.name>=sizeof(c.pair)||c.pair[c.name]!='='||
+           c.expiry==UINT64_MAX||c.order==UINT64_MAX)return 0;
+        for(const char* p=c.pair;*p;++p)if(*p<33||*p>126)return 0;
+    }
+    cookies_clear();
+    for(unsigned i=0;i<SLOTS;++i){
+        memcpy(&c,(const char*)bytes+i*sizeof(c),sizeof(c));
+        if(!c.order||c.expiry<=now)continue;
+        jar[i]=c;
+        if(c.order>sequence)sequence=c.order;
+    }
+    return 1;
+}

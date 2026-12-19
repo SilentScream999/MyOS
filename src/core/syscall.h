@@ -672,10 +672,12 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
         return sys_spawn(buffer,true);
     }
     bool surface=op==IPC_PUBLISH||op==IPC_ACQUIRE;
-    if(surface){
-        if((op==IPC_PUBLISH)!=(peer==0)||bytes!=sizeof(IpcSurface)||buffer%alignof(IpcSurface))
+    bool resource=op==IPC_OFFER_RESOURCE||op==IPC_TAKE_RESOURCE;
+    if(surface||resource){
+        static_assert(sizeof(IpcResource)==sizeof(IpcSurface)&&alignof(IpcResource)==alignof(IpcSurface));
+        if((op==IPC_PUBLISH||op==IPC_TAKE_RESOURCE)!=(peer==0)||bytes!=sizeof(IpcSurface)||buffer%alignof(IpcSurface))
             return IPC_INVALID;
-        if(!user_memory::user_range(buffer,bytes,op==IPC_ACQUIRE))return IPC_BAD_ADDRESS;
+        if(!user_memory::user_range(buffer,bytes,op==IPC_ACQUIRE||op==IPC_TAKE_RESOURCE))return IPC_BAD_ADDRESS;
         if(!caller->cr3||(read_cr3()&PTE_ADDR_MASK)!=caller->cr3||
            !(rdmsr(MSR_EFER)&(1ull<<11)))return -38;
     }else if(op==IPC_SEND||op==IPC_RECV){
@@ -700,8 +702,9 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
     if(!child||!child->parent_channel)return IPC_BAD_PEER;
     bool gone=peer?child->state==TaskState::DEAD:!child->parent_pid;
     auto* channel=(ipc::Channel*)child->parent_channel;
-    if(surface){
+    if(surface||resource){
         PrivateVmIO io{caller->cr3};
+        if(resource)return channel->resource(io,!peer,(IpcResource*)buffer,gone);
         return channel->surface(io,!peer,(IpcSurface*)buffer,gone);
     }
     int result=channel->transfer(!peer,op,(uint8_t*)buffer,bytes,gone);
@@ -906,8 +909,8 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         bool clock=nr==SYS_PLATFORM_CLOCK && a1==PLATFORM_CLOCK_MONOTONIC_MS;
         auto* channel=(ipc::Channel*)g_current_task->parent_channel;
 #ifdef WYZAR_WEBCORE_ISO
-        // Page workers may donate their own VM pages to the parent only.
-        if(channel->webCoreWorker && nr==SYS_IPC && a1==IPC_PUBLISH)endpoint=true;
+        // Only the parent may supply a resource to a restricted WebCore worker.
+        if(channel->webCoreWorker && nr==SYS_IPC && (a1==IPC_PUBLISH||a1==IPC_TAKE_RESOURCE))endpoint=true;
 #endif
         bool heap=nr==SYS_USER_ALLOC&&channel->canAllocate(g_current_task->user_arena_used,a1);
         // The VM syscall only manages the caller's bounded NX arena.
