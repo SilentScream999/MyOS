@@ -5,7 +5,8 @@
 #include <cerrno>
 
 // Immutable snapshots only. The guest has a single WebCore event thread.
-// Descriptor numbers are process-local and never accepted across IPC.
+// The local packet transport duplicates snapshots. Numeric handles never
+// cross the kernel channel between the parent and worker.
 extern "C" int (*browser_page_descriptor)(int);
 namespace {
 struct Snapshot {

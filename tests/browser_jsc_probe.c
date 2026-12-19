@@ -29,6 +29,10 @@ static double evaluate(JSGlobalContextRef ctx,const char* text){
 }
 static void* run(void* unused){
     jsc_probe[0]=4;
+#ifdef WYZAR_WEBPROCESS
+    unsigned processFailure=jsc_test_page();
+    if(processFailure)finish(processFailure);
+#endif
     JSGlobalContextRef ctx=JSGlobalContextCreate(NULL);
     if(!ctx)finish(0x101);
     jsc_probe[0]=5;
@@ -50,9 +54,15 @@ static void* run(void* unused){
     jsc_probe[0]=9;
     JSGlobalContextRelease(ctx);
     jsc_probe[0]=10;
+#ifndef WYZAR_WEBPROCESS
     unsigned failure=jsc_test_page();
     if(failure)finish(failure);
+#endif
     jsc_probe[4]=1;
+#ifdef WYZAR_WEBPROCESS
+    // The WebProcess owns this thread and its run loop for the guest lifetime.
+    finish(1);
+#endif
 #ifdef WYZAR_WEBCORE_DOCUMENT
     extern void wyzar_document_window_loop(void);
     jsc_probe[0]=1;

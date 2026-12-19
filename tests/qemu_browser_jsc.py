@@ -79,11 +79,19 @@ def check_window(q, directory, rgb):
     raise AssertionError(f'WebCore desktop scanlines matched {matches}/100')
 
 
-def main(build, sandbox=False, webcore=False, document=False, preview=False):
+def main(build, sandbox=False, webcore=False, document=False, preview=False, process=False):
     OUT.mkdir(parents=True, exist_ok=True)
     kernel = symbols(ROOT / 'wyzar')
     fixture = build / ('document.elf' if document else 'sandbox.elf' if sandbox else 'probe.elf')
-    if sum((sandbox, webcore, document, preview)) > 1:
+    if process:
+        fixture = build / 'process.elf'
+        listing = subprocess.check_output(['nm', '-C', fixture], text=True)
+        for symbol in ('WebKit::WebProcess::initializeWebProcess(', 'WebKit::WebProcess::createWebPage(',
+                       'WebKit::WebPage::loadRequest(', 'WebKit::SoftwareDrawingArea::',
+                       'WebKit::WebProcess::didReceiveMessage('):
+            if symbol not in listing:
+                raise AssertionError(f'Missing upstream process component: {symbol}')
+    if sum((sandbox, webcore, document, preview, process)) > 1:
         raise ValueError('Select only one guest fixture')
     if preview:
         fixture = build / 'preview.elf'
@@ -110,12 +118,12 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
             if symbol not in listing:
                 raise AssertionError(f'Missing upstream code in guest fixture: {symbol}')
     companion = build / 'child.elf' if webcore else ROOT / 'build/browser/jsc/source-content.elf'
-    for elf in ((fixture,) if document or preview else (fixture, companion)):
+    for elf in ((fixture,) if document or preview or process else (fixture, companion)):
         undefined = subprocess.check_output(['nm', '-u', elf], text=True)
         headers = subprocess.check_output(['readelf', '-lW', elf], text=True, stderr=subprocess.PIPE)
         # Clang emits an optional TLS initializer for a zero-initialized
         # counter. There is no dynamic loader and this weak reference is null.
-        if document and undefined.split() == ["w", "_ZTHN7WebCore21ScriptDisallowedScope7s_countE"]:
+        if (document or process) and undefined.split() == ["w", "_ZTHN7WebCore21ScriptDisallowedScope7s_countE"]:
             undefined = ""
         if undefined.strip() or re.search(r'^\s*(INTERP|DYNAMIC)\s', headers, re.M):
             raise AssertionError(f'Unexpected external dependencies in {elf}')
@@ -136,8 +144,8 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
         # Full WebCore exceeds the regular 32 MiB application limit. Only
         # this disposable ISO uses the kernel's existing Limine init module
         # fallback, with the normal console host still in the ramdisk.
-        assert 0 < probe.stat().st_size <= (128 if document else 32) * 1024 * 1024
-        shutil.copyfile(probe if document else ROOT / 'build/init.elf', boot / 'init.elf')
+        assert 0 < probe.stat().st_size <= (128 if document or process else 32) * 1024 * 1024
+        shutil.copyfile(probe if document or process else ROOT / 'build/init.elf', boot / 'init.elf')
         replaced = False
         with tarfile.open(ROOT / 'initrd.tar') as src, tarfile.open(boot / 'initrd.tar', 'w',
                                                                    format=tarfile.USTAR_FORMAT) as dst:
@@ -152,7 +160,7 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
             for item in src:
                 if item.name.lstrip('./') == 'bin/init.elf':
                     assert not replaced and item.isfile()
-                    if document:
+                    if document or process:
                         replaced = True
                         continue
                     item.size = probe.stat().st_size
@@ -217,6 +225,9 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
                         print('PASS: packaged JSC child, IPC, runaway script termination, memory limit and recovery')
                         return
                     assert state[2:5] == (50, 84, 1)
+                    if process:
+                        print('PASS: WebProcess initialization, main thread ping, WebPage creation, HTML paint, script title and JavaScriptCore')
+                        return
                     if preview:
                         assert 'preview_frame' in names
                         save_frame(read_frame(read, cr3, names['preview_frame'], 1200*800*4), 'tideline-guest.png')
@@ -246,4 +257,4 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
 
 if __name__ == '__main__':
     main(Path(sys.argv[1]), '--sandbox' in sys.argv, '--webcore' in sys.argv,
-         '--document' in sys.argv, '--preview' in sys.argv)
+         '--document' in sys.argv, '--preview' in sys.argv, '--process' in sys.argv)

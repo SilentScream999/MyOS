@@ -93,8 +93,26 @@ cairo = archive('cairo-1.18.4', '445ed8208a6e4823de1226a74ca319d3600e83f6369f99b
 with tarfile.open(cairo) as files:
     write(out / 'cairo-ft-font.c', files.extractfile('cairo-1.18.4/src/cairo-ft-font.c').read())
 write(inc / 'WyzarFont.h', (PORT / 'WyzarFont.h').read_bytes())
+# Wyzar read-only handles are immutable copies. Populate out-of-line
+# message bodies before taking the snapshot, including large HTML loads.
+patch('WebKit/Platform/IPC/unix/UnixMessage.h', '''        auto handle = oolMessageBody->createHandle(WebCore::SharedMemory::Protection::ReadOnly);
+        if (!handle)
+            return false;
+
+        m_messageInfo.setBodyOutOfLine();
+        memcpySpan(oolMessageBody->mutableSpan(), m_body);''', '''        memcpySpan(oolMessageBody->mutableSpan(), m_body);
+        auto handle = oolMessageBody->createHandle(WebCore::SharedMemory::Protection::ReadOnly);
+        if (!handle)
+            return false;
+
+        m_messageInfo.setBodyOutOfLine();''')
+# The browser broker owns network access. Install the same restricted
+# loader before WebProcess creates any pages or initializes WebCore.
+process = 'WebKit/WebProcess/WebProcess.cpp'
+patch(process, '#include "WebProcess.h"', '#include "WebProcess.h"\nextern "C" void wyzarInstallStrategies();')
+patch(process, '    WebPlatformStrategies::initialize();', '    wyzarInstallStrategies();')
 # No upstream drawing backend is enabled for the software-only guest.
-# Keep the missing factory visible in link reports. Without this guard
+# Use the Cairo factory from WebPageWyzar. Without this guard
 # Clang emits a zero-byte function for the empty conditional body.
 drawing = 'WebKit/WebProcess/WebPage/DrawingArea.cpp'
 factory = 'RefPtr<DrawingArea> DrawingArea::create('
@@ -286,6 +304,7 @@ units = {
         DerivedSources/GeneratedSerializersSharedWebCoreArgumentCodersNetwork
         DerivedSources/GeneratedSerializersSharedWebCoreArgumentCodersAuth
         DerivedSources/WebProcess/WebProcessMessageReceiver
+        DerivedSources/WebProcess/WebPage/DrawingAreaMessageReceiver
         DerivedSources/WebProcess/WebPage/WebPageMessageReceiver DerivedSources/UIProcess/WebPageProxyMessageReceiver
         Platform/IPC/glib/ConnectionGLib
         Shared/API/APIDictionary
@@ -487,6 +506,7 @@ for kind, paths in units.items():
         write(wrapper, ('#include "config.h"\n' + f'#include "{PORT}/ProxyIPC.h"\n#include "{network}"\n').encode())
         sources.append(wrapper)
         sources.append(PORT / 'WebPageWyzar.cpp')
+        sources.append(PORT / 'ProcessHost.cpp')
         # Wyzar uses WTF's generic loop. Dispatch each socket's private
         # GLib context on its owning loop without draining unrelated sources.
         monitor = source / 'WTF/wtf/glib/GSocketMonitor.cpp'

@@ -2,21 +2,11 @@
 #include "src/core/vm_abi.h"
 #include <string.h>
 
-// Publish consumes the private allocation. Only the parent can map it.
-int web_publish(const uint32_t* pixels,unsigned width,unsigned height){
-    if(!width||!height||width>IPC_MAX_PIXELS/height)return 0;
-    unsigned bytes=width*height*4;
-    int64_t address=native_platform_call(SYS_PRIVATE_VM,0,bytes,VM_READ|VM_WRITE);
-    if(address<=0)return 0;
-    memcpy((void*)address,pixels,bytes);
-    if(!browser_publish((uint32_t*)address,width,height))return 1;
-    native_platform_call(SYS_PRIVATE_VM,address,bytes,VM_RELEASE);
-    return 0;
-}
 #include "user/browser/sdk/pthread.h"
 #include <JavaScriptCore/JSContextRef.h>
 extern void browser_runtime_init(void);
 extern unsigned render_web_frame(void);
+extern unsigned wyzar_start_process(volatile uint64_t*);
 int web_resource(void* buffer,unsigned bytes,unsigned tag){
     IpcResource resource={0,bytes,tag};
     if(browser_ipc(0,IPC_TAKE_RESOURCE,&resource,sizeof(resource)))return 0;
@@ -24,7 +14,7 @@ int web_resource(void* buffer,unsigned bytes,unsigned tag){
     return !native_platform_call(SYS_PRIVATE_VM,resource.address,bytes,VM_RELEASE);
 }
 static void* render(void* unused){
-    if(!JSGlobalContextCreate(0))return 0;
+    if(wyzar_start_process(0) || !JSGlobalContextCreate(0))return 0;
     // The worker owns WebCore's main thread until process exit.
     unsigned result=render_web_frame();
     native_platform_call(60,result,0,0);

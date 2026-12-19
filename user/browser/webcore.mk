@@ -74,6 +74,17 @@ test-browser-webcore-document: build/browser/webcore-fallback.o wyzar initrd.tar
 	strip -s -o "$(WEBCORE_BUILD)/document.stripped" "$(WEBCORE_BUILD)/document.elf"
 	python3 tests/qemu_browser_jsc.py "$(WEBCORE_BUILD)" --document
 
+WEBPROCESS_PORT = build/browser/packet-pair.o build/browser/webcore-sockets.o $(SERVICE_OBJ) build/browser/secure.o build/browser/libnetwork.a
+WEBPROCESS_WRAP = $(addprefix --wrap=,close fcntl getsockopt getsockname getpeername sendmsg recvmsg)
+
+.PHONY: test-browser-webprocess
+test-browser-webprocess: build/browser/media.o wyzar initrd.tar build/init.elf webkit-webcore-engine build/browser/webcore-fallback.o $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME) $(WEBPROCESS_PORT)
+	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -DWYZAR_WEBPROCESS -Djsc_test_page=wyzar_process_probe -c tests/browser_jsc_probe.c -o "$(WEBCORE_BUILD)/process.o"
+	$(CC) $(filter-out -std=gnu11,$(ENGINE_C)) -std=c++20 -fno-exceptions -fno-rtti -c tests/browser_webprocess.cpp -o "$(WEBCORE_BUILD)/process-test.o"
+	$(JSC_GUEST_LINK) --wrap=web_publish --wrap=web_transfer --wrap=abort "$(WEBCORE_BUILD)/process-test.o" build/browser/media.o "$(WEBCORE_BUILD)/process.o" $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) build/browser/webcore-fallback.o $(WEBCORE_ENGINE_LINK) -o "$(WEBCORE_BUILD)/process.elf"
+	strip -s -o "$(WEBCORE_BUILD)/process.stripped" "$(WEBCORE_BUILD)/process.elf"
+	python3 -u tests/qemu_browser_jsc.py "$(WEBCORE_BUILD)" --process
+
 # Diagnostic only. This records unresolved entry points, never ships a trial ELF.
 .PHONY: webkit-webcore-link-report
 # WebCore supplies its own stream I/O in the guest runtime.
@@ -84,8 +95,11 @@ build/browser/webcore-sockets.o: user/browser/sockets.c user/browser/webcore.mk
 build/browser/webcore-transfer.o: user/browser/webcore/transfer.c user/browser/ipc.h src/core/ipc_abi.h
 	@mkdir -p $(@D)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c $< -o $@
-webkit-webcore-link-report: build/browser/webcore-transfer.o build/browser/webcore-sockets.o webkit-webcore-probe webkit-webcore-engine
-	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" build/browser/webcore-sockets.o $(WEBCORE_ENGINE_LINK)
+build/browser/packet-pair.o: user/browser/webcore/PacketPair.c
+	@mkdir -p $(@D)
+	$(CC) $(ENGINE_C) $(FOUNDATION_INC) -c $< -o $@
+webkit-webcore-link-report: build/browser/webcore-transfer.o $(WEBPROCESS_PORT) webkit-webcore-probe webkit-webcore-engine
+	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) $(WEBCORE_ENGINE_LINK)
 
 .PHONY: test-browser-webcore-heap
 test-browser-webcore-heap:
@@ -94,7 +108,7 @@ test-browser-webcore-heap:
 	.storage-test/browser/document-heap
 
 # Separate test kernel. No changes to installed app or production image limits.
-.storage-test/browser/kernel-webcore.o: src/kernel.cpp .storage-test/kernel-config
+.storage-test/browser/kernel-webcore.o: src/kernel.cpp src/core/exec.h .storage-test/kernel-config
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -DWYZAR_WEBCORE_ISO -MMD -MP -I. -c $< -o $@
 -include .storage-test/browser/kernel-webcore.d
@@ -106,9 +120,9 @@ build/browser/webcore-fallback.o: assets/fonts/webcore/DejaVuSans.ttf assets/fon
 	@mkdir -p $(@D)
 	cd assets/fonts/webcore && $(LD) -r -b binary -m elf_x86_64 $(notdir $^) -o $(abspath $@)
 
-webcore-page-worker: build/browser/webcore-transfer.o build/browser/webcore-fallback.o build/browser/media.o build/browser/libnetwork.a webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
+webcore-page-worker: build/browser/webcore-transfer.o build/browser/webcore-fallback.o build/browser/media.o $(WEBPROCESS_PORT) webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c user/browser/webcore/worker.c -o "$(WEBCORE_BUILD)/worker.o"
-	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" build/browser/webcore-fallback.o build/browser/media.o build/browser/libnetwork.a $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
+	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" build/browser/webcore-fallback.o build/browser/media.o $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
 	strip -s -o "$(WEBCORE_BUILD)/page.stripped" "$(WEBCORE_BUILD)/page.elf"
 
 .PHONY: test-browser-webcore-navigation test-browser-webcore-public

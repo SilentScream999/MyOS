@@ -418,10 +418,11 @@ The full document guest uses the following platform services.
 The linker discards unused sections. A passing guest therefore proves
 only the paths the test calls. `webkit-webcore-link-report` independently
 retains the HTMLDocument constructor, Document::updateLayout,
-WebPage::loadRequest and the full Tideline render function. It writes
+WebProcess::initializeWebProcess, WebPage::loadRequest and the full
+Tideline render function. It writes
 one `.missing` file per entry point in
-`WEBCORE_BUILD`. Success means the report ran. A nonempty file identifies
-unresolved symbols for that particular link. Adding objects can expose
+`WEBCORE_BUILD`. A nonempty file identifies unresolved symbols for that
+link and fails the target. Adding objects can expose
 more dependencies, so the counts are unsuitable as completion percentages.
 
 #### Complete page tests
@@ -516,7 +517,7 @@ Optional site names are `google`, `wikipedia` and `github`. Review these
 screenshots manually. A redirect page is not a successful search.
 
 The disposable ISOs use 1536 MiB of guest RAM. Only their test kernel
-permits a 64 MiB ELF at `/share/system/webcore-page.elf`. The regular
+permits an 80 MiB ELF at `/share/system/webcore-page.elf`. The regular
 kernel retains its 32 MiB limit. The USB image and installed browser
 keep their existing reader.
 
@@ -626,25 +627,32 @@ a separate temporary file and checks wrong-key and tamper rejection.
 There is no OS keyring integration, rollback protection, automatic unlock,
 multi-writer coordination or IndexedDB support.
 
-#### Remaining integration
+#### WebProcess integration
 
-The test browser uses Wyzar IPC. The separate upstream WebKit link
-includes generated serializers and receivers, message dispatch tables,
-WebFrame and WebPage components, editor and context menu clients,
-preference defaults and user content buffer serialization. The guest has
-no platform input method or asset service. The WebProcess client code
-is currently checked by linking only. Run `make webkit-webcore-link-report`
-to inspect both WebProcess::initializeWebProcess and WebPage::loadRequest.
-The guest rejects injected bundles. Process-local WebCore handles support
-read-only snapshots. They have no writable aliases and their numeric
-values cannot be transferred directly between processes. The GLib
-IPC::Connection backend compiles. The link includes native IPv4 socket
-calls and platform initialization hooks. The socket monitor runs a private
-GLib context from a 10 ms WTF timer while a source is active. This adapter
-has link coverage only. Unix-domain sockets with descriptor
-passing, writable shared memory, drawing areas and multiple WebProcess
-services remain unfinished. The normal WPE
-WebProcess cannot launch yet.
+Each navigation in the test browser starts a restricted Wyzar process.
+Its main thread runs the upstream WebProcess singleton. The local
+controller sends the generated InitializeWebProcess, MainThreadPing and
+CreateWebPage messages over GLib IPC. LoadData carries the HTTPS response
+to the page. The policy handler approves only the expected main-frame URL
+once. Service workers are disabled. The worker creates one private WebPage
+with a fresh frame identifier and an opaque origin. It uses WebPage's main
+frame, loader and software drawing area. A foreground tick drives the
+run loop and Cairo paint. The browser receives frame metadata and an
+immutable snapshot over the existing kernel channel.
+
+Run `make test-browser-webprocess` for the offline guest test. It checks
+the IPC handshake, 128 KiB HTML transfer, script-updated title, background pixel and JSC.
+Run the navigation test above to exercise the parent and child together.
+
+The controller and network endpoints are local to the worker. Their
+bounded packet queues support duplicate read-only snapshot handles.
+They do not implement a system-wide Unix socket API. WebKit's service
+notifications terminate locally. The Wyzar browser still owns HTTPS,
+cookies, navigation, history and input. It supplies top-level HTML through WebKit
+IPC and serves the restricted loader. Worker cookie writes,
+key import and injected bundles are disabled. A standalone WebKit
+UIProcess, NetworkProcess and WebPage::loadRequest navigation still
+require integration.
 
 The foreground tick is throttled and does not provide display-rate
 animation. General asynchronous applications, arbitrary DOM input,

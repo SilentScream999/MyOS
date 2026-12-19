@@ -44,6 +44,7 @@ void g_wakeup_get_pollfd(GWakeup* wake,GPollFD* fd){
 }
 void g_wakeup_signal(GWakeup* wake){wake->signalled=1;}
 void g_wakeup_acknowledge(GWakeup* wake){wake->signalled=0;}
+int (*browser_local_poll)(int,int);
 int g_poll(GPollFD* fds,guint n,int timeout){
     uint64_t start=native_monotonic_ms();
     if(start==UINT64_MAX){errno=EIO;return -1;}
@@ -55,7 +56,11 @@ int g_poll(GPollFD* fds,guint n,int timeout){
             int fd=fds[i].fd;
             fds[i].revents=0;
             if(fd<0)continue;
-            if(fd>=WAKE_BASE&&fd<WAKE_BASE+WAKE_COUNT){
+            int local=browser_local_poll?browser_local_poll(fd,fds[i].events):-1;
+            if(local>=0){
+                fds[i].revents=local;
+                if(local)++ready;
+            }else if(fd>=WAKE_BASE&&fd<WAKE_BASE+WAKE_COUNT){
                 GWakeup* wake=wakeups+(fd-WAKE_BASE);
                 if(!wake->used)fds[i].revents=G_IO_NVAL;
                 else if(wake->signalled)fds[i].revents=fds[i].events&G_IO_IN;

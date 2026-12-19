@@ -16,6 +16,7 @@ roots = [
     ('WebProcess', '_ZN6WebKit10WebProcess20initializeWebProcessE'),
     ('WebPage', '_ZN6WebKit7WebPage11loadRequestE'),
 ]
+failed = False
 with tempfile.TemporaryDirectory(dir=out) as tmp:
     for unit, prefix in roots:
         obj = out / 'obj' / (unit + '.o')
@@ -33,6 +34,9 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
                 raise SystemExit(line)
         if result.returncode and (not missing or result.returncode != 1):
             raise SystemExit(result.stderr or 'Unexpected linker failure')
+        failed |= bool(missing)
         report = out / (unit + '.missing')
         report.write_text(''.join(name + '\n' for name in sorted(missing)))
         print(f'{unit}: {len(missing)} unresolved symbols ({report})')
+if failed:
+    raise SystemExit('Unresolved WebCore or WebKit entry point dependencies')

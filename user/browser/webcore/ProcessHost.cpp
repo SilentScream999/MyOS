@@ -1,0 +1,149 @@
+#include "config.h"
+#include "WebProcess.h"
+#include "WebPage.h"
+#include "LoadParameters.h"
+#include "WebPageMessages.h"
+#include "WebPageProxyMessages.h"
+#include "HandleMessage.h"
+#include "NavigationActionData.h"
+#include "PolicyDecision.h"
+#include <WebCore/SharedBuffer.h>
+#include <WebCore/SandboxFlags.h>
+#include "WebPageCreationParameters.h"
+#include "WebProcessCreationParameters.h"
+#include "WebProcessMessages.h"
+#include "AuxiliaryProcessMessages.h"
+#include <WebCore/ProcessIdentity.h>
+#include <wtf/MainThread.h>
+#include <wtf/RunLoop.h>
+
+namespace {
+class Controller final : public IPC::Connection::Client {
+public:
+    void ref() const final { }
+    void deref() const final { }
+    void didClose(IPC::Connection&) final { failed = true; }
+    void didReceiveInvalidMessage(IPC::Connection&, IPC::MessageName, const Vector<uint32_t>&) final { failed = true; }
+    // The parent has already authorized one HTTPS document. Only its
+    // main-frame request may commit. Subsequent navigation goes to the UI.
+    void decide(WebKit::NavigationActionData&& action, CompletionHandler<void(WebKit::PolicyDecision&&)>&& reply)
+    {
+        WebKit::PolicyDecision decision;
+        if (action.frameInfo.isMainFrame && pending.isValid() && action.request.url() == pending) {
+            pending = URL { };
+            decision.policyAction = WebCore::PolicyAction::Use;
+        }
+        reply(WTF::move(decision));
+    }
+    void didReceiveMessage(IPC::Connection& connection, IPC::Decoder& decoder) final
+    {
+        using Decide = Messages::WebPageProxy::DecidePolicyForNavigationActionAsync;
+        if (decoder.messageName() == Decide::name())
+            IPC::handleMessageAsync<Decide>(connection, decoder, this, &Controller::decide);
+    }
+    URL pending;
+    IPC::Connection* channel { nullptr };
+    bool failed { false };
+    bool initialized { false };
+    bool ping { false };
+};
+
+Controller& ui()
+{
+    static NeverDestroyed<Controller> instance;
+    return instance.get();
+}
+}
+
+IPC::Connection::Identifier wyzarNetworkEndpoint()
+{
+    auto pair = IPC::Connection::createConnectionIdentifierPair();
+    RELEASE_ASSERT(pair);
+    static NeverDestroyed<Controller> broker;
+    static NeverDestroyed<Ref<IPC::Connection>> server(IPC::Connection::createServerConnection(WTF::move(pair->server)));
+    RELEASE_ASSERT(server.get()->open(broker.get()));
+    return IPC::Connection::Identifier { WTF::move(pair->client) };
+}
+
+extern "C" unsigned wyzar_start_process(volatile uint64_t* stage)
+{
+    WTF::initializeMainThread();
+    if (stage) *stage = 31;
+    auto pair = IPC::Connection::createConnectionIdentifierPair();
+    if (!pair || !pair->server.handle)
+        return 0x301;
+    static NeverDestroyed<Ref<IPC::Connection>> server(IPC::Connection::createServerConnection(WTF::move(pair->server)));
+    if (!server.get()->open(ui()))
+        return 0x302;
+    ui().channel = server.get().ptr();
+    if (stage) *stage = 32;
+    WebKit::AuxiliaryProcessInitializationParameters init { };
+    init.processIdentifier = WebCore::ProcessIdentifier { 1 };
+    init.processType = WTF::AuxiliaryProcessType::WebContent;
+    init.connectionIdentifier = IPC::Connection::Identifier { WTF::move(pair->client) };
+    auto& process = WebKit::WebProcess::singleton();
+    if (stage) *stage = 33;
+    process.initialize(WTF::move(init));
+    if (stage) *stage = 34;
+    WebKit::WebProcessCreationParameters parameters { };
+    parameters.shouldSuppressMemoryPressureHandler = true;
+    if (!server.get()->sendWithAsyncReply(Messages::WebProcess::InitializeWebProcess(WTF::move(parameters)),
+        [](WebCore::ProcessIdentity&&) { ui().initialized = true; }))
+        return 0x303;
+    if (stage) *stage = 35;
+    if (!server.get()->sendWithAsyncReply(Messages::AuxiliaryProcess::MainThreadPing(),
+        [] { ui().ping = true; }))
+        return 0x304;
+    auto end = MonotonicTime::now() + 8_s;
+    while (!ui().failed && MonotonicTime::now() < end) {
+        sched_yield();
+        RunLoop::cycle();
+        if (ui().initialized && ui().ping && server.get()->isValid()) {
+            return 0;
+        }
+    }
+    return ui().failed ? 0x305 : ui().initialized ? 0x306 : 0x307;
+}
+
+WebCore::Page* wyzarCreatePage(int width, int height, bool scripts)
+{
+    using namespace WebKit;
+    auto& process = WebProcess::singleton();
+    WebPageCreationParameters page {
+        .viewSize = { width, height },
+        .activityState = { WebCore::ActivityState::IsVisible, WebCore::ActivityState::IsInWindow },
+        .drawingAreaIdentifier = DrawingAreaIdentifier { 1 },
+        .webPageProxyIdentifier = WebPageProxyIdentifier { 1 },
+        .pageGroupData = { .identifier = "Wyzar"_s, .pageGroupID = PageGroupIdentifier { 1 } },
+        .visitedLinkTableID = VisitedLinkTableIdentifier { 1 },
+        .deviceScaleFactor = 1,
+        .viewScaleFactor = 1,
+        .userContentControllerParameters = { .identifier = UserContentControllerIdentifier { 1 } },
+        .mainFrameIdentifier = WebCore::generateFrameIdentifier(),
+        .initialSandboxFlags = WebCore::SandboxFlags::all()
+    };
+    WebCore::PageIdentifier id { 1 };
+    if (scripts)
+        page.initialSandboxFlags.remove(WebCore::SandboxFlag::Scripts);
+    if (!ui().channel || process.webPage(id) || ui().channel->send(
+        Messages::WebProcess::CreateWebPage(id, WTF::move(page)), 0) != IPC::Error::NoError)
+        return nullptr;
+    auto end = MonotonicTime::now() + 8_s;
+    while (!ui().failed && ui().channel->isValid() && !process.webPage(id) && MonotonicTime::now() < end) {
+        sched_yield();
+        RunLoop::cycle();
+    }
+    auto* result = process.webPage(id);
+    return result && result->corePage() && result->drawingArea() ? result->corePage() : nullptr;
+}
+
+bool wyzarLoadHTML(const URL& url, std::span<const uint8_t> data)
+{
+    WebKit::LoadParameters load { };
+    ui().pending = url;
+    load.data = WebCore::SharedBuffer::create(data);
+    load.baseURLString = url.string();
+    load.MIMEType = "text/html"_s;
+    load.encodingName = "UTF-8"_s;
+    return ui().channel->send(Messages::WebPage::LoadData(WTF::move(load)), WebCore::PageIdentifier { 1 }) == IPC::Error::NoError;
+}

@@ -1,6 +1,9 @@
 #include "config.h"
+#include "ProcessStorage.h"
 #include "WebPage.h"
 #include "WebProcess.h"
+#include "NetworkProcessConnection.h"
+extern IPC::Connection::Identifier wyzarNetworkEndpoint();
 #include "InjectedBundle.h"
 #include "EditorState.h"
 #include "WebEditorClient.h"
@@ -10,6 +13,20 @@
 #include <WebCore/UserAgent.h>
 #include <WebCore/PlatformKeyboardEvent.h>
 #include "WebProcessCreationParameters.h"
+#include "SoftwareDrawingArea.h"
+#include "IPCUtilities.h"
+#include <sys/socket.h>
+extern "C" int wyzar_packet_pair(int*);
+
+namespace IPC {
+SocketPair createPlatformConnection(int type, unsigned options)
+{
+    int pair[2];
+    if (type != SOCK_SEQPACKET || options != (SetCloexecOnClient | SetCloexecOnServer) || wyzar_packet_pair(pair))
+        return { };
+    return { { pair[0], UnixFileDescriptor::Adopt }, { pair[1], UnixFileDescriptor::Adopt } };
+}
+}
 #include <WebCore/MemoryCache.h>
 #include <WebCore/Page.h>
 #include <WebCore/Settings.h>
@@ -76,12 +93,22 @@ void WebPage::getPlatformEditorState(WebCore::LocalFrame& frame, EditorState& st
 }
 
 void InitializeWebKit2();
+void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationParameters& parameters)
+{
+    RELEASE_ASSERT(parameters.processType == WTF::AuxiliaryProcessType::WebContent);
+    RELEASE_ASSERT(parameters.connectionIdentifier);
+    RELEASE_ASSERT(RunLoop::isMain());
+}
 void WebProcess::platformInitializeProcess(const AuxiliaryProcessInitializationParameters&)
 {
     InitializeWebKit2();
 }
 void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& parameters)
 {
+    if (!parameters.websiteDataStoreParameters) {
+        m_sessionID = PAL::SessionID::legacyPrivateSessionID();
+        m_networkProcessConnection = NetworkProcessConnection::create(wyzarNetworkEndpoint(), WebCore::HTTPCookieAcceptPolicy::Never);
+    }
     setCacheModel(parameters.cacheModel);
 }
 void WebProcess::platformSetCacheModel(CacheModel model)

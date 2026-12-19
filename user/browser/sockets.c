@@ -59,9 +59,9 @@ ssize_t recv(int fd,void* buf,size_t n,int flags){
     if(flags&~MSG_DONTWAIT)return fail(EOPNOTSUPP);
     return result(native_socket_recv(fd,buf,n>WSOCK_IO_MAX?WSOCK_IO_MAX:n));
 }
+int shutdown(int fd,int how){return result(native_socket_shutdown(fd,how));}
 #ifndef WYZAR_WEBCORE_RUNTIME
 int close(int fd){return result(native_socket_close(fd));}
-int shutdown(int fd,int how){return result(native_socket_shutdown(fd,how));}
 ssize_t read(int fd,void* buf,size_t n){return recv(fd,buf,n,0);}
 ssize_t write(int fd,const void* buf,size_t n){
     if(fd==1||fd==2)return result(native_platform_call(1,fd,(uintptr_t)buf,n));

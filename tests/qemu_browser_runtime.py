@@ -37,7 +37,7 @@ def make_iso(browser=None, worker=None):
             if worker:
                 info = tarfile.TarInfo('share/system/webcore-page.elf')
                 info.size = worker.stat().st_size
-                assert 0 < info.size <= 64 * 1024 * 1024
+                assert 0 < info.size <= 80 * 1024 * 1024
                 info.mode = 0o755
                 with worker.open('rb') as data:
                     dst.addfile(info, data)

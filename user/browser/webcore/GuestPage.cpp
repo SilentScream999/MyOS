@@ -1,9 +1,7 @@
 #include "config.h"
 #include "DocumentLoader.h"
 #include "DocumentView.h"
-#include "DocumentWriter.h"
 #include "Element.h"
-#include "EmptyClients.h"
 #include "ExceptionOr.h"
 #include "FrameLoader.h"
 #include "GraphicsContextCairo.h"
@@ -15,12 +13,9 @@
 #include "PaintPhase.h"
 #include "PlatformScreen.h"
 #include "DestinationColorSpace.h"
-#include "PageConfiguration.h"
 #include "ProcessWarming.h"
 #include "Settings.h"
-#include "SandboxFlags.h"
 #include "SharedBuffer.h"
-#include <pal/SessionID.h>
 
 #include "PageWire.h"
 #include "../media.h"
@@ -46,8 +41,10 @@ extern "C" int web_publish(const uint32_t*, unsigned, unsigned);
 extern "C" int web_resource(void*, unsigned, unsigned);
 extern "C" int web_transfer(unsigned, void*, unsigned);
 #include <zlib.h>
-extern "C" void wyzarInstallStrategies();
-namespace WebKit { void InitializeWebKit2(); }
+extern bool wyzarLoadHTML(const URL&, std::span<const uint8_t>);
+extern WebCore::Page* wyzarCreatePage(int, int, bool);
+extern bool wyzarResizePage(const WebCore::IntSize&);
+extern bool wyzarPaintPage(WebCore::GraphicsContext&, const WebCore::IntRect&);
 
 #include "HTMLInputElement.h"
 #include "HTMLTextAreaElement.h"
@@ -200,7 +197,8 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     auto viewport=request.view;
     // Run layout observations against the actual guest viewport. Any
     // callback can mutate the document or retire the view.
-    view->resize(viewport.columns,viewport.rows);
+    if (!wyzarResizePage({ int(viewport.columns), int(viewport.rows) }) || document->view()!=view)
+        return false;
     document->updateLayoutIgnorePendingStylesheets();
     document->runResizeSteps();
     if (document->view()!=view || !document->page()) return false;
@@ -245,7 +243,10 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     {
         GraphicsContextCairo context(surface);
         view->setPaintBehavior(PaintBehavior::ForceSynchronousImageDecode);
-        view->paint(context,IntRect(0,0,reply.columns,reply.rows));
+        if (!wyzarPaintPage(context,IntRect(0,0,reply.columns,reply.rows))) {
+            cairo_surface_destroy(surface);
+            return false;
+        }
     }
     cairo_surface_flush(surface);
     bool painted = !cairo_surface_status(surface);
@@ -410,17 +411,13 @@ public:
 bool loadPage()
 {
     URL url { String::fromUTF8(request.url) };
-    if (!url.protocolIs("https"_s))
+    if (!url.isValid() || !url.protocolIs("https"_s))
         return false;
-    auto config = pageConfigurationWithEmptyClients(std::nullopt, PAL::SessionID::defaultSessionID());
-    // Allow scripts only for eligible top-level HTML. Keep the opaque
-    // origin and restrictions on popups, forms and navigation.
-    if (request.allowActive) {
-        switchOn(config.mainFrameCreationParameters, [](PageConfiguration::LocalMainFrameCreationParameters& params) {
-            params.effectiveSandboxFlags.remove(SandboxFlag::Scripts);
-        }, [](auto&) { });
-    }
-    auto page = Page::create(WTF::move(config));
+    RefPtr page = wyzarCreatePage(request.view.columns, request.view.rows, request.allowActive);
+    if (!page)
+        return false;
+    // This ephemeral guest has no service worker registration store.
+    page->settings().setServiceWorkersEnabled(false);
     page->settings().setScriptEnabled(request.allowActive);
     page->settings().setLocalStorageEnabled(request.allowActive);
     page->settings().setSessionStorageEnabled(request.allowActive);
@@ -435,24 +432,22 @@ bool loadPage()
     RefPtr frame = page->localMainFrame();
     if (!frame)
         return false;
-    auto view = LocalFrameView::create(*frame, IntSize { int(request.view.columns), int(request.view.rows) });
-    frame->setView(view.copyRef());
-    frame->init();
+    remaining = 4;
+    if (!wyzarLoadHTML(url, std::span<const uint8_t>(html, request.length)))
+        return false;
+    auto end = MonotonicTime::now() + 4_s;
+    do {
+        sched_yield();
+        WTF::RunLoop::cycle();
+        if (!drain())
+            return false;
+        if (frame->document() && frame->document()->url() == url && frame->document()->body())
+            break;
+    } while (MonotonicTime::now() < end);
+    if (!frame->view() || !frame->document() || frame->document()->url() != url)
+        return false;
+    Ref view { *frame->view() };
     view->setCanHaveScrollbars(false);
-    RefPtr loader = frame->loader().activeDocumentLoader();
-    if (!loader)
-        return false;
-    auto& writer = loader->writer();
-    writer.setMIMEType("text/html"_s);
-    if (!writer.begin(url))
-        return false;
-    if(request.allowActive && request.local.valid() && request.session.valid())
-        storageOwner=frame->document();
-    auto bytes = SharedBuffer::create(std::span<const uint8_t>(html, request.length));
-    remaining=4;
-    writer.addData(bytes.get());
-    if (!drain()) return false;
-    writer.end();
     for (unsigned i=0;i<8;++i) {
         if (!drain()) return false;
         WTF::RunLoop::cycle();
@@ -491,6 +486,7 @@ bool loadPage()
         }
         // The UI supplies a foreground tick even when the viewport is
         // stationary. Limit each turn so IPC and navigation can progress.
+        sched_yield();
         for (unsigned i=0;i<4;++i) {
             WTF::RunLoop::cycle();
             if (!drain()) return false;
@@ -508,6 +504,9 @@ bool loadPage()
 namespace WebCore {
 RefPtr<StorageArea> wyzarStorageArea(Document& document,bool local)
 {
+    if (!storageOwner && request.allowActive && request.local.valid() && request.session.valid()
+        && document.isTopDocument() && document.url()==URL { String::fromUTF8(request.url) })
+        storageOwner=&document;
     if (&document!=storageOwner || !document.isTopDocument() || !document.url().protocolIs("https"_s))
         return nullptr;
     return adoptRef(*new PageStore(local));
@@ -516,8 +515,6 @@ RefPtr<StorageArea> wyzarStorageArea(Document& document,bool local)
 
 extern "C" unsigned render_web_frame()
 {
-    WebKit::InitializeWebKit2();
-    wyzarInstallStrategies();
     ProcessWarming::initializeNames();
     if (!web_transfer(0,&request,sizeof(request)) || request.version!=magic || request.url[2048]
         || !request.length || request.length>sizeof(html) || !web_transfer(0,html,request.length))

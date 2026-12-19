@@ -161,7 +161,7 @@ static Task* execve_path(const char* path) {
     uint64_t image_limit = 32 * 1024 * 1024;
 #ifdef WYZAR_WEBCORE_ISO
     // Only the disposable WebCore integration kernel accepts this larger worker.
-    if (!strcmp(path, "/share/system/webcore-page.elf")) image_limit *= 2;
+    if (!strcmp(path, "/share/system/webcore-page.elf")) image_limit = 80 * 1024 * 1024;
 #endif
     if (sz < sizeof(Elf64_Ehdr) || sz > image_limit) {
         vfs_close(&f);
