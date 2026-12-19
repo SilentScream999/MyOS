@@ -10,6 +10,7 @@ link = sys.argv[2:]
 # signatures from these objects. A renamed or missing entry point is an
 # audit failure, since ld.lld may silently ignore an unmatched -u option.
 roots = [
+    ('browser_webcore_document', 'wyzar_render_document'),
     ('HTMLDocument', '_ZN7WebCore12HTMLDocumentC1E'),
     ('Document', '_ZN7WebCore8Document12updateLayoutE'),
     ('WebPage', '_ZN6WebKit7WebPage11loadRequestE'),

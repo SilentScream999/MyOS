@@ -13,21 +13,30 @@ import qemu_storage_smoke as smoke
 from qemu_browser_runtime import layout, symbols, OUT, ROOT
 
 
-def main(build, sandbox=False, webcore=False):
+def main(build, sandbox=False, webcore=False, document=False):
     OUT.mkdir(parents=True, exist_ok=True)
     kernel = symbols(ROOT / 'wyzar')
-    fixture = build / ('sandbox.elf' if sandbox else 'probe.elf')
-    if sandbox and webcore:
+    fixture = build / ('document.elf' if document else 'sandbox.elf' if sandbox else 'probe.elf')
+    if sum((sandbox, webcore, document)) > 1:
         raise ValueError('Select only one guest fixture')
+    if document:
+        listing = subprocess.check_output(['nm', '-C', fixture], text=True)
+        for symbol in ('wyzar_render_document', 'WebCore::DocumentWriter::begin(',
+                       'WebCore::Document::updateLayoutIgnorePendingStylesheets(',
+                       'WebCore::ScrollView::paint(', 'WebCore::LocalFrameView::paintContents('):
+            if symbol not in listing:
+                raise AssertionError(f'Missing document code in guest fixture: {symbol}')
     if webcore:
         listing = subprocess.check_output(['nm', '-C', fixture], text=True)
-        for symbol in ('WebCore::HTMLTokenizer::', 'WebCore::CSSTokenizer::', 'WebCore::Layout::BoxGeometry::',
+        for symbol in ('PAL::TextCodecUTF8::decode(', 'WebCore::HTMLTokenizer::', 'WebCore::CSSTokenizer::',
+                       'WebCore::Layout::BoxGeometry::', 'WebCore::SVGPathParser::parse(',
+                       'WebCore::PathCairo::platformPath(',
                        'WebCore::copyRectFromOneSurfaceToAnother(', 'IPC::Decoder::create(', 'IPC::Encoder::Encoder(',
                        'WTF::RunLoop::cycle(', 'WTF::RunLoop::dispatchAfter(', 'wpe_keyval_to_unicode'):
             if symbol not in listing:
                 raise AssertionError(f'Missing upstream code in guest fixture: {symbol}')
     companion = build / 'child.elf' if webcore else ROOT / 'build/browser/jsc/source-content.elf'
-    for elf in (fixture, companion):
+    for elf in ((fixture,) if document else (fixture, companion)):
         undefined = subprocess.check_output(['nm', '-u', elf], text=True)
         headers = subprocess.check_output(['readelf', '-lW', elf], text=True, stderr=subprocess.PIPE)
         if undefined.strip() or re.search(r'^\s*(INTERP|DYNAMIC)\s', headers, re.M):
@@ -46,7 +55,7 @@ def main(build, sandbox=False, webcore=False):
         boot.mkdir(parents=True)
         shutil.copyfile(ROOT / 'wyzar', boot / 'wyzar')
         shutil.copyfile(ROOT / 'build/init.elf', boot / 'init.elf')
-        probe = fixture if sandbox else build / 'probe.stripped'
+        probe = fixture if sandbox else fixture.with_suffix('.stripped')
         assert probe.stat().st_size <= 32 * 1024 * 1024
         replaced = False
         with tarfile.open(ROOT / 'initrd.tar') as src, tarfile.open(boot / 'initrd.tar', 'w',
@@ -124,9 +133,12 @@ def main(build, sandbox=False, webcore=False):
                         print('PASS: packaged JSC child, IPC, runaway script termination, memory limit and recovery')
                         return
                     assert state[2:5] == (50, 84, 1)
+                    if document:
+                        print('PASS: Wyzar WebCore document, layout and Tideline Cairo frame')
+                        return
                     if webcore:
-                        print('PASS: native JSC, WTF run loop, WebCore HTML/CSS tokens and box geometry, '
-                              'Cairo pixels, restricted child IPC round trip and WPE key mapping')
+                        print('PASS: native JSC, WTF run loop, PAL UTF-8, Tideline HTML/CSS tokens, SVG paths, '
+                              'box geometry, Cairo wave pixels, restricted child IPC round trip and WPE key mapping')
                         return
                     print('PASS: Wyzar JavaScriptCore arithmetic, Promise, full GC, Intl, Unicode, exceptions, DOM click, timer, VM release and worker join')
                     return
@@ -142,4 +154,4 @@ def main(build, sandbox=False, webcore=False):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]), '--sandbox' in sys.argv, '--webcore' in sys.argv)
+    main(Path(sys.argv[1]), '--sandbox' in sys.argv, '--webcore' in sys.argv, '--document' in sys.argv)

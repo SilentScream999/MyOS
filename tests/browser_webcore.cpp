@@ -3,14 +3,131 @@
 #include "CSSParserTokenRange.h"
 #include "CSSPropertyNames.h"
 #include "CSSTokenizer.h"
-#include "CairoUtilities.h"
 #include "IntRect.h"
 #include "HTMLTokenizer.h"
+#include "HTMLInputStream.h"
+#include "CairoUtilities.h"
+#include "WyzarTestPage.h"
 #include "LayoutBoxGeometry.h"
+#include "Path.h"
+#include "SVGPathBuilder.h"
+#include "SVGPathParser.h"
+#include "SVGPathStringViewSource.h"
 #include "SegmentedString.h"
 #include "TagName.h"
+#include <pal/text/TextCodecUTF8.h>
+#include <math.h>
+#include <time.h>
 
 using namespace WebCore;
+
+// Parse all path data in the fixture. Stroke the wave mark from the masthead
+// on an isolated surface, independently of document layout and CSS painting.
+static bool checkPath(StringView data, bool wave)
+{
+    Path path;
+    SVGPathBuilder builder(path);
+    SVGPathStringViewSource source(data);
+    if (!SVGPathParser::parse(source, builder) || path.isEmpty())
+        return false;
+    if (!wave)
+        return true;
+    auto* geometry = cairo_copy_path(path.platformPath());
+    uint32_t pixels[31][38] { };
+    auto* surface = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(pixels),
+        CAIRO_FORMAT_ARGB32, 38, 31, sizeof(pixels[0]));
+    auto* painter = cairo_create(surface);
+    cairo_append_path(painter, geometry);
+    cairo_path_destroy(geometry);
+    cairo_set_line_width(painter, 2.6);
+    cairo_stroke(painter);
+    cairo_surface_flush(surface);
+    bool valid = !cairo_status(painter) && !cairo_surface_status(surface);
+    cairo_destroy(painter);
+    cairo_surface_destroy(surface);
+    return valid && !pixels[4][5] && pixels[13][5] && pixels[20][5] && pixels[27][5];
+}
+
+// Exercise the complete offline input through EOF in both guest processes.
+// The full DOM and paint path has a separate linker check.
+static bool checkPageTokens()
+{
+    // The title contains an em dash. Split after its first UTF-8 byte.
+    std::span<const uint8_t> bytes(tidelinePage);
+    auto dash = std::ranges::find(bytes, 0xe2);
+    if (dash == bytes.end())
+        return false;
+    size_t split = dash - bytes.begin() + 1;
+    std::unique_ptr<PAL::TextCodec> codec = PAL::TextCodecUTF8::codec();
+    bool error = false;
+    auto first = codec->decode(bytes.first(split), false, true, error);
+    auto second = codec->decode(bytes.subspan(split), true, true, error);
+    if (error || first.length() != split - 1 || second.isEmpty() || second[0] != 0x2014)
+        return false;
+    HTMLInputStream input;
+    input.appendToEnd(SegmentedString(WTF::move(first)));
+    input.appendToEnd(SegmentedString(WTF::move(second)));
+    input.markEndOfFile();
+    HTMLTokenizer tokenizer;
+    unsigned sections = 0;
+    unsigned illustrations = 0;
+    unsigned paths = 0;
+    bool inStyle = false;
+    bool grid = false;
+    bool lastSpecies = false;
+    bool closed = false;
+    while (auto token = tokenizer.nextToken(input.current())) {
+        switch (token->type()) {
+        case HTMLToken::Type::StartTag: {
+            auto tag = findTagName(token->name().span());
+            if (tag == TagName::title)
+                tokenizer.setRCDATAState();
+            if (tag == TagName::style) {
+                tokenizer.setRAWTEXTState();
+                inStyle = true;
+            }
+            sections += tag == TagName::section;
+            illustrations += tag == TagName::svg;
+            if (tag == TagName::path) {
+                for (auto& attr : token->attributes()) {
+                    if (StringView(attr.name.span()) == "d"_s) {
+                        if (!checkPath(StringView(attr.value.span()), !paths))
+                            return false;
+                        ++paths;
+                    }
+                }
+            }
+            break;
+        }
+        case HTMLToken::Type::EndTag: {
+            auto tag = findTagName(token->name().span());
+            if (tag == TagName::style)
+                inStyle = false;
+            if (tag == TagName::html)
+                closed = true;
+            break;
+        }
+        case HTMLToken::Type::Character:
+            if (inStyle) {
+                String stylesheet(token->characters().span());
+                CSSTokenizer css(stylesheet);
+                auto range = css.tokenRange();
+                while (!range.atEnd()) {
+                    auto& part = range.consume();
+                    if (part.type() == IdentToken && part.value() == "grid-template-columns"_s)
+                        grid = true;
+                }
+            } else if (StringView(token->characters().span()) == "Hermit crab"_s)
+                lastSpecies = true;
+            break;
+        case HTMLToken::Type::EndOfFile:
+            return sections == 3 && illustrations == 2 && paths == 26 && grid && lastSpecies && closed;
+        default:
+            break;
+        }
+    }
+    return false;
+}
 
 // Exercise the actual WebCore Cairo surface copy, including its clipping
 // and translation. Guards detect both missing and excess painted pixels.
@@ -45,6 +162,15 @@ static bool checkPixels(int width)
 
 extern "C" unsigned webcore_measure(double scale, double* measured)
 {
+    volatile float x = -2.5f;
+    if (roundf(x) != -3 || lroundf(x) != -3 || fmodf(x, 2) != -0.5f || nextafterf(x, 0) != -0x1.3ffffep+1f)
+        return 0x20c;
+    time_t epoch = 0;
+    auto* utc = localtime(&epoch);
+    if (!utc || utc->tm_year != 70 || utc->tm_mon != 0 || utc->tm_mday != 1 || utc->tm_hour != 0)
+        return 0x20d;
+    if (!checkPageTokens())
+        return 0x20b;
     HTMLTokenizer tokenizer;
     SegmentedString input { String("<DIV style='width: 96px'>A&amp;B</div>"_s) };
     auto start = tokenizer.nextToken(input);

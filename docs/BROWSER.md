@@ -357,8 +357,11 @@ make -j4 test-browser-webcore webkit-webcore-link-report WK_JOBS=4
 
 The build takes the JSCOnly C-loop configuration and enables WebCore and
 WebKit in a separate release tree. It runs the upstream IDL, CSS, IPC and
-WPE enum generators. `make webkit-webcore-objects` compiles the translation
-units listed in `tools/build_webcore.py` without linking the guest. They
+WPE enum generators. `make webkit-webcore-objects` builds PAL with its
+own CMake flags and compiles the translation units listed in
+`tools/build_webcore.py` and `user/browser/webcore/DocumentSources.txt`.
+The latter group shares a precompiled DOM prefix. The test translation
+units build independently of that prefix. The upstream sources
 include HTMLDocument, the tree builder, DOM bindings, event loop, style
 resolution, block and inline layout, WebProcess, WebPage, WebPageProxy,
 generated receivers and headless WPE view code. The overlay selects
@@ -377,18 +380,44 @@ a manually configured WebCore box, WPE key conversion and the exact pixels
 copied by WebCore's Cairo backend at two scales. The child exits after
 one request. No test entry point is installed in the normal image.
 
+Both processes also read the complete offline `tests/pages/tideline.html`
+fixture. The build embeds the original bytes. PAL decodes the UTF-8 title
+across a split character, then WebCore tokenizes through EOF. The test
+checks the stylesheet, three species sections, the final heading, both
+SVGs and the closing HTML tag. It parses the SVG paths and draws the
+masthead waves on a separate Cairo surface. These checks run without
+creating a Document.
+
 The linker discards unused sections. A passing guest therefore proves
 only the paths the test calls. `webkit-webcore-link-report` independently
-retains the HTMLDocument constructor, Document::updateLayout and
-WebPage::loadRequest. It writes one `.missing` file per entry point in
+retains the HTMLDocument constructor, Document::updateLayout,
+WebPage::loadRequest and the full Tideline render function. It writes
+one `.missing` file per entry point in
 `WEBCORE_BUILD`. Success means the report ran. A nonempty file identifies
 unresolved symbols for that particular link. Adding objects can expose
 more dependencies, so the counts are unsuitable as completion percentages.
 
-Full document construction, automatic CSS layout and painting, WebKit
-process startup, WPE display integration and live website navigation
-remain open. Keep the port test offline until the engine can load
-untrusted pages in the restricted content process.
+#### Complete page tests
+
+* `make test-browser-webcore-reference` loads the same file in a Linux
+  WebKitGTK 4.1 WebProcess. It needs GTK 3, Cairo with PNG support,
+  DejaVu fonts and a display (or Xvfb). It checks the DOM, grid reflow,
+  article and footer positions, horizontal overflow and painted colors.
+  Full-page PNGs for 1200 and 390 CSS pixels wide go in
+  `.storage-test/browser/webcore-frames/`. This is a host reference.
+* `make test-browser-webcore-document` is a strict guest test under
+  development. It requires a complete static link before QEMU runs.
+  `tests/browser_webcore_document.cpp` creates a Page with empty clients,
+  sends the fixture to DocumentWriter, checks the HTMLDocument and
+  render view, updates layout and paints into an in-memory Cairo image.
+  It checks ink and sun pixels on the resulting surface. The guest link
+  currently fails. Inspect `browser_webcore_document.missing` for
+  dependencies including generated DOM bindings, style and layout,
+  font services and platform implementations.
+
+Full page rendering in the guest, WebKit process startup, WPE display
+integration and live navigation remain open. Keep the port test offline
+until the engine can load untrusted pages in the restricted content process.
 
 ### Source-built JavaScriptCore
 

@@ -42,6 +42,10 @@ struct tm* localtime_r(const time_t* t,struct tm* out){
     out->tm_zone="UTC";out->tm_gmtoff=0;out->tm_isdst=0;
     return out;
 }
+struct tm* localtime(const time_t* t){
+    static _Thread_local struct tm result;
+    return localtime_r(t,&result);
+}
 
 // Only the scalar formats used for JSC option parsing are supported.
 int sscanf(const char* text,const char* fmt,...){
@@ -122,6 +126,8 @@ int close(int fd){
     random_fds&=~(1u<<(fd-3));
     return 0;
 }
+// Path metadata is subject to the same restriction as fopen.
+int stat(const char* path,struct stat* out){return unavailable(EACCES);}
 int fstat(int fd,struct stat* out){return unavailable(EBADF);}
 int fsync(int fd){return unavailable(EBADF);}
 int ftruncate(int fd,off_t n){return unavailable(EBADF);}

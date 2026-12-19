@@ -75,6 +75,9 @@ for name in ('PlatformOS.h', 'URLParser.h'):
     write(source / 'WTF/wtf' / name, (ROOT / 'third_party/webkit/WTF/wtf' / name).read_bytes())
 condition = 'PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)'
 patch('WebCore/accessibility/AXCoreObject.h', condition, condition + ' || OS(WYZAR)', 2)
+# In a non-unity build this TU needs the definition of GlobalPropertyInfo.
+patch('WebCore/bindings/js/JSDOMWindowBase.cpp', '#include "JSDOMWindowBase.h"',
+      '#include "JSDOMWindowBase.h"\n#include <JavaScriptCore/JSGlobalObjectInlines.h>')
 patch('WebCore/html/parser/AtomHTMLToken.h', '#include "HTMLNameCache.h"',
       '#include "Attribute.h"\n#include "HTMLNameCache.h"')
 # GLib objects are available, but WTF uses its generic event loop.
@@ -144,6 +147,12 @@ def forward(directory, header):
 
 for name in ('glib', 'unix'):
     forward(build / 'WTF/Headers/wtf', source / 'WTF/wtf' / name)
+# Use PAL's own target flags and generated unity files. Build the archive
+# directly so CMake does not rebuild a second copy of the JSC runtime.
+pal_dir = 'Source/WebCore/PAL/pal/CMakeFiles/PAL.dir'
+pal_make = ['make', '-C', build, '--no-print-directory', '-f', pal_dir + '/build.make']
+run(*pal_make, pal_dir + '/depend')
+run(*pal_make, '-j' + jobs, 'lib/libPAL.a')
 for name in ('graphics/cairo', 'network/soup'):
     for header in (source / 'WebCore/platform' / name).glob('*.h'):
         forward(build / 'WebCore/PrivateHeaders/WebCore', header)
@@ -223,6 +232,10 @@ includes += [source / 'WebKit' / name for name in (
 # guest test uses only value arguments. No socket transport is assumed.
 extra = ['-DUSE_UNIX_DOMAIN_SOCKETS=1', '-DUSE_SOUP=1', '-DUSE_GLIB=1', '-DENABLE_2022_GLIB_API=1']
 extra += ['-I' + str(path) for path in includes]
+page = (ROOT / 'tests/pages/tideline.html').read_bytes()
+write(inc / 'WyzarTestPage.h', b'#pragma once\nstatic constexpr unsigned char tidelinePage[] = {\n'
+      + b',\n'.join(b','.join(str(x).encode() for x in page[i:i+24]) for i in range(0, len(page), 24))
+      + b'\n};\n')
 rules = ['.DELETE_ON_ERROR:', '.PHONY: all', 'all:']
 objects = []
 for kind, paths in units.items():
@@ -236,6 +249,8 @@ for kind, paths in units.items():
     sources = [(build if path.startswith('DerivedSources/') else source) / kind / (path + '.cpp')
                for path in paths.split()]
     sources.append(ROOT / 'tests' / ('browser_webcore.cpp' if kind == 'WebCore' else 'browser_webkit_ipc.cpp'))
+    if kind == 'WebCore':
+        sources.append(ROOT / 'tests/browser_webcore_document.cpp')
     for path in sources:
         target = path.stem + '.o'
         if target in objects:
@@ -248,6 +263,33 @@ for kind, paths in units.items():
 rules.append('-include ' + ' '.join(name[:-2] + '.d' for name in objects))
 write(obj / 'port.mk', ('\n'.join(rules) + '\n').encode())
 run('make', '-C', obj, '--no-print-directory', '-j' + jobs, '-f', 'port.mk', 'all')
+# Share WebCore's DOM prefix only among the document dependencies. The
+# entry points above still have to declare their own includes.
+more = out / 'more'
+more.mkdir(exist_ok=True)
+write(more / 'prefix.h', (PORT / 'DocumentPrefix.h').read_bytes())
+command = (obj / 'WebCore.flags').read_text()
+rules = ['.DELETE_ON_ERROR:', '.PHONY: all', 'all:', 'dom.pch: prefix.h ../obj/WebCore.flags',
+         '\t@echo Precompiling WebCore DOM headers',
+         f'\t@{command} -MD -MP -MF dom.d -MT dom.pch -x c++-header "$<" -o "$@"']
+manifest = {name: obj / name for name in objects}
+deps = ['dom.d']
+for line in (PORT / 'DocumentSources.txt').read_text().splitlines():
+    name = line.partition('#')[0].strip()
+    if not name:
+        continue
+    path = (build if name.startswith('DerivedSources/') else source) / 'WebCore' / name
+    target = path.stem + '.o'
+    if target in manifest:
+        raise SystemExit(f'Duplicate target: {target}')
+    manifest[target] = more / target
+    deps.append(path.stem + '.d')
+    rules.extend([f'all: {target}', f'{target}: {path} dom.pch',
+                  '\t@echo Compiling $@',
+                  f'\t@{command} -include-pch dom.pch -MD -MP -c "$<" -o "$@"'])
+rules.append('-include ' + ' '.join(deps))
+write(more / 'document.mk', ('\n'.join(rules) + '\n').encode())
+run('make', '-C', more, '--no-print-directory', '-j' + jobs, '-f', 'document.mk', 'all')
 # Explicit manifest. Never pick up stale objects from experiments.
-write(out / 'objects.rsp', ('\n'.join(str(obj / name) for name in objects) + '\n').encode())
-print(f'Built {len(objects)-2} upstream units and two guest fixtures. Full engine link still pending.')
+write(out / 'objects.rsp', ('\n'.join(map(str, manifest.values())) + '\n').encode())
+print(f'Built {len(manifest)-3} upstream units and three test units. See webkit-webcore-link-report for link status.')

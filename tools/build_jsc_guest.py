@@ -101,6 +101,10 @@ compile_wtf(source,text)
 # charges time spent descheduled. Do not advertise a POSIX thread CPU clock.
 source = wtf/'posix/CPUTimePOSIX.cpp'
 text = source.read_text().replace('clock_gettime(CLOCK_THREAD_CPUTIME_ID,', 'clock_gettime(CLOCK_MONOTONIC,')
+# Wyzar has no getrusage counters. Preserve the distinction between a
+# missing process CPU sample and a measurement of zero.
+text = replace_span(text, '    struct rusage resource', '\n}\n\nSeconds CPUTime::forCurrentThread()',
+                    '    return std::nullopt;')
 compile_wtf(source,text)
 
 # Use an explicit list so unrelated files from a previous build stay out.
