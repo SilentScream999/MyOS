@@ -4,11 +4,11 @@
 // One navigation per restricted process, x86-64 little endian. No pointers,
 // ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x39504657, width=1440, height=1024, maxLinks=64;
+constexpr unsigned magic=0x41504657, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
 constexpr unsigned maxDocument=4*1024*1024;
 constexpr unsigned maxResource=512*1024, maxResources=48;
-enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, Unchanged, SurfaceReady, FormGet };
+enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, Unchanged, SurfaceReady, FormGet, FormPost, LocalStore, SessionStore };
 struct AssetReply {
     uint32_t length;
     uint32_t plainText;
@@ -18,6 +18,8 @@ struct AssetReply {
 struct Message {
     uint32_t kind;
     char url[1536];
+    char body[496]{};
+    uint32_t paired{};
 };
 struct Viewport {
     uint32_t columns, rows, scroll;
@@ -25,12 +27,27 @@ struct Viewport {
     uint8_t keys[64];
     bool valid() const { return columns && columns<=width && rows && rows<=height && scroll<=0x3fffffff; }
 };
+// Bounded UTF-16 records keep embedded NULs and lone surrogates intact.
+struct Store {
+    struct Item { uint16_t keys,values; char16_t key[32],value[92]; };
+    uint32_t count;
+    Item items[6];
+    bool valid() const {
+        if(count>6)return false;
+        for(unsigned i=0;i<count;++i)
+            if(items[i].keys>32||items[i].values>92)return false;
+        return true;
+    }
+};
+static_assert(sizeof(Store)==1516);
+static_assert(sizeof(Store)<=sizeof(Message::url));
 struct Load {
     Viewport view;
     uint32_t allowActive;
     uint32_t version, length;
     char url[2049];
     uint8_t reserved[3];
+    Store local,session;
 };
 struct Link {
     uint16_t left,top,right,bottom;
@@ -53,5 +70,5 @@ struct Reply {
         return !title[127];
     }
 };
-static_assert(sizeof(Load)==2144 && sizeof(Reply)==33444);
+static_assert(sizeof(Load)==5176 && sizeof(Reply)==33444);
 }

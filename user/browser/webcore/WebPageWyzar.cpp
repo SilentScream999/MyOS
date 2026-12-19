@@ -1,6 +1,7 @@
 #include "config.h"
 #include "WebPage.h"
 #include "WebProcess.h"
+#include "InjectedBundle.h"
 #include "EditorState.h"
 #include "WebEditorClient.h"
 #include <WebCore/LocalFrame.h>
@@ -39,6 +40,22 @@ String standardUserAgent(const String& name, const String& version)
 }
 
 namespace WebKit {
+// Guest workers are statically linked. Reject extension requests before
+// processing any user data or attempting to load a bundle from disk.
+// WebProcess only forwards parameter messages to an initialized bundle.
+bool InjectedBundle::initialize(const WebProcessCreationParameters&, RefPtr<API::Object>&&)
+{
+    return false;
+}
+void InjectedBundle::setBundleParameter(const String&, std::span<const uint8_t>)
+{
+    RELEASE_ASSERT_NOT_REACHED();
+}
+void InjectedBundle::setBundleParameters(std::span<const uint8_t>)
+{
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 // Hardware keyboard events have no platform IME composition on Wyzar.
 void WebEditorClient::handleInputMethodKeydown(WebCore::KeyboardEvent&) { }
 

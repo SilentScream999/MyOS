@@ -11,6 +11,19 @@
 #include <poll.h>
 #include <time.h>
 #include "engine.h"
+#include <unistd.h>
+#include <glib/gstdio.h>
+
+// All guest descriptors are non-inheritable. Never retry close on a
+// descriptor number which may already have been released.
+G_DEFINE_QUARK(g-file-error-quark, g_file_error)
+gboolean g_close(gint fd,GError** error){
+    if(close(fd)==0)return TRUE;
+    int saved=errno;
+    g_set_error_literal(error,G_FILE_ERROR,G_FILE_ERROR_FAILED,"Descriptor close failed");
+    errno=saved;
+    return FALSE;
+}
 
 // Each context has a process-local wake token, outside the socket handle
 // range. Cooperative workers only change this table at explicit yields.

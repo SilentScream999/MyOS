@@ -10,25 +10,28 @@
 namespace native_tls {
 enum {ClockError=-0x10001,TrustError=-0x10002,EntropyError=-0x10003,BusyError=-0x10004};
 inline bool retry(int result){return result==MBEDTLS_ERR_SSL_WANT_READ||result==MBEDTLS_ERR_SSL_WANT_WRITE;}
-inline bool crypto_owned=false;
+// Cooperative clients share PSA on the browser event thread. Each
+// client still owns its TLS state, trust chain and verification result.
+inline unsigned crypto_owned=0;
 struct Client {
     mbedtls_ssl_context ssl{};mbedtls_ssl_config config{};mbedtls_x509_crt trust{};
     bool initialized=false,owns_crypto=false,verified=false;uint32_t generation=0,verify_flags=0;int error=0;
     void close(){
         if(initialized){mbedtls_ssl_free(&ssl);mbedtls_ssl_config_free(&config);mbedtls_x509_crt_free(&trust);initialized=false;}
-        if(owns_crypto){mbedtls_psa_crypto_free();crypto_owned=owns_crypto=false;}verified=false;
+        if(owns_crypto){if(!--crypto_owned)mbedtls_psa_crypto_free();owns_crypto=false;}verified=false;
     }
     int fail(int result){error=result;verified=false;return result;}
     bool clock_ok(){PlatformClockInfo info{};return wyzar_tls_clock(&info)==0&&(info.flags&PLATFORM_CLOCK_UTC_VALID)&&info.generation==generation;}
     int begin(const char* hostname,const unsigned char* roots,size_t root_bytes,void* context,
-              int (*send)(void*,const unsigned char*,size_t),int (*receive)(void*,unsigned char*,size_t)){
+              int (*send)(void*,const unsigned char*,size_t),int (*receive)(void*,unsigned char*,size_t),unsigned slots=1){
         close();error=0;verify_flags=0;PlatformClockInfo info{};
         if(wyzar_tls_clock(&info)<0||!(info.flags&PLATFORM_CLOCK_UTC_VALID))return fail(ClockError);
         generation=info.generation;
         if(!hostname||!hostname[0]||!roots||!root_bytes||root_bytes>262144||roots[root_bytes-1]!=0||!send||!receive)return fail(TrustError);
         unsigned length=0;for(;hostname[length];++length)if(length>=253||(unsigned char)hostname[length]<=32||(unsigned char)hostname[length]>=127)return fail(TrustError);
-        if(crypto_owned)return fail(BusyError);crypto_owned=owns_crypto=true;
-        if(psa_crypto_init()!=PSA_SUCCESS){close();return fail(EntropyError);}
+        if(crypto_owned>=slots)return fail(BusyError);
+        ++crypto_owned;owns_crypto=true;
+        if(crypto_owned==1&&psa_crypto_init()!=PSA_SUCCESS){close();return fail(EntropyError);}
         mbedtls_ssl_init(&ssl);mbedtls_ssl_config_init(&config);mbedtls_x509_crt_init(&trust);initialized=true;
         int result=mbedtls_x509_crt_parse(&trust,roots,root_bytes);
         if(result!=0||!trust.raw.p){close();return fail(TrustError);}

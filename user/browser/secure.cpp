@@ -7,10 +7,13 @@
 #define BROWSER_ROOTS_HEADER "build/tls/roots.h"
 #endif
 #include BROWSER_ROOTS_HEADER
-// PSA and the bounded TLS arena are shared by one client per process.
-// mbedTLS retains addresses of its config and BIO. Never move this object.
-static native_tls::Client engine;
-static void* active;
+// Fixed addresses are required by mbedTLS. Both slots run cooperatively.
+struct Slot { native_tls::Client engine; void* owner; };
+static Slot slots[2];
+static native_tls::Client* connection(void* owner){
+    if(owner)for(auto& slot:slots)if(slot.owner==owner)return &slot.engine;
+    return nullptr;
+}
 static int send_bytes(void* socket,const unsigned char* data,size_t n){
     int r=browser_network.send(socket,data,n>4096?4096:n);
     return r==WSOCK_AGAIN?MBEDTLS_ERR_SSL_WANT_WRITE:r<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:r;
@@ -20,27 +23,37 @@ static int receive_bytes(void* socket,unsigned char* data,size_t n){
     return r==WSOCK_AGAIN?MBEDTLS_ERR_SSL_WANT_READ:r<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:r;
 }
 int secure_begin(void* owner,const char* name,void* socket){
-    if(active)return native_tls::BusyError;
-    int r=engine.begin(name,tls_roots,sizeof(tls_roots),socket,send_bytes,receive_bytes);
-    if(!r)active=owner;
-    return r;
+    if(!owner||connection(owner))return native_tls::BusyError;
+    for(auto& slot:slots)if(!slot.owner){
+        int result=slot.engine.begin(name,tls_roots,sizeof(tls_roots),socket,send_bytes,receive_bytes,2);
+        if(!result)slot.owner=owner;
+        return result;
+    }
+    return native_tls::BusyError;
 }
 void secure_close(void* owner){
-    if(active==owner){engine.close();active=nullptr;}
+    for(auto& slot:slots)if(owner&&slot.owner==owner){
+        slot.engine.close();
+        slot.owner=nullptr;
+    }
 }
 int secure_valid(void* owner){
-    return active==owner&&engine.verified&&!engine.error&&engine.clock_ok();
+    auto* engine=connection(owner);
+    return engine&&engine->verified&&!engine->error&&engine->clock_ok();
 }
 int secure_idle(void* owner){
-    return secure_valid(owner)&&!mbedtls_ssl_check_pending(&engine.ssl);
+    return secure_valid(owner)&&!mbedtls_ssl_check_pending(&connection(owner)->ssl);
 }
 int secure_step(void* owner){
-    return active!=owner?native_tls::TrustError:engine.verified?0:engine.handshake();
+    auto* engine=connection(owner);
+    return !engine?native_tls::TrustError:engine->verified?0:engine->handshake();
 }
 int secure_read(void* owner,unsigned char* bytes,unsigned n){
-    return active==owner?engine.read(bytes,n):native_tls::TrustError;
+    auto* engine=connection(owner);
+    return engine?engine->read(bytes,n):native_tls::TrustError;
 }
 int secure_write(void* owner,const unsigned char* bytes,unsigned n){
-    return active==owner?engine.write(bytes,n):native_tls::TrustError;
+    auto* engine=connection(owner);
+    return engine?engine->write(bytes,n):native_tls::TrustError;
 }
 int secure_retry(int r){return native_tls::retry(r);}

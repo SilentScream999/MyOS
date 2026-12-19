@@ -53,29 +53,36 @@ struct Channel {
     // channel until acquired or the child is reaped.
     uint64_t frames[IPC_MAX_PIXELS/1024];
     uint32_t width,height;
-    // The channel owns either a frame or a resource, never both.
-    uint32_t resourceBytes,resourceTag;
+    struct Offer {
+        uint64_t pages[IPC_RESOURCE_LIMIT/4096];
+        uint32_t bytes,tag;
+    } offers[2][2]; // indexed by sender
     template<class IO>
-    int resource(IO& io,bool child,IpcResource* descriptor,bool gone){
+    int resource(IO& io,bool child,IpcResource* descriptor,bool gone,bool reverse=false){
         if(!webCoreWorker||closed[child])return IPC_BAD_PEER;
-        IpcResource r=*descriptor;
+        const IpcResource r=*descriptor;
         if(!r.tag||!r.bytes||r.bytes>IPC_RESOURCE_LIMIT)return IPC_INVALID;
-        if(!child){
-            if(gone||closed[1])return IPC_CLOSED;
-            if(resourceBytes||width)return IPC_AGAIN;
-            if(!r.address)return IPC_INVALID;
-            int result=private_vm::control(io,r.address,r.bytes,VM_RELEASE,frames);
-            if(result<0)return result;
-            resourceBytes=r.bytes;
-            resourceTag=r.tag;
-        }else{
-            if(!resourceBytes)return gone||closed[0]?IPC_CLOSED:IPC_AGAIN;
-            if(r.tag!=resourceTag||r.bytes!=resourceBytes)return IPC_INVALID;
-            auto address=private_vm::control(io,0,resourceBytes,VM_READ,frames);
+        bool sending=child==reverse;
+        if(sending&&(gone||closed[!child]))return IPC_CLOSED;
+        Offer* vacant=nullptr;
+        for(auto& slot:offers[reverse]){
+            if(!slot.bytes){vacant=&slot;continue;}
+            if(slot.tag!=r.tag)continue;
+            if(sending)return IPC_AGAIN;
+            if(slot.bytes!=r.bytes)return IPC_INVALID;
+            auto address=private_vm::control(io,0,r.bytes,VM_READ,slot.pages);
             if(address<0)return address;
             descriptor->address=address;
-            resourceBytes=resourceTag=0;
+            slot.bytes=slot.tag=0;
+            return 0;
         }
+        if(!sending)return gone||closed[!child]?IPC_CLOSED:IPC_AGAIN;
+        if(!vacant)return IPC_AGAIN;
+        if(!r.address)return IPC_INVALID;
+        int result=private_vm::control(io,r.address,r.bytes,VM_RELEASE,vacant->pages);
+        if(result<0)return result;
+        vacant->bytes=r.bytes;
+        vacant->tag=r.tag;
         return 0;
     }
     template<class IO>
@@ -83,7 +90,7 @@ struct Channel {
         if(closed[child])return IPC_BAD_PEER;
         if(child){
             if(gone||closed[0])return IPC_CLOSED;
-            if(width||resourceBytes)return IPC_AGAIN;
+            if(width)return IPC_AGAIN;
             IpcSurface s=*descriptor;
             if(!s.address||!s.width||!s.height||s.width>4096||s.height>4096||
                s.width*s.height>IPC_MAX_PIXELS)return IPC_INVALID;
@@ -102,9 +109,12 @@ struct Channel {
     }
     template<class Drop>
     void discard(Drop drop){
-        unsigned bytes=resourceBytes?resourceBytes:width*height*4;
+        for(auto& direction:offers)for(auto& slot:direction){
+            for(unsigned i=0;i<(slot.bytes+4095)/4096;++i)drop(slot.pages[i]);
+            slot.bytes=slot.tag=0;
+        }
+        unsigned bytes=width*height*4;
         for(unsigned i=0;i<(bytes+4095)/4096;++i)drop(frames[i]);
-        resourceBytes=resourceTag=0;
         width=height=0;
     }
     int transfer(bool child,unsigned op,uint8_t* data,unsigned size,bool peer_gone){

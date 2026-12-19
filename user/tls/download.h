@@ -22,7 +22,7 @@ struct Download {
     const HttpsTransport* transport=nullptr;
     void* stream=nullptr;
     void* lookup=nullptr;
-    // The TLS allocator supports a single verified connection. Keep that
+    // Each download lane can retain a verified connection. Keep that
     // connection only for the exact origin of a self-delimited response.
     struct IdleConnection {
         void* stream=nullptr;
@@ -59,7 +59,7 @@ struct Download {
         return true;
     }
     size_t capacity=0;
-    bool reader_formats=false,subresource=false,publicOnly=false;
+    bool reader_formats=false,subresource=false,publicOnly=false,formPost=false;
     bool readable()const{
         if(subresource)return response.media==Response::Svg||response.media==Response::Text||response.media==Response::Json||response.media==Response::Css||response.media==Response::Javascript||response.image();
         return response.media==Response::Html||response.media==Response::Text||
@@ -145,6 +145,7 @@ struct Download {
         return route();
     }
     bool redirected(){
+        if(formPost)return fail("Form redirects are disabled.");
         if(subresource)return fail("Resource redirects are disabled.");
         if(++redirects>3)return fail("Too many HTTPS redirects (limit 3).");
         char next[2049];const char* location=response.location;
@@ -222,7 +223,7 @@ struct Download {
             }
             int result=stream?transport->secure_io(stream,request+sent,request_bytes-sent,1):tls.write((const unsigned char*)request+sent,request_bytes-sent);
             if(native_tls::retry(result))return;if(result<=0){fail(tls_message(result));return;}sent+=(unsigned)result;progress=now;
-            if(sent==request_bytes){stage=Body;note("Downloading...");}return;
+            if(sent==request_bytes){if(formPost)memset(request,0,sizeof(request));stage=Body;note("Downloading...");}return;
         }
         int result=stream?transport->secure_io(stream,buffer,sizeof(buffer),0):tls.read(buffer,sizeof(buffer));if(native_tls::retry(result))return;
         if(result==0||result==MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY){if(!response.finish(result==MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)){fail(response.error);return;}}

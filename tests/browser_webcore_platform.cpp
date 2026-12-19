@@ -3,6 +3,7 @@
 #include "NativeImage.h"
 #include "ScalableImageDecoder.h"
 #include "SharedBuffer.h"
+#include "SharedMemory.h"
 #include "LoaderStrategy.h"
 #include <JavaScriptCore/JavaScript.h>
 #include <cairo.h>
@@ -57,6 +58,21 @@ static bool pngRoundTrip()
 
 extern "C" unsigned wyzarCheckPlatform()
 {
+    {
+        auto memory = SharedMemory::allocate(4097);
+        if (!memory || memory->createHandle(SharedMemory::Protection::ReadWrite))
+            return 0x251;
+        memory->mutableSpan()[4096] = 71;
+        auto handle = memory->createHandle(SharedMemory::Protection::ReadOnly);
+        if (!handle)
+            return 0x252;
+        SharedMemoryHandle copy(*handle);
+        handle.reset();
+        memory->mutableSpan()[4096] = 5;
+        auto mapped = SharedMemory::map(WTF::move(copy), SharedMemory::Protection::ReadOnly);
+        if (!mapped || mapped->size() != 4097 || mapped->span()[4096] != 71)
+            return 0x253;
+    }
     if (!platformStrategies() || platformStrategies()->loaderStrategy()->isOnLine())
         return 0x230;
     auto board = Pasteboard::createForCopyAndPaste(nullptr);

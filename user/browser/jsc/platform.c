@@ -122,7 +122,11 @@ int open(const char* path,int flags,...){
     }
     return unavailable(EMFILE);
 }
+// Page descriptors are owned by WebCore. Other JSC binaries never install them.
+__attribute__((weak)) int wyzar_page_dup(int fd){return unavailable(EBADF);}
+__attribute__((weak)) int wyzar_page_close(int fd){return unavailable(EBADF);}
 int dup(int fd){
+    if(fd>=64)return wyzar_page_dup(fd);
     // Each random descriptor is a stateless stream. Duplicates can be
     // closed independently and have the same access as the original.
     if(fd>=3&&fd<19&&(random_fds&(1u<<(fd-3))))
@@ -157,6 +161,7 @@ ssize_t read(int fd,void* buf,size_t n){
     return unavailable(EIO);
 }
 int close(int fd){
+    if(fd>=64)return wyzar_page_close(fd);
     if(fd<3||fd>=19||!(random_fds&(1u<<(fd-3))))return unavailable(EBADF);
     random_fds&=~(1u<<(fd-3));
     return 0;

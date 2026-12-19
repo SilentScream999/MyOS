@@ -13,6 +13,7 @@ roots = [
     ('browser_webcore_document', 'wyzar_render_document'),
     ('HTMLDocument', '_ZN7WebCore12HTMLDocumentC1E'),
     ('Document', '_ZN7WebCore8Document12updateLayoutE'),
+    ('WebProcess', '_ZN6WebKit10WebProcess20initializeWebProcessE'),
     ('WebPage', '_ZN6WebKit7WebPage11loadRequestE'),
 ]
 with tempfile.TemporaryDirectory(dir=out) as tmp:

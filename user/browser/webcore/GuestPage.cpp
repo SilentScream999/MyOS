@@ -58,6 +58,8 @@ namespace WebKit { void InitializeWebKit2(); }
 #include "KeyboardEvent.h"
 #include "EventListener.h"
 #include "SubmitEvent.h"
+#include "StorageArea.h"
+#include "StorageType.h"
 #include "EventNames.h"
 using namespace WebCore;
 namespace {
@@ -117,17 +119,38 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
 unsigned remaining;
 bool drain()
 {
+    bool prefetched=false;
     while (consumed<queued && remaining) {
         --remaining;
         auto item=WTF::move(pending[consumed++]);
         auto& loader=item.loader;
-        if (!loader || loader->reachedTerminalState())
+        bool take=std::exchange(prefetched,false);
+        if (!loader || loader->reachedTerminalState()) {
+            if (take) {
+                Message discard{WebFrame::Image,{}};
+                discard.paired=3;
+                if (!web_transfer(1,&discard,sizeof(discard))) return false;
+            }
             continue;
+        }
         URL url=loader->request().url();
         Message ask{item.kind,{}};
         AssetReply received{};
         auto& length=received.length;
         if (asciiCopy(ask.url,sizeof(ask.url),url.string())) {
+            // Start the adjacent image before waiting for this image.
+            // Complete both in document order, even on a cache hit.
+            if (take) ask.paired=2;
+            else if (item.kind==WebFrame::Image && remaining && consumed<queued) {
+                auto& next=pending[consumed];
+                Message hint{WebFrame::Image,{}};
+                hint.paired=1;
+                if (next.kind==WebFrame::Image && next.loader && !next.loader->reachedTerminalState()
+                    && asciiCopy(hint.url,sizeof(hint.url),next.loader->request().url().string())) {
+                    if (!web_transfer(1,&hint,sizeof(hint))) return false;
+                    prefetched=true;
+                }
+            }
             if (!web_transfer(1,&ask,sizeof(ask)) || !web_transfer(0,&received,sizeof(received))
                 || length>sizeof(asset) || !(received.descriptor ? web_resource(asset,length,received.descriptor) : web_transfer(0,asset,length)))
                 return false;
@@ -175,7 +198,14 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     reply={};
     reply.textFocus=focused;
     auto viewport=request.view;
+    // Run layout observations against the actual guest viewport. Any
+    // callback can mutate the document or retire the view.
     view->resize(viewport.columns,viewport.rows);
+    document->updateLayoutIgnorePendingStylesheets();
+    document->runResizeSteps();
+    if (document->view()!=view || !document->page()) return false;
+    document->updateResizeObservations(*document->page());
+    if (document->view()!=view) return false;
     document->updateLayoutIgnorePendingStylesheets();
     if (!drain()) return false;
     document->updateLayoutIgnorePendingStylesheets();
@@ -183,6 +213,11 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     reply.columns=viewport.columns;
     reply.total=std::max<int>(view->contentsHeight(),reply.rows);
     view->setScrollPosition(IntPoint(0,std::min(viewport.scroll,reply.total-reply.rows)));
+    document->runScrollSteps();
+    if (document->view()!=view) return false;
+    document->updateLayoutIgnorePendingStylesheets();
+    document->updateIntersectionObservers();
+    if (document->view()!=view) return false;
     reply.scroll=view->scrollPosition().y();
     if (!asciiCopy(reply.title,sizeof(reply.title),document->title()))
         reply.title[0]=0;
@@ -253,7 +288,7 @@ public:
 };
 
 // Only explicit user actions can request navigation. The broker checks
-// origin and user input independently before starting a top-level GET.
+// origin and user input independently before starting a top-level form submission.
 bool submitSearch(Document& document, HTMLFormControlElement& control, bool button)
 {
     RefPtr form=control.form();
@@ -264,9 +299,9 @@ bool submitSearch(Document& document, HTMLFormControlElement& control, bool butt
     else form->submitIfPossible(nullptr);
     form->removeEventListener(eventNames().submitEvent,listener.get(),{});
     if (!listener->event || listener->event->defaultPrevented() || !form->isConnected()
-        || form->method()!="get"_s || control.form()!=form.get())
+        || (form->method()!="get"_s && !form->isMethodPost()) || control.form()!=form.get())
         return false;
-    if (button && (control.hasAttribute(HTMLNames::formactionAttr) || control.hasAttribute(HTMLNames::formmethodAttr)))
+    if (button && (control.hasAttribute(HTMLNames::formactionAttr) || control.hasAttribute(HTMLNames::formmethodAttr) || control.hasAttribute(HTMLNames::formenctypeAttr)))
         return false;
     auto sensitive=document.querySelector("input[type=password],input[type=file],meta[http-equiv]"_s);
     if (sensitive.hasException() || sensitive.releaseReturnValue()) return false;
@@ -275,8 +310,13 @@ bool submitSearch(Document& document, HTMLFormControlElement& control, bool butt
     auto result=DOMFormData::create(document,form.get(),button ? &control : nullptr);
     if (result.hasException()) return false;
     auto data=result.releaseReturnValue();
-    target.setQuery(FormData::create(data.get())->flattenToString());
+    String encoded=FormData::create(data.get())->flattenToString();
     Message message{FormGet,{}};
+    if (form->isMethodPost()) {
+        if (form->enctype()!="application/x-www-form-urlencoded"_s || !asciiCopy(message.body,sizeof(message.body),encoded))
+            return false;
+        message.kind=FormPost;
+    } else target.setQuery(encoded);
     return asciiCopy(message.url,sizeof(message.url),target.string()) && web_transfer(1,&message,sizeof(message));
 }
 
@@ -310,6 +350,63 @@ bool editField(Document& document, HTMLTextFormControlElement& field, uint8_t ke
     return false;
 }
 
+Document* storageOwner;
+class PageStore final : public StorageArea {
+    bool local;
+    Store& store;
+    unsigned find(const String& key)
+    {
+        for (unsigned i=0;i<store.count;++i) {
+            auto& entry=store.items[i];
+            if (key==String(std::span<const char16_t>(entry.key,entry.keys))) return i;
+        }
+        return store.count;
+    }
+    void publish()
+    {
+        Message message{local ? LocalStore : SessionStore,{}};
+        memcpy(message.url,&store,sizeof(store));
+        web_transfer(1,&message,sizeof(message));
+    }
+public:
+    explicit PageStore(bool isLocal) : local(isLocal), store(isLocal?request.local:request.session) { }
+    unsigned length() final { return store.count; }
+    String key(unsigned i) final {
+        if(i>=store.count)return {};
+        auto& e=store.items[i];
+        return String(std::span<const char16_t>(e.key,e.keys));
+    }
+    String item(const String& name) final {
+        unsigned i=find(name);
+        if(i==store.count)return {};
+        auto& e=store.items[i];
+        return String(std::span<const char16_t>(e.value,e.values));
+    }
+    bool contains(const String& name) final {return find(name)<store.count;}
+    void setItem(LocalFrame&,const String& name,const String& value,bool& quota) final {
+        unsigned i=find(name);
+        if(i>=6||name.length()>32||value.length()>92){quota=true;return;}
+        if(i==store.count)++store.count;
+        auto& e=store.items[i];
+        e={};
+        e.keys=name.length();
+        e.values=value.length();
+        for(unsigned j=0;j<e.keys;++j)e.key[j]=name[j];
+        for(unsigned j=0;j<e.values;++j)e.value[j]=value[j];
+        publish();
+    }
+    void removeItem(LocalFrame&,const String& name) final {
+        unsigned i=find(name);
+        if(i>=store.count)return;
+        for(;i+1<store.count;++i)store.items[i]=store.items[i+1];
+        store.items[--store.count]={};
+        publish();
+    }
+    void clear(LocalFrame&) final {store={};publish();}
+    StorageType storageType() const final {return local?StorageType::Local:StorageType::Session;}
+    size_t memoryBytesUsedByCache() final {return sizeof(Store);}
+};
+
 bool loadPage()
 {
     URL url { String::fromUTF8(request.url) };
@@ -317,7 +414,7 @@ bool loadPage()
         return false;
     auto config = pageConfigurationWithEmptyClients(std::nullopt, PAL::SessionID::defaultSessionID());
     // Allow scripts only for eligible top-level HTML. Keep the opaque
-    // origin and restrictions on storage, popups, forms and navigation.
+    // origin and restrictions on popups, forms and navigation.
     if (request.allowActive) {
         switchOn(config.mainFrameCreationParameters, [](PageConfiguration::LocalMainFrameCreationParameters& params) {
             params.effectiveSandboxFlags.remove(SandboxFlag::Scripts);
@@ -325,6 +422,8 @@ bool loadPage()
     }
     auto page = Page::create(WTF::move(config));
     page->settings().setScriptEnabled(request.allowActive);
+    page->settings().setLocalStorageEnabled(request.allowActive);
+    page->settings().setSessionStorageEnabled(request.allowActive);
     // The software view has no compositor visibility callbacks or decode thread.
     page->settings().setLazyImageLoadingEnabled(false);
     page->settings().setLargeImageAsyncDecodingEnabled(false);
@@ -347,6 +446,8 @@ bool loadPage()
     writer.setMIMEType("text/html"_s);
     if (!writer.begin(url))
         return false;
+    if(request.allowActive && request.local.valid() && request.session.valid())
+        storageOwner=frame->document();
     auto bytes = SharedBuffer::create(std::span<const uint8_t>(html, request.length));
     remaining=4;
     writer.addData(bytes.get());
@@ -401,6 +502,15 @@ bool loadPage()
             return false;
     } while (web_transfer(0,&request.view,sizeof(request.view)));
     return true;
+}
+}
+
+namespace WebCore {
+RefPtr<StorageArea> wyzarStorageArea(Document& document,bool local)
+{
+    if (&document!=storageOwner || !document.isTopDocument() || !document.url().protocolIs("https"_s))
+        return nullptr;
+    return adoptRef(*new PageStore(local));
 }
 }
 

@@ -5,7 +5,7 @@
  * Copyright (C) 2000-2003, Ximian, Inc.
  */
 
-// WyzarOS static HTTPS GET profile. No authentication or mutable body.
+// WyzarOS HTTPS profile. The browser owns the bounded POST body.
 #include "soup-headers.h"
 #include <string.h>
 struct _SoupMessage { GObject parent_instance; };
@@ -38,9 +38,10 @@ static gboolean soup_uri_is_valid(GUri* uri){
 }
 #define SOUP_HTTP_URI_FLAGS G_URI_FLAGS_ENCODED
 SoupMessage* soup_message_new_from_uri(const char* method,GUri* uri){
-    if(!method||strcmp(method,"GET")||!uri||!soup_uri_is_valid(uri))return NULL;
+    if(!method||(strcmp(method,"GET")&&strcmp(method,"POST"))||!uri||!soup_uri_is_valid(uri))return NULL;
     SoupMessage* msg=g_object_new(SOUP_TYPE_MESSAGE,NULL);
     SoupMessagePrivate* p=soup_message_get_instance_private(msg);
+    p->method=!strcmp(method,"POST")?"POST":"GET";
     p->uri=g_uri_ref(uri);
     return msg;
 }

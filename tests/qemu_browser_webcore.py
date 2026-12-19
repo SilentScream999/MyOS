@@ -12,9 +12,27 @@ from qemu_browser_session import build
 
 
 class Site(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path=='/posted'
+        assert self.headers['Content-Type']=='application/x-www-form-urlencoded'
+        assert self.headers['Origin']=='null'
+        self.server.posted.append(self.rfile.read(int(self.headers['Content-Length'])))
+        page=b'<!doctype html><body style="background:#394b87">Posted'
+        self.send_response(200)
+        self.send_header('Content-Type','text/html')
+        self.send_header('Content-Length',str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+
     def do_GET(self):
         self.server.requests.append((self.path,self.headers.get('Cookie')))
         mime='text/html'
+        if self.path in ('/pixel.png','/tile.webp') and hasattr(self.server,'pair') and not self.server.overlap:
+            try:
+                self.server.pair.wait()
+                self.server.overlap=True
+            except threading.BrokenBarrierError:
+                pass
         if self.path=='/redirect.png':
             self.send_response(302)
             self.send_header('Location','/blocked.png')
@@ -33,7 +51,7 @@ class Site(BaseHTTPRequestHandler):
                 }
             }</script>'''
         elif self.path=='/results?lang=en&q=hi+there':
-            page=b'<!doctype html><body style="background:#286735">Found'
+            page=b'<!doctype html><body style="background:#286735"><form method=post action="/posted"><input name=q style="width:400px;height:110px"></form>'
         elif self.path=='/data':
             origin=f'https://10.0.2.2:{self.server.asset_port}'
             page=f"""<!doctype html><style>
@@ -57,6 +75,31 @@ class Site(BaseHTTPRequestHandler):
             }}
             verify().catch(()=>document.body.style.background='red');
             </script>""".encode()
+        elif self.path=='/storage':
+            page=b"""<!doctype html><body><script>
+            (async () => {
+                await Promise.resolve();
+                localStorage.setItem('colour','yes');
+                sessionStorage.setItem('tab','a');
+                const box=document.createElement('div');
+                box.style.cssText='width:73px;height:20px';
+                document.body.append(box);
+                let sized=false, visible=false;
+                function update(){
+                    if(sized && visible)document.body.style.background='#365827';
+                }
+                new ResizeObserver(([entry])=>{
+                    sized=entry.contentRect.width===73;update();
+                }).observe(box);
+                new IntersectionObserver(([entry])=>{
+                    visible=entry.isIntersecting;update();
+                }).observe(box);
+            })()</script>"""
+        elif self.path=='/recall':
+            page=b"""<!doctype html><body><script>
+            if(localStorage.getItem('colour')==='yes')
+                document.body.style.background=sessionStorage.getItem('tab')==='a'?'#346877':'#487921';
+            </script>"""
         elif self.path=='/form.css':
             assert self.headers.get('Origin')=='null' and self.headers.get('Cookie') is None
             mime='text/css'
@@ -160,6 +203,9 @@ def main(worker, public):
     with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(('127.0.0.1',0),Site) as server, \
             ThreadingHTTPServer(('127.0.0.1',0),Site) as assets:
         server.requests=[]
+        server.posted=[]
+        server.pair=threading.Barrier(2,timeout=8)
+        server.overlap=False
         assets.requests=[]
         assets.origins=[]
         server.asset_port=assets.server_port
@@ -196,6 +242,12 @@ def main(worker, public):
                                 return
                         raise AssertionError('Public script-created link missing')
                 raise AssertionError('Public page not verified')
+            for route,colour in [('storage','365827'),('recall','346877'),('recall','487921')]:
+                if colour=='487921':
+                    browser.key(q,'ctrl-t')
+                browser.visit(q,f'10.0.2.2:{server.server_port}/{route}')
+                wait_page(q,'webcore-'+colour,colour)
+            browser.key(q,'ctrl-w')
             browser.visit(q,f'10.0.2.2:{server.server_port}/')
             first=wait_page(q,'webcore-first','36538e')
             assert first.count(bytes.fromhex('ffc341'))>7000, 'Missing PNG'
@@ -272,14 +324,20 @@ def main(worker, public):
                 browser.key(q,key)
             wait_page(q,'webcore-results','286735')
             assert ('/results?lang=en&q=hi+there','test=private') in server.requests
+            browser.click(q,180,205)
+            for key in ['a','spc','b','ret']:
+                browser.key(q,key)
+            wait_page(q,'webcore-posted','394b87')
+            assert server.posted==[b'q=a+b'], server.posted
+            assert server.overlap, 'Image requests did not overlap'
             for path,cookie in server.requests:
                 assert path not in ('/blocked.js','/blocked.png')
-                if path not in ('/','/next','/policy','/timer','/data','/fault','/form','/results?lang=en&q=hi+there'):
+                if path not in ('/','/next','/policy','/timer','/data','/fault','/storage','/recall','/form','/results?lang=en&q=hi+there'):
                     assert cookie is None, path
             assert any(path=='/redirect.png' for path,_ in server.requests)
             assert any(path=='/next' and cookie=='test=private' for path,cookie in server.requests)
             assert sum(path=='/change.js' for path,_ in server.requests)==2
-            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds, JS intervals and JSON access control, isolated tab fault and recovery, encrypted profile, edited and cancelled GET forms')
+            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds, JS intervals and JSON access control, isolated tab fault and recovery, encrypted profile, GET and POST forms, overlapping images, asynchronous local and session storage')
         finally:
             q.close()
             server.shutdown()

@@ -21,10 +21,12 @@
 // One-way worker profiles. Only the WebCore test kernel accepts op 8.
 #define IPC_RESTRICT_PAGE 7u
 #define IPC_RESTRICT_WEBCORE 8u
-// One outstanding, channel-local resource descriptor. A successful
+// Two outstanding channel-local descriptors per direction. A successful
 // offer unmaps the sender's pages. Take consumes the descriptor once.
 #define IPC_OFFER_RESOURCE 9u
 #define IPC_TAKE_RESOURCE 10u
+#define IPC_OFFER_REPLY 11u
+#define IPC_TAKE_REPLY 12u
 #define IPC_RESOURCE_LIMIT (512u*1024u)
 typedef struct {
     uint64_t address;

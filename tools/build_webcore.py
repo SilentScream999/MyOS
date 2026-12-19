@@ -547,6 +547,24 @@ for line in (PORT / 'DocumentSources.txt').read_text().splitlines():
     if not name:
         continue
     path = (build if name.startswith('DerivedSources/') else source) / 'WebCore' / name
+    if name == 'page/LocalDOMWindow.cpp':
+        # The guest supplies an isolated StorageArea for its single main
+        # document. All other windows retain WebCore's normal checks.
+        code = path.read_text()
+        for area in ('Local', 'Session'):
+            anchor = f'    if (document->canAccessResource(ScriptExecutionContext::ResourceType::{area}Storage)'
+            if code.count(anchor) != 1:
+                raise SystemExit('Unexpected WebCore storage accessor')
+            member = 'm_' + area.lower() + 'Storage'
+            code = code.replace(anchor, f"""    extern RefPtr<StorageArea> wyzarStorageArea(Document&, bool) __attribute__((weak));
+    if (auto area = wyzarStorageArea ? wyzarStorageArea(*document, {str(area == 'Local').lower()}) : nullptr) {{
+        if (!{member})
+            {member} = Storage::create(*this, area.releaseNonNull());
+        return {member}.get();
+    }}
+""" + anchor)
+        path = more / 'LocalDOMWindow.cpp'
+        write(path, code.encode())
     document_sources.append(path)
 for path in document_sources:
     target = path.stem + '.o'

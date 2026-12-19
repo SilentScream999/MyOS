@@ -57,16 +57,31 @@ static void tcp_detach(void* handle){
     g_object_unref(handle);
 }
 static SoupMessageHeaders* outgoing;
+static char form_body[496];
+static int posting;
+static void forget_form(void){
+    volatile char* ptr=form_body;
+    for(unsigned i=0;i<sizeof(form_body);++i)ptr[i]=0;
+    posting=0;
+}
 static unsigned build_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip,int resource){
     char authority[264];
     int n=port==443?snprintf(authority,sizeof(authority),"%s",host):
         snprintf(authority,sizeof(authority),"%s:%u",host,port);
     if(n<=0||n>=sizeof(authority)||strpbrk(authority,"\r\n")||strpbrk(target,"\r\n"))return capacity;
-    n=snprintf(buf,capacity,"GET %s HTTP/1.1\r\n",target);
+    int post=!resource&&posting;
+    n=snprintf(buf,capacity,"%s %s HTTP/1.1\r\n",post?"POST":"GET",target);
     if(n<=0||n>=capacity)return capacity;
     SoupMessageHeaders* h=soup_message_headers_new(SOUP_MESSAGE_HEADERS_REQUEST);
     soup_message_headers_append(h,"Host",authority);
     soup_message_headers_append(h,"Connection","keep-alive");
+    if(post){
+        char length[16];
+        snprintf(length,sizeof(length),"%u",(unsigned)strlen(form_body));
+        soup_message_headers_append(h,"Content-Length",length);
+        soup_message_headers_append(h,"Content-Type","application/x-www-form-urlencoded");
+        soup_message_headers_append(h,"Origin","null");
+    }
     char cookie[768];
     PlatformClockInfo clock;
     if(!resource&&native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID)&&
@@ -89,7 +104,14 @@ static unsigned build_request(char* buf,unsigned capacity,const char* target,con
     soup_message_headers_unref(h);
     if(capacity-used<3)return capacity;
     memcpy(buf+used,"\r\n",3);
-    return used+2;
+    used+=2;
+    if(post){
+        unsigned length=strlen(form_body);
+        if(length>=capacity-used)return capacity;
+        memcpy(buf+used,form_body,length+1);
+        used+=length;
+    }
+    return used;
 }
 // The strict incremental parser rejects ambiguous framing first. Require
 // libsoup to agree before following redirects or accepting any payload.
@@ -231,6 +253,7 @@ static void completed(GObject* source,GAsyncResult* result,gpointer user){
         g_clear_object(&current);
         gsize size=0;
         const void* data=bytes?g_bytes_get_data(bytes,&size):NULL;
+        forget_form();
         driver.finish(bytes!=NULL,data,size);
     }
     g_clear_error(&error);
@@ -244,14 +267,20 @@ void browser_session_init(BrowserFetch fetch){
     soup_wyzar_set_driver(session,(SoupWyzarDriver){advance,fetch.cancel});
 }
 int browser_session_begin(const char* url){
-    if(!session||current)return 0;
-    current=soup_message_new("GET",url);
+    return browser_session_form(url,NULL);
+}
+int browser_session_form(const char* url,const char* body){
+    if(!session||current||(body&&strlen(body)>=sizeof(form_body)))return 0;
+    current=soup_message_new(body?"POST":"GET",url);
     if(!current)return 0;
+    posting=body!=NULL;
+    if(body)memcpy(form_body,body,strlen(body)+1);
     ++callbacks;
     soup_session_send_and_read_async(session,current,G_PRIORITY_DEFAULT,NULL,completed,current);
     return 1;
 }
 void browser_session_cancel(void){
+    forget_form();
     g_clear_object(&current);
     if(session)soup_session_abort(session);
 }

@@ -550,7 +550,10 @@ GET and require application/json or text/plain with a single wildcard
 Access-Control-Allow-Origin header. The browser supplies its own headers.
 Preflight, credentialed requests and arbitrary methods are unsupported. Asset
 requests omit cookies, ignore Set-Cookie, reject redirects and require a
-matching media type. Each document can request up to 48 assets in serial.
+matching media type. Each document can request up to 48 assets.
+Two adjacent image requests can share a turn using independent TLS
+connections. The broker advances both cooperatively and delivers the
+results in document order. Other requests remain serial.
 Completed asset requests can extend the initial 45-second timeout up to
 120 seconds overall. The software view requests images eagerly, paints
 synchronously and passes SVG image responses to WebCore.
@@ -589,11 +592,22 @@ Click a text input, search field or textarea to type printable ASCII.
 Backspace, left and right arrows, Ctrl+A and short ASCII pastes work
 through the foreground worker. The queue holds 64 bytes. Enter in a
 single-line field and submit buttons can navigate to a same-origin
-HTTPS GET. WebCore runs form validation, the submit event and form data
+HTTPS GET or URL-encoded POST. WebCore runs form validation, the submit event and form data
 serialization. The parent independently checks the gesture and origin.
 Forms are disabled on restricted pages and on documents containing
-password or file inputs or HTTP-equivalent metadata. POST, file upload,
+password or file inputs or HTTP-equivalent metadata. The encoded POST body
+is limited to 495 bytes. The broker rejects POST redirects. File upload,
 password entry and input methods remain unsupported.
+
+The foreground worker runs scroll and resize steps and delivers layout
+and intersection observations. Active top-level pages can use localStorage
+and sessionStorage. The broker keys each snapshot by the HTTPS host and
+port from its navigation URL. Each store has room for 12 origins with six
+entries per origin. Keys and values hold up to 32 and 92 UTF-16 code units
+respectively. A new document gets the latest available snapshot. Open
+documents do not receive storage events or live merges. Simultaneous
+writers can overwrite each other and additional origins cannot persist.
+Session storage belongs to a tab and is cleared on close.
 
 Profiles are optional. In a fresh WebCore browser window, Ctrl+Shift+P
 opens a masked prompt for a separate random 128-bit key entered as 32
@@ -601,7 +615,8 @@ hex digits. Keep the key outside Wyzar. Losing it loses the profile.
 Ctrl+Shift+K toggles restricted loading for the current origin and reloads
 the page. This blocks scripts, data requests, forms and external assets
 without a matching policy. The profile stores up to 16 origin restrictions
-and the unexpired persistent subset of the 32-cookie jar. Session cookies
+along with local storage and the unexpired persistent subset of the
+32-cookie jar. Session cookies
 stay in memory. Ctrl+Shift+P saves an unlocked profile. A clean exit also
 attempts to save. The file is `/home/.browser-profile`, authenticated and
 encrypted using PSA AES-GCM with a fresh nonce per write. Remove it after
@@ -609,7 +624,7 @@ closing the browser to forget the profile. Only a persistent writable
 home directory retains the file across reboots. The disposable test uses
 a separate temporary file and checks wrong-key and tamper rejection.
 There is no OS keyring integration, rollback protection, automatic unlock,
-multi-writer coordination, DOM localStorage or IndexedDB support.
+multi-writer coordination or IndexedDB support.
 
 #### Remaining integration
 
@@ -619,12 +634,15 @@ WebFrame and WebPage components, editor and context menu clients,
 preference defaults and user content buffer serialization. The guest has
 no platform input method or asset service. The WebProcess client code
 is currently checked by linking only. Run `make webkit-webcore-link-report`
-to see unresolved references retained by WebPage::loadRequest. The GLib
+to inspect both WebProcess::initializeWebProcess and WebPage::loadRequest.
+The guest rejects injected bundles. Process-local WebCore handles support
+read-only snapshots. They have no writable aliases and their numeric
+values cannot be transferred directly between processes. The GLib
 IPC::Connection backend compiles. The link includes native IPv4 socket
 calls and platform initialization hooks. The socket monitor runs a private
 GLib context from a 10 ms WTF timer while a source is active. This adapter
 has link coverage only. Unix-domain sockets with descriptor
-passing, WebKit shared memory handles, drawing areas and multiple WebProcess
+passing, writable shared memory, drawing areas and multiple WebProcess
 services remain unfinished. The normal WPE
 WebProcess cannot launch yet.
 

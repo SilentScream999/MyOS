@@ -32,7 +32,7 @@ WEBCORE_CAIRO = build/browser/webcore-font.o build/browser/selawik.o build/brows
 WEBCORE_PORT = $(WEBCORE_CAIRO) build/browser/sqlite_os.o build/browser/socket_ops.o
 WEBCORE_LINK = @"$(WEBCORE_BUILD)/objects.rsp" "$(WEBCORE_BUILD)/build/lib/libPAL.a" $(WEBCORE_PORT) build/browser/libports.a build/browser/libwebcore-xml.a $(JSC_NATIVE_LIBS)
 # Select the guest filesystem before the archive's host implementation.
-WEBCORE_ENGINE_LINK = build/browser/webcore-window.o build/browser/network.o @"$(WEBCORE_BUILD)/engine.rsp" $(subst build/browser/runtime.o,build/browser/webcore-runtime.o,$(WEBCORE_LINK))
+WEBCORE_ENGINE_LINK = build/browser/webcore-transfer.o build/browser/webcore-window.o build/browser/network.o @"$(WEBCORE_BUILD)/engine.rsp" $(subst build/browser/runtime.o,build/browser/webcore-runtime.o,$(WEBCORE_LINK))
 build/browser/webcore-runtime.o: user/browser/runtime.cpp user/browser/webcore/DocumentHeap.h .storage-test/user-config
 	@mkdir -p $(@D)
 	$(CXX) $(USER_CFLAGS) -DWYZAR_WEBCORE_DOCUMENT -O2 -std=c++20 -fno-exceptions -fno-rtti -nostdlibinc -I. -Iuser/tls/libc $(TLS_INC) $(TLS_CONFIG) -MMD -MP -c $< -o $@
@@ -62,15 +62,15 @@ test-browser-webcore-preview: wyzar initrd.tar build/init.elf webkit-webcore-obj
 
 # The full link also needs the rest of the upstream compilation groups.
 .PHONY: webkit-webcore-engine
-webkit-webcore-engine: webkit-webcore-objects build/browser/network.o build/browser/webcore-runtime.o build/browser/webcore-window.o
+webkit-webcore-engine: build/browser/webcore-transfer.o webkit-webcore-objects build/browser/network.o build/browser/webcore-runtime.o build/browser/webcore-window.o
 	python3 tools/build_webcore_engine.py "$(WEBCORE_BUILD)" "$(WK_JOBS)"
 
 # Strict offline test. Reuse the JSC worker and report the document test's
 # status instead of running the IPC fixture. Never boot an incomplete link.
 .PHONY: test-browser-webcore-document
-test-browser-webcore-document: wyzar initrd.tar build/init.elf webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
+test-browser-webcore-document: build/browser/webcore-fallback.o wyzar initrd.tar build/init.elf webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -DWYZAR_WEBCORE_DOCUMENT -Djsc_test_page=wyzar_render_document -c tests/browser_jsc_probe.c -o "$(WEBCORE_BUILD)/document.o"
-	$(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/document.o" $(WEBCORE_ENGINE_LINK) -o "$(WEBCORE_BUILD)/document.elf"
+	$(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/document.o" build/browser/webcore-fallback.o $(WEBCORE_ENGINE_LINK) -o "$(WEBCORE_BUILD)/document.elf"
 	strip -s -o "$(WEBCORE_BUILD)/document.stripped" "$(WEBCORE_BUILD)/document.elf"
 	python3 tests/qemu_browser_jsc.py "$(WEBCORE_BUILD)" --document
 
@@ -81,7 +81,10 @@ build/browser/webcore-sockets.o: user/browser/sockets.c user/browser/webcore.mk
 	@mkdir -p $(@D)
 	$(CC) $(PORT_C) -target x86_64-elf -nostdlibinc -Iuser/browser/freestanding -Iuser/tls/libc -DWYZAR_WEBCORE_RUNTIME -c $< -o $@
 -include build/browser/webcore-sockets.d
-webkit-webcore-link-report: build/browser/webcore-sockets.o webkit-webcore-probe webkit-webcore-engine
+build/browser/webcore-transfer.o: user/browser/webcore/transfer.c user/browser/ipc.h src/core/ipc_abi.h
+	@mkdir -p $(@D)
+	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c $< -o $@
+webkit-webcore-link-report: build/browser/webcore-transfer.o build/browser/webcore-sockets.o webkit-webcore-probe webkit-webcore-engine
 	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" build/browser/webcore-sockets.o $(WEBCORE_ENGINE_LINK)
 
 .PHONY: test-browser-webcore-heap
@@ -103,7 +106,7 @@ build/browser/webcore-fallback.o: assets/fonts/webcore/DejaVuSans.ttf assets/fon
 	@mkdir -p $(@D)
 	cd assets/fonts/webcore && $(LD) -r -b binary -m elf_x86_64 $(notdir $^) -o $(abspath $@)
 
-webcore-page-worker: build/browser/webcore-fallback.o build/browser/media.o build/browser/libnetwork.a webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
+webcore-page-worker: build/browser/webcore-transfer.o build/browser/webcore-fallback.o build/browser/media.o build/browser/libnetwork.a webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c user/browser/webcore/worker.c -o "$(WEBCORE_BUILD)/worker.o"
 	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" build/browser/webcore-fallback.o build/browser/media.o build/browser/libnetwork.a $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
 	strip -s -o "$(WEBCORE_BUILD)/page.stripped" "$(WEBCORE_BUILD)/page.elf"

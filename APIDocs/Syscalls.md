@@ -119,9 +119,11 @@ and the spawned child have access.
 - The child calls `IPC_TAKE_RESOURCE` (10) with peer zero, the same length
   and tag, and a writable descriptor. Success fills in the read-only NX
   mapping address and consumes the offer. Release with `VM_RELEASE`.
-  A mismatch returns -22 and leaves the offer pending. Resources and
-  frames share one channel slot. A second offer returns -11. Reaping
-  releases unclaimed pages.
+  The reverse direction uses IPC_OFFER_REPLY (11) from the child and
+  IPC_TAKE_REPLY (12) from the parent. Each direction holds two offers
+  independent of the frame slot. Tags may be consumed out of order.
+  An incorrect length returns -22. A missing tag, duplicate offer or
+  full direction returns -11 while open. Reaping releases pending pages.
 
 `NETWORK` extensions preserve existing structure sizes:
 

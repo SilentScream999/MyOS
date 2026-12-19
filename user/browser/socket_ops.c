@@ -30,7 +30,22 @@ int inet_pton(int family,const char* src,void* dst){
     memcpy(dst,address,sizeof(address));
     return 1;
 }
+// The WebCore guest also owns immutable page descriptors. A descriptor
+// is accepted only while its process-local slot is live.
+int (*browser_page_descriptor)(int);
 int fcntl(int fd,int cmd,...){
+    if(browser_page_descriptor && browser_page_descriptor(fd)){
+        if(cmd==F_GETFD)return FD_CLOEXEC;
+        if(cmd==F_GETFL)return O_RDONLY;
+        if(cmd==F_SETFD){
+            va_list ap;
+            va_start(ap,cmd);
+            int flags=va_arg(ap,int);
+            va_end(ap);
+            if(flags==FD_CLOEXEC)return 0;
+        }
+        return fail(EOPNOTSUPP);
+    }
     SocketInfo info;
     if(result(native_socket_info(fd,&info))<0)return -1;
     if(cmd==F_GETFD)return FD_CLOEXEC;

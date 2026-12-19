@@ -162,6 +162,7 @@ void closeTab(int i){
 #ifdef WYZAR_WEBCORE_BROWSER
     if(web.refreshing==&old->surface)web.close(client);
     old->surface.clear(client);
+    old->surface.session={};
 #endif
     browser_drop_image(&old->image);old->discardSource();
     if(old==owner)cancel();
@@ -198,7 +199,12 @@ void buildPage(const char* url,unsigned size,bool scripts){
         // before granting the replacement its own page heap.
         client.retire(owner->surface.worker);
         if(web.start(url,size,viewport(first),transfer.response)){
+            web.local=&profile.plain.local;
             if(profile.blocked(url))web.load.allowActive=0;
+            if(web.load.allowActive){
+                if(auto* saved=web.local->find(url,false))web.load.local=*saved;
+                if(auto* saved=owner->surface.session.find(url,false))web.load.session=*saved;
+            }
             transfer.note("Rendering in WebCore...");
         }
         else {owner->note("Cannot start WebCore.",true);owner=nullptr;restore();}
@@ -224,7 +230,7 @@ void runInline(){
     owner=&t;restore();hover=keyboardLink=-1;
     buildPage(pending,t.sourceLength,true);
 }
-void navigate(const char* target,int index);
+void navigate(const char* target,int index=-1,const char* body=nullptr);
 void receivePage(){
     client.reap();
 #ifdef WYZAR_WEBCORE_BROWSER
@@ -237,7 +243,8 @@ void receivePage(){
                 char url[sizeof(web.message.url)];
                 native_copy(url,sizeof(url),web.message.url);
                 web.close(client);
-                navigate(url,-1);
+                navigate(url,-1,web.message.kind==WebFrame::FormPost?web.message.body:nullptr);
+                memset(web.message.body,0,sizeof(web.message.body));
                 return;
             }
             if(result>0)native_copy(tab().doc.title,sizeof(tab().doc.title),surface->info.title);
@@ -335,7 +342,7 @@ void pumpEvents(){
     }
     dirty=true;
 }
-void navigate(const char* target,int index=-1){
+void navigate(const char* target,int index,const char* body){
     char url[2049];
     native_copy(url,sizeof(url),target);
 #ifdef WYZAR_WEBCORE_BROWSER
@@ -368,7 +375,8 @@ void navigate(const char* target,int index=-1){
     }
     native_https::Url check;
     transfer.note("Connecting...");
-    if(!check.parse(pending)||!browser_session_begin(pending)){
+    transfer.formPost=body!=nullptr;
+    if(!check.parse(pending)||!browser_session_form(pending,body)){
         t.note("Enter an HTTPS URL with an IPv4 address or ASCII hostname.",true);
         owner=nullptr;focus();
     }

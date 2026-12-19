@@ -11,7 +11,32 @@
 extern "C" int uncompress(unsigned char*,unsigned long*,const unsigned char*,unsigned long);
 
 namespace WebFrame {
+// Origin selection always uses the browser's validated navigation URL.
+// The page never supplies an origin alongside a storage update.
+struct Origins {
+    struct Entry { char host[254]; uint16_t port; Store store; };
+    Entry entries[12];
+    bool valid() const {
+        for(auto& e:entries)if(e.host[253]||!e.store.valid())return false;
+        return true;
+    }
+    Store* find(const char* url,bool create){
+        native_https::Url origin;
+        if(!origin.parse(url))return nullptr;
+        Entry* free=nullptr;
+        for(auto& e:entries){
+            if(!e.port)free=&e;
+            else if(e.port==origin.port&&native_https::equal(e.host,native_length(e.host),origin.host))
+                return &e.store;
+        }
+        if(!create||!free)return nullptr;
+        native_copy(free->host,sizeof(free->host),origin.host);
+        free->port=origin.port;
+        return &free->store;
+    }
+};
 struct Surface {
+    Origins session;
     NativeBuffer<uint32_t,width*height> pixels;
     Reply info;
     reader::Session worker;
@@ -50,21 +75,29 @@ struct Client {
     enum Stage { Start, Html, Request, Fetch, Size, Body, Metadata, Pixels, Repaint };
     uint32_t pid;
     Load load;
+    Origins* local;
     Reply reply;
     Message message;
     Stage stage;
-    unsigned offset,requests,length;
+    unsigned offset,requests,length,changes;
     AssetReply received;
     uint64_t deadline,hardDeadline;
     uint8_t compressed[maxBytes];
-    char asset[maxResource+1];
-    native_https::Download download;
+    struct Lane {
+        char bytes[maxResource+1];
+        native_https::Download download;
+        void stop(){download.cancel();download.evict();}
+    } lanes[2];
+    unsigned lane,tag;
+    bool ahead,started;
+    Message hint;
     Surface* refreshing;
     PassivePolicy policy;
 
     void close(reader::Client& client){
-        download.cancel();
-        download.evict();
+        for(auto& stream:lanes)stream.stop();
+        ahead=started=false;
+        lane=0;
         if(pid){
             reader::Session session{pid};
             client.retire(session);
@@ -89,7 +122,7 @@ struct Client {
         if(child<=0||child>UINT32_MAX)return false;
         pid=child;
         stage=Start;
-        requests=offset=0;
+        requests=offset=changes=0;
         load={view,unsigned(active),magic,size};
         native_copy(load.url,sizeof(load.url),url);
         deadline=native_monotonic_ms()+45000;
@@ -100,6 +133,7 @@ struct Client {
         pid=s.worker.peer;
         s.worker={};
         refreshing=&s;
+        changes=0;
         load.view=view;
         load.view.clickX=s.clickX;
         load.view.clickY=s.clickY;
@@ -115,46 +149,81 @@ struct Client {
         deadline=native_monotonic_ms()+7000;
         hardDeadline=deadline+38000;
     }
-    void fetch(){
+    bool beginAsset(unsigned index){
         using namespace native_https;
-        length=0;
-        stage=Size;
-        received={};
+        auto& download=lanes[index].download;
+        auto& asset=lanes[index].bytes;
         Url origin,target;
         if(message.url[sizeof(message.url)-1]||!origin.parse(load.url)||
-           !target.parse(message.url))return;
+           !target.parse(message.url))return false;
         bool same=target.port==origin.port&&equal(target.host,native_length(target.host),origin.host);
         bool style=message.kind==Style||message.kind==PublicStyle;
         if(!load.allowActive && ((!style && message.kind!=Image) ||
-            !policy.permits(style,same,target)))return;
+            !policy.permits(style,same,target)))return false;
         download.publicOnly=!same;
 #ifdef WYZAR_ASSET_TEST_PORT
         // Only the temporary test CA and its second fixture listener.
         if(target.literal && target.address==0x0a000202 && target.port==WYZAR_ASSET_TEST_PORT)
             download.publicOnly=false;
 #endif
-        if(download.publicOnly && target.port!=443)return;
+        if(download.publicOnly && target.port!=443)return false;
         download.transport=(message.kind==PublicData||message.kind==PublicStyle)?&browser_public_data:&browser_resources;
         download.reader_formats=download.subresource=true;
-        if(download.begin_page(message.url,asset,sizeof(asset),nullptr,0))stage=Fetch;
+        return download.begin_page(message.url,asset,sizeof(asset),nullptr,0);
+    }
+    bool fetch(){
+        if(message.paired>3 || (message.paired&&message.kind!=Image))return false;
+        if(message.paired==1){
+            if(ahead||++requests>maxResources)return false;
+            hint=message;
+            ahead=true;
+            started=beginAsset(1);
+            return true;
+        }
+        length=0;
+        received={};
+        stage=Size;
+        if(message.paired>=2){
+            if(!ahead)return false;
+            ahead=false;
+            if(message.paired==3){
+                lanes[1].stop();
+                stage=Request;
+                return true;
+            }
+            for(unsigned i=0;i<sizeof(message.url);++i)
+                if(message.url[i]!=hint.url[i])return false;
+            lane=1;
+            if(started)stage=Fetch;
+        }else{
+            if(++requests>maxResources)return false;
+            lane=0;
+            if(beginAsset(0))stage=Fetch;
+        }
+        return true;
     }
     void offer(){
+        auto& download=lanes[lane].download;
+        auto& asset=lanes[lane].bytes;
         received={length,unsigned(length&&download.response.media==native_https::Response::Text),
             unsigned(length&&download.response.media==native_https::Response::Svg),0};
         if(!length)return;
         auto address=native_platform_call(SYS_PRIVATE_VM,0,length,VM_READ|VM_WRITE);
         if((int64_t)address<=0)return;
         memcpy((void*)address,asset,length);
-        IpcResource resource{uint64_t(address),length,requests};
-        if(!browser_ipc(pid,IPC_OFFER_RESOURCE,&resource,sizeof(resource)))received.descriptor=requests;
+        IpcResource resource{uint64_t(address),length,++tag};
+        if(!browser_ipc(pid,IPC_OFFER_RESOURCE,&resource,sizeof(resource)))received.descriptor=tag;
         else native_platform_call(SYS_PRIVATE_VM,address,length,VM_RELEASE);
     }
     void progress(){
         using namespace native_https;
-        download.step();
+        auto& download=lanes[lane].download;
+        auto& asset=lanes[lane].bytes;
+        if(ahead&&started&&lanes[1].download.active())lanes[1].download.step();
+        if(download.active())download.step();
         if(download.active())return;
         stage=Size;
-        // Serial asset downloads can outlast a single navigation timeout.
+        // Asset downloads can outlast a single navigation timeout.
         // Allow progress to extend the idle deadline within the total budget.
         uint64_t next=native_monotonic_ms()+20000;
         if(next>deadline)deadline=next<hardDeadline?next:hardDeadline;
@@ -224,7 +293,7 @@ struct Client {
                 return 0;
             }
 
-            void* parts[]={&load,html,&message,nullptr,&received,asset,&reply,compressed,&load.view};
+            void* parts[]={&load,html,&message,nullptr,&received,lanes[lane].bytes,&reply,compressed,&load.view};
             unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(received),length,sizeof(reply),reply.bytes,sizeof(load.view)};
             unsigned left=sizes[stage]-offset;
             int size=left>IPC_MAX?IPC_MAX:left;
@@ -240,13 +309,27 @@ struct Client {
             case Start: stage=Html;break;
             case Repaint: case Body: case Html: stage=Request;break;
             case Request:
-                if(message.kind==FormGet && refreshing){
+                if(ahead&&(message.kind!=Image||message.paired==1))return -1;
+                if(message.kind==LocalStore||message.kind==SessionStore){
+                    if(!load.allowActive||!local||++changes>256)return -1;
+                    Store next{};
+                    memcpy(&next,message.url,sizeof(next));
+                    if(!next.valid())return -1;
+                    auto& origins=message.kind==LocalStore?*local:surface.session;
+                    if(auto* out=origins.find(load.url,next.count!=0))*out=next;
+                    break;
+                }
+                if((message.kind==FormGet||message.kind==FormPost) && refreshing){
                     bool gesture=load.view.clickX;
                     for(auto k:load.view.keys)if(k==13)gesture=true;
                     native_https::Url from,to;
                     if(!gesture||!load.allowActive||message.url[sizeof(message.url)-1]||
                        !from.parse(load.url)||!to.parse(message.url)||from.port!=to.port||
                        !native_https::equal(to.host,native_length(to.host),from.host))return -1;
+                    if(message.kind==FormPost){
+                        if(message.body[sizeof(message.body)-1])return -1;
+                        for(auto c:message.body)if(c&&(c<33||c>126))return -1;
+                    }
                     return 3;
                 }
                 if(message.kind==Unchanged&&refreshing){
@@ -257,8 +340,7 @@ struct Client {
                     return 2;
                 }
                 if(message.kind==Paint||message.kind==SurfaceReady)stage=Metadata;
-                else if(message.kind<Style||message.kind>PublicStyle||++requests>maxResources)return -1;
-                else fetch();
+                else if(message.kind<Style||message.kind>PublicStyle||!fetch())return -1;
                 break;
             case Size: stage=length&&!received.descriptor?Body:Request;break;
             case Metadata:

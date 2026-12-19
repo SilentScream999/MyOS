@@ -18,6 +18,7 @@ typedef struct {
 } BrowserFetch;
 void browser_session_init(BrowserFetch);
 int browser_session_begin(const char* url);
+int browser_session_form(const char* url,const char* body);
 void browser_session_cancel(void);
 void browser_session_tick(void);
 void browser_session_shutdown(void);

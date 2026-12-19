@@ -17,7 +17,7 @@ struct Profile {
 #endif
     static constexpr unsigned char version[]="Wyzar browser profile 1";
     struct Site { char host[254]; uint16_t port; };
-    struct Plain { Site blocked[16]; unsigned char cookies[COOKIE_SNAPSHOT_BYTES]; };
+    struct Plain { Site blocked[16]; unsigned char cookies[COOKIE_SNAPSHOT_BYTES]; Origins local; };
     struct Envelope { unsigned char nonce[12],sealed[sizeof(Plain)+16]; };
     Plain plain;
     Envelope disk;
@@ -41,7 +41,7 @@ struct Profile {
         ++digits;
     }
     // TLS owns the PSA runtime while a connection is open.
-    bool crypt(bool save){
+    bool crypt(bool save,unsigned bytes=sizeof(Plain)){
         if(native_tls::crypto_owned||psa_crypto_init()!=PSA_SUCCESS)return false;
         auto attrs=psa_key_attributes_init();
         psa_set_key_type(&attrs,PSA_KEY_TYPE_AES);
@@ -57,7 +57,7 @@ struct Profile {
                 psa_aead_encrypt(id,PSA_ALG_GCM,disk.nonce,sizeof(disk.nonce),version,sizeof(version),
                     data,sizeof(plain),disk.sealed,sizeof(disk.sealed),&n)==PSA_SUCCESS&&n==sizeof(disk.sealed);
             else ok=psa_aead_decrypt(id,PSA_ALG_GCM,disk.nonce,sizeof(disk.nonce),version,sizeof(version),
-                    disk.sealed,sizeof(disk.sealed),data,sizeof(plain),&n)==PSA_SUCCESS&&n==sizeof(plain);
+                    disk.sealed,bytes+16,data,sizeof(plain),&n)==PSA_SUCCESS&&n==bytes;
             psa_destroy_key(id);
         }
         mbedtls_psa_crypto_free();
@@ -85,18 +85,20 @@ struct Profile {
             sys_unlink(path);
             return false;
         }
-        if(info.type!=1||info.size!=sizeof(disk))return false;
+        // The old encrypted prefix contains preferences and cookies only.
+        if(info.type!=1||(info.size!=sizeof(disk)&&info.size!=sizeof(disk)-sizeof(Origins)))return false;
+        unsigned size=info.size;
         int64_t fd=sys_open(path,0);
         if(fd<0)return false;
         unsigned used=0;
-        while(used<sizeof(disk)){
-            auto n=sys_read(fd,reinterpret_cast<char*>(&disk)+used,sizeof(disk)-used);
-            if(!n||n>sizeof(disk)-used)break;
+        while(used<size){
+            auto n=sys_read(fd,reinterpret_cast<char*>(&disk)+used,size-used);
+            if(!n||n>size-used)break;
             used+=n;
         }
         sys_close(fd);
         PlatformClockInfo clock{};
-        if(used!=sizeof(disk)||!crypt(false)||native_clock_info(&clock)||!(clock.flags&PLATFORM_CLOCK_UTC_VALID))return false;
+        if(used!=size||!crypt(false,size-28)||!plain.local.valid()||native_clock_info(&clock)||!(clock.flags&PLATFORM_CLOCK_UTC_VALID))return false;
         for(auto& site:plain.blocked)if(site.host[253])return false;
         unlocked=cookies_import(plain.cookies,clock.utc_seconds);
         erase(plain.cookies,sizeof(plain.cookies));
