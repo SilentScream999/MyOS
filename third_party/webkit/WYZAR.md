@@ -48,12 +48,22 @@ library with no public WPE WebKit API.
   Lexer.cpp compiles in full. The probe only links isolated lexer operations,
   including whitespace classification and escape handling. Full JS token
   streams need VM-backed identifiers and strings. The production reader
-  uses the HTML tokenizer and URL code. There is no VM, DOM tree builder,
-  CSS engine, JIT or WebKit process launch in this build.
+  uses the HTML and CSS tokenizers in webcontent and URL code in the UI.
+* CSSTokenizer omits inspector observers. CSSParserIdioms and CSSParserToken
+  retain lexical operations and dimension units, omitting the dependency on
+  generated style properties, serialization and full CSS values. FastFloat
+  supplies numeric parsing. Wyzar provides its own tree, cascade and text
+  layout. The separate interpreter is [QuickJS](../quickjs/WYZAR.md).
+  This build does not launch upstream WebProcess or a JavaScriptCore VM.
+
+The separate [VM build](../../user/browser/jsc.mk) uses the same release's
+JavaScriptCore/runtime/VM.cpp and its header dependencies. Forwarding
+headers in Derived/JavaScriptCore mirror the upstream include layout.
+The VM object stays outside the reader archive and guest image.
 
 ## Generated data
 
-The nine generated tables and headers use the same release. To compare
+The twelve generated tables and headers use the same release. To compare
 them against a fresh generation, run this from the WyzarOS root. This
 optional check uses Python 3, Perl, Ruby 3 with YAML and ERB, and gperf 3.1.
 The generators require the full release's Unicode data, JavaScript
@@ -64,5 +74,6 @@ python3 tools/generate_webkit_tables.py /path/to/wpewebkit-2.54.5/Source --check
 ```
 
 Omit `--check` to regenerate the files in Derived. Keep the source tree
-and tools pinned when updating tables. The CSS generator uses the base
+and tools pinned when updating tables. CSSPropertyNames retains the generated property IDs and gperf lookup
+without Settings-dependent functions. The CSS generator uses the base
 feature set with no optional platform defines.

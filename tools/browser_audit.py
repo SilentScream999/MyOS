@@ -45,7 +45,7 @@ for group, headers in groups.items():
     missing.extend(absent)
     print(f'{group} | available: {", ".join(present) or "-"} | missing or incomplete: {", ".join(absent) or "-"}')
 
-for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/browser/probe.elf', root/'build/browser/frame.elf'):
+for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/webcontent.elf', root/'build/browser/probe.elf', root/'build/browser/frame.elf'):
     if not elf.exists():
         print(f'SKIP: {elf.name} has not been built')
         continue
@@ -53,9 +53,18 @@ for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/bro
     headers = subprocess.check_output(['readelf','-lW',elf],text=True,stderr=subprocess.PIPE)
     if undefined or re.search(r'^\s*(INTERP|DYNAMIC)\s',headers,re.M):
         sys.exit(f'Unexpected external dependencies in {elf.name}')
-    if elf.name in ('browser.elf', 'probe.elf'):
+    if elf.name in ('browser.elf', 'probe.elf', 'webcontent.elf'):
         symbols = subprocess.check_output(['nm', '-C', elf], text=True)
-        required = ['WebCore::HTMLTokenizer::processToken(', 'WTF::URLParser::serializeIPv4(']
+        required = []
+        if elf.name != 'webcontent.elf':
+            required.append('WTF::URLParser::serializeIPv4(')
+        if elf.name != 'browser.elf':
+            required.append('WebCore::HTMLTokenizer::processToken(')
+        if elf.name == 'webcontent.elf':
+            required += ['WebCore::CSSTokenizer::tryCreate(', 'reader::construct(', ' JS_Eval',
+                         'WebCore::findCSSProperty(', 'WebCore::findCSSValueKeyword(']
+        elif ' JS_Eval' in symbols or (elf.name == 'browser.elf' and 'WebCore::HTMLTokenizer::processToken(' in symbols):
+            sys.exit(f'Content code linked into {elf.name}')
         if elf.name == 'probe.elf':
             required += ['JSC::Yarr::checkSyntax(', 'WebKit::calculateURLCacheDiskCapacity(',
                          'WebCore::findCSSValueKeyword(', 'JSC::isNonLatin1WhiteSpace(']

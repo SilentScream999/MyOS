@@ -99,6 +99,17 @@ def main():
     q = machine()
     try:
         boot(q)
+        click(q,471,496)
+        for _ in range(16):
+            time.sleep(.5)
+            lab=shot(q,'lab')
+            # Only the JS-created number sequence and appended paragraph
+            # use these colors. The static fallback cannot satisfy this.
+            if lab.count(bytes.fromhex('007566'))>40 and lab.count(bytes.fromhex('6141aa'))>30:
+                break
+        else:
+            raise AssertionError('Content process, DOM, CSS or JavaScript failed')
+        print('PASS: restricted child rendered both scripted DOM updates', flush=True)
         if '--public' in sys.argv:
             visit(q, 'example.org')
             for _ in range(20):

@@ -30,6 +30,7 @@ struct Queue {
 struct Channel {
     Queue inbox[2];
     bool closed[2];
+    bool restrictedChild;
     // Only an opt-in child can submit. A pending frame belongs to the
     // channel until acquired or the child is reaped.
     uint64_t frames[IPC_MAX_PIXELS/1024];

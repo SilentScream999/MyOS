@@ -103,6 +103,17 @@ extern "C" int reader_parse(const char* html, int length, ReaderSink* sink)
         }
         auto tag = name.utf8();
         sink->tag(sink->page, tag.data(), href.data(), alt.data(), end);
+        if (!end && sink->attribute) {
+            for (auto& attr : token->attributes()) {
+                auto key = StringView(attr.name.span());
+                if (key != "id"_s && key != "class"_s && key != "style"_s && key != "hidden"_s
+                    && key != "type"_s && key != "src"_s && key != "http-equiv"_s)
+                    continue;
+                auto nameBytes = key.utf8();
+                auto value = StringView(attr.value.span()).utf8();
+                sink->attribute(sink->page, nameBytes.data(), value.data() ? value.data() : "");
+            }
+        }
     }
     return 0;
 }

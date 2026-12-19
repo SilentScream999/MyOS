@@ -27,4 +27,5 @@
 /third_party/libepoxy/** text eol=lf -whitespace
 /third_party/portablegl/** text eol=lf -whitespace
 /third_party/webkit/** text eol=lf -whitespace
+/third_party/quickjs/** text eol=lf -whitespace
 /assets/apps/browser/data/webkit-notices.txt text eol=lf -whitespace

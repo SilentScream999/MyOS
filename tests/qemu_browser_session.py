@@ -50,7 +50,11 @@ class Reader(BaseHTTPRequestHandler):
         seen=self.server.seen
         seen.append((self.client_address,self.headers.get('Cookie')))
         body=b'<h1>Session probe</h1><p>'+b'Wyzar browser transport test. '*10+b'</p>'
+        body+=b'<p id="probe" style="color:#097452"></p>'
+        body+=b'<script>document.querySelector("#probe").textContent="Script finished " + (7*6)</script>'
         self.send_response(200)
+        if len(seen)==2:
+            self.send_header('Content-Security-Policy',"script-src 'none'")
         self.send_header('Content-Type','text/html')
         if len(seen)==1:
             self.send_header('Set-Cookie','probe=abc; Path=/; Secure; HttpOnly')
@@ -87,6 +91,29 @@ def main():
                 else:
                     raise AssertionError(f'GET {count} did not complete')
                 time.sleep(.6)
+                green=bytes.fromhex('097452')
+                off=browser.shot(q,'script-off')
+                assert off.count(green)<10, 'Script ran automatically'
+                if count==1:
+                    browser.click(q,885,640)
+                else:
+                    browser.key(q,'ctrl-j')
+                if count==2:
+                    time.sleep(1)
+                    guarded=browser.shot(q,'policy')
+                    assert guarded.count(green)<10, 'CSP must prevent script execution'
+                    assert guarded.count(bytes.fromhex('54437b'))<100, 'CSP page offered script action'
+                else:
+                    for _ in range(16):
+                        time.sleep(.5)
+                        rendered=browser.shot(q,'script-on')
+                        if rendered.count(green)>15:
+                            break
+                    else:
+                        raise AssertionError('Missing scripted text after explicit run')
+                    assert rendered.count(bytes.fromhex('54437b'))<100, 'Run action remained enabled'
+                assert len(server.seen)==count, 'Script run fetched a new page'
+            print('PASS: inline JS opt-in, no refetch, reset on reload and CSP suppression')
             first,second,third=server.seen
             assert first[0]==second[0] and second[0]!=third[0],server.seen
             assert [first[1],second[1],third[1]]==[None,'probe=abc',None],server.seen

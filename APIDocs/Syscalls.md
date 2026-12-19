@@ -60,6 +60,12 @@ the low 32 bits of the first argument and the direct child's PID in the
 high 32 bits. The child uses zero for its parent. Only the creating parent
 and the spawned child have access.
 
+- `IPC_RESTRICT_SELF` (6) takes zero for peer, pointer and size. An IPC
+  child can use this once before receiving a document. Success returns
+  zero and permanently limits the child to SEND, RECV and CLOSE on peer
+  zero, USER_ALLOC, the monotonic clock, SLEEP and EXIT. Other syscall
+  requests return -1. Older kernels reject this operation. The content
+  process requires a successful restriction before accepting any bytes.
 - `IPC_SPAWN` (0) takes peer zero, a path and its byte count including the
   trailing NUL (2 to 256 bytes). It returns the child PID. Ordinary
   `SPAWN` leaves this channel absent.

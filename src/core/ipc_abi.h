@@ -17,6 +17,7 @@
 // page-rounded allocation to the channel. Acquire maps it into the parent.
 #define IPC_PUBLISH 4u
 #define IPC_ACQUIRE 5u
+#define IPC_RESTRICT_SELF 6u
 #define IPC_MAX_PIXELS (1024u*1024u)
 typedef struct {
     uint64_t address;

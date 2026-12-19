@@ -16,6 +16,9 @@ extern "C" {
 int* __errno_location();
 void* malloc(size_t n){return parser_heap.allocate(n?n:1);}
 void free(void* p){parser_heap.release(p);}
+size_t malloc_usable_size(void* p){
+    return p?((decltype(parser_heap)::Block*)p-1)->size:0;
+}
 // Split an ordinary allocation at an aligned payload boundary. The aligned
 // block still has a real NativeHeap header so free and realloc work unchanged.
 int posix_memalign(void** out,size_t alignment,size_t n){

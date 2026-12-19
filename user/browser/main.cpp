@@ -1,7 +1,8 @@
 #include "user/native_tools.h"
 #include "user/native_platform.h"
 #include "user/tls/download.h"
-#include "document.h"
+#include "content_client.h"
+#include "example.h"
 #include "engine.h"
 #include "media.h"
 #include "network.h"
@@ -21,6 +22,13 @@ struct Tab {
     BrowserImage image;
     char status[192];
     bool error;
+    // Keep only a response that can be run on explicit request. No refetch.
+    char source[512*1024];
+    unsigned sourceLength;
+    void discardSource(){
+        for(unsigned i=0;i<sourceLength;++i)source[i]=0;
+        sourceLength=0;
+    }
     Entry& current(){return history[position];}
     void note(const char* text,bool bad=false){native_copy(status,sizeof(status),text);error=bad;}
     void init(){position=last=0;history[0]={};doc.clear();note("Ready");}
@@ -40,6 +48,8 @@ static Tab& tab(){return *order[selected];}
 static constinit Download transfer;
 static char page[512*1024+1],address[2049],pending[2049];
 static Tab* owner;
+static reader::Client client;
+static char contentURL[2049];
 static bool typography;
 static int historyTarget;
 static reader::Layout layout;
@@ -53,7 +63,8 @@ static int keyboardLink=-1;
 static constexpr const char* examples[]={
     "https://example.org/",
     "https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html",
-    "https://www.rfc-editor.org/rfc/rfc1149.txt"
+    "https://www.rfc-editor.org/rfc/rfc1149.txt",
+    "about:lab"
 };
 int tabWidth(){int w=(view.w-56)/count;return w<190?w:190;}
 int col(){return view.w>800?720:view.w-80;}
@@ -86,14 +97,16 @@ void select(int index){
 }
 void cancel(){
     if(owner){
-        browser_session_cancel();transfer.cancel();browser_page_close();owner->note("Loading stopped.");
+        if(client.peer)client.close();
+        else {browser_session_cancel();transfer.cancel();browser_page_close();}
+        owner->note("Loading stopped.");
         owner=nullptr;restore();
     }
 }
 void closeTab(int i){
     if(count==1){done=true;return;}
     auto* old=order[i];
-    browser_drop_image(&old->image);
+    browser_drop_image(&old->image);old->discardSource();
     if(old==owner)cancel();
     for(int j=i;j<count-1;++j)order[j]=order[j+1];
     order[--count]=old;
@@ -104,6 +117,64 @@ void addTab(){
     if(count==limit){tab().note("Close a tab before opening another.",true);dirty=true;return;}
     order[count]->init();++count;select(count-1);
 }
+void commitURL(Tab& t,const char* target){
+    if(historyTarget<0)t.push(target);
+    else {
+        t.position=historyTarget;
+        native_copy(t.current().url,sizeof(t.current().url),target);
+    }
+    t.discardSource();
+    browser_drop_image(&t.image);
+}
+void buildPage(const char* url,unsigned size,bool scripts){
+    native_copy(contentURL,sizeof(contentURL),url);
+    if(client.start(size,scripts))transfer.note("Building document...");
+    else {
+        owner->note("Cannot start the browser content process.",true);
+        owner=nullptr;restore();
+    }
+}
+bool canRun(){
+    return !owner&&tab().sourceLength;
+}
+void runInline(){
+    if(!canRun())return;
+    auto& t=tab();
+    historyTarget=t.position;
+    native_copy(pending,sizeof(pending),t.current().url);
+    memcpy(page,t.source,t.sourceLength);
+    owner=&t;restore();hover=keyboardLink=-1;
+    buildPage(pending,t.sourceLength,true);
+}
+void receivePage(){
+    client.reap();
+    if(!client.peer)return;
+    int status=client.tick(page);
+    if(!status)return;
+    client.close();
+    auto& t=*owner;owner=nullptr;
+    if(status<0)t.note("The content process could not build this page.",true);
+    else {
+        commitURL(t,contentURL);
+        t.doc=client.result;
+        if(status==reader::ScriptAvailable&&!client.request.scripting&&
+           transfer.response.media==native_https::Response::Html&&!transfer.response.content_policy){
+            t.sourceLength=client.request.length;
+            memcpy(t.source,page,t.sourceLength);
+        }
+        if(status==reader::ScriptStopped)t.note("A script stopped. Showing available text.",true);
+        else if(t.doc.limited)t.note("Page shortened at the reader limit.");
+        else if(!t.doc.used)t.note("No readable text found.");
+        else if(client.request.scripting)t.note(native_https::equal(contentURL,8,"https://")?
+            "HTTPS  /  Inline JavaScript ran once":"Local page  /  HTML, CSS and JavaScript");
+        else t.note("HTTPS  /  Reader view");
+    }
+    if(&t==&tab()){
+        if(!editing)restore();
+        arrange();
+    }
+    dirty=true;
+}
 void navigate(const char* target,int index=-1){
     char url[2049];
     native_copy(url,sizeof(url),target);
@@ -112,11 +183,22 @@ void navigate(const char* target,int index=-1){
     if(!url[0]){
         if(index>=0)t.position=index;
         else if(t.current().url[0])t.push("");
-        browser_drop_image(&t.image);t.doc.clear();t.note("Ready");select(selected);return;
+        t.discardSource();browser_drop_image(&t.image);t.doc.clear();t.note("Ready");select(selected);return;
     }
     historyTarget=index;
     native_copy(pending,sizeof(pending),url);
     t.note("Loading...");owner=&t;restore();hover=keyboardLink=-1;
+    // Only explicit local documents can request scripting. The HTTPS
+    // resolver never accepts these schemes as navigation targets.
+    constexpr char prefix[]="data:text/html,";
+    constexpr unsigned prefixLength=sizeof(prefix)-1;
+    if(reader::is(url,"about:lab")||(reader::len(url)>=prefixLength&&native_https::equal(url,prefixLength,prefix))){
+        const char* html=reader::is(url,"about:lab")?examplePage:url+prefixLength;
+        unsigned n=reader::len(html);
+        native_copy(page,sizeof(page),html);
+        buildPage(url,n,true);
+        return;
+    }
     native_https::Url check;
     transfer.note("Connecting...");
     if(!check.parse(pending)||!browser_session_begin(pending)){
@@ -143,12 +225,12 @@ void finish(){
         t.note("Invalid or oversized gzip response.",true);
     else if(!native_https::resolve(transfer.url,"",finalUrl))t.note("The final address is too long.",true);
     else {
-        if(historyTarget<0)t.push(finalUrl);
-        else{
-            t.position=historyTarget;
-            native_copy(t.current().url,sizeof(t.current().url),finalUrl);
+        if(!transfer.response.image()&&transfer.response.media!=native_https::Response::Text){
+            owner=&t;
+            buildPage(finalUrl,size,false);
+            return;
         }
-        browser_drop_image(&t.image);
+        commitURL(t,finalUrl);
         if(transfer.response.image()){
             t.doc.clear();
             using Response=native_https::Response;
@@ -157,7 +239,7 @@ void finish(){
             if(decode(&t.image,page,size))
                 t.note(media==Response::Png?"HTTPS  /  PNG image":media==Response::Jpeg?"HTTPS  /  JPEG image":"HTTPS  /  WebP image");
             else t.note("Cannot display this image. Limit is one megapixel. Animation is unsupported.",true);
-        }else if(!t.doc.load(page,size,transfer.response.media==native_https::Response::Text)){
+        }else if(!t.doc.load(page,size,true)){
             t.doc.clear();t.note("Unable to parse the page.",true);
         }else if(!t.doc.used)t.note("No readable text found. This site may need JavaScript.",true);
         else t.note(t.doc.limited?"Page shortened at the reader limit.":"HTTPS  /  Reader view");
@@ -183,7 +265,7 @@ int cardY(){return top+visible()/2-48;}
 int pointed(int x,int y){
     if(owner==&tab()||y<top||y>=view.h-bottom)return -1;
     if(!tab().current().url[0]){
-        for(int i=0;i<3;++i)if(tool_hit(x,y,view.w/2-220,cardY()+i*48,440,42))return i+1;
+        for(int i=0;i<4;++i)if(tool_hit(x,y,view.w/2-220,cardY()+i*48,440,42))return i+1;
         return -1;
     }
     unsigned id=layout.hit(x-left(),y-top-30+tab().current().scroll);
@@ -205,8 +287,8 @@ void nextLink(bool reverse){
     int previous=keyboardLink;
     restore();
     if(!tab().current().url[0]){
-        int id=previous<0?(reverse?3:1):previous+(reverse?-1:1);
-        if(id<1||id>3)focus();else hover=keyboardLink=id;
+        int id=previous<0?(reverse?4:1):previous+(reverse?-1:1);
+        if(id<1||id>4)focus();else hover=keyboardLink=id;
         return;
     }
     for(unsigned i=0;i<layout.count;++i){
@@ -232,9 +314,9 @@ void startPage(){
     int x=view.w/2-220,y=cardY();
     view.text(x,y-86,"Browse the web",bodyInk,0,32);
     view.text(x,y-37,"Enter an HTTPS address or open a page below.",0xff726884,0,16);
-    const char* titles[]={"Example Domain","The first website","RFC 1149"};
-    const char* hosts[]={"example.org","w3.org","rfc-editor.org"};
-    for(int i=0;i<3;++i,y+=48){
+    const char* titles[]={"Example Domain","The first website","RFC 1149","Browser lab"};
+    const char* hosts[]={"example.org","w3.org","rfc-editor.org","Local JavaScript"};
+    for(int i=0;i<4;++i,y+=48){
         view.rounded(x,y,440,42,9,hover==i+1?0xffe3dafa:0xffefecf6);
         view.text(x+16,y+11,titles[i],blue,0,16);
         view.text(x+397-ui_text_width(ui_font_for_pixels(14),hosts[i]),y+12,hosts[i],0xff716887);
@@ -265,7 +347,7 @@ void content(){
             int y=dy+f.y-top;
             if(y+f.size+8<=0)continue;
             if(y>=visible())break;
-            raster_text(left()+f.x,y,f.size,tab().doc.body+f.start,f.count,f.link?blue:bodyInk);
+            raster_text(left()+f.x,y,f.size,tab().doc.body+f.start,f.count,f.color?f.color:f.color?f.color:f.color?f.color:f.link?blue:bodyInk);
         }
         remote=raster_draw(view.pixels+top*view.w);
         if(remote==RASTER_PENDING)return;
@@ -338,7 +420,10 @@ void render(){
     const char* status=t.error?t.status:owner==&t?transfer.message:layout.limited?"Page shortened at the layout limit.":t.status;
     if(hover>0&&!t.error)status=!t.current().url[0]?examples[hover-1]:linkUrl(hover,url)?url:"Unsupported link";
     view.text(14,view.h-21,status,t.error?0xffffbfa8:muted,view.w-158,12);
-    view.text(view.w-148,view.h-21,"Ctrl+L   URL    Ctrl+T   Tab",muted,0,12);
+    if(canRun()){
+        view.rounded(view.w-154,view.h-24,146,22,6,0xff54437b);
+        view.centered_text(view.w-154,view.h-24,146,22,"Run inline JS   Ctrl+J",ink,12);
+    }else view.text(view.w-148,view.h-21,"Ctrl+L   URL    Ctrl+T   Tab",muted,0,12);
     dirty=(int64_t)native_call(222,win,0)<0;
     if(!dirty)browser_display_present();
 }
@@ -355,6 +440,7 @@ void event(const NativeEvent& e){
             if(k=='t'||k=='T'){addTab();return;}
             if(k=='w'||k=='W'){closeTab(selected);return;}
             if(k=='r'||k=='R'){reload();return;}
+            if(k=='j'||k=='J'){runInline();return;}
             if(k==9){select((selected+((e.mods&2)?count-1:1))%count);return;}
         }
         if((e.mods&4)&&(k==0x1044||k==0x1043)){history(k==0x1044?-1:1);return;}
@@ -381,6 +467,7 @@ void event(const NativeEvent& e){
     keyboardLink=-1;
     dirty=true;
     int x=e.x,y=e.y;
+    if(canRun()&&tool_hit(x,y,view.w-154,view.h-24,146,22)){runInline();return;}
     if(y<36){
         if(x<8)return;
         int tw=tabWidth(),i=(x-8)/tw;
@@ -447,11 +534,13 @@ extern "C" void _start(){
         if(done)break;
         browser_session_tick();
         if(transfer.pooled.stream)transfer.expire(native_monotonic_ms());
+        receivePage();
         if(raster_tick())dirty=true;
         if(input.cursor.animate(view,win,frame,editing,dirty))dirty=true;
         if(dirty)render();
         ++frame;native_call(35,owner?1:16);
     }
+    client.close();
     raster_close();
     browser_display_close();
     browser_session_shutdown();

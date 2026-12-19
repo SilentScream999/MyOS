@@ -21,7 +21,7 @@ notes](../third_party/webkit/WYZAR.md) for the build profile and limits.
 make -j6 browser-image
 make -j6 test-browser-runtime
 python3 tools/browser_audit.py
-make -j6 test-browser test-https test-user-memory test-physical-pages test-wiz
+make -j6 test-browser test-browser-content test-https test-user-memory test-physical-pages test-wiz
 python3 tests/qemu_browser_test.py
 python3 tests/qemu_browser_session.py
 python3 tests/qemu_browser_test.py --public
@@ -49,6 +49,20 @@ Launch Browser from Start or use the command above. For HTTPS the system
 needs working networking, hardware entropy and [confirmed UTC](SECURE_PLATFORM.md).
 A bare hostname defaults to HTTPS. Click a reader link to follow it.
 
+Open **Browser lab** or enter `about:lab` to try a local document without
+a network connection. The calculated sum, last paragraph and tab title
+come from JavaScript. For small local experiments the address field also
+accepts literal HTML after `data:text/html,` (2048 bytes total, no percent
+decoding). Only use code you trust. Page links can only navigate to HTTPS.
+
+On HTTPS pages, scripts start disabled. **Run inline JS** reprocesses the
+current tab's cached HTML once in a fresh content process. It sends no new
+request and grants no permission for later pages. This action is available
+for explicit HTML with eligible inline scripts and no detected Content
+Security Policy header or meta directive. The reader skips those pages'
+scripts entirely because it has no CSP evaluator. Reloading or navigating
+discards the previous script state.
+
 | Control | Action |
 | --- | --- |
 | Ctrl+L | Select the address |
@@ -59,6 +73,7 @@ A bare hostname defaults to HTTPS. Click a reader link to follow it.
 | Ctrl+click or Ctrl+Enter on a link | Open in a new tab |
 | Toolbar arrows or Alt+Left and Alt+Right | Go back or forward |
 | Backspace outside the field | Go back |
+| Ctrl+J | Run eligible inline scripts once on the current HTTPS response |
 | Ctrl+R, Esc | Reload or stop loading |
 | Wheel, arrow keys, Space, Home and End | Scroll the page |
 
@@ -72,14 +87,15 @@ The reader limits displayed text to 192 KiB, link storage to 96 KiB,
 runs to 4096 and layout fragments to 8192. Page text uses UTF-8 and
 the bundled Selawik face. Missing glyphs use the font's replacement
 glyph. Browser controls and tab captions still use the ASCII system atlas.
-Text areas, password entry, scripts,
+Text areas, password entry, external scripts, modules,
 external styles, embedded media, inline images beyond alt text, in-page anchors and
 form submission are outside this version. Use public documents for testing.
-There is no browser-specific sandbox or account sign-in support.
+The content child has restricted syscalls. The UI and renderer are ordinary
+applications. Account sign-in is unsupported.
 
 ## Runtime and mappings
 
-Browser 0.8 requires package ABI 44. Applications using IPC messages
+Browser 0.9 requires package ABI 44 and a kernel supporting IPC_RESTRICT_SELF. Applications using IPC messages
 should declare ABI 43 and those using surface handoff need ABI 44. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
@@ -200,8 +216,8 @@ match the exact HTTPS host and port and the request path. The reader
 handles Max-Age, Expires in IMF-fixdate format and deletion. It rejects
 Domain, Partitioned and SameSite=Strict cookies. The outgoing cookie value
 is limited to 767 bytes. Closing the browser clears the jar. This subset
-only supports top-level GETs and needs a site policy before adding scripts
-or embedded resources.
+only supports top-level GETs. The script context has no access to cookies,
+sockets, storage or subresource loading.
 
 ## Process messaging
 
@@ -209,12 +225,21 @@ The [native IPC interface](../APIDocs/Syscalls.md) launches a child with
 two independent queues. Each direction can hold two messages of up to
 2048 bytes each. The kernel validates the sender's relationship to the
 peer and the caller's pages. A short receive leaves the message queued.
+Each HTML navigation starts a fresh `/share/system/webcontent.wiz`. The
+child enters the one-way IPC restriction before reading input. If the
+kernel rejects this operation the child exits. It accepts HTML and a
+scripting flag. It returns title, bounded text runs, links and styling.
+The UI checks counts, offsets, string termination, UTF-8 and style ranges
+before committing a response. It closes the channel after six seconds
+or cancellation. A closed channel discards late output. The UI polls
+for exit separately. Timeout does not forcibly terminate a wedged worker.
+
 The browser lazily launches /share/system/webpaint.wiz for visible page
 text. The UI sends a viewport and up to 64 KiB of positioned text runs
 through these queues. The child shapes and paints into a BGRA surface.
 The UI caches one read-only result by revision and dimensions, rejects
 stale results after scrolling or navigation, and composites links and
-chrome. Parsing, layout, networking and image decoding remain in the UI.
+chrome. Line breaking, networking and image decoding remain in the UI.
 A failed helper, a three-second timeout, or a viewport above 1,048,576
 pixels triggers local painting. The child is a separate address space.
 It has no dedicated security sandbox.
@@ -270,11 +295,49 @@ fails the page falls back to the system atlas. A private 8 MiB heap supplies
 the parser, font and decoder workspaces. Decoded pixels use separate mappings.
 
 The long-term target is [WPE WebKit](https://wpewebkit.org/about/architecture.html).
-Browser 0.8 compiles 39 translation units from WPE WebKit 2.54.5.
+Browser 0.9 compiles 44 translation units from WPE WebKit 2.54.5.
 `make webkit` builds the static subset and the two adapter objects. The
-reader uses WebCore tokenization and WTF URL parsing. Layout, history, page
-fetching and rendering remain Wyzar code. There is no DOM, CSS cascade,
-JavaScript VM or WebKit WebProcess yet.
+reader uses WebCore HTML and CSS tokenization and WTF URL parsing.
+The content process, document tree, layout and bindings are Wyzar code.
+Upstream HTMLTreeBuilder still needs the generated style and DOM sources.
+WebKit WebProcess needs generated IPC bindings, WebPage and a native
+implementation of IPC::Attachment for transferring handles. The full
+JavaScriptCore VM, WebCore layout engine and WPE API remain unported.
+
+Run `make webkit-vm` to compile an additional translation unit,
+JavaScriptCore's VM.cpp, with the target C++ flags and generated bytecode
+definitions. This checks compilation and the resulting VM symbols only.
+Linking and running it still requires the garbage collector, builtins,
+low-level interpreter and other runtime objects. The browser currently
+executes scripts with QuickJS.
+
+### Content process limits
+
+* The document tree allows 8191 nodes, 48 levels during parsing and
+  1 MiB for strings. It handles common implied paragraph and list closures
+  and supplies an implicit body for fragments. It lacks the complete HTML5
+  insertion modes and malformed-table handling. Documents over the tree
+  budget fall back to static token-based reading inside the child.
+* WebCore tokenizes embedded stylesheets and inline declarations and
+  resolves property names and keywords with its generated lookup tables. The UI
+  lays out styled text with wrapping and link hit testing. The cascade
+  accepts single tag, class or ID selectors, comma lists and inline
+  declarations. It handles display, text color, pixel font size, width,
+  line height, alignment, whitespace and limited spacing. The limits are
+  192 rules, 32 KiB per style block and 4 KiB per inline declaration.
+  Flex, grid, positioned boxes and full selector matching remain open.
+* [QuickJS](../third_party/quickjs/WYZAR.md) evaluates up to 16 classic
+  inline scripts after parsing, each up to 32 KiB. The context uses a
+  2 MiB runtime limit, a 48 KiB stack budget, a 1024-call binding limit
+  and an interrupt hook checking fuel and a 350 ms deadline. It has no
+  asynchronous browser event loop. It supports document title and body,
+  getElementById, simple querySelector, createElement, textContent, selected
+  style setters and appendChild for fresh elements. Only the final text
+  and style runs persist. Scripts cannot handle later clicks or scrolls.
+* `make test-browser-content` checks the tree, interpreter, script errors
+  and loops, layout and rejected IPC output. The QEMU tests check colors
+  of script-generated text, one-shot HTTPS execution, CSP suppression,
+  reload behavior and connection reuse.
 
 `make test-browser` runs the host reader tests against the legacy libxml2
 adapter and the production WebCore adapter. The latter also checks HTML5
@@ -300,5 +363,5 @@ A header check does not establish runtime compatibility.
 | Rendering | Connect the software backend to a WebKit view, implement buffer exchange and extend GL dispatch and keyboard layout support as needed. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
-A full WPE build, JavaScript, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
+A full WPE build, JavaScriptCore execution, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
 would not test the native OS port.

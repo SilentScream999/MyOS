@@ -42,3 +42,4 @@ include user/browser/network.mk
 include user/browser/display.mk
 include user/browser/graphics.mk
 include user/browser/webkit.mk
+include user/browser/content.mk

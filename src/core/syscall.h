@@ -645,6 +645,12 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
     Task* caller=g_current_task;
     if(!caller||!caller->pid||!caller->owns_address_space)return IPC_BAD_PEER;
     unsigned op=(uint32_t)command,peer=command>>32;
+    if(op==IPC_RESTRICT_SELF){
+        if(peer||buffer||bytes)return IPC_INVALID;
+        if(!caller->parent_channel)return IPC_BAD_PEER;
+        ((ipc::Channel*)caller->parent_channel)->restrictedChild=true;
+        return 0;
+    }
     if(op==IPC_SPAWN){
         if(peer||bytes<2||bytes>256)return IPC_INVALID;
         if(!user_memory::user_range(buffer,bytes,false))return IPC_BAD_ADDRESS;
@@ -872,6 +878,15 @@ static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
 }
 
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    // One-way opt-in by a child before receiving untrusted content.
+    // Only its own endpoint, private heap, elapsed time, sleep and exit.
+    if(g_current_task && g_current_task->parent_channel &&
+       ((ipc::Channel*)g_current_task->parent_channel)->restrictedChild){
+        bool endpoint=nr==SYS_IPC && (a1==IPC_SEND||a1==IPC_RECV||a1==IPC_CLOSE);
+        bool clock=nr==SYS_PLATFORM_CLOCK && a1==PLATFORM_CLOCK_MONOTONIC_MS;
+        if(!endpoint&&!clock&&nr!=SYS_USER_ALLOC&&nr!=SYS_SLEEP&&nr!=SYS_EXIT)
+            return (uint64_t)-1;
+    }
     switch (nr) {
         case SYS_NETWORK:
             if(a1==NET_WIFI_PROFILES||a1==NET_WIFI_SESSION_KEY)return wifi_profile_control(a1,a2,a3);

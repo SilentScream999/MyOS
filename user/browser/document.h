@@ -6,10 +6,18 @@ namespace reader {
 inline unsigned len(const char* s){unsigned n=0;while(s[n])++n;return n;}
 inline bool is(const char* a,const char* b){return native_https::equal(a,len(a),b);}
 
-// Token consumer for the native reader. No scripts, styles, downloads or forms.
+// Pointer-free style passed from the content process to line layout.
+struct Format {
+    unsigned color;
+    unsigned short inset,width;
+    unsigned char align,leading;
+    bool operator==(const Format&) const = default;
+};
+// Text runs are also the output of the content process.
 // Runs and link targets use offsets so no pointer outlives a parser callback.
 struct Document {
-    struct Run {unsigned start,count,link; int size,gap;bool preserve;};
+    struct Run {unsigned start,count,link; int size,gap;unsigned preserve;Format format;};
+    Format format;
     Run runs[4096];
     char body[192*1024],links[96*1024],title[128];
     unsigned used,num,linkUsed,titleUsed,link;
@@ -18,7 +26,7 @@ struct Document {
     const char* skip;
     void clear(){
         used=num=linkUsed=titleUsed=link=0;
-        size=16;gap=0;space=inTitle=pre=limited=false;skip=nullptr;
+        format={};size=16;gap=0;space=inTitle=pre=limited=false;skip=nullptr;
         title[0]=body[0]=links[0]=0;
     }
     void line(int amount){
@@ -33,9 +41,9 @@ struct Document {
             return;
         }
         if(used+1>=sizeof(body)){limited=true;return;}
-        if(!num||gap||runs[num-1].link!=link||runs[num-1].size!=size){
+        if(!num||gap||runs[num-1].link!=link||runs[num-1].size!=size||runs[num-1].preserve!=pre||!(runs[num-1].format==format)){
             if(num>=4096){limited=true;return;}
-            runs[num++]={used,0,link,size,gap,pre};gap=0;
+            runs[num++]={used,0,link,size,gap,pre,format};gap=0;
         }
         body[used++]=c;body[used]=0;
         ++runs[num-1].count;
@@ -131,7 +139,7 @@ struct Document {
 // Split on word boundaries where possible, and break long URLs by glyph.
 // Paint and hit testing consume the same fragments.
 struct Layout {
-    struct Piece {unsigned start,count,link;int x,y,width,size;};
+    struct Piece {unsigned start,count,link;int x,y,width,size;unsigned color;};
     Piece pieces[8192];
     unsigned count;
     int height;
@@ -140,9 +148,23 @@ struct Layout {
     template<class Advance> void build(const Document& d,int width,Advance advance,Shape shape=nullptr){
         int x=0,y=0,row=0;
         count=0;limited=false;
+        unsigned first=0;
+        int inset=0,available=width,alignment=0;
+        auto flush=[&](int gap){
+            int extra=available>x?available-x:0;
+            int shift=inset+(alignment==1?extra/2:alignment==2?extra:0);
+            for(;first<count;++first)pieces[first].x+=shift;
+            y+=row+gap;x=row=0;
+        };
         for(unsigned i=0;i<d.num;++i){
             const auto& r=d.runs[i];
-            if(r.gap&&row){x=0;y+=row+r.gap;row=0;}
+            if(r.gap&&row)flush(r.gap);
+            if(!row){
+                inset=r.format.inset<width/2?r.format.inset:width/2;
+                available=width-inset;
+                if(r.format.width&&r.format.width<available)available=r.format.width;
+                alignment=r.format.align;
+            }
             const unsigned end=r.start+r.count;
             for(unsigned p=r.start;p<end;){
                 if(!x&&!r.preserve)while(p<end&&d.body[p]==' ')++p;
@@ -155,26 +177,27 @@ struct Layout {
                 while(q<stop){
                     if(d.body[q]==' '){split=q;prior=w;}
                     int a=shaped?widths[q-p]:advance(r.size,d.body[q]);
-                    if(x+w+a>width&&(x||q>p))break;
+                    if(x+w+a>available&&(x||q>p))break;
                     w+=a;++q;
                     while(q<stop&&(shaped?widths[q-p]<0:(d.body[q]&192)==128))++q;
                 }
                 if(q<end){
                     if(split>p){q=split;w=prior;}
-                    else if(x){x=0;y+=row;row=0;continue;}
+                    else if(x){flush(0);continue;}
                 }
                 if(shaped&&q<stop){
                     int exact=shape(r.size,d.body+p,q-p,nullptr);
                     if(exact>=0)w=exact;
                 }
-                if(count==8192){limited=true;height=y+row;return;}
-                pieces[count++]={p,q-p,r.link,x,y,w,r.size};
-                if(row<r.size+8)row=r.size+8;
+                if(count==8192){limited=true;flush(0);height=y;return;}
+                pieces[count++]={p,q-p,r.link,x,y,w,r.size,r.format.color};
+                int line=r.format.leading>=r.size?r.format.leading:r.size+8;
+                if(row<line)row=line;
                 p=q;x+=w;
-                if(p<end){y+=row;x=row=0;}
+                if(p<end)flush(0);
             }
         }
-        height=y+row;
+        flush(0);height=y;
     }
     unsigned hit(int x,int y)const{
         for(unsigned i=0;i<count;++i){
