@@ -368,6 +368,51 @@ units = {
         WebProcess/WebStorage/StorageNamespaceImpl
         DerivedSources/WebPageUpdatePreferences
         DerivedSources/AutomationProtocolObjects
+        DerivedSources/Shared/AuxiliaryProcessMessageReceiver
+        DerivedSources/WebProcess/Automation/WebAutomationSessionProxyMessageReceiver
+        DerivedSources/WebProcess/FullScreen/WebFullScreenManagerMessageReceiver
+        DerivedSources/WebProcess/Geolocation/WebGeolocationManagerMessageReceiver
+        DerivedSources/WebProcess/Inspector/RemoteWebInspectorUIMessageReceiver
+        DerivedSources/WebProcess/Inspector/WebInspectorBackendMessageReceiver
+        DerivedSources/WebProcess/Inspector/WebInspectorUIMessageReceiver
+        DerivedSources/WebProcess/Network/NetworkProcessConnectionMessageReceiver
+        DerivedSources/WebProcess/Network/WebSocketChannelMessageReceiver
+        DerivedSources/WebProcess/Network/WebTransportSessionMessageReceiver
+        DerivedSources/WebProcess/Notifications/WebNotificationManagerMessageReceiver
+        DerivedSources/WebProcess/Storage/WebSWClientConnectionMessageReceiver
+        DerivedSources/WebProcess/Storage/WebSWContextManagerConnectionMessageReceiver
+        DerivedSources/WebProcess/Storage/WebSharedWorkerContextManagerConnectionMessageReceiver
+        DerivedSources/WebProcess/Storage/WebSharedWorkerObjectConnectionMessageReceiver
+        DerivedSources/WebProcess/UserContent/WebUserContentControllerMessageReceiver
+        DerivedSources/WebProcess/WebCoreSupport/RemoteWebLockRegistryMessageReceiver
+        DerivedSources/WebProcess/WebCoreSupport/WebPermissionControllerMessageReceiver
+        DerivedSources/WebProcess/WebCoreSupport/WebScreenOrientationManagerMessageReceiver
+        DerivedSources/WebProcess/WebCoreSupport/WebSpeechRecognitionConnectionMessageReceiver
+        DerivedSources/WebProcess/WebPage/EventDispatcherMessageReceiver
+        DerivedSources/WebProcess/WebPage/VisitedLinkTableControllerMessageReceiver
+        DerivedSources/WebProcess/WebPage/WebPageTestingMessageReceiver
+        DerivedSources/WebProcess/WebStorage/StorageAreaMapMessageReceiver
+        Shared/SessionState
+        DerivedSources/WebProcess/Databases/IndexedDB/WebIDBConnectionToServerMessageReceiver
+        DerivedSources/WebProcess/Network/WebResourceLoaderMessageReceiver
+        DerivedSources/WebProcess/WebCoreSupport/WebBroadcastChannelRegistryMessageReceiver
+        DerivedSources/WebProcess/WebCoreSupport/WebFileSystemStorageConnectionMessageReceiver
+        Shared/WebKit2Initialize
+        Shared/WebEventModifier
+        Shared/WebErrors Shared/API/APIError Shared/CacheModel
+        Platform/IPC/SharedBufferReference Shared/WebFindOptions Shared/WebsiteAutoplayPolicy
+        Shared/WebEventConversion WebProcess/WebCoreSupport/SessionStateConversion
+        WebProcess/Network/WebResourceInterceptController WebProcess/WebPage/FindIndicator
+        WebProcess/InjectedBundle/InjectedBundle
+        WebProcess/WebCoreSupport/ShareableBitmapUtilities
+        WebProcess/Storage/RemoteWorkerFrameLoaderClient
+        WebProcess/Storage/WebServiceWorkerFetchTaskClient
+        WebProcess/WebStorage/StorageAreaImpl
+        WebProcess/Cache/WebCacheStorageConnection
+        WebProcess/Storage/WebSWOriginTable
+        NetworkProcess/NetworkResourceLoadParameters
+        WebProcess/FileAPI/BlobRegistryProxy
+        WebProcess/GPU/media/WebMediaStrategy
         Platform/IPC/Connection Platform/IPC/MessageSender
         Platform/IPC/MessageReceiverMap Platform/IPC/MessageReceiveQueueMap Platform/IPC/MessageLog
         Platform/IPC/TransferString Platform/IPC/FormDataReference Shared/glib/ArgumentCodersGLib

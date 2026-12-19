@@ -9,12 +9,20 @@
 #include "FontSelectionAlgorithm.h"
 #include "WyzarFont.h"
 
+extern "C" void wyzar_select_font(unsigned);
+extern "C" unsigned wyzar_font_index(cairo_scaled_font_t*);
+
 namespace WebCore {
 
 FontCustomPlatformData::~FontCustomPlatformData() = default;
 
-// The static guest has one packaged face. Match family names exactly when
-// requested, otherwise CSS may fall through to the packaged fallback.
+Vector<String> FontCache::systemFontFamilies()
+{
+    return { "Selawik"_s };
+}
+
+// Only Selawik is selectable by name. Fallback faces are private to
+// character cluster selection and do not expose a system font database.
 std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDescription& desc,
     const AtomString& family, const FontCreationContext&, OptionSet<FontLookupOptions> options)
 {
@@ -44,10 +52,21 @@ Vector<FontSelectionCapabilities> FontCache::getFontSelectionCapabilitiesInFamil
 RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription& desc, const Font& original,
     IsForPlatformFont, PreferColoredFont, StringView cluster)
 {
-    auto fallback = lastResortFallbackFont(desc);
-    if (fallback.ptr() == &original || !fallback->canRenderCombiningCharacterSequence(cluster))
-        return nullptr;
-    return fallback;
+    for (unsigned family=0; family<3; ++family) {
+        if (family==wyzar_font_index(original.platformData().scaledFont()))
+            continue;
+        // Only the synchronous platform constructor consults this selector.
+        wyzar_select_font(family);
+        FontPlatformData data(desc.computedSize(), isFontWeightBold(desc.weight()),
+            isItalic(desc.fontStyleSlope()), desc.orientation(), desc.widthVariant(), desc.textRenderingMode());
+        wyzar_select_font(0);
+        if (!data.scaledFont())
+            continue;
+        auto fallback = fontForPlatformData(data);
+        if (fallback->canRenderCombiningCharacterSequence(cluster))
+            return fallback;
+    }
+    return nullptr;
 }
 
 auto SystemFontDatabase::platformSystemFontShorthandInfo(FontShorthand) -> SystemFontShorthandInfo
@@ -60,7 +79,7 @@ bool FontCache::isSystemFontForbiddenForEditing(const String& family)
     return !equalLettersIgnoringASCIICase(family, "selawik"_s);
 }
 
-// The bundled face is immutable. WebCore itself clears the family and
+// The bundled faces are immutable. WebCore itself clears the family and
 // shorthand caches, and there is no OS font registry to invalidate.
 void SystemFontDatabase::platformInvalidate() { }
 void FontCache::platformInvalidate() { }
@@ -78,16 +97,19 @@ ASCIILiteral FontCache::platformAlternateFamilyName(const String&)
 bool FontPlatformData::platformIsEqual(const FontPlatformData& other) const
 {
     // The caller also compares the full font metadata.
-    return m_customPlatformData == other.m_customPlatformData;
+    return m_customPlatformData == other.m_customPlatformData
+        && wyzar_font_index(scaledFont()) == wyzar_font_index(other.scaledFont());
 }
 
 unsigned FontPlatformData::hash() const
 {
-    return WTF::computeHash(size(), syntheticBold(), syntheticOblique(), orientation());
+    return WTF::computeHash(wyzar_font_index(scaledFont()), size(), syntheticBold(), syntheticOblique(), orientation());
 }
 
 String FontPlatformData::familyName() const
 {
+    if (wyzar_font_index(scaledFont())==1) return "DejaVu Sans"_s;
+    if (wyzar_font_index(scaledFont())==2) return "Droid Sans Fallback"_s;
     return "Selawik"_s;
 }
 

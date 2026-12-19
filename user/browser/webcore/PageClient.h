@@ -96,7 +96,7 @@ struct Client {
             download.publicOnly=false;
 #endif
         if(download.publicOnly && target.port!=443)return;
-        download.transport=&browser_resources;
+        download.transport=message.kind==Json?&browser_json:&browser_resources;
         download.reader_formats=download.subresource=true;
         if(download.begin_page(message.url,asset,sizeof(asset),nullptr,0))stage=Fetch;
     }
@@ -107,6 +107,7 @@ struct Client {
         stage=Size;
         auto& r=download.response;
         if(download.stage!=Download::Complete||r.content_policy||
+           (message.kind==Json&&(!r.publicRead||r.media!=Response::Json))||
            (message.kind==Style&&r.media!=Response::Css)||
            (message.kind==Image&&!r.image())||
            (message.kind==Script&&r.media!=Response::Javascript))return;
@@ -162,7 +163,7 @@ struct Client {
                     return 2;
                 }
                 if(message.kind==Paint)stage=Metadata;
-                else if(message.kind<Style||message.kind>Script||++requests>maxResources)return -1;
+                else if(message.kind<Style||message.kind>Json||++requests>maxResources)return -1;
                 else fetch();
                 break;
             case Size: stage=length?Body:Request;break;

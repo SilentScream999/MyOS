@@ -21,7 +21,22 @@ class Site(BaseHTTPRequestHandler):
             self.send_header('Content-Length','0')
             self.end_headers()
             return
-        if self.path=='/timer':
+        if self.path=='/data':
+            origin=f'https://10.0.2.2:{self.server.asset_port}'
+            page=f"""<!doctype html><body>Fetching public JSON<script>
+            async function verify() {{
+                const data=await (await fetch('{origin}/open.json')).json();
+                if(data.value!==45) return;
+                try {{ await fetch('{origin}/private.json'); }}
+                catch(e) {{ document.body.style.background='#573a9a'; }}
+            }}
+            verify().catch(()=>document.body.style.background='red');
+            </script>""".encode()
+        elif self.path in ('/open.json','/private.json'):
+            mime='application/json'
+            page=b'{"value":45}'
+            self.server.origins.append(self.headers.get('Origin'))
+        elif self.path=='/timer':
             origin=f'https://10.0.2.2:{self.server.asset_port}'
             page=f"""<!doctype html><title>Timer</title>
 <link rel="stylesheet" href="{origin}/theme.css">
@@ -72,6 +87,8 @@ a{{color:white;display:block;width:250px;background:#502760;padding:20px}}</styl
 <p>Sent by a live HTTPS server.</p><div style="height:2100px"></div>
 <footer style="height:500px;background:#7b3422">End of document</footer>{script}""".encode()
         self.send_response(200)
+        if self.path=='/open.json':
+            self.send_header('Access-Control-Allow-Origin','*')
         if self.path=='/':
             self.send_header('Set-Cookie','test=private; Secure; Path=/')
         if self.path=='/policy':
@@ -101,6 +118,7 @@ def main(worker, public):
             ThreadingHTTPServer(('127.0.0.1',0),Site) as assets:
         server.requests=[]
         assets.requests=[]
+        assets.origins=[]
         server.asset_port=assets.server_port
         context=build(Path(directory),worker,public,assets.server_port)
         assets.socket=context.wrap_socket(assets.socket,server_side=True)
@@ -116,6 +134,11 @@ def main(worker, public):
                     time.sleep(.6)
                     pixels=browser.shot(q,'webcore-public')
                     if pixels.count(bytes.fromhex('eeeeee'))>180000 and has_public_text(pixels):
+                        # Arabic and Chinese lines used to be blank except for punctuation.
+                        for top in (370,430):
+                            ink=sum(1 for y in range(top,top+40) for x in range(300,730)
+                                    for i in [(1280*y+x)*3] if max(pixels[i:i+3])<185)
+                            assert ink>350, f'Missing fallback glyphs near row {top}'
                         browser.key(q,'end')
                         for _ in range(35):
                             time.sleep(.4)
@@ -164,14 +187,18 @@ def main(worker, public):
             wait_page(q,'webcore-tick3','2a6055')
             wait_page(q,'webcore-tick7','552244')
             assert sorted(assets.requests)==[('/pixel.png',None),('/theme.css',None),('/timer.js',None)]
+            browser.visit(q,f'10.0.2.2:{server.server_port}/data')
+            wait_page(q,'webcore-json','573a9a')
+            assert assets.origins==['null','null']
+            assert assets.requests[-2:]==[('/open.json',None),('/private.json',None)]
             for path,cookie in server.requests:
                 assert path not in ('/blocked.js','/blocked.png')
-                if path not in ('/','/next','/policy','/timer'):
+                if path not in ('/','/next','/policy','/timer','/data'):
                     assert cookie is None, path
             assert any(path=='/redirect.png' for path,_ in server.requests)
             assert any(path=='/next' and cookie=='test=private' for path,cookie in server.requests)
             assert sum(path=='/change.js' for path,_ in server.requests)==2
-            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds and JS intervals')
+            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds, JS intervals and JSON access control')
         finally:
             q.close()
             server.shutdown()

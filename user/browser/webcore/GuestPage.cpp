@@ -77,9 +77,13 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
     const ResourceLoaderOptions& options, CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& done)
 {
     auto type=resource.type();
-    Kind kind=type==CachedResource::Type::ImageResource ? WebFrame::Image :
+    // The page has an opaque origin. No author headers, body, or
+    // credentials are forwarded. Only public JSON is exposed to script.
+    bool json=type==CachedResource::Type::RawResource && options.mode==FetchOptions::Mode::Cors
+        && options.credentials!=FetchOptions::Credentials::Include;
+    Kind kind=json ? Json : type==CachedResource::Type::ImageResource ? WebFrame::Image :
         type==CachedResource::Type::CSSStyleSheet ? WebFrame::Style : Script;
-    if (options.mode!=FetchOptions::Mode::NoCors || queued>=maxResources || !request.allowActive || !resourceRequest.url().protocolIs("https"_s)
+    if ((!json && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || !request.allowActive || !resourceRequest.url().protocolIs("https"_s)
         || resourceRequest.httpMethod()!="GET"_s || (kind==Script && type!=CachedResource::Type::Script)) {
         done(nullptr);
         return;
@@ -126,9 +130,11 @@ bool drain()
             loader->didFail(ResourceError("Wyzar"_s,1,url,"Resource unavailable"_s));
             continue;
         }
-        String mime=item.kind==WebFrame::Image ? "image/png"_s : item.kind==WebFrame::Style ? "text/css"_s : "text/javascript"_s;
+        String mime=item.kind==Json ? "application/json"_s : item.kind==WebFrame::Image ? "image/png"_s : item.kind==WebFrame::Style ? "text/css"_s : "text/javascript"_s;
         ResourceResponse response(WTF::move(url),WTF::move(mime),length,"UTF-8"_s);
         response.setHTTPStatusCode(200);
+        if (item.kind==Json)
+            response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin,"*"_s);
         auto buffer=SharedBuffer::create(bytes);
         loader->didReceiveResponse(WTF::move(response),[loader,buffer,length] {
             if (!loader->reachedTerminalState())

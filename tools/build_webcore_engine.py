@@ -106,9 +106,9 @@ inline RecursiveLock& cairoFontLock()
             text = text.replace('#include "HbUniquePtr.h"', section(hb, '#include <hb.h>', '#endif // USE(HARFBUZZ)'))
             text = text.replace('#include <hb-ft.h>\n#include <hb-icu.h>', prefix + '''
 #include <unicode/uscript.h>
-extern "C" hb_face_t* wyzar_reference_hb_face();''')
+extern "C" hb_face_t* wyzar_reference_hb_face(void*);''')
             text = text.replace(section(text, '    auto* fcPattern =', '    // 3. Font features'), '')
-            text = text.replace('hb_ft_face_create_cached(ftFace)', 'wyzar_reference_hb_face()')
+            text = text.replace('hb_ft_face_create_cached(ftFace)', 'wyzar_reference_hb_face(ftFace)')
             text = text.replace('hb_icu_script_to_script(run.script)',
                                 'hb_script_from_string(uscript_getShortName(run.script), -1)')
         unit(path.stem, text, 'fonts')
@@ -162,6 +162,12 @@ for name in (
     if path.stem not in existing and path not in compiled:
         unit('port-' + path.stem, f'#include "{path}"\n')
         compiled.add(path)
+
+# Compile the pinned Soup request variant codecs independently of the
+# Soup transport. The browser service still owns the HTTPS connection.
+soup = (source / 'platform/network/soup/ResourceRequestSoup.cpp').read_text()
+codecs = section(soup, 'ResourceRequest ResourceRequest::fromResourceRequestData', '} // namespace WebCore')
+unit('soup-request-ipc', '#include "ResourceRequest.h"\nnamespace WebCore {\n' + codecs + '}\n')
 
 build_platform(source, unit)
 rules.append('-include ' + ' '.join(deps))

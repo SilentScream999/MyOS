@@ -17,6 +17,15 @@ int main(){
                      0xc0a80001u,0x64400001u,0x647fffffu,0xc0000201u,0xc6120001u,
                      0xc6336401u,0xcb007101u,0xe0000001u,0xffffffffu})
         assert(!publicAssetAddress(ip));
+    for(const char* fields:{"", "Access-Control-Allow-Origin: null\r\n",
+            "Access-Control-Allow-Origin: *\r\n", "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: *\r\n"}){
+        std::string wire=std::string("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n")+fields+"Content-Length: 2\r\n\r\n{}";
+        Response r;
+        assert(r.feed(reinterpret_cast<const unsigned char*>(wire.data()),wire.size(),
+            [](const unsigned char*,size_t){return true;}));
+        assert(r.media==Response::Json);
+        assert(r.publicRead==(!strcmp(fields,"Access-Control-Allow-Origin: *\r\n")));
+    }
     Url url;assert(url.parse("https://Example.org:8443/path?q=1#fragment")&&!strcmp(url.host,"example.org")&&!strcmp(url.target,"/path?q=1")&&url.port==8443);
     assert(url.parse("https://example.org?key=1")&&!strcmp(url.target,"/?key=1"));
     assert(url.parse("https://192.0.2.1/")&&url.literal&&url.address==0xc0000201);

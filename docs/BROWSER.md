@@ -486,11 +486,14 @@ behaviors.
   without credentials. A repeating timer changes the visible background
   twice while the mouse and keyboard remain idle. The second update uses
   requestAnimationFrame.
+* An anonymous fetch reads JSON with wildcard CORS permission. The same
+  content without permission must reject the promise.
 
 The temporary trust anchor and second listener exception live only in
 the local test package. The opt-in
 `make test-browser-webcore-public` uses the regular CA bundle to visit
-example.org. It checks the body, scrolls to the end and checks for the
+example.org. It checks Arabic and Chinese text regions, scrolls to the
+end and checks for the
 blue link inserted by the site's script. This depends on the live page's
 content and styling. Both tests
 store screenshots under `.storage-test/browser/webcore-*.png`.
@@ -499,6 +502,11 @@ The disposable ISOs use 1536 MiB of guest RAM. Only their test kernel
 permits a 64 MiB ELF at `/share/system/webcore-page.elf`. The regular
 kernel retains its 32 MiB limit. The USB image and installed browser
 keep their existing reader.
+
+The WebCore worker embeds DejaVu Sans and Droid Sans Fallback alongside
+Selawik. WebCore selects a fallback per character cluster. FreeType and
+HarfBuzz use the same font for shaping and drawing. See
+`assets/fonts/webcore/` for licenses and attribution.
 
 #### Process and network boundaries
 
@@ -514,9 +522,12 @@ full policy language.
 
 Browser owns HTTPS, history and the cookie jar. It compares each asset
 with the final document origin. Cross-origin embeds require HTTPS port
-443 and a public IPv4 destination checked after resolution. Only WebCore
-no-CORS image, stylesheet and classic script loads are accepted. There is
-no cross-origin fetch API or CORS preflight implementation. Asset
+443 and a public IPv4 destination checked after resolution. WebCore
+accepts no-CORS image, stylesheet and classic script loads. For CORS
+requests the opaque page origin is sent as `null`. The only supported
+data response is a GET with application/json and a single wildcard
+Access-Control-Allow-Origin header. The browser supplies its own headers.
+Preflight, credentialed requests and arbitrary methods are unsupported. Asset
 requests omit cookies, ignore Set-Cookie, reject redirects and require a
 matching media type. Each document can request up to 24 assets in serial.
 The HTML and each asset have a 512 KiB limit. The worker converts bounded

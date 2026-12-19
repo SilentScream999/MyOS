@@ -94,9 +94,13 @@ test-browser-webcore-heap:
 	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(filter %.o,$^)
 
 .PHONY: webcore-page-worker
-webcore-page-worker: build/browser/media.o build/browser/libnetwork.a webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
+build/browser/webcore-fallback.o: assets/fonts/webcore/DejaVuSans.ttf assets/fonts/webcore/DroidSansFallbackFull.ttf
+	@mkdir -p $(@D)
+	cd assets/fonts/webcore && $(LD) -r -b binary -m elf_x86_64 $(notdir $^) -o $(abspath $@)
+
+webcore-page-worker: build/browser/webcore-fallback.o build/browser/media.o build/browser/libnetwork.a webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c user/browser/webcore/worker.c -o "$(WEBCORE_BUILD)/worker.o"
-	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" build/browser/media.o build/browser/libnetwork.a $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
+	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" build/browser/webcore-fallback.o build/browser/media.o build/browser/libnetwork.a $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
 	strip -s -o "$(WEBCORE_BUILD)/page.stripped" "$(WEBCORE_BUILD)/page.elf"
 
 .PHONY: test-browser-webcore-navigation test-browser-webcore-public

@@ -45,15 +45,23 @@ String ResourceResponse::platformSuggestedFilename() const
     return filenameFromHTTPContentDisposition(disposition).toString();
 }
 bool MIMETypeRegistry::isApplicationPluginMIMEType(const String&) { return false; }
+static constexpr struct { ASCIILiteral extension, mime; } guestTypes[] = {
+    { "html"_s, "text/html"_s }, { "htm"_s, "text/html"_s }, { "css"_s, "text/css"_s },
+    { "js"_s, "text/javascript"_s }, { "txt"_s, "text/plain"_s }, { "json"_s, "application/json"_s },
+    { "svg"_s, "image/svg+xml"_s }, { "png"_s, "image/png"_s }, { "jpg"_s, "image/jpeg"_s },
+    { "jpeg"_s, "image/jpeg"_s }, { "webp"_s, "image/webp"_s }, { "gif"_s, "image/gif"_s },
+};
+String MIMETypeRegistry::preferredExtensionForMIMEType(const String& mime)
+{
+    for (auto& type : guestTypes) {
+        if (equalLettersIgnoringASCIICase(mime, type.mime))
+            return type.extension;
+    }
+    return { };
+}
 String MIMETypeRegistry::mimeTypeForExtension(StringView extension)
 {
-    static constexpr struct { ASCIILiteral extension, mime; } types[] = {
-        { "htm"_s, "text/html"_s }, { "html"_s, "text/html"_s }, { "css"_s, "text/css"_s },
-        { "js"_s, "text/javascript"_s }, { "txt"_s, "text/plain"_s }, { "json"_s, "application/json"_s },
-        { "svg"_s, "image/svg+xml"_s }, { "png"_s, "image/png"_s }, { "jpg"_s, "image/jpeg"_s },
-        { "jpeg"_s, "image/jpeg"_s }, { "webp"_s, "image/webp"_s }, { "gif"_s, "image/gif"_s },
-    };
-    for (auto& type : types) {
+    for (auto& type : guestTypes) {
         if (equalLettersIgnoringASCIICase(extension, type.extension))
             return type.mime;
     }
