@@ -330,9 +330,65 @@ and two more for WebKit IPC. The reader uses WebCore HTML and CSS
 tokenization, attribute and name caches, SpaceSplitString class matching,
 BoxGeometry, LayoutRect, in-flow and inline formatting constraints, and WTF URL parsing.
 Wyzar still supplies the document tree, cascade, wrapping, bindings and
-content process. Upstream HTMLTreeBuilder needs generated DOM and style
-sources. The full WebKit WebProcess needs generated IPC bindings, WebPage,
-a platform connection and handle transfer.
+content process. The separate WebCore test below builds upstream DOM and
+style sources, WebPage and generated IPC receivers. The packaged browser
+still uses the reader.
+
+### Upstream WebCore and WebKit guest tests
+
+Build the source JSC archives first using the instructions below. Keep the
+same SDK, JSC build directory and Ruby settings. Install gperf on the build
+host. Put these unmodified source archives in `.storage-test/browser/src`
+or set `WEBCORE_ARCHIVES` to their directory. The build checks the pinned
+SHA-256 digests before extracting the inputs.
+
+* [wpewebkit-2.54.5.tar.xz](https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz)
+* [glib-2.86.5.tar.xz](https://download.gnome.org/sources/glib/2.86/glib-2.86.5.tar.xz)
+* [libsoup-3.6.6.tar.xz](https://download.gnome.org/sources/libsoup/3.6/libsoup-3.6.6.tar.xz)
+
+Use a dedicated Linux build directory outside the repository. Start with
+a fresh directory when changing the compiler, engine release or platform
+configuration. Four concurrent compiler jobs can use several GiB of RAM.
+
+```sh
+export WEBCORE_BUILD=/tmp/wyzar-webcore
+make -j4 test-browser-webcore webkit-webcore-link-report WK_JOBS=4
+```
+
+The build takes the JSCOnly C-loop configuration and enables WebCore and
+WebKit in a separate release tree. It runs the upstream IDL, CSS, IPC and
+WPE enum generators. `make webkit-webcore-objects` compiles the translation
+units listed in `tools/build_webcore.py` without linking the guest. They
+include HTMLDocument, the tree builder, DOM bindings, event loop, style
+resolution, block and inline layout, WebProcess, WebPage, WebPageProxy,
+generated receivers and headless WPE view code. The overlay selects
+generic accessibility wrappers and uses the generic WTF event loop with
+GLib object headers. The soup cookie and HSTS headers supply declarations
+only. The Unix attachment type is used to compile the codecs. Wyzar has
+no WebKit Unix socket or file descriptor transfer implementation.
+
+`test-browser-webcore` boots a disposable, offline ISO. Both guest ELFs
+must be static and fit the loader limit. The JSC worker drives WTF dispatch
+and a timer. A restricted child receives a generated DidScaleView message
+over a Wyzar datagram and responds with ViewScaleFactorDidChange. The
+adapter only accepts asynchronous scalar arguments. The fixture checks
+message type, destination and truncation, HTML entities, CSS pixel units,
+a manually configured WebCore box, WPE key conversion and the exact pixels
+copied by WebCore's Cairo backend at two scales. The child exits after
+one request. No test entry point is installed in the normal image.
+
+The linker discards unused sections. A passing guest therefore proves
+only the paths the test calls. `webkit-webcore-link-report` independently
+retains the HTMLDocument constructor, Document::updateLayout and
+WebPage::loadRequest. It writes one `.missing` file per entry point in
+`WEBCORE_BUILD`. Success means the report ran. A nonempty file identifies
+unresolved symbols for that particular link. Adding objects can expose
+more dependencies, so the counts are unsuitable as completion percentages.
+
+Full document construction, automatic CSS layout and painting, WebKit
+process startup, WPE display integration and live website navigation
+remain open. Keep the port test offline until the engine can load
+untrusted pages in the restricted content process.
 
 ### Source-built JavaScriptCore
 

@@ -1,0 +1,36 @@
+"""Show the symbols still required when the guest retains full engine entry points."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+out = Path(sys.argv[1])
+link = sys.argv[2:]
+# The guest is x86-64 using Clang's Itanium C++ ABI. Resolve the actual
+# signatures from these objects. A renamed or missing entry point is an
+# audit failure, since ld.lld may silently ignore an unmatched -u option.
+roots = [
+    ('HTMLDocument', '_ZN7WebCore12HTMLDocumentC1E'),
+    ('Document', '_ZN7WebCore8Document12updateLayoutE'),
+    ('WebPage', '_ZN6WebKit7WebPage11loadRequestE'),
+]
+with tempfile.TemporaryDirectory(dir=out) as tmp:
+    for unit, prefix in roots:
+        obj = out / 'obj' / (unit + '.o')
+        symbols = subprocess.check_output(['nm', '-g', '--defined-only', obj], text=True)
+        matches = [line.split()[-1] for line in symbols.splitlines() if line.split()[-1].startswith(prefix)]
+        if len(matches) != 1:
+            raise SystemExit(f'Expected a unique entry point in {obj}, found {matches}')
+        result = subprocess.run([*link, '-u', matches[0], '-o', Path(tmp) / 'trial.elf'],
+                                stderr=subprocess.PIPE, text=True)
+        missing = set()
+        for line in result.stderr.splitlines():
+            if 'error: undefined symbol: ' in line:
+                missing.add(line.split('error: undefined symbol: ', 1)[1])
+            elif 'error:' in line:
+                raise SystemExit(line)
+        if result.returncode and (not missing or result.returncode != 1):
+            raise SystemExit(result.stderr or 'Unexpected linker failure')
+        report = out / (unit + '.missing')
+        report.write_text(''.join(name + '\n' for name in sorted(missing)))
+        print(f'{unit}: {len(missing)} unresolved symbols ({report})')

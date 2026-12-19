@@ -1,0 +1,253 @@
+"""Generate the full upstream bindings and compile the Wyzar WebCore port slice."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT = ROOT / 'user/browser/webcore'
+archives, sdk, jsc, out = (Path(a).resolve() for a in sys.argv[1:5])
+ruby, jobs = sys.argv[5:]
+if (out == jsc or out in jsc.parents or jsc in out.parents or
+        any(c.isspace() for c in str(out) + str(jsc) + str(sdk))):
+    raise SystemExit('Use separate build directories and SDK paths without spaces')
+if not (jsc / 'build/lib/libJavaScriptCore.a').exists():
+    raise SystemExit('Build webkit-jsc-source with the same JSC_BUILD and WK_SDK first')
+tree = out / 'wpe'
+source = tree / 'Source'
+build = out / 'build'
+api = out / 'api'
+inc = out / 'include'
+obj = out / 'obj'
+for directory in (build, inc, obj, api / 'wpe', api / 'WebKit'):
+    directory.mkdir(exist_ok=True, parents=True)
+
+def write(path, data):
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+def archive(name, sha):
+    path = archives / (name + '.tar.xz')
+    if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+        raise SystemExit(f'Missing or incorrect source archive: {path}')
+    return path
+
+def stage_headers(folder, dest):
+    for path in folder.rglob('*.h'):
+        target = dest / path.relative_to(folder)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write(target, path.read_bytes())
+
+def patch(name, before, after, count=1):
+    path = source / name
+    text = path.read_text()
+    if text.count(after) == count:
+        return
+    if text.count(before) != count:
+        raise SystemExit(f'Unexpected source in {path}')
+    write(path, text.replace(before, after).encode())
+
+# Start from the signed-off release digest. A previous reader extraction
+# can have different tokenizer declarations even with the same version.
+release = 'wpewebkit-2.54.5'
+if not (tree / '.release').is_file():
+    upstream = archive(release, 'f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c')
+    tree.mkdir(exist_ok=True)
+    run('tar', '-xf', upstream, '-C', tree, '--strip-components=1')
+    options = source / 'cmake/OptionsJSCOnly.cmake'
+    shutil.copyfile(options, out / 'base.cmake')
+    (tree / '.release').write_text(release)
+if (tree / '.release').read_text() != release:
+    raise SystemExit('Use a new WEBCORE_BUILD directory for this release')
+
+write(source / 'cmake/OptionsJSCOnly.cmake', (out / 'base.cmake').read_bytes() + (PORT / 'Options.cmake').read_bytes())
+for kind in ('WebCore', 'WebKit'):
+    write(source / kind / 'PlatformJSCOnly.cmake', (PORT / (kind + '.cmake')).read_bytes())
+for name in ('PlatformOS.h', 'URLParser.h'):
+    write(source / 'WTF/wtf' / name, (ROOT / 'third_party/webkit/WTF/wtf' / name).read_bytes())
+condition = 'PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)'
+patch('WebCore/accessibility/AXCoreObject.h', condition, condition + ' || OS(WYZAR)', 2)
+patch('WebCore/html/parser/AtomHTMLToken.h', '#include "HTMLNameCache.h"',
+      '#include "Attribute.h"\n#include "HTMLNameCache.h"')
+# GLib objects are available, but WTF uses its generic event loop.
+patch('WebCore/platform/RunLoopObserver.h', '#elif USE(GLIB)\nusing PlatformRunLoopObserver',
+      '#elif USE(GLIB_EVENT_LOOP)\nusing PlatformRunLoopObserver')
+patch('WebCore/platform/RunLoopObserver.h', '#if USE(CF) || USE(GLIB)\n',
+      '#if USE(CF) || USE(GLIB_EVENT_LOOP)\n')
+
+third = ROOT / 'third_party'
+for name in ('cairo/src/cairo.h', 'cairo/src/cairo-features.h', 'cairo/src/cairo-version.h',
+             'cairo/src/cairo-deprecated.h', 'sqlite/sqlite3.h', 'zlib/zlib.h', 'zlib/zconf.h'):
+    write(inc / Path(name).name, (third / name).read_bytes())
+write(inc / 'cxx_config.h', (ROOT / 'user/browser/cxx_config.h').read_bytes())
+stage_headers(third / 'libxml2/include', inc)
+stage_headers(third / 'libxkbcommon/include', inc)
+stage_headers(third / 'glib', out / 'glib')
+stage_headers(third / 'libsoup', out / 'soup')
+write(out / 'glib/glibconfig.h', (ROOT / 'user/browser/platform/glibconfig.h').read_bytes())
+write(out / 'soup/libsoup/soup.h', (PORT / 'soup.h').read_bytes())
+soup = archive('libsoup-3.6.6', '51ed0ae06f9d5a40f401ff459e2e5f652f9a510b7730e1359ee66d14d4872740')
+with tarfile.open(soup) as files:
+    for name in ('cookies/soup-cookie.h', 'hsts/soup-hsts-policy.h'):
+        write(out / 'soup/libsoup' / Path(name).name, files.extractfile('libsoup-3.6.6/libsoup/' + name).read())
+
+os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(filter(None, [
+    str(sdk / 'lib/x86_64-linux-gnu'), os.getenv('LD_LIBRARY_PATH')]))
+compiler = sdk / 'bin/clang++-20'
+cache = (jsc / 'build/CMakeCache.txt').read_text()
+flags = shlex.split(re.search(r'^CMAKE_CXX_FLAGS:STRING=(.*)$', cache, re.M)[1])
+flags[flags.index('-include') + 1] = str(inc / 'cxx_config.h')
+if not {'-D__wyzar__', '-femulated-tls', '-mno-red-zone', '-fno-rtti'} <= set(flags):
+    raise SystemExit('Unexpected JavaScriptCore target flags')
+run('cmake', '-G', 'Unix Makefiles', '-S', tree, '-B', build, '-DPORT=JSCOnly',
+    '-DENABLE_STATIC_JSC=ON', '-DENABLE_C_LOOP=ON', '-DUSE_SYSTEM_MALLOC=ON',
+    '-DUSE_HEADER_MAPS=OFF', '-DCMAKE_BUILD_TYPE=Release',
+    '-DWYZAR_PORTS=' + str(ROOT / 'build/browser'),
+    '-DCMAKE_CXX_COMPILER=' + str(compiler), '-DCMAKE_C_COMPILER=' + str(sdk / 'bin/clang-20'),
+    '-DCMAKE_CXX_FLAGS=' + shlex.join(flags), '-DCMAKE_CXX_FLAGS_RELEASE=-Os -DNDEBUG',
+    '-DRUBY_EXECUTABLE=' + (shutil.which(ruby) or ruby), '-DUSE_LCMS=OFF', '-DUSE_WOFF2=OFF',
+    *['-DENABLE_' + item + '=OFF' for item in ('JIT', 'WEBASSEMBLY', 'SAMPLING_PROFILER',
+      'VIDEO', 'WEB_AUDIO', 'XSLT', 'WEBGL', 'VIDEO_USES_ELEMENT_FULLSCREEN')])
+config = (build / 'cmakeconfig.h').read_text().splitlines()
+for flag in ('ENABLE_JIT 0', 'ENABLE_C_LOOP 1', 'ENABLE_WEBASSEMBLY 0', 'USE_CAIRO 1'):
+    if '#define ' + flag not in config:
+        raise SystemExit('Incorrect WebCore configuration for ' + flag)
+
+def make(*targets):
+    run('make', '-C', build, '--no-print-directory', '-j' + jobs, *targets)
+
+# Bindings generate the JS*.cpp files consumed by the other source rules.
+make('WTF_CopyPreferences', 'JavaScriptCoreSharedScripts')
+make('WebCoreBindings')
+make('WebCoreGeneratedSources')
+make('bmalloc_CopyHeaders', 'bmalloc_CopyPrivateHeaders', 'WTF_CopyHeaders',
+     'JavaScriptCore_CopyHeaders', 'JavaScriptCore_CopyPrivateHeaders',
+     'WebCore_CopyPrivateHeaders', 'PAL_CopyHeaders')
+make('-f', 'Source/WebKit/CMakeFiles/WebKit.dir/build.make',
+     *['WebKit/DerivedSources/' + name + '.h' for name in (
+         'WebPageMessages', 'SharedPreferencesForWebProcess', 'GeneratedSerializers',
+         'WebKitLogDefinitions', 'AutomationProtocolObjects', 'WebDriverBidiProtocolObjects')])
+
+
+def forward(directory, header):
+    link = directory / header.name
+    if not link.exists():
+        link.symlink_to(header)
+
+for name in ('glib', 'unix'):
+    forward(build / 'WTF/Headers/wtf', source / 'WTF/wtf' / name)
+for name in ('graphics/cairo', 'network/soup'):
+    for header in (source / 'WebCore/platform' / name).glob('*.h'):
+        forward(build / 'WebCore/PrivateHeaders/WebCore', header)
+for name in ('Shared/API/c', 'UIProcess/API/C', 'WebProcess/InjectedBundle/API/c'):
+    for header in (source / 'WebKit' / name).glob('*.h'):
+        forward(api / 'WebKit', header)
+
+# Generate the WPEPlatform API without requiring a host GLib install.
+platform = source / 'WebKit/WPEPlatform'
+wpe = platform / 'wpe'
+config = (wpe / 'WPEConfig.h.in').read_text().replace(
+    '#cmakedefine WPE_PLATFORM_HEADLESS', '#define WPE_PLATFORM_HEADLESS 1')
+write(api / 'wpe/WPEConfig.h', re.sub('^#cmakedefine .*$', '', config, flags=re.M).encode())
+version = (wpe / 'WPEVersion.h.in').read_text()
+for field, value in zip(('MAJOR', 'MINOR', 'MICRO'), release.split('-')[1].split('.')):
+    version = version.replace(f'@PROJECT_VERSION_{field}@', value)
+write(api / 'wpe/WPEVersion.h', version.encode())
+glib = archive('glib-2.86.5', 'ce85a947bb8b3c0204dbeff79aec39bcb46371c6fafb64ba5b8726c71e038d5f')
+with tarfile.open(glib) as files:
+    write(out / 'glib-mkenums', files.extractfile('glib-2.86.5/gobject/glib-mkenums.in').read())
+headers = (platform / 'CMakeLists.txt').read_text().split('set(WPEPlatform_INSTALLED_HEADERS')[1].split(')')[0]
+installed = [wpe / filename for filename in re.findall(r'WPEPlatform/wpe/(\w+\.h)', headers)]
+enums = subprocess.check_output([sys.executable, out / 'glib-mkenums', '--template',
+                                 wpe / 'WPEEnumTypes.h.in', *installed], text=True)
+enums = enums.replace('w_pe', 'wpe').replace('WPE_TYPE_PE', 'WPE_TYPE')
+enums = enums.replace('WPE_TYPEEGL', 'WPE_TYPE_EGL').replace('wpeegl', 'wpe_egl')
+write(api / 'wpe/WPEEnumTypes.h', enums.encode())
+
+# Use real CMake target defines and search paths. Build individual translation
+# units rather than unity files to make missing port dependencies visible.
+units = {
+    'WebCore': '''
+        bindings/js/JSDOMGlobalObject dom/DOMImplementation dom/DocumentFragment dom/ContainerNode
+        dom/ScriptExecutionContext dom/EventLoop dom/WindowEventLoop dom/EventTarget
+        platform/ThreadGlobalData platform/ThreadTimers platform/Timer xml/DOMParser
+        html/parser/HTMLConstructionSite html/parser/HTMLElementStack html/parser/HTMLFormattingElementList
+        html/parser/HTMLParserScheduler html/parser/HTMLScriptRunner html/parser/HTMLNameCache
+        dom/QualifiedName style/StyleScope
+        DerivedSources/NodeName DerivedSources/Namespace DerivedSources/EventNames DerivedSources/SVGNames
+        DerivedSources/MathMLNames DerivedSources/XLinkNames DerivedSources/XMLNames
+        DerivedSources/JSEventTarget DerivedSources/JSDOMWindow
+        dom/Document dom/Element dom/Node page/Page html/HTMLDocument
+        html/parser/HTMLDocumentParser html/parser/HTMLParserOptions html/parser/HTMLTreeBuilder
+        html/parser/HTMLTokenizer html/parser/HTMLEntityParser html/parser/HTMLEntitySearch
+        platform/graphics/cairo/CairoUtilities platform/graphics/cairo/CairoOperations
+        platform/graphics/cairo/RefPtrCairo platform/graphics/cairo/GraphicsContextCairo
+        platform/text/SegmentedString css/StyleSheetContents css/parser/CSSParser
+        css/parser/CSSParserContext css/parser/CSSParserObserverWrapper css/parser/CSSParserToken
+        css/parser/CSSParserTokenRange css/parser/CSSTokenizer css/parser/CSSTokenizerInputStream
+        style/StyleResolver style/StyleTreeResolver rendering/RenderView rendering/RenderBlock
+        rendering/RenderTreeAsText rendering/updating/RenderTreeBuilder
+        layout/formattingContexts/block/BlockFormattingContext
+        layout/formattingContexts/inline/InlineFormattingContext layout/layouttree/LayoutBoxGeometry
+        DerivedSources/HTMLNames DerivedSources/TagName DerivedSources/HTMLEntityTable
+        DerivedSources/CSSPropertyNames DerivedSources/CSSValueKeywords
+        DerivedSources/JSDocument DerivedSources/JSElement DerivedSources/JSNode
+    ''',
+    'WebKit': '''
+        WebProcess/WebProcess WebProcess/WebPage/WebPage UIProcess/WebPageProxy
+        DerivedSources/WebProcess/WebProcessMessageReceiver
+        DerivedSources/WebProcess/WebPage/WebPageMessageReceiver DerivedSources/UIProcess/WebPageProxyMessageReceiver
+        Platform/IPC/Connection Platform/IPC/MessageSender
+        Platform/IPC/Encoder Platform/IPC/Decoder Platform/IPC/ArgumentCoders
+        Platform/IPC/unix/ArgumentCodersUnix DerivedSources/MessageNames
+        DerivedSources/WebKitPlatformGeneratedSerializers
+        WPEPlatform/wpe/WPEView WPEPlatform/wpe/headless/WPEViewHeadless
+        WPEPlatform/wpe/WPEEvent WPEPlatform/wpe/WPEKeyUnicode WPEPlatform/wpe/WPERectangle
+        WPEPlatform/wpe/WPEBuffer WPEPlatform/wpe/WPEBufferSHM
+    '''
+}
+includes = [api, api / 'wpe', platform, wpe, inc, out / 'glib', out / 'glib/glib',
+            out / 'glib/gmodule', out / 'soup', source / 'WebCore/platform/graphics/cairo',
+            source / 'WebCore/platform/network/soup']
+includes += [source / 'WebKit' / name for name in (
+    'Shared/soup', 'Shared/libwpe', 'Shared/glib', 'Platform/generic', 'Platform/IPC/unix')]
+# Unix attachment declarations let WebKit compile its message codecs. The
+# guest test uses only value arguments. No socket transport is assumed.
+extra = ['-DUSE_UNIX_DOMAIN_SOCKETS=1', '-DUSE_SOUP=1', '-DUSE_GLIB=1', '-DENABLE_2022_GLIB_API=1']
+extra += ['-I' + str(path) for path in includes]
+rules = ['.DELETE_ON_ERROR:', '.PHONY: all', 'all:']
+objects = []
+for kind, paths in units.items():
+    cmake = build / 'Source' / kind / 'CMakeFiles' / (kind + '.dir/flags.make')
+    options = [line.split(' = ', 1)[1] for line in cmake.read_text().splitlines()
+               if line.startswith(('CXX_DEFINES = ', 'CXX_INCLUDES = ', 'CXX_FLAGS = '))]
+    if len(options) != 3:
+        raise SystemExit(f'Cannot read target flags from {cmake}')
+    command = shlex.join([str(compiler)]) + ' ' + ' '.join(options) + ' ' + shlex.join(extra)
+    write(obj / (kind + '.flags'), command.encode())
+    sources = [(build if path.startswith('DerivedSources/') else source) / kind / (path + '.cpp')
+               for path in paths.split()]
+    sources.append(ROOT / 'tests' / ('browser_webcore.cpp' if kind == 'WebCore' else 'browser_webkit_ipc.cpp'))
+    for path in sources:
+        target = path.stem + '.o'
+        if target in objects:
+            raise SystemExit(f'Duplicate target: {target}')
+        objects.append(target)
+        test_includes = ' -iquote ' + shlex.quote(str(ROOT)) if path.parent == ROOT / 'tests' else ''
+        rules.extend([f'all: {target}', f'{target}: {path} {kind}.flags',
+                      '\t@echo Compiling $@',
+                      f'\t@{command}{test_includes} -MD -MP -c "$<" -o "$@"'])
+rules.append('-include ' + ' '.join(name[:-2] + '.d' for name in objects))
+write(obj / 'port.mk', ('\n'.join(rules) + '\n').encode())
+run('make', '-C', obj, '--no-print-directory', '-j' + jobs, '-f', 'port.mk', 'all')
+# Explicit manifest. Never pick up stale objects from experiments.
+write(out / 'objects.rsp', ('\n'.join(str(obj / name) for name in objects) + '\n').encode())
+print(f'Built {len(objects)-2} upstream units and two guest fixtures. Full engine link still pending.')

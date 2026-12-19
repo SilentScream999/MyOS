@@ -13,17 +13,27 @@ import qemu_storage_smoke as smoke
 from qemu_browser_runtime import layout, symbols, OUT, ROOT
 
 
-def main(build, sandbox=False):
+def main(build, sandbox=False, webcore=False):
     OUT.mkdir(parents=True, exist_ok=True)
     kernel = symbols(ROOT / 'wyzar')
     fixture = build / ('sandbox.elf' if sandbox else 'probe.elf')
-    for elf in (fixture, ROOT / 'build/browser/jsc/source-content.elf'):
+    if sandbox and webcore:
+        raise ValueError('Select only one guest fixture')
+    if webcore:
+        listing = subprocess.check_output(['nm', '-C', fixture], text=True)
+        for symbol in ('WebCore::HTMLTokenizer::', 'WebCore::CSSTokenizer::', 'WebCore::Layout::BoxGeometry::',
+                       'WebCore::copyRectFromOneSurfaceToAnother(', 'IPC::Decoder::create(', 'IPC::Encoder::Encoder(',
+                       'WTF::RunLoop::cycle(', 'WTF::RunLoop::dispatchAfter(', 'wpe_keyval_to_unicode'):
+            if symbol not in listing:
+                raise AssertionError(f'Missing upstream code in guest fixture: {symbol}')
+    companion = build / 'child.elf' if webcore else ROOT / 'build/browser/jsc/source-content.elf'
+    for elf in (fixture, companion):
         undefined = subprocess.check_output(['nm', '-u', elf], text=True)
         headers = subprocess.check_output(['readelf', '-lW', elf], text=True, stderr=subprocess.PIPE)
         if undefined.strip() or re.search(r'^\s*(INTERP|DYNAMIC)\s', headers, re.M):
             raise AssertionError(f'Unexpected external dependencies in {elf}')
         names = symbols(elf)
-        expected = elf != fixture or not sandbox
+        expected = not sandbox if elf == fixture else not webcore
         if ('JSEvaluateScript' in names) != expected or 'JS_Eval' in names:
             raise AssertionError(f'Wrong script engine in {elf}')
         if elf == fixture:
@@ -41,6 +51,14 @@ def main(build, sandbox=False):
         replaced = False
         with tarfile.open(ROOT / 'initrd.tar') as src, tarfile.open(boot / 'initrd.tar', 'w',
                                                                    format=tarfile.USTAR_FORMAT) as dst:
+            if webcore:
+                child = build / 'child.stripped'
+                info = tarfile.TarInfo('./share/system/webcore-test.wiz')
+                info.size = child.stat().st_size
+                assert 0 < info.size <= 32 * 1024 * 1024
+                info.mode = 0o755
+                with child.open('rb') as data:
+                    dst.addfile(info, data)
             for item in src:
                 if item.name.lstrip('./') == 'bin/init.elf':
                     assert not replaced and item.isfile()
@@ -106,6 +124,10 @@ def main(build, sandbox=False):
                         print('PASS: packaged JSC child, IPC, runaway script termination, memory limit and recovery')
                         return
                     assert state[2:5] == (50, 84, 1)
+                    if webcore:
+                        print('PASS: native JSC, WTF run loop, WebCore HTML/CSS tokens and box geometry, '
+                              'Cairo pixels, restricted child IPC round trip and WPE key mapping')
+                        return
                     print('PASS: Wyzar JavaScriptCore arithmetic, Promise, full GC, Intl, Unicode, exceptions, DOM click, timer, VM release and worker join')
                     return
                 if state[0] > 100:
@@ -120,4 +142,4 @@ def main(build, sandbox=False):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]), '--sandbox' in sys.argv)
+    main(Path(sys.argv[1]), '--sandbox' in sys.argv, '--webcore' in sys.argv)

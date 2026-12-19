@@ -1,0 +1,94 @@
+#include "config.h"
+#include "user/browser/webcore/channel.h"
+#include "WebPageMessages.h"
+#include "WebPageProxyMessages.h"
+#include <wpe/WPEKeyUnicode.h>
+#include <wtf/RunLoop.h>
+
+using namespace WyzarWebKit;
+using Scale = Messages::WebPage::DidScaleView;
+using Changed = Messages::WebPageProxy::ViewScaleFactorDidChange;
+constexpr uint64_t pageID = 17;
+
+template<typename Message>
+static auto receiveScale(uint32_t peer) -> std::optional<double>
+{
+    alignas(8) uint8_t bytes[IPC_MAX];
+    for (unsigned retry = 0; retry < 1000; ++retry) {
+        int length = browser_ipc(peer, IPC_RECV, bytes, sizeof(bytes));
+        if (length == IPC_AGAIN) {
+            native_platform_call(35, 5, 0, 0);
+            continue;
+        }
+        if (length <= 0 || length > static_cast<int>(sizeof(bytes)))
+            return std::nullopt;
+        auto args = decode<Message>(std::span(bytes, static_cast<size_t>(length)), pageID);
+        if (!args)
+            return std::nullopt;
+        return std::get<0>(*args);
+    }
+    return std::nullopt;
+}
+
+extern "C" unsigned webcore_measure(double, double*);
+
+// This child only exercises the message transport and selected WebCore code.
+// It does not construct a WebKit::WebPage or dispatch arbitrary messages.
+extern "C" unsigned webcore_child()
+{
+    if (browser_ipc(0, IPC_RESTRICT_PAGE, nullptr, 0) != 0 || browser_ipc(0, IPC_SPAWN, nullptr, 0) != -1)
+        return 1;
+    auto scale = receiveScale<Scale>(0);
+    if (!scale || *scale != 1.25)
+        return 2;
+    double measured = 0;
+    if (webcore_measure(*scale, &measured) || measured != 155)
+        return 3;
+    return send(0, pageID, Changed(measured / 124)) ? 0 : 4;
+}
+
+extern "C" unsigned jsc_test_page()
+{
+    if (wpe_keyval_to_unicode(wpe_unicode_to_keyval(0x03bb)) != 0x03bb)
+        return 0x210;
+    double measured = 0;
+    if (unsigned failure = webcore_measure(1, &measured))
+        return failure;
+    IPC::Encoder encoder(Scale::name(), pageID);
+    Scale(1.25).encode(encoder);
+    auto bytes = encoder.span();
+    if (!decode<Scale>(bytes, pageID) || decode<Scale>(bytes.first(bytes.size() - 1), pageID)
+        || decode<Scale>(bytes, pageID + 1) || decode<Changed>(bytes, pageID))
+        return 0x211;
+    auto pid = browser_spawn("/share/system/webcore-test.wiz");
+    if (pid <= 0 || pid > UINT32_MAX)
+        return 0x212;
+    // The parent is the JS worker. Drive the C-loop port's generic event
+    // loop explicitly, keeping pending callbacks independent of stack data.
+    static unsigned deliveries;
+    static unsigned timerFires;
+    auto& loop = RunLoop::currentSingleton();
+    loop.dispatch([pid] {
+        if (send(pid, pageID, Scale(1.25)))
+            ++deliveries;
+    });
+    auto timer = loop.dispatchAfter(WTF::Seconds { 0 }, [] { ++timerFires; });
+    RunLoop::cycle();
+    RunLoop::cycle();
+    bool sent = deliveries == 1 && timerFires == 1;
+    auto reply = sent ? receiveScale<Changed>(pid) : std::nullopt;
+    uint64_t code = 0;
+    for (unsigned retry = 0; retry < 1000; ++retry) {
+        auto status = native_platform_call(212, pid, reinterpret_cast<uintptr_t>(&code), 0);
+        if (status == pid) {
+            if (code)
+                return 0x220 + code;
+            return reply && *reply == 1.25 ? 0 : 0x213;
+        }
+        if (status != 0)
+            break;
+        native_platform_call(35, 5, 0, 0);
+    }
+    browser_ipc(pid, IPC_CLOSE, nullptr, 0);
+    return 0x214;
+}

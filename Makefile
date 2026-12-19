@@ -460,6 +460,7 @@ include user/video/video.mk
 include user/tls/build.mk
 include user/browser/build.mk
 include user/browser/jsc.mk
+include user/browser/webcore.mk
 include user/wifi/build.mk
 build/wifi/service.o: user/wifi_service.cpp user/wifi_client.h user/wifi/build.mk .storage-test/user-config
 	@mkdir -p $(@D)

@@ -1,0 +1,20 @@
+
+# Retain the C-loop port's CPU and allocator settings. Use target archives
+# for dependency metadata so CMake never selects the host graphics stack.
+set(ENABLE_WEBCORE ON)
+set(ENABLE_WEBKIT ON)
+set(ENABLE_API_TESTS OFF)
+set(WebCore_LIBRARY_TYPE STATIC)
+set(WebKit_LIBRARY_TYPE STATIC)
+set(PAL_LIBRARY_TYPE STATIC)
+set(WebCoreTestSupport_LIBRARY_TYPE STATIC)
+SET_AND_EXPOSE_TO_BUILD(USE_CAIRO TRUE)
+set(USE_LIBEPOXY ON)
+function(wyzar_import name archive)
+    add_library(${name}::${name} STATIC IMPORTED)
+    set_target_properties(${name}::${name} PROPERTIES IMPORTED_LOCATION "${WYZAR_PORTS}/${archive}")
+endfunction()
+wyzar_import(LibXml2 libxml.a)
+wyzar_import(SQLite3 libports.a)
+wyzar_import(ZLIB libports.a)
+wyzar_import(Epoxy libgraphics.a)
