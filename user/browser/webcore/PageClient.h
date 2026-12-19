@@ -89,14 +89,14 @@ struct Client {
         void stop(){download.cancel();download.evict();}
     } lanes[2];
     unsigned lane,tag;
-    bool ahead,started;
+    bool ahead,started,deferred;
     Message hint;
     Surface* refreshing;
     PassivePolicy policy;
 
     void close(reader::Client& client){
         for(auto& stream:lanes)stream.stop();
-        ahead=started=false;
+        ahead=started=deferred=false;
         lane=0;
         if(pid){
             reader::Session session{pid};
@@ -149,16 +149,16 @@ struct Client {
         deadline=native_monotonic_ms()+7000;
         hardDeadline=deadline+38000;
     }
-    bool beginAsset(unsigned index){
+    bool beginAsset(unsigned index,const Message& assetRequest){
         using namespace native_https;
         auto& download=lanes[index].download;
         auto& asset=lanes[index].bytes;
         Url origin,target;
-        if(message.url[sizeof(message.url)-1]||!origin.parse(load.url)||
-           !target.parse(message.url))return false;
+        if(assetRequest.url[sizeof(assetRequest.url)-1]||!origin.parse(load.url)||
+           !target.parse(assetRequest.url))return false;
         bool same=target.port==origin.port&&equal(target.host,native_length(target.host),origin.host);
-        bool style=message.kind==Style||message.kind==PublicStyle;
-        if(!load.allowActive && ((!style && message.kind!=Image) ||
+        bool style=assetRequest.kind==Style||assetRequest.kind==PublicStyle;
+        if(!load.allowActive && ((!style && assetRequest.kind!=Image) ||
             !policy.permits(style,same,target)))return false;
         download.publicOnly=!same;
 #ifdef WYZAR_ASSET_TEST_PORT
@@ -167,9 +167,9 @@ struct Client {
             download.publicOnly=false;
 #endif
         if(download.publicOnly && target.port!=443)return false;
-        download.transport=(message.kind==PublicData||message.kind==PublicStyle)?&browser_public_data:&browser_resources;
+        download.transport=(assetRequest.kind==PublicData||assetRequest.kind==PublicStyle)?&browser_public_data:&browser_resources;
         download.reader_formats=download.subresource=true;
-        return download.begin_page(message.url,asset,sizeof(asset),nullptr,0);
+        return download.begin_page(assetRequest.url,asset,sizeof(asset),nullptr,0);
     }
     bool fetch(){
         if(message.paired>3 || (message.paired&&message.kind!=Image))return false;
@@ -177,7 +177,10 @@ struct Client {
             if(ahead||++requests>maxResources)return false;
             hint=message;
             ahead=true;
-            started=beginAsset(1);
+            // GResolver permits only one active lookup. Resolve the
+            // first image before starting the hinted request.
+            started=false;
+            deferred=true;
             return true;
         }
         length=0;
@@ -194,11 +197,13 @@ struct Client {
             for(unsigned i=0;i<sizeof(message.url);++i)
                 if(message.url[i]!=hint.url[i])return false;
             lane=1;
+            if(deferred)started=beginAsset(1,hint);
+            deferred=false;
             if(started)stage=Fetch;
         }else{
             if(++requests>maxResources)return false;
             lane=0;
-            if(beginAsset(0))stage=Fetch;
+            if(beginAsset(0,message))stage=Fetch;
         }
         return true;
     }
@@ -219,6 +224,10 @@ struct Client {
         using namespace native_https;
         auto& download=lanes[lane].download;
         auto& asset=lanes[lane].bytes;
+        if(ahead&&deferred&&download.stage!=Download::Dns){
+            deferred=false;
+            started=beginAsset(1,hint);
+        }
         if(ahead&&started&&lanes[1].download.active())lanes[1].download.step();
         if(download.active())download.step();
         if(download.active())return;
