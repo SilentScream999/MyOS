@@ -469,37 +469,71 @@ trusted inputs.
 
 ### Interactive WebCore test browser
 
-With the same SDK and build directories as the document test, run
-`make test-browser-webcore-navigation`. A temporary HTTPS server serves two
-pages. QEMU drives the address bar, follows a relative link and uses Back
-and Forward. A script would turn the background red if it ran. The test
-checks the expected background on each navigation. Its temporary trust
-anchor lives only in the test browser package. The separate opt-in
-`make test-browser-webcore-public` uses the regular CA bundle and visits
-example.org. Its pixel checks depend on that site's styling. Screenshots
-are saved as `.storage-test/browser/webcore-*.png`.
+With the document test SDK and build directories, run
+`make test-browser-webcore-navigation`. QEMU opens Browser on the Wyzar
+desktop and loads a temporary HTTPS site. The test checks the following
+behaviors.
 
-These disposable ISOs boot the desktop with 1536 MiB of guest RAM.
-Only their test kernel permits a 64 MiB ELF at
-`/share/system/webcore-page.elf`. The regular kernel retains its 32 MiB
-limit. Neither test installs a browser on the USB image.
+* A linked stylesheet colors the document. Dragging the window across
+  a media query breakpoint changes that color.
+* The page displays separate PNG, JPEG and lossless WebP images.
+* End and Home reach a footer over 2,000 pixels down and return to the top.
+* A relative link opens a second page. An external classic script changes
+  its background through the DOM. Back and Forward repeat the navigation.
+* The session cookie stays out of asset requests. A redirect target and a
+  script on a page with a Content Security Policy header receive no requests.
 
-The Browser process owns the HTTPS session and navigation history. Each
-HTML response goes to a fresh Wyzar page worker, which restricts its IPC
-and system calls before receiving the URL or document. Upstream WebCore
-constructs the DOM, lays out the page and paints through Cairo. The worker
-sends bounded title and link data and a compressed raster. The UI checks
-the message sizes, coordinates and decompressed length before display,
-then validates HTTPS destinations again when following links. Cancellation
-closes the channel and the UI reaps children separately.
+The temporary trust anchor lives only in the test package. The opt-in
+`make test-browser-webcore-public` uses the regular CA bundle to visit
+example.org. Its pixel checks depend on the site's styling. Both tests
+store screenshots under `.storage-test/browser/webcore-*.png`.
 
-This is a static HTML preview with a 512 KiB document limit, 900 CSS pixel
-width, up to 1024 rows and 64 link rectangles. Resizing clips the frame.
-Link rectangles are approximate, especially for overlapping elements.
-Remote scripts, forms and external subresources are unsupported. The
-renderer exits after painting. It uses Wyzar IPC. The upstream WebKit
-WebProcess and WPE view integration remain incomplete. Run
-`make webkit-webcore-link-report` to track the separate WebPage link.
+The disposable ISOs use 1536 MiB of guest RAM. Only their test kernel
+permits a 64 MiB ELF at `/share/system/webcore-page.elf`. The regular
+kernel retains its 32 MiB limit. The USB image and installed browser
+keep their existing reader.
+
+#### Process and network boundaries
+
+Each HTML navigation starts a restricted page process. WebCore's
+DocumentWriter builds the document. The guest loader queues WebCore
+SubresourceLoader objects and delivers responses through their normal
+completion callbacks. JavaScriptCore runs scripts inside that worker.
+The main frame keeps its sandboxed opaque origin. The browser permits
+scripts in that frame only when the HTML response lacks a Content Security
+Policy header. If the header is present it disables scripts and external
+resources together. This conservative behavior does not implement the
+full policy language.
+
+Browser owns HTTPS, history and the cookie jar. It validates the host and
+port against the final document URL before fetching each asset. Asset
+requests omit cookies, ignore Set-Cookie, reject redirects and require a
+matching media type. Each document can request up to 24 assets in serial.
+The HTML and each asset have a 512 KiB limit. The worker converts bounded
+JPEG and static WebP images to PNG for WebCore's guest image decoder.
+
+The worker stays alive after painting. Resize and scroll requests carry
+the current viewport and vertical offset. WebCore lays out the existing
+DOM and paints only the viewport. The UI validates the compressed frame,
+dimensions and up to 64 visible link rectangles. Paints are bounded to
+1440 by 1024 pixels. Tall pages scroll beyond that buffer. Larger windows
+can leave unused space. Link rectangles are approximate for overlapping
+elements. Closing a tab releases its worker and pixel buffer.
+
+#### Remaining integration
+
+The test browser uses Wyzar IPC. The separate upstream WebKit link
+includes generated serializers and receivers, message dispatch tables,
+WebFrame and WebPage components. Run `make webkit-webcore-link-report`
+to see unresolved references retained by WebPage::loadRequest. Native
+IPC::Connection transport, shared memory handles, drawing area integration
+and multiple WebProcess services remain unfinished. The normal WPE
+WebProcess cannot launch yet.
+
+The worker runs bounded initial event loop cycles. Continuous timers,
+asynchronous applications, arbitrary DOM input, cross-origin resources,
+forms and full browser security policy enforcement remain outside this
+test. Use controlled pages without credentials.
 
 ### Source-built JavaScriptCore
 

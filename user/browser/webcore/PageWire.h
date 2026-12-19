@@ -2,11 +2,23 @@
 #include <stdint.h>
 
 // One navigation per restricted process, x86-64 little endian. No pointers,
-// ambient session state or script execution across the datagram boundary.
+// ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x31504657, width=900, height=1024, maxLinks=64;
+constexpr unsigned magic=0x32504657, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
+constexpr unsigned maxResource=512*1024, maxResources=24;
+enum Kind : uint32_t { Paint=1, Style, Image, Script };
+struct Message {
+    uint32_t kind;
+    char url[1536];
+};
+struct Viewport {
+    uint32_t columns, rows, scroll;
+    bool valid() const { return columns && columns<=width && rows && rows<=height && scroll<=0x3fffffff; }
+};
 struct Load {
+    Viewport view;
+    uint32_t allowActive;
     uint32_t version, length;
     char url[2049];
     uint8_t reserved[3];
@@ -17,18 +29,20 @@ struct Link {
 };
 struct Reply {
     uint32_t version, bytes, count, rows;
+    uint32_t columns, scroll, total;
     char title[128];
     Link links[maxLinks];
     bool valid() const {
         if(version!=magic||!bytes||bytes>maxBytes||count>maxLinks||!rows||rows>height)return false;
+        if(!columns||columns>width||total<rows||total>0x3fffffff||scroll>total-rows)return false;
         for(unsigned i=0;i<count;++i){
             const auto& a=links[i];
-            if(!a.href[0]||a.left>=a.right||a.top>=a.bottom||a.right>width||a.bottom>rows||a.href[511])return false;
+            if(!a.href[0]||a.left>=a.right||a.top>=a.bottom||a.right>columns||a.bottom>rows||a.href[511])return false;
             for(unsigned j=0;a.href[j];++j)if((unsigned char)a.href[j]<=32||(unsigned char)a.href[j]>=127)return false;
         }
         for(unsigned char c:title)if(c && (c<32||c>=127))return false;
         return !title[127];
     }
 };
-static_assert(sizeof(Load)==2060 && sizeof(Reply)==33424);
+static_assert(sizeof(Load)==2076 && sizeof(Reply)==33436);
 }

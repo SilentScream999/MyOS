@@ -49,6 +49,7 @@ static void appendChunk(Vector<uint8_t>& output, uint32_t type, std::span<const 
     output.append(bytes);
     appendWord(output, crc32(0, output.span().data() + start, bytes.size() + 4));
 }
+Vector<uint8_t> encodeGuestPNG(const uint8_t*, int, int, int, bool, bool);
 Vector<uint8_t> platformEncodeData(const NativeImage& image, const String& mime, std::optional<double>)
 {
     auto* surface = image.platformImage().get();
@@ -62,19 +63,26 @@ Vector<uint8_t> platformEncodeData(const NativeImage& image, const String& mime,
         || static_cast<size_t>(width) * height > 1024 * 1024)
         return { };
     cairo_surface_flush(surface);
+    return encodeGuestPNG(cairo_image_surface_get_data(surface),width,height,
+        cairo_image_surface_get_stride(surface),format==CAIRO_FORMAT_RGB24,true);
+}
+
+Vector<uint8_t> encodeGuestPNG(const uint8_t* bytes,int width,int height,int stride,bool opaque,bool premultiplied)
+{
+    if (!bytes || width<=0 || height<=0 || static_cast<size_t>(width)*height>1024*1024)
+        return { };
     Vector<uint8_t> raw;
     if (!raw.tryReserveCapacity((width * 4 + 1) * height))
         return { };
     for (int y = 0; y < height; ++y) {
         raw.append(0);
-        auto* row = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(surface)
-            + y * cairo_image_surface_get_stride(surface));
+        auto* row = reinterpret_cast<const uint32_t*>(bytes + y * stride);
         for (int x = 0; x < width; ++x) {
             uint32_t pixel = row[x];
-            unsigned alpha = format == CAIRO_FORMAT_RGB24 ? 255 : pixel >> 24;
+            unsigned alpha = opaque ? 255 : pixel >> 24;
             for (int shift : { 16, 8, 0 }) {
                 unsigned component = (pixel >> shift) & 255;
-                raw.append(alpha ? std::min(255u, (component * 255 + alpha / 2) / alpha) : 0);
+                raw.append(!premultiplied ? component : alpha ? std::min(255u, (component * 255 + alpha / 2) / alpha) : 0);
             }
             raw.append(alpha);
         }

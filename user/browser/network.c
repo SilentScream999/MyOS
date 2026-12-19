@@ -57,7 +57,7 @@ static void tcp_detach(void* handle){
     g_object_unref(handle);
 }
 static SoupMessageHeaders* outgoing;
-static unsigned request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
+static unsigned build_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip,int resource){
     char authority[264];
     int n=port==443?snprintf(authority,sizeof(authority),"%s",host):
         snprintf(authority,sizeof(authority),"%s:%u",host,port);
@@ -69,11 +69,11 @@ static unsigned request(char* buf,unsigned capacity,const char* target,const cha
     soup_message_headers_append(h,"Connection","keep-alive");
     char cookie[768];
     PlatformClockInfo clock;
-    if(native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID)&&
+    if(!resource&&native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID)&&
        cookies_get(host,port,target,clock.utc_seconds,cookie,sizeof(cookie)))
         soup_message_headers_append(h,"Cookie",cookie);
     soup_message_headers_append(h,"Accept-Encoding",gzip?"gzip":"identity");
-    soup_message_headers_append(h,"Accept","text/html, text/plain, image/png, image/jpeg, image/webp");
+    soup_message_headers_append(h,"Accept",resource?"text/css, text/javascript, application/javascript, image/png, image/jpeg, image/webp":"text/html, text/plain, image/png, image/jpeg, image/webp");
     const char* agent=outgoing?soup_message_headers_get_one(outgoing,"User-Agent"):NULL;
     soup_message_headers_append(h,"User-Agent",agent?agent:"WyzarOS-HTTPS/1");
     SoupMessageHeadersIter iter;
@@ -92,6 +92,12 @@ static unsigned request(char* buf,unsigned capacity,const char* target,const cha
 }
 // The strict incremental parser rejects ambiguous framing first. Require
 // libsoup to agree before following redirects or accepting any payload.
+static unsigned request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
+    return build_request(buf,capacity,target,host,port,gzip,0);
+}
+static unsigned resource_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
+    return build_request(buf,capacity,target,host,port,gzip,1);
+}
 static int headers(const char* buf,unsigned n,unsigned status,int chunked,int fixed,uint64_t length){
     SoupMessageHeaders* h=soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
     guint code=0;
@@ -106,7 +112,7 @@ static int headers(const char* buf,unsigned n,unsigned status,int chunked,int fi
 }
 // Called only after the authenticated response has passed both parsers.
 // Any unusual connection option makes this stream ineligible for reuse.
-static int response(const char* host,uint16_t port,const char* path,const char* raw,unsigned n){
+static int check_response(const char* host,uint16_t port,const char* path,const char* raw,unsigned n,int resource){
     SoupMessageHeaders* h=soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
     SoupHTTPVersion version;
     guint code=0;
@@ -125,12 +131,24 @@ static int response(const char* host,uint16_t port,const char* path,const char* 
     while(soup_message_headers_iter_next(&iter,&name,&value)){
         if(!g_ascii_strcasecmp(name,"Connection")&&g_ascii_strcasecmp(value,"keep-alive"))reuse=0;
         if(!g_ascii_strcasecmp(name,"Upgrade"))reuse=0;
-        if(valid&&!g_ascii_strcasecmp(name,"Set-Cookie"))
+        if(!resource&&valid&&!g_ascii_strcasecmp(name,"Set-Cookie"))
             cookies_store(host,port,path,value,clock.utc_seconds);
     }
     soup_message_headers_unref(h);
     return reuse;
 }
+static int response(const char* host,uint16_t port,const char* path,const char* raw,unsigned n){
+    return check_response(host,port,path,raw,n,0);
+}
+static int resource_response(const char* host,uint16_t port,const char* path,const char* raw,unsigned n){
+    return check_response(host,port,path,raw,n,1);
+}
+// Resource requests from a sandboxed page never read or mutate the session cookie jar.
+const HttpsTransport browser_resources={
+    tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,resource_request,headers,
+    browser_lookup,browser_lookup_result,browser_lookup_close,
+    browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response
+};
 const HttpsTransport browser_network={
     tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,request,headers,
     browser_lookup,browser_lookup_result,browser_lookup_close,

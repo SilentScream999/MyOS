@@ -10,10 +10,18 @@ int main()
 {
     // Treat the renderer as untrusted, including the final datagram.
     using namespace WebFrame;
-    Reply frame{magic, maxBytes, 1, height};
+    Reply frame{magic, maxBytes, 1, height, width, 0, height};
     auto& link = frame.links[0];
     link = {0, 0, width, height, "https://example.org/"};
     assert(frame.valid());
+    frame.scroll=1;
+    assert(!frame.valid());
+    frame.total++;
+    assert(frame.valid());
+    frame.scroll=0;
+    frame.columns--;
+    assert(!frame.valid());
+    frame.columns++;
     frame.bytes++;
     assert(!frame.valid());
     frame.bytes = 1;

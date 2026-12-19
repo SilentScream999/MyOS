@@ -94,9 +94,9 @@ test-browser-webcore-heap:
 	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(filter %.o,$^)
 
 .PHONY: webcore-page-worker
-webcore-page-worker: webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
+webcore-page-worker: build/browser/media.o build/browser/libnetwork.a webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c user/browser/webcore/worker.c -o "$(WEBCORE_BUILD)/worker.o"
-	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
+	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" build/browser/media.o build/browser/libnetwork.a $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
 	strip -s -o "$(WEBCORE_BUILD)/page.stripped" "$(WEBCORE_BUILD)/page.elf"
 
 .PHONY: test-browser-webcore-navigation test-browser-webcore-public

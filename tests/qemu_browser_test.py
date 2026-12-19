@@ -37,7 +37,7 @@ def body(pixels):
                     for y in range(246,560) if not 392<=y<=425)
 
 
-def click(q, x, y):
+def move_pointer(q, x, y):
     symbols = {p[-1]:int(p[0],16) for line in subprocess.check_output(
         ['nm','-n',str(q.kernel)], text=True).splitlines()
         if len(p:=line.split())>=3 and p[-1] in ('g_mouse_x','g_mouse_y')}
@@ -53,6 +53,10 @@ def click(q, x, y):
         time.sleep(.04)
     else:
         raise AssertionError('Mouse did not reach browser')
+
+
+def click(q, x, y):
+    move_pointer(q, x, y)
     q.monitor('mouse_button 1')
     time.sleep(.1)
     q.monitor('mouse_button 0')

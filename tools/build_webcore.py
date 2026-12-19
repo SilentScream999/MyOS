@@ -242,6 +242,35 @@ units = {
     'WebKit': '''
         WebProcess/WebProcess WebProcess/WebPage/WebPage UIProcess/WebPageProxy
         WebProcess/WebPage/WebFrame WebProcess/WebPage/WebURLSchemeHandlerProxy
+        Shared/API/APIArray
+        Shared/API/APIData
+        Shared/API/APIObject
+        Shared/JavaScriptEvaluationResult
+        Shared/UserData
+        Shared/WebHitTestResultData
+        Shared/WebImage
+        Shared/WebPageGroupData
+        UIProcess/WebNavigationState
+        WebProcess/FullScreen/WebFullScreenManager
+        WebProcess/Geolocation/GeolocationPermissionRequestManager
+        WebProcess/InjectedBundle/InjectedBundleScriptWorld
+        WebProcess/Inspector/FrameInspectorTarget
+        WebProcess/Inspector/PageInspectorTarget
+        WebProcess/Inspector/WebInspectorBackend
+        WebProcess/Inspector/WebInspectorInterruptDispatcher
+        WebProcess/WebCoreSupport/WebColorChooser
+        WebProcess/WebCoreSupport/WebDataListSuggestionPicker
+        WebProcess/WebCoreSupport/WebDateTimeChooser
+        WebProcess/WebCoreSupport/WebPermissionController
+        WebProcess/WebPage/WebContextMenu
+        WebProcess/WebPage/WebOpenPanelResultListener
+        WebProcess/WebPage/WebPageGroupProxy WebProcess/WebPage/WebURLSchemeTaskProxy
+        WebProcess/WebPage/wpe/WebPageWPE WebProcess/WebCoreSupport/soup/WebFrameNetworkingContext
+        DerivedSources/WebProcess/WebPage/WebFrameMessageReceiver
+        DerivedSources/SharedPreferencesForWebProcess UIProcess/Inspector/WebPageDebuggable
+        DerivedSources/GeneratedSerializersCommon DerivedSources/GeneratedSerializersUIProcess
+        DerivedSources/GeneratedSerializersSharedWebCoreArgumentCodersStorage
+        DerivedSources/GeneratedSerializersSharedWebCoreArgumentCodersMedia
         WebProcess/WebPage/FindController WebProcess/WebPage/WebFoundTextRangeController
         Shared/AuxiliaryProcess Shared/WebPreferencesStore DerivedSources/WebPreferencesKeys
         DerivedSources/GeneratedSerializersPlatform DerivedSources/GeneratedSerializersWebProcess
@@ -250,6 +279,13 @@ units = {
         DerivedSources/WebProcess/WebProcessMessageReceiver
         DerivedSources/WebProcess/WebPage/WebPageMessageReceiver DerivedSources/UIProcess/WebPageProxyMessageReceiver
         Platform/IPC/Connection Platform/IPC/MessageSender
+        Platform/IPC/MessageReceiverMap Platform/IPC/MessageReceiveQueueMap Platform/IPC/MessageLog
+        Platform/IPC/TransferString Platform/IPC/FormDataReference Shared/glib/ArgumentCodersGLib
+        WebProcess/WebPage/EventDispatcher WebProcess/Geolocation/WebGeolocationManager
+        WebProcess/WebCoreSupport/WebScreenOrientationManager WebProcess/WebCoreSupport/WebUserMediaClient
+        WebProcess/UserContent/WebUserContentController UIProcess/WebPreferences Shared/WebPreferencesDefaultValues
+        DerivedSources/WebProcess/Inspector/WebInspectorInterruptDispatcherMessageReceiver
+        DerivedSources/UIProcess/WebProcessPoolMessageReceiver
         Platform/IPC/Encoder Platform/IPC/Decoder Platform/IPC/ArgumentCoders
         Platform/IPC/unix/ArgumentCodersUnix DerivedSources/MessageNames
         DerivedSources/WebKitPlatformGeneratedSerializers
@@ -273,6 +309,7 @@ write(inc / 'WyzarTestPage.h', b'#pragma once\nstatic constexpr unsigned char ti
       + b'\n};\n')
 rules = ['.DELETE_ON_ERROR:', '.PHONY: all', 'all:']
 objects = []
+core_objects = []
 for kind, paths in units.items():
     cmake = build / 'Source' / kind / 'CMakeFiles' / (kind + '.dir/flags.make')
     options = [line.split(' = ', 1)[1] for line in cmake.read_text().splitlines()
@@ -287,11 +324,20 @@ for kind, paths in units.items():
     if kind == 'WebCore':
         sources.append(ROOT / 'tests/browser_webcore_document.cpp')
         sources.append(PORT / 'FontWyzar.cpp')
+    if kind == 'WebKit':
+        # The generated serializer has no Cairo coders for the two
+        # alternatives of FontPlatformData::IPCData. Keep upstream intact.
+        shared = build / 'WebKit/DerivedSources/GeneratedSerializersShared.cpp'
+        wrapper = obj / 'SharedCairo.cpp'
+        write(wrapper, ('#include "config.h"\n' + f'#include "{PORT}/FontIPC.h"\n#include "{shared}"\n').encode())
+        sources.append(wrapper)
     for path in sources:
         target = path.stem + '.o'
         if target in objects:
             raise SystemExit(f'Duplicate target: {target}')
         objects.append(target)
+        if kind == "WebCore":
+            core_objects.append(target)
         test_includes = ' -iquote ' + shlex.quote(str(ROOT)) if path.parent == ROOT / 'tests' else ''
         rules.extend([f'all: {target}', f'{target}: {path} {kind}.flags',
                       '\t@echo Compiling $@',
@@ -322,6 +368,7 @@ for path in document_sources:
     if target in manifest:
         raise SystemExit(f'Duplicate target: {target}')
     manifest[target] = more / target
+    core_objects.append(target)
     deps.append(path.stem + '.d')
     rules.extend([f'all: {target}', f'{target}: {path} dom.pch',
                   '\t@echo Compiling $@',
@@ -329,6 +376,9 @@ for path in document_sources:
 rules.append('-include ' + ' '.join(deps))
 write(more / 'document.mk', ('\n'.join(rules) + '\n').encode())
 run('make', '-C', more, '--no-print-directory', '-j' + jobs, '-f', 'document.mk', 'all')
+# WebKit and WebCore both have an EventDispatcher. Only WebCore objects
+# replace entries in the WebCore unity groups.
+write(out / 'webcore-units.txt', ('\n'.join(core_objects) + '\n').encode())
 # Explicit manifest. Never pick up stale objects from experiments.
 write(out / 'objects.rsp', ('\n'.join(map(str, manifest.values())) + '\n').encode())
 print(f'Built {len(manifest)-5} upstream units, the font port and four test units. See webkit-webcore-link-report for link status.')

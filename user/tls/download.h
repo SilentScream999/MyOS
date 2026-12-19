@@ -59,8 +59,9 @@ struct Download {
         return true;
     }
     size_t capacity=0;
-    bool reader_formats=false;
+    bool reader_formats=false,subresource=false;
     bool readable()const{
+        if(subresource)return response.media==Response::Css||response.media==Response::Javascript||response.image();
         return response.media==Response::Html||response.media==Response::Text||
                (reader_formats&&response.image());
     }
@@ -142,6 +143,7 @@ struct Download {
         return route();
     }
     bool redirected(){
+        if(subresource)return fail("Resource redirects are disabled.");
         if(++redirects>3)return fail("Too many HTTPS redirects (limit 3).");
         char next[2049];const char* location=response.location;
         if(page){

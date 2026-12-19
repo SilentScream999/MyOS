@@ -1,5 +1,6 @@
 #include "config.h"
 #include "Cookie.h"
+#include "CertificateInfo.h"
 #include "HTTPParsers.h"
 #include "MIMETypeRegistry.h"
 #include "NetworkStorageSession.h"
@@ -58,4 +59,11 @@ String MIMETypeRegistry::mimeTypeForExtension(StringView extension)
     }
     return { };
 }
+}
+
+// The TLS session belongs to Browser. A renderer response has no local
+// TLS certificate and cannot make authentication decisions.
+WebCore::CertificateInfo WebCore::ResourceResponse::platformCertificateInfo(std::span<const std::byte>) const
+{
+    return { };
 }

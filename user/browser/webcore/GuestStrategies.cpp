@@ -9,8 +9,11 @@
 #include <wtf/NeverDestroyed.h>
 
 namespace WebCore {
-// DocumentWriter supplies all bytes directly. The guest never queues an
-// external request, so every completion runs even when no network exists.
+// Only the restricted page worker installs a delegate. Offline tests
+// continue to reject every external request.
+using GuestLoad = void(LocalFrame&, CachedResource&, ResourceRequest&&, const ResourceLoaderOptions&,
+    CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&&);
+GuestLoad* guestLoad;
 class OfflineLoader final : public LoaderStrategy {
     enum Reason { Blocked = 1, Cancelled, Unsupported, Missing, Redirect, Insecure, Interrupted };
     static ResourceError error(const URL& url, Reason reason)
@@ -18,8 +21,13 @@ class OfflineLoader final : public LoaderStrategy {
         return { "WyzarOffline"_s, reason, url, "External loading disabled"_s,
             reason == Cancelled ? ResourceError::Type::Cancellation : ResourceError::Type::General };
     }
-    void loadResource(LocalFrame&, CachedResource&, ResourceRequest&&, const ResourceLoaderOptions&,
-        CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& done) final { done(nullptr); }
+    void loadResource(LocalFrame& frame, CachedResource& resource, ResourceRequest&& request, const ResourceLoaderOptions& options,
+        CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& done) final {
+        if (guestLoad)
+            guestLoad(frame, resource, WTF::move(request), options, WTF::move(done));
+        else
+            done(nullptr);
+    }
     void loadResourceSynchronously(FrameLoader&, ResourceLoaderIdentifier, const ResourceRequest& request,
         ClientCredentialPolicy, const FetchOptions&, const HTTPHeaderMap&, ResourceError& failure,
         ResourceResponse& response, Vector<uint8_t>& data) final
