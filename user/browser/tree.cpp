@@ -170,7 +170,12 @@ void emit(unsigned i,Document& out){
     if(heading)out.size=n.tag[1]=='1'?28:n.tag[1]=='2'?24:18;
     if(a[Size])out.size=a[Size];
     if(a[Color])out.format.color=a[Color];
-    if(a[Width])out.format.width=a[Width];
+    if(a[Width]||a[MinWidth]||a[MaxWidth]){
+        if(a[Width])out.format.width=a[Width];
+        out.format.minWidth=a[MinWidth];
+        out.format.maxWidth=a[MaxWidth];
+        out.format.borderPadding=a[BoxSizing]?a[PaddingStart]+a[PaddingEnd]:0;
+    }
     if(a[Leading])out.format.leading=a[Leading];
     if(a[Inset])out.format.inset+=a[Inset];
     out.format.paddingStart+=a[PaddingStart];

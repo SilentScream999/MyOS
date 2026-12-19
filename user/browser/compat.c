@@ -55,6 +55,25 @@ static unsigned long integer(const char* start,char** end,int base,int sign){
 }
 long strtol(const char* s,char** e,int b){return (long)integer(s,e,b,1);}
 unsigned long strtoul(const char* s,char** e,int b){return integer(s,e,b,0);}
+int atoi(const char* text){return (int)strtol(text,NULL,10);}
+// The browser runtime uses the C locale.
+static unsigned ascii_lower(unsigned ch){return ch>='A'&&ch<='Z'?ch+32:ch;}
+int strncasecmp(const char* a,const char* b,size_t length){
+    for(size_t i=0;i<length;++i){
+        int left=ascii_lower((unsigned char)a[i]),right=ascii_lower((unsigned char)b[i]);
+        if(left!=right||!left)return left-right;
+    }
+    return 0;
+}
+void* memmem(const void* haystack,size_t size,const void* needle,size_t n){
+    if(!n)return (void*)haystack;
+    if(n>size)return NULL;
+    const unsigned char* bytes=haystack;
+    for(size_t i=0;i<=size-n;++i)
+        if(bytes[i]==*(const unsigned char*)needle&&!memcmp(bytes+i,needle,n))
+            return (void*)(bytes+i);
+    return NULL;
+}
 float floorf(float f){if(!(f>-8388608.f&&f<8388608.f)||f==0)return f;int n=(int)f;return n-(n>f);}
 float ceilf(float f){return -floorf(-f);}
 int fprintf(FILE* f,const char* fmt,...){
@@ -68,7 +87,7 @@ int fprintf(FILE* f,const char* fmt,...){
 }
 
 typedef void (*Finalizer)(void*);
-static struct {Finalizer fn;void* arg;void* dso;} exits[128];
+static struct {Finalizer fn;void* arg;void* dso;void (*plain)(void);} exits[128];
 static unsigned exit_count;
 void* __dso_handle=&__dso_handle;
 int __cxa_atexit(Finalizer fn,void* arg,void* dso){
@@ -76,12 +95,24 @@ int __cxa_atexit(Finalizer fn,void* arg,void* dso){
     exits[exit_count].fn=fn;exits[exit_count].arg=arg;
     exits[exit_count++].dso=dso;return 0;
 }
+int atexit(void (*callback)(void)){
+    if(exit_count==128)return -1;
+    exits[exit_count++].plain=callback;
+    return 0;
+}
 void __cxa_finalize(void* dso){
-    for(unsigned i=exit_count;i;--i){
-        Finalizer fn=exits[i-1].fn;
-        if(fn&&(!dso||exits[i-1].dso==dso)){
-            exits[i-1].fn=NULL;fn(exits[i-1].arg);
-        }
+    // Clear before invoking. A handler can register another exit handler
+    // which must run before any older pending handlers.
+    unsigned i=exit_count;
+    while(i){
+        --i;
+        if(dso&&exits[i].dso!=dso)continue;
+        Finalizer fn=exits[i].fn;
+        void (*plain)(void)=exits[i].plain;
+        if(!fn&&!plain)continue;
+        exits[i].fn=NULL;exits[i].plain=NULL;
+        if(fn)fn(exits[i].arg);else plain();
+        i=exit_count;
     }
 }
 // Low byte is the ABI completion flag. A suspended initializer owns the
@@ -110,4 +141,9 @@ void browser_runtime_shutdown(void){
     browser_dispatch_shutdown();
     browser_thread_cleanup();
     __cxa_finalize(NULL);
+}
+void exit(int status){
+    browser_runtime_shutdown();
+    native_platform_call(60,status,0,0);
+    for(;;){}
 }

@@ -1,5 +1,4 @@
-// JavaScriptCore backend for the content engine. The host harness links
-// JavaScriptCoreGTK. The guest build only compiles this adapter for now.
+// Shared by the GTK and source-built interpreter tests and the guest link probe.
 #include "script.h"
 #include <JavaScriptCore/JSContextRef.h>
 #include <JavaScriptCore/JSContextRefPrivate.h>

@@ -129,9 +129,12 @@ void operator delete[](void* p) noexcept{free(p);}
 void operator delete(void* p,size_t) noexcept{free(p);}
 void operator delete[](void* p,size_t) noexcept{free(p);}
 namespace std {
+[[noreturn]] void __glibcxx_assert_fail(const char*,int,const char*,const char*) noexcept{abort();}
+[[noreturn]] void __throw_bad_function_call(){abort();}
 [[noreturn]] void __throw_bad_alloc(){abort();}
 [[noreturn]] void __throw_bad_array_new_length(){abort();}
 [[noreturn]] void __throw_length_error(const char*){abort();}
 [[noreturn]] void __throw_logic_error(const char*){abort();}
 [[noreturn]] void __throw_out_of_range_fmt(const char*,...){abort();}
 }
+extern "C" [[noreturn]] void __cxa_pure_virtual(){abort();}

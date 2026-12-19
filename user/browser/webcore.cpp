@@ -1,8 +1,11 @@
 // WyzarOS reader adapter for WebCore's streaming HTML tokenizer.
 #include "config.h"
 #include "HTMLTokenizer.h"
+#include <WebCore/Attribute.h>
+#include "AtomHTMLToken.h"
 #include "WebCore/dom/SpaceSplitString.h"
 #include <WebCore/LayoutBoxGeometry.h>
+#include <WebCore/InlineFormattingConstraints.h>
 #include <wtf/URL.h>
 #include "user/tls/http.h"
 #include <wtf/text/CString.h>
@@ -22,19 +25,32 @@ extern "C" int reader_has_class(const char* tokens, const char* value)
         SpaceSplitString::ShouldFoldCase::No);
 }
 
-extern "C" int reader_box_width(int column, int margin, int width, int start, int end)
+extern "C" int reader_box_width(int column, int margin, int width, int start, int end,
+                                int minimum, int maximum, int borderPadding)
 {
     Layout::BoxGeometry geometry;
     geometry.setTopLeft({ });
     geometry.setBorder({ });
     geometry.setHorizontalMargin({ LayoutUnit(margin), LayoutUnit() });
     geometry.setPadding({ { LayoutUnit(start), LayoutUnit(end) }, { } });
-    auto available = std::max(1, column - geometry.horizontalMarginBorderAndPadding().round());
-    auto extent = width < 0 ? LayoutUnit(column * (-width / 10000.0)) : LayoutUnit(width ? width : available);
+    auto available = std::max(LayoutUnit(1), LayoutUnit(column) - geometry.horizontalMarginBorderAndPadding());
+    auto resolve = [&](int value) {
+        auto pixels = value < 0 ? LayoutUnit(column * (-value / 10000.0)) : LayoutUnit(value);
+        return std::max(LayoutUnit(), pixels - LayoutUnit(borderPadding));
+    };
+    // CSS sizing resolves max-width first, then min-width. The reader
+    // clips overflow to the viewport before giving the line breaker a width.
+    auto extent = width ? resolve(width) : available;
+    if (maximum)
+        extent = std::min(extent, resolve(maximum));
+    if (minimum)
+        extent = std::max(extent, resolve(minimum));
     geometry.setContentBoxSize({ extent, LayoutUnit(1) });
     LayoutRect content = geometry.contentBox();
-    content.intersect(LayoutRect(start, 0, available, 1));
-    return std::max(1, content.width().round());
+    content.intersect(LayoutRect(LayoutUnit(start), LayoutUnit(), available, LayoutUnit(1)));
+    Layout::ConstraintsForInFlowContent flow({ content.x(), content.width() }, content.y());
+    Layout::ConstraintsForInlineContent line(flow, geometry.marginBorderAndPaddingStart(), geometry.contentBoxSize());
+    return std::max(1, line.horizontal().logicalWidth.round());
 }
 
 HTMLParserOptions::HTMLParserOptions()
@@ -43,17 +59,29 @@ HTMLParserOptions::HTMLParserOptions()
 
 // Without a DOM tree builder the reader chooses the tokenizer mode itself.
 // Do not parse apparent markup inside raw text or script data as links.
-static void selectState(HTMLTokenizer& parser, StringView name)
+static void selectState(HTMLTokenizer& parser, TagName name)
 {
-    if (name == "script"_s)
+    switch (name) {
+    case TagName::script:
         parser.setScriptDataState();
-    else if (name == "textarea"_s || name == "title"_s)
+        break;
+    case TagName::textarea:
+    case TagName::title:
         parser.setRCDATAState();
-    else if (name == "plaintext"_s)
+        break;
+    case TagName::plaintext:
         parser.setPLAINTEXTState();
-    else if (name == "style"_s || name == "iframe"_s || name == "xmp"_s
-        || name == "noembed"_s || name == "noframes"_s)
+        break;
+    case TagName::style:
+    case TagName::iframe:
+    case TagName::xmp:
+    case TagName::noembed:
+    case TagName::noframes:
         parser.setRAWTEXTState();
+        break;
+    default:
+        break;
+    }
 }
 
 // Apply the reader's transport restrictions before and after WebKit URL
@@ -96,6 +124,8 @@ extern "C" int reader_parse(const char* html, int length, ReaderSink* sink)
     // A separate NUL segment signals EOF, distinct from embedded NULs.
     source.append(String(std::span<const char>("", 1)));
     source.close();
+    // Drop cached attribute atoms before returning to the calling worker.
+    struct ClearNames { ~ClearNames() { HTMLNameCache::clear(); } } clearNames;
     HTMLTokenizer parser;
     while (auto token = parser.nextToken(source)) {
         using Type = HTMLToken::Type;
@@ -109,37 +139,40 @@ extern "C" int reader_parse(const char* html, int length, ReaderSink* sink)
         if (type != Type::StartTag && type != Type::EndTag)
             continue;
         StringView name(token->name().span());
+        // Preserve the original spelling for the reader's UTF-8 callback.
+        // WebCore atomizes attribute values and keeps the first duplicate.
+        AtomHTMLToken atom(*token);
         bool end = type == Type::EndTag;
         if (!end)
-            selectState(parser, name);
+            selectState(parser, atom.tagName());
         if (name.length() > 128)
             continue;
         CString href, alt;
         bool sawHref = false, sawAlt = false;
         if (!end) {
-            for (auto& attr : token->attributes()) {
-                StringView key(attr.name.span());
+            for (auto& attr : atom.attributes()) {
+                StringView key(attr.localName());
                 if (!sawHref && key == "href"_s) {
                     sawHref = true;
-                    if (attr.value.size() <= 2048)
-                        href = StringView(attr.value.span()).utf8();
+                    if (attr.value().length() <= 2048)
+                        href = attr.value().string().utf8();
                 } else if (!sawAlt && key == "alt"_s) {
                     sawAlt = true;
-                    if (attr.value.size() <= 4096)
-                        alt = StringView(attr.value.span()).utf8();
+                    if (attr.value().length() <= 4096)
+                        alt = attr.value().string().utf8();
                 }
             }
         }
         auto tag = name.utf8();
         sink->tag(sink->page, tag.data(), href.data(), alt.data(), end);
         if (!end && sink->attribute) {
-            for (auto& attr : token->attributes()) {
-                auto key = StringView(attr.name.span());
+            for (auto& attr : atom.attributes()) {
+                auto key = StringView(attr.localName());
                 if (key != "id"_s && key != "class"_s && key != "style"_s && key != "hidden"_s
                     && key != "type"_s && key != "src"_s && key != "http-equiv"_s)
                     continue;
                 auto nameBytes = key.utf8();
-                auto value = StringView(attr.value.span()).utf8();
+                auto value = attr.value().string().utf8();
                 sink->attribute(sink->page, nameBytes.data(), value.data() ? value.data() : "");
             }
         }

@@ -7,6 +7,8 @@ namespace reader {
 struct Client {
     uint32_t peer;
     static inline uint32_t retired[24];
+    LoadFrame loadFrame;
+    LayoutFrame layoutFrame;
     EventFrame event;
     bool updating;
     Request request;
@@ -53,7 +55,7 @@ struct Client {
         close();reap();
         unsigned slots=0;
         for(auto pid:retired)if(!pid)++slots;
-        if(slots<7||length>512*1024)return false;
+        if(slots<7||!encodeLoad(loadFrame,{length,scripts,interactive}))return false;
         auto pid=browser_spawn("/share/system/webcontent.wiz");
         if(pid<=0)return false;
         peer=pid;request={length,scripts,interactive};reply={};result.clear();
@@ -68,10 +70,10 @@ struct Client {
             switch(stage){
             case 0:
                 if(updating){data=&event;n=sizeof(event);}
-                else {data=&request;n=sizeof(request);}
+                else {data=&loadFrame;n=sizeof(loadFrame);}
                 break;
             case 1:data=page;n=request.length;break;
-            case 2:data=&reply;n=sizeof(reply);break;
+            case 2:data=&layoutFrame;n=sizeof(layoutFrame);break;
             case 3:data=result.runs;n=reply.runs*sizeof(Document::Run);break;
             case 4:data=result.body;n=reply.bytes;break;
             case 5:data=result.links;n=reply.links;break;
@@ -94,7 +96,8 @@ struct Client {
                 offset+=size;
                 if(offset<n)continue;
             }
-            if(stage==2&&(!reply.valid(result)||(reply.live&&!request.interactive)||
+            if(stage==2&&(!decodeLayout(layoutFrame,reply)||!reply.valid(result)||
+                (!request.scripting&&(reply.status==Scripted||reply.status==ScriptStopped))||(reply.live&&!request.interactive)||
                 (updating&&reply.status!=Scripted&&reply.status!=ScriptStopped)))return -1;
             offset=0;++stage;
         }

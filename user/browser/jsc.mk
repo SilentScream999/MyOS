@@ -51,3 +51,42 @@ webkit-jsc-link: $(PAGE_IPC) build/browser/content.o build/browser/tree.o build/
 		$^ -o build/browser/jsc/webcontent.elf 2>build/browser/jsc/link.log || { \
 		head -12 build/browser/jsc/link.log; \
 		echo "See build/browser/jsc/link.log for all diagnostics"; exit 1; }
+
+# Source-built C-loop. Keep the upstream CMake tree on a Linux filesystem
+# (especially under WSL). Both links use the same interpreter objects.
+JSC_BUILD ?= $(abspath .storage-test/browser/jsc-source)
+ICU_ARCHIVE ?= .storage-test/browser/src/icu77.tgz
+JSC_LIBS = $(JSC_BUILD)/support.o $(addprefix $(JSC_BUILD)/build/lib/,libJavaScriptCore.a libWTF.a libbmalloc.a) $(JSC_BUILD)/libicu-jsc.a
+JSC_READER = $(PAGE_IPC) build/browser/wk/reader.o build/browser/wk/style.o
+JSC_HOST_FLAGS = -DTEST_SOURCE_JSC -std=c++20 -fuse-ld=lld -Wl,--exclude-libs,ALL,--gc-sections \
+    -Wl,--export-dynamic-symbol=document_op,--export-dynamic-symbol=page_bindings -no-pie -O1 -g -I.
+.PHONY: webkit-jsc-icu webkit-jsc-source test-browser-jsc-source webkit-jsc-source-link
+webkit-jsc-icu: | check-webkit-sdk
+	python3 tools/build_jsc_icu.py "$(ICU_ARCHIVE)" "$(WK_SDK)" "$(JSC_BUILD)" "$(WK_JOBS)"
+
+webkit-jsc-source: webkit-jsc-icu | check-webkit-sdk
+	python3 tools/build_jsc.py "$(WK_SOURCE)" "$(WK_SDK)" "$(JSC_BUILD)" "$(RUBY)" "$(WK_JOBS)"
+
+# Keep WebKit's private WTF ABI inside the host library. Export only the
+# scripting adapter to the reader. The host supplies POSIX services.
+test-browser-jsc-source: $(JSC_READER) build/browser/libwebkit-reader.a
+	$(CC) -fPIC -O2 -I. $(JSC_INCLUDES) -c user/browser/script_jsc.c -o $(JSC_BUILD)/script.o
+	$(CXX) -shared -fuse-ld=lld -Wl,--gc-sections,--exclude-libs,ALL,-Bsymbolic-functions \
+	    $(JSC_BUILD)/script.o $(JSC_LIBS) -lpthread -ldl -latomic -o $(JSC_BUILD)/adapter.so
+	@readelf -d $(JSC_BUILD)/adapter.so >$(JSC_BUILD)/dynamic.txt
+	@if grep -Ei 'NEEDED.*lib(icu|javascriptcore)' $(JSC_BUILD)/dynamic.txt; then \
+	    echo "Unexpected dependency on host ICU or JavaScriptCore"; exit 1; fi
+	@set -e; for test in browser_content browser_process; do \
+	    $(CXX) $(JSC_HOST_FLAGS) tests/$$test.cpp user/browser/tree.cpp $^ $(abspath $(JSC_BUILD))/adapter.so -o $(JSC_BUILD)/$$test; \
+	    timeout 30s $(JSC_BUILD)/$$test; \
+	done
+
+# The full archives provide their own Lexer, Yarr and WTF implementations.
+# Never include host ICU or a Linux runtime archive in the guest target.
+webkit-jsc-source-link: $(JSC_READER) build/browser/content.o build/browser/tree.o build/browser/script_jsc.o \
+        $(filter-out build/browser/wk/WTF/% build/browser/wk/JavaScriptCore/%,$(WK_OBJ)) $(CONTENT_RUNTIME)
+	@mkdir -p build/browser/jsc
+	@$(LD) --gc-sections --error-limit=0 -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 \
+	    $(filter-out $(CONTENT_RUNTIME),$^) $(JSC_LIBS) $(CONTENT_RUNTIME) -o build/browser/jsc/source-content.elf 2>build/browser/jsc/source-link.log || { \
+	    head -12 build/browser/jsc/source-link.log; \
+	    echo "See build/browser/jsc/source-link.log for all diagnostics"; exit 1; }

@@ -7,7 +7,7 @@ extern "C" {
 typedef unsigned long pthread_t;
 typedef unsigned pthread_key_t;
 typedef unsigned pthread_once_t;
-typedef struct {size_t stack;} pthread_attr_t;
+typedef struct {size_t stack;void* base;} pthread_attr_t;
 typedef struct {pthread_t owner;unsigned depth,recursive;} pthread_mutex_t;
 typedef struct {pthread_t writer;unsigned readers;} pthread_rwlock_t;
 typedef struct {unsigned unused;} pthread_cond_t;
@@ -18,6 +18,10 @@ typedef struct {int unused;} pthread_mutexattr_t, pthread_condattr_t;
 #define PTHREAD_MUTEX_RECURSIVE 1
 int pthread_attr_init(pthread_attr_t*);
 int pthread_attr_destroy(pthread_attr_t*);
+int pthread_getattr_np(pthread_t,pthread_attr_t*);
+int pthread_attr_getstack(const pthread_attr_t*,void**,size_t*);
+int pthread_attr_setstack(pthread_attr_t*,void*,size_t);
+int pthread_attr_setstacksize(pthread_attr_t*,size_t);
 int pthread_mutexattr_init(pthread_mutexattr_t*);
 int pthread_mutexattr_settype(pthread_mutexattr_t*,int);
 int pthread_mutexattr_destroy(pthread_mutexattr_t*);

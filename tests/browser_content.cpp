@@ -14,6 +14,27 @@ static void load(const char* html,int result=1,bool scripts=true){
     assert(reader::validate(doc));
 }
 int main(){
+    reader::LoadFrame loadFrame{};
+    reader::Request request{};
+    assert(reader::encodeLoad(loadFrame,{512*1024,1,1}));
+    assert(reader::decodeLoad(loadFrame,request)&&request.length==512*1024&&request.interactive);
+    assert(!reader::encodeLoad(loadFrame,{512*1024+1,1,1}));
+    assert(!reader::encodeLoad(loadFrame,{1,0,1}));
+    for(unsigned offset : {0u,2u,8u,16u,23u,27u,31u}){
+        auto malformed=loadFrame;
+        malformed.bytes[offset]=0xff;
+        assert(!reader::decodeLoad(malformed,request));
+    }
+    reader::LayoutFrame layoutFrame{};
+    reader::Response reply{};
+    assert(reader::encodeLayout(layoutFrame,{reader::Scripted,1,2,3,0,1,100,"test"}));
+    assert(reader::decodeLayout(layoutFrame,reply)&&reply.valid(doc));
+    assert(reply.bytes==2&&reply.links==3&&reply.delay==100&&!strcmp(reply.title,"test"));
+    for(unsigned offset : {0u,2u,8u,16u,175u}){
+        auto malformed=layoutFrame;
+        malformed.bytes[offset]=0xff;
+        assert(!reader::decodeLayout(malformed,reply));
+    }
     reader::EventFrame frame{};
     reader::PageEvent event{};
     assert(reader::encodeEvent(frame,{17,605}));
@@ -63,11 +84,21 @@ int main(){
     load("<style>.right{width:50%;text-align:right}</style><p class='left\tright'>ab</p>");
     layout.build(doc,401,[](int,char){return 10;},nullptr,reader_box_width);
     assert(layout.count==1&&layout.pieces[0].x==181);
-    assert(reader_box_width(200,30,400,0,0)==170);
+    assert(reader_box_width(200,30,400,0,0,0,0,0)==170);
     load("<div style='padding-left:30px;padding-right:20px;text-align:center'>ab</div>");
     layout.build(doc,200,[](int,char){return 10;},nullptr,reader_box_width);
     assert(layout.count==1&&layout.pieces[0].x==95);
-    assert(reader_box_width(200,15,0,10,20)==155);
+    assert(reader_box_width(200,15,0,10,20,0,0,0)==155);
+    load("<style>#first{width:80%;max-width:120px;box-sizing:border-box;padding:10px;"
+         "text-align:right}</style><a id=first ID=second href='/a' HREF='/b' "
+         "style='color:blue' STYLE='color:red'>ab</a>");
+    layout.build(doc,200,[](int,char){return 10;},nullptr,reader_box_width);
+    assert(layout.count==1&&layout.pieces[0].x==90&&layout.pieces[0].color==0xff0000ff);
+    assert(layout.hit(99,1)==1&&!strcmp(doc.links+1,"/a"));
+    assert(reader_box_width(400,0,50,0,0,-5000,100,0)==200);
+    assert(reader_box_width(400,0,0,0,0,0,-7500,0)==300);
+    doc.runs[0].format.borderPadding=21;
+    assert(!reader::validate(doc));
     assert(reader_has_class("X\\tY","X")==0);
     assert(reader_has_class("X\tY","Y")&&!reader_has_class("X\tY","y"));
     reader::Response bad{reader::Static,0,0,0,0,1,reader::Idle,{}};
@@ -105,6 +136,11 @@ int main(){
          "p.textContent=document.querySelector('h1').textContent+Math.sqrt(16);"
          "document.body.appendChild(p)</script></body>",2);
     assert(strstr(doc.body,"Hi4"));
+#ifdef TEST_SOURCE_JSC
+    load("<p id=x></p><script>document.querySelector('#x').textContent="
+         "new Intl.NumberFormat('en-US').format(1234567)+' '+'e\\u0301'.normalize().length</script>",2);
+    assert(!strcmp(doc.body,"1,234,567 1"));
+#endif
     char deep[2048]={};
     for(unsigned i=0;i<60;++i)strcat(deep,"<div>");
     strcat(deep,"deep text<script>throw 1</script>");

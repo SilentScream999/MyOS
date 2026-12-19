@@ -10,8 +10,9 @@ inline bool is(const char* a,const char* b){return native_https::equal(a,len(a),
 struct Format {
     unsigned color;
     unsigned short inset,paddingStart,paddingEnd;
-    short width;
+    short width,minWidth,maxWidth;
     unsigned char align,leading;
+    unsigned short borderPadding;
     bool operator==(const Format&) const = default;
 };
 // Text runs are also the output of the content process.
@@ -146,7 +147,7 @@ struct Layout {
     int height;
     bool limited;
     using Shape=int (*)(int,const char*,unsigned,int*);
-    using BoxWidth=int (*)(int,int,int,int,int);
+    using BoxWidth=int (*)(int,int,int,int,int,int,int,int);
     template<class Advance> void build(const Document& d,int width,Advance advance,Shape shape=nullptr,BoxWidth measure=nullptr){
         int x=0,y=0,row=0;
         count=0;limited=false;
@@ -167,7 +168,8 @@ struct Layout {
                 int end=r.format.paddingEnd<width/2?r.format.paddingEnd:width/2;
                 inset=margin+start;
                 available=width-inset-end;
-                if(measure)available=measure(width,margin,r.format.width,start,end);
+                if(measure)available=measure(width,margin,r.format.width,start,end,
+                    r.format.minWidth,r.format.maxWidth,r.format.borderPadding);
                 else if(r.format.width>0&&r.format.width<available)available=r.format.width;
                 alignment=r.format.align;
             }

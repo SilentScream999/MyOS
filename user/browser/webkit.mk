@@ -3,7 +3,7 @@
 WK_ROOT := third_party/webkit
 WK_SDK ?= .storage-test/browser/toolchain/usr
 WK_CXX = LD_LIBRARY_PATH=$(WK_SDK)/lib/x86_64-linux-gnu $(WK_SDK)/bin/clang++-20
-WK_INCLUDES := Derived WTF bmalloc WebCore/html/parser WebCore/platform/text \
+WK_INCLUDES := WebCore/dom WebCore/platform Derived WTF bmalloc WebCore/html/parser WebCore/platform/text \
 	WebCore/css/parser WebCore/platform/graphics WebKit/Shared JavaScriptCore/yarr \
 	JavaScriptCore/parser JavaScriptCore/runtime JavaScriptCore/bytecode \
 	JavaScriptCore/heap JavaScriptCore/interpreter JavaScriptCore/builtins Derived/JavaScriptCore

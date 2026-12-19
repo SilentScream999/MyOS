@@ -16,7 +16,9 @@ typedef struct {
     jmp_buf env;
     enum state state;
     pthread_t id;
-    void* stack;
+    void* stack; // first usable byte, excluding the guard
+    size_t stack_bytes;
+    int owns_stack;
     void* (*start)(void*);
     void* arg;
     void* result;
@@ -80,12 +82,15 @@ int munmap(void* addr,size_t size){return vm(addr,size,VM_RELEASE);}
 
 pthread_t pthread_self(void){return self()->id;}
 int pthread_equal(pthread_t a,pthread_t b){return a==b;}
+static int release_stack(Worker* w){
+    return w->owns_stack?munmap((char*)w->stack-GUARD,w->stack_bytes+GUARD):0;
+}
 static void reap(void){
     // Never unmap the stack we are returning through.
     for(unsigned i=1;i<SLOTS;++i){
         Worker* w=&pool[i];
         if(i!=current&&w->detached&&w->state==FINISHED){
-            if(munmap(w->stack,STACK+GUARD))abort();
+            if(release_stack(w))abort();
             *w=(Worker){0};
         }
     }
@@ -172,21 +177,58 @@ static void wake(const void* event,int all){
     }
 }
 static void entry(void){reap();pthread_exit(self()->start(self()->arg));}
-int pthread_attr_init(pthread_attr_t* attr){attr->stack=STACK;return 0;}
-int pthread_attr_destroy(pthread_attr_t* attr){attr->stack=0;return 0;}
+int pthread_attr_init(pthread_attr_t* attr){*attr=(pthread_attr_t){.stack=STACK};return 0;}
+int pthread_attr_destroy(pthread_attr_t* attr){*attr=(pthread_attr_t){0};return 0;}
+int pthread_getattr_np(pthread_t id,pthread_attr_t* attr){
+    Worker* w=&pool[id%SLOTS];
+    if(!id||w->id!=id||w->state==FINISHED)return ESRCH;
+    if(w==pool)*attr=(pthread_attr_t){ELF_STACK_BYTES,(void*)(ELF_STACK_TOP-ELF_STACK_BYTES)};
+    else *attr=(pthread_attr_t){w->stack_bytes,w->stack};
+    return 0;
+}
+int pthread_attr_getstack(const pthread_attr_t* attr,void** base,size_t* bytes){
+    *base=attr->base;*bytes=attr->stack;
+    return 0;
+}
+static int valid_stack_size(size_t n){return n>=16384&&n<=VM_BYTES-GUARD;}
+int pthread_attr_setstacksize(pthread_attr_t* attr,size_t bytes){
+    if(!valid_stack_size(bytes))return EINVAL;
+    attr->stack=bytes;
+    return 0;
+}
+int pthread_attr_setstack(pthread_attr_t* attr,void* base,size_t bytes){
+    // Caller-provided stacks must live entirely in private mapped memory.
+    uintptr_t start=(uintptr_t)base;
+    if(!valid_stack_size(bytes)||start%GUARD||start<VM_BASE||start-VM_BASE>VM_BYTES-bytes)
+        return EINVAL;
+    *attr=(pthread_attr_t){bytes,base};
+    return 0;
+}
 int pthread_create(pthread_t* id,const pthread_attr_t* attr,void*(*fn)(void*),void* arg){
-    if(!id||!fn||(attr&&attr->stack!=STACK))return EINVAL;
+    size_t bytes=attr?attr->stack:STACK;
+    if(!id||!fn||!valid_stack_size(bytes))return EINVAL;
     reap();
     unsigned i=1;
     while(i<SLOTS&&pool[i].state!=EMPTY)++i;
     if(i==SLOTS)return EAGAIN;
-    char* stack=mmap(NULL,STACK+GUARD,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-    if(stack==MAP_FAILED)return EAGAIN;
-    if(mprotect(stack,GUARD,PROT_NONE)){munmap(stack,STACK+GUARD);return EAGAIN;}
+    char* stack=attr?attr->base:NULL;
+    int owned=!stack;
+    if(owned){
+        stack=mmap(NULL,bytes+GUARD,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if(stack==MAP_FAILED)return EAGAIN;
+        if(mprotect(stack,GUARD,PROT_NONE)){munmap(stack,bytes+GUARD);return EAGAIN;}
+        stack+=GUARD;
+    }else{
+        pthread_attr_t checked;
+        if(pthread_attr_setstack(&checked,stack,bytes))return EINVAL;
+        for(size_t off=0;off<bytes;off+=GUARD)
+            if(vm(stack+off,1,VM_QUERY)!=(VM_READ|VM_WRITE))return EINVAL;
+    }
     Worker* w=&pool[i];
     generation+=SLOTS;
-    *w=(Worker){.state=READY,.id=generation+i,.stack=stack,.start=fn,.arg=arg};
-    w->env[6]=(uintptr_t)(stack+STACK+GUARD-8);
+    *w=(Worker){.state=READY,.id=generation+i,.stack=stack,.stack_bytes=bytes,
+                .owns_stack=owned,.start=fn,.arg=arg};
+    w->env[6]=((uintptr_t)(stack+bytes)&~(uintptr_t)15)-8;
     w->env[7]=(uintptr_t)entry;
     __asm__ volatile("stmxcsr %0":"=m"(w->env[8]));
     __asm__ volatile("fnstcw %0":"=m"(((unsigned short*)&w->env[8])[2]));
@@ -232,7 +274,7 @@ int pthread_join(pthread_t id,void** result){
         int code=wait_for(w);
         if(code){w->joined=0;return code;}
     }
-    if(munmap(w->stack,STACK+GUARD)){w->joined=0;return errno;}
+    if(release_stack(w)){w->joined=0;return errno;}
     if(result)*result=w->result;
     *w=(Worker){0};
     return 0;

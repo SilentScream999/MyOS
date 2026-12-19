@@ -57,10 +57,12 @@ for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/web
         symbols = subprocess.check_output(['nm', '-C', elf], text=True)
         required = []
         if elf.name == 'browser.elf':
-            required += ['IPC::Encoder::Encoder(', 'WebCore::LayoutRect::intersect(',
+            required += ['reader::encodeLoad(', 'reader::decodeLayout(', 'IPC::Encoder::Encoder(', 'WebCore::LayoutRect::intersect(',
                          'WebCore::Layout::BoxGeometry::contentBox(']
         if elf.name == 'webcontent.elf':
-            required += ['IPC::Decoder::create(', 'WebCore::SpaceSplitString::spaceSplitStringContainsValue(',
+            required += ['reader::decodeLoad(', 'reader::encodeLayout(',
+                         'WebCore::AtomHTMLToken::initializeAttributes(', 'WebCore::QualifiedNameCache::getOrCreate(',
+                         'IPC::Decoder::create(', 'WebCore::SpaceSplitString::spaceSplitStringContainsValue(',
                          ' JS_ExecutePendingJob']
         if elf.name != 'webcontent.elf':
             required.append('WTF::URLParser::serializeIPv4(')

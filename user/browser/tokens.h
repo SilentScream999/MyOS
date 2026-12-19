@@ -13,7 +13,8 @@ struct ReaderSink {
 int reader_resolve(const char* base,const char* href,char* out);
 int reader_has_class(const char* tokens,const char* value);
 // Positive widths are CSS pixels. Negative widths encode hundredths of a percent.
-int reader_box_width(int column,int margin,int width,int start,int end);
+int reader_box_width(int column,int margin,int width,int start,int end,
+                     int minimum,int maximum,int borderPadding);
 int reader_parse(const char*,int,struct ReaderSink*);
 #ifdef __cplusplus
 }

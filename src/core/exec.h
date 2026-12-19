@@ -9,6 +9,7 @@
 // ──────────────────────────────────────────────────────────────────────────────
 
 #include "elf.h"
+#include "vm_abi.h"
 #include "pagingstuff.h"
 #include "task.h"
 #include "helpers.h"
@@ -83,9 +84,9 @@ static Task* execve_memory(const uint8_t* elf_data,WifiServiceLaunch** wifi_star
     
     // ── Allocate User Stack ───────────────────────────────────────────────────
     // We place the user stack near the top of the 128 TiB canonical user space.
-    uint64_t user_stack_top    = 0x00007FFF00000000ULL;
-    uint64_t user_stack_pages  = 32; // 128 KiB user stack
-    uint64_t user_stack_bottom = user_stack_top - (user_stack_pages * PAGE_SIZE);
+    static_assert(ELF_STACK_BYTES % PAGE_SIZE == 0);
+    uint64_t user_stack_top    = ELF_STACK_TOP;
+    uint64_t user_stack_bottom = user_stack_top - ELF_STACK_BYTES;
     
     for (uint64_t p = user_stack_bottom; p < user_stack_top; p += PAGE_SIZE) {
         uint64_t phys;

@@ -72,7 +72,36 @@ static void* worker(void* arg){
     }
     return arg;
 }
+static void* stack_probe(void* expected){
+    pthread_attr_t attr;
+    void* base;
+    size_t bytes;
+    CHECK(!pthread_getattr_np(pthread_self(),&attr));
+    CHECK(!pthread_attr_getstack(&attr,&base,&bytes));
+    CHECK(bytes==(uintptr_t)expected);
+    CHECK((uintptr_t)&attr>=(uintptr_t)base&&(uintptr_t)&attr<(uintptr_t)base+bytes);
+    CHECK(!pthread_attr_destroy(&attr));
+    return base;
+}
 static void threads(void){
+    CHECK(stack_probe((void*)ELF_STACK_BYTES)==(void*)(ELF_STACK_TOP-ELF_STACK_BYTES));
+    pthread_attr_t attr;
+    pthread_t id;
+    void* base;
+    CHECK(!pthread_attr_init(&attr));
+    CHECK(pthread_attr_setstacksize(&attr,4096)==EINVAL);
+    CHECK(!pthread_attr_setstacksize(&attr,524288));
+    CHECK(!pthread_create(&id,&attr,stack_probe,(void*)524288));
+    CHECK(!pthread_join(id,&base)&&query(base)<0);
+    CHECK(pthread_getattr_np(id,&attr)==ESRCH);
+    void* custom=mmap(NULL,65536,3,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    CHECK(custom!=MAP_FAILED&&!pthread_attr_setstack(&attr,custom,65536));
+    CHECK(!mprotect(custom,4096,PROT_READ));
+    CHECK(pthread_create(&id,&attr,stack_probe,(void*)65536)==EINVAL);
+    CHECK(!mprotect(custom,4096,PROT_READ|PROT_WRITE));
+    CHECK(!pthread_create(&id,&attr,stack_probe,(void*)65536));
+    CHECK(!pthread_join(id,&base)&&base==custom&&query(custom)==3);
+    CHECK(!munmap(custom,65536)&&!pthread_attr_destroy(&attr));
     CHECK(!pthread_key_create(&key,destroy));
     CHECK(pthread_join(pthread_self(),NULL)==EDEADLK);
     for(int round=0;round<3;++round){
@@ -216,11 +245,23 @@ static void ipc_probe(void){
         CHECK(pixels[y*s.width+x]==(0xff000000u|(y<<8)|x));
     CHECK(!pixels[128*97]&&!munmap(pixels,s.width*s.height*4)&&query(pixels)<0);
 }
+static unsigned shutdown_order;
+static void older(void){shutdown_order=shutdown_order*10+3;}
+static void nested(void){shutdown_order=shutdown_order*10+2;}
+static void newer(void){shutdown_order=1;CHECK(!atexit(nested));}
+static void runtime_checks(void){
+    const char buffer[]={'a',0,'a','b',0,'c'};
+    CHECK(memmem(buffer,6,buffer+3,3)==buffer+3);
+    CHECK(!memmem(buffer,5,buffer+3,3)&&memmem(buffer,0,buffer,0)==buffer);
+    CHECK(!strncasecmp("aB","Abc",2)&&strncasecmp("aB","Abc",3)<0);
+    CHECK(atoi(" -123px")==-123);
+    CHECK(!atexit(older)&&!atexit(newer));
+}
 void _start(void){
     browser_probe_result=0x80020000u|__LINE__;
     browser_runtime_init();
     browser_probe_result=0x80020000u|__LINE__;
-    mappings();threads();CHECK(cxx_thread_probe());media();sql();sockets();
+    runtime_checks();mappings();threads();CHECK(cxx_thread_probe());media();sql();sockets();
     int code=glib_probe();
     if(code)finish(1000+code);
     code=foundation_probe();
@@ -230,5 +271,6 @@ void _start(void){
     if(code)finish(3000+code);
     ipc_probe();
     browser_runtime_shutdown();
+    CHECK(shutdown_order==123);
     finish(1);
 }

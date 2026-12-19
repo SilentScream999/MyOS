@@ -72,9 +72,14 @@ static void declaration(Values& values,const Token& key,const Token& arg)
     }else if(property==CSSPropertyWhiteSpace){
         if(value==CSSValuePre||value==CSSValuePreWrap)set(Space,1);
         if(value==CSSValueNormal)set(Space,0);
-    }else if(property==CSSPropertyWidth&&arg.type()==PercentageToken){
+    }else if(property==CSSPropertyBoxSizing){
+        if(value==CSSValueBorderBox)set(BoxSizing,1);
+        if(value==CSSValueContentBox)set(BoxSizing,0);
+    }else if((property==CSSPropertyWidth||property==CSSPropertyMinWidth||property==CSSPropertyMaxWidth)
+             &&arg.type()==PercentageToken){
         double percent=arg.numericValue();
-        if(percent>0&&percent<=100)set(Width,-std::max(1,static_cast<int>(percent*100+0.5)));
+        if(percent>0&&percent<=100)set(property==CSSPropertyWidth?Width:
+                property==CSSPropertyMinWidth?MinWidth:MaxWidth,-std::max(1,static_cast<int>(percent*100+0.5)));
     }else{
         if(!(arg.type()==DimensionToken&&arg.unitType()==CSSUnitType::CSS_PX)
             &&!(arg.type()==NumberToken&&arg.numericValue()==0))return;
@@ -83,6 +88,8 @@ static void declaration(Values& values,const Token& key,const Token& arg)
         int n=static_cast<int>(px+0.5);
         if(property==CSSPropertyFontSize&&n)set(Size,std::clamp(n,8,32));
         if(property==CSSPropertyWidth&&n)set(Width,n);
+        if(property==CSSPropertyMinWidth&&n)set(MinWidth,n);
+        if(property==CSSPropertyMaxWidth&&n)set(MaxWidth,n);
         if(property==CSSPropertyLineHeight)set(Leading,std::min(96,n));
         if(property==CSSPropertyPaddingLeft||property==CSSPropertyPadding)set(PaddingStart,std::min(256,n));
         if(property==CSSPropertyPaddingRight||property==CSSPropertyPadding)set(PaddingEnd,std::min(256,n));

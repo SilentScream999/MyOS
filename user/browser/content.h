@@ -37,6 +37,9 @@ inline bool validate(const Document& d){
            (r.link>d.linkUsed||(r.link&&(!d.links[r.link]||d.links[r.link-1]))))||
            r.size<8||r.size>32||r.gap<0||r.gap>96||r.preserve>1||
            r.format.align>2||r.format.leading>96||r.format.width>2048||r.format.width< -10000||
+           r.format.minWidth>2048||r.format.minWidth< -10000||r.format.maxWidth>2048||
+           r.format.maxWidth< -10000||r.format.borderPadding>512||
+           r.format.borderPadding>r.format.paddingStart+r.format.paddingEnd||
            r.format.inset>48*256||r.format.paddingStart>48*256||r.format.paddingEnd>48*256)return false;
         unsigned end=pos+r.count;
         while(pos<end){
