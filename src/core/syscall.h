@@ -645,10 +645,17 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
     Task* caller=g_current_task;
     if(!caller||!caller->pid||!caller->owns_address_space)return IPC_BAD_PEER;
     unsigned op=(uint32_t)command,peer=command>>32;
-    if(op==IPC_RESTRICT_SELF){
+    if(op==IPC_RESTRICT_SELF||op==IPC_RESTRICT_PAGE){
         if(peer||buffer||bytes)return IPC_INVALID;
         if(!caller->parent_channel)return IPC_BAD_PEER;
-        ((ipc::Channel*)caller->parent_channel)->restrictedChild=true;
+        TtyIrqGuard guard;
+        auto* channel=(ipc::Channel*)caller->parent_channel;
+        if(op==IPC_RESTRICT_PAGE){
+            if(!caller->parent_pid||channel->closed[0]||
+               caller->user_arena_used>IPC_PAGE_HEAP_BYTES)return IPC_INVALID;
+            channel->pageWorker=true;
+        }
+        channel->restrictedChild=true;
         return 0;
     }
     if(op==IPC_SPAWN){
@@ -692,7 +699,9 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
         PrivateVmIO io{caller->cr3};
         return channel->surface(io,!peer,(IpcSurface*)buffer,gone);
     }
-    return channel->transfer(!peer,op,(uint8_t*)buffer,bytes,gone);
+    int result=channel->transfer(!peer,op,(uint8_t*)buffer,bytes,gone);
+    if(!peer)channel->progress(op,result,g_tick_count);
+    return result;
 }
 
 static uint64_t sys_take_launch(uint64_t dest, uint64_t capacity) {
@@ -879,12 +888,17 @@ static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
 
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     // One-way opt-in by a child before receiving untrusted content.
-    // Only its own endpoint, private heap, elapsed time, sleep and exit.
+    // Both profiles retain only the child's own channel endpoint.
     if(g_current_task && g_current_task->parent_channel &&
        ((ipc::Channel*)g_current_task->parent_channel)->restrictedChild){
         bool endpoint=nr==SYS_IPC && (a1==IPC_SEND||a1==IPC_RECV||a1==IPC_CLOSE);
         bool clock=nr==SYS_PLATFORM_CLOCK && a1==PLATFORM_CLOCK_MONOTONIC_MS;
-        if(!endpoint&&!clock&&nr!=SYS_USER_ALLOC&&nr!=SYS_SLEEP&&nr!=SYS_EXIT)
+        auto* channel=(ipc::Channel*)g_current_task->parent_channel;
+        bool heap=nr==SYS_USER_ALLOC&&channel->canAllocate(g_current_task->user_arena_used,a1);
+        // The VM syscall only manages the caller's bounded NX arena.
+        bool page=channel->pageWorker&&(nr==SYS_PRIVATE_VM||
+            (nr==SYS_SECURE_RANDOM&&a3==PLATFORM_RANDOM_GET&&a2>0&&a2<=PLATFORM_RANDOM_MAX));
+        if(!endpoint&&!clock&&!heap&&!page&&nr!=SYS_SLEEP&&nr!=SYS_EXIT)
             return (uint64_t)-1;
     }
     switch (nr) {

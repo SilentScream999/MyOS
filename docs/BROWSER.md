@@ -17,6 +17,11 @@ The original C++ thread adapter still uses GNU C++ 11 headers. The guest
 executables are static and use Wyzar's runtime. See [WebKit source and port
 notes](../third_party/webkit/WYZAR.md) for the build profile and limits.
 
+For `browser-image`, first follow [Source-built JavaScriptCore](#source-built-javascriptcore).
+Keep the same JSC_BUILD and WK_SDK exported. The image always selects JSC.
+Other builds select JSC when its support object is available, otherwise
+they use QuickJS. Use `BROWSER_JS=quickjs` for a small comparison build.
+
 ```sh
 make -j6 browser-image
 make -j6 test-browser-runtime
@@ -96,7 +101,7 @@ applications. Account sign-in is unsupported.
 
 ## Runtime and mappings
 
-Browser 0.11 requires package ABI 44 and a kernel supporting IPC_RESTRICT_SELF. Applications using IPC messages
+Browser 0.12 requires package ABI 44. The JSC child requires IPC_RESTRICT_PAGE and the QuickJS child requires IPC_RESTRICT_SELF. Applications using IPC messages
 should declare ABI 43 and those using surface handoff need ABI 44. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
@@ -233,13 +238,18 @@ Each HTML navigation starts a fresh `/share/system/webcontent.wiz`. The
 child enters the one-way IPC restriction before reading input. If the
 kernel rejects this operation the child exits. It accepts HTML and a
 pair of flags for scripting and continued interaction. It returns a title,
-bounded text runs, links, styling and the next timer delay. Only the local
-page path can request continued interaction. An opted-in HTTPS page runs
-through load and its microtask checkpoints once, then its process exits.
+bounded text runs, links, styling and the next timer delay. Local scripts and explicitly enabled HTTPS
+scripts can retain their child for clicks and timers. The permission ends
+on navigation. Static pages release their process after layout.
 The UI checks counts, offsets, string termination, UTF-8 and style ranges
 before committing a response. Each request times out after six seconds.
 The UI closes the channel on cancellation, navigation or tab closure. A closed channel discards late output. The UI polls
-for exit separately. Timeout does not forcibly terminate a wedged worker.
+for exit separately. For the JSC profile the scheduler also
+interrupts the child when its parent leaves or closes the channel. Each
+successful child receive starts or refreshes a three-second deadline.
+The first successful reply clears it so idle tabs can wait between turns.
+If a local scripted load loses its child, the UI retries once with scripting
+off. A failed HTTPS opt-in leaves the original static document available.
 
 A live tab keeps its child and DOM. The UI dispatches clicks and due timers
 to the selected tab, with one outstanding event request across tabs and one
@@ -315,18 +325,18 @@ fails the page falls back to the system atlas. A private 8 MiB heap supplies
 the parser, font and decoder workspaces. Decoded pixels use separate mappings.
 
 The long-term target is [WPE WebKit](https://wpewebkit.org/about/architecture.html).
-Browser 0.11 builds 59 WPE WebKit 2.54.5 source units in the reader library
+Browser 0.12 builds WPE WebKit 2.54.5 source units in the reader library
 and two more for WebKit IPC. The reader uses WebCore HTML and CSS
 tokenization, attribute and name caches, SpaceSplitString class matching,
 BoxGeometry, LayoutRect, in-flow and inline formatting constraints, and WTF URL parsing.
 Wyzar still supplies the document tree, cascade, wrapping, bindings and
 content process. Upstream HTMLTreeBuilder needs generated DOM and style
 sources. The full WebKit WebProcess needs generated IPC bindings, WebPage,
-a platform connection and handle transfer. QuickJS runs scripts in the image.
+a platform connection and handle transfer.
 
 ### Source-built JavaScriptCore
 
-The optional interpreter build uses the [WPE release](../third_party/webkit/WYZAR.md)
+The interpreter build uses the [WPE release](../third_party/webkit/WYZAR.md)
 and the [ICU 77.1 archive](../third_party/icu/WYZAR.md). Use the Clang SDK
 above, CMake, a C++ build environment, ICU development files for CMake
 discovery, Ruby 3, Perl, Python, ar and ld.lld. The guest build also uses
@@ -343,6 +353,7 @@ export JSC_BUILD=/tmp/wyzar-jsc
 make webkit-jsc-source WK_JOBS=4
 make test-browser-jsc-source
 make test-browser-jsc-guest
+make test-browser-jsc-sandbox
 ```
 
 The first step builds ICU common and i18n with embedded data, then builds
@@ -357,7 +368,7 @@ updates, malformed requests, truncated input and child shutdown. Only
 use trusted offline fixtures here. Linux supplies POSIX services.
 
 The guest test links two static Wyzar executables. `make webkit-jsc-source-link`
-alone builds the experimental `build/browser/jsc/source-content.elf`. The
+alone builds the packaged `build/browser/jsc/source-content.elf`. The
 QEMU test checks both executables for unresolved symbols, dynamic loading
 and script engine identity. It boots a temporary ISO with no network adapter
 and replaces only the ISO's initial shell executable with the test fixture.
@@ -379,12 +390,11 @@ random bytes from Wyzar. Dynamic libraries and general file access are
 unavailable. Releasing pages via MADV_DONTNEED clears writable private
 memory without reclaiming physical frames.
 
-**Scope.** The fixture runs trusted offline input as an initial user task.
-The restricted content child is link-tested only. Its syscall policy lacks
-private VM mappings and entropy access. A cooperative worker also cannot
-preempt a runaway script. Before using JSC on network pages, provide those
-services within the sandbox and enforce execution and memory limits.
-The packaged browser continues to use QuickJS.
+The sandbox test uses a second disposable ISO. A native test parent launches
+the packaged webcontent child over ordinary IPC. It checks Intl, forces a
+runaway script to hit the kernel deadline, checks a 64 MiB allocation fails,
+then opens Browser Lab in a fresh process. The desktop test also enters a
+looping data URL, checks the recovered text and opens another scripted page.
 
 ### Runtime build and upstream comparison
 
@@ -430,33 +440,38 @@ These optional targets keep the development tools separate from the USB image.
 
 * The document tree allows 8191 nodes, 48 levels during parsing and
   1 MiB for strings. It handles common implied paragraph and list closures
-  and supplies an implicit body for fragments. It lacks the complete HTML5
+  and supplies an implicit body for fragments. Common table fragments get
+  implied row groups and rows, and adjacent cells close the preceding cell. It lacks the complete HTML5
   insertion modes and malformed-table handling. Documents over the tree
   budget fall back to static token-based reading inside the child.
 * WebCore tokenizes embedded stylesheets and inline declarations and
   resolves property names and keywords with its generated lookup tables. The UI
   lays out styled text with wrapping and link hit testing. The cascade
   accepts single tag, class or ID selectors, comma lists and inline
-  declarations. It handles display, text color, pixel font size, width in
+  declarations with !important priority. WebCore token ranges delimit blocks
+  and nested component values. The reader accepts one to four pixel values
+  for padding and applies the horizontal components. It handles display, text color, pixel font size, width in
   pixels or percentages, min-width, max-width, border-box sizing, horizontal padding,
   line height, alignment, whitespace and limited spacing. The limits are
   192 rules, 32 KiB per style block and 4 KiB per inline declaration.
   Flex, grid, positioned boxes and full selector matching remain open.
-* [QuickJS](../third_party/quickjs/WYZAR.md) evaluates up to 16 classic
-  inline scripts after parsing, each up to 32 KiB. The context uses a
-  2 MiB runtime limit, a 48 KiB stack budget, a 1024-call binding limit
-  per turn and an interrupt hook checking fuel and a 350 ms deadline.
-  It supports document title and body,
-  getElementById, simple querySelector, createElement, textContent, selected
-  style setters and appendChild for fresh elements. The bounded event loop
-  supports DOMContentLoaded, load, element clicks, Promise jobs, queueMicrotask,
-  setTimeout and clearTimeout. It limits a document to 256 follow-up turns,
-  32 timers and a 60-second maximum delay. Each QuickJS checkpoint runs
-  at most 64 jobs. Event bubbling, automatic subresource loading, animation
-  frames and scroll events remain open.
+* The reader accepts up to 16 classic inline scripts of up to 32 KiB
+  each. The JSC process has an 8 MiB user allocation arena and a separate
+  32 MiB private mapping range including its guarded 2 MiB worker stack.
+  The executable and static data are separate. The lightweight
+  [QuickJS](../third_party/quickjs/WYZAR.md) profile uses a 2 MiB runtime
+  limit, a 48 KiB stack budget and an interrupt hook with a 350 ms deadline.
+* Bindings support title, body, getElementById, simple document and element
+  querySelector, createElement, textContent, element traversal, className,
+  classList, selected style setters and appendChild with cycle and depth
+  checks. Clicks bubble and support stopPropagation and one-shot listeners.
+  The event loop supports DOMContentLoaded, load, Promise jobs, queueMicrotask,
+  timeouts and intervals. Budgets include 1024 binding calls per turn,
+  256 follow-up turns, 32 timers and a maximum delay of 60 seconds.
+  Automatic subresources, animation frames and scroll events remain open.
 * `make test-browser-content` checks the tree, interpreter, script errors
   and loops, layout and rejected IPC output. The QEMU tests check colors
-  of script-generated text, one-shot HTTPS execution, CSP suppression,
+  of script-generated text, opt-in HTTPS execution, CSP suppression,
   reload behavior and connection reuse.
 
 `make test-browser` runs the host reader tests against the legacy libxml2
@@ -483,5 +498,5 @@ A header check does not establish runtime compatibility.
 | Rendering | Connect the software backend to a WebKit view, implement buffer exchange and extend GL dispatch and keyboard layout support as needed. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
-A full WPE build, JavaScriptCore in the packaged browser, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
+A full WPE build, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
 would not test the native OS port.

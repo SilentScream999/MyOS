@@ -81,8 +81,12 @@ def boot(q):
 
 def visit(q, address):
     key(q, 'ctrl-l')
+    codes = {'/':'slash', '.':'dot', ':':'shift-semicolon', '-':'minus',
+             ',':'comma', '<':'shift-comma', '>':'shift-dot', '#':'shift-3',
+             '(':'shift-9', ')':'shift-0', ';':'semicolon', '{':'shift-bracket_left',
+             '}':'shift-bracket_right'}
     for char in address:
-        key(q, {'/':'slash', '.':'dot', ':':'shift-semicolon', '-':'minus'}.get(char, char))
+        key(q, codes.get(char, char))
     shot(q, 'typed')
     key(q, 'ret')
 
@@ -136,6 +140,23 @@ def main():
         else:
             raise AssertionError('Returning to the tab lost the content process')
         print('PASS: live click, Promise, timer repaint and interaction after tab switch', flush=True)
+        # A script that never returns must yield a static copy of its
+        # original document. Confirm the next navigation can run JS again.
+        visit(q, 'data:text/html,<style>h1{color:#087957}</style><h1>recovered</h1><script>while(1);</script>')
+        for _ in range(24):
+            time.sleep(.5)
+            if shot(q, 'recovered').count(bytes.fromhex('087957')) > 35:
+                break
+        else:
+            raise AssertionError('Missing readable page after runaway script')
+        visit(q, 'about:lab')
+        for _ in range(16):
+            time.sleep(.5)
+            if shot(q, 'restarted').count(bytes.fromhex('6141aa')) > 30:
+                break
+        else:
+            raise AssertionError('Cannot execute scripts after recovery')
+        print('PASS: static recovery and fresh scripted navigation', flush=True)
         if '--public' in sys.argv:
             visit(q, 'example.org')
             for _ in range(20):

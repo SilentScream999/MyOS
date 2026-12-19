@@ -3,7 +3,7 @@
 namespace style {
 enum Property { Display, Size, Color, Inset, Margin, Width, MinWidth, MaxWidth, BoxSizing, Align, Leading, Space, PaddingStart, PaddingEnd, Count };
 enum DisplayMode { Inline=1, Block, None };
-struct Values { int value[Count]; unsigned present; };
+struct Values { int value[Count]; unsigned present,important; };
 struct Rule { char selector[64]; Values values; };
 struct Sheet { Rule rules[192]; unsigned count; };
 }

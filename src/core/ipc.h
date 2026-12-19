@@ -31,6 +31,22 @@ struct Channel {
     Queue inbox[2];
     bool closed[2];
     bool restrictedChild;
+    bool pageWorker;
+    uint64_t deadline;
+    bool expired(uint64_t now,bool orphan) const {
+        return pageWorker&&(orphan||closed[0]||(deadline&&now>=deadline));
+    }
+    bool canAllocate(uint64_t committed,uint64_t bytes) const {
+        return !pageWorker||(committed<=IPC_PAGE_HEAP_BYTES&&bytes<=IPC_PAGE_HEAP_BYTES-committed);
+    }
+    // A page turn runs from the last input chunk to the first reply.
+    // Polls and failed writes never extend the budget. Idle tabs have no timer.
+    void progress(unsigned op,int bytes,uint64_t now){
+        if(pageWorker&&bytes>0){
+            if(op==IPC_RECV)deadline=now+IPC_PAGE_TURN_MS;
+            if(op==IPC_SEND)deadline=0;
+        }
+    }
     // Only an opt-in child can submit. A pending frame belongs to the
     // channel until acquired or the child is reaped.
     uint64_t frames[IPC_MAX_PIXELS/1024];

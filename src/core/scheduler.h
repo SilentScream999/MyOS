@@ -316,6 +316,12 @@ static void schedule() {
 
     Task* pending = g_task_list;
     do {
+        // A script may never yield. Use the same safe cancellation path
+        // as an interrupted user task, including when a parent disappears.
+        if (pending->parent_channel && pending->state != TaskState::DEAD &&
+            !pending->interrupt_requested &&
+            ((ipc::Channel*)pending->parent_channel)->expired(g_tick_count,!pending->parent_pid))
+            task_request_interrupt(pending->pid);
         if (pending != g_current_task && pending->state != TaskState::DEAD &&
             pending->interrupt_requested && !pending->in_syscall)
             task_complete(pending, 130);

@@ -11,6 +11,8 @@ struct ReaderSink {
 };
 // Resolve a reader link into the caller's 2049-byte navigation buffer.
 int reader_resolve(const char* base,const char* href,char* out);
+// Returns the token count. An out-of-range index produces an empty string.
+int reader_class_item(const char* tokens,unsigned index,char* out,unsigned capacity);
 int reader_has_class(const char* tokens,const char* value);
 // Positive widths are CSS pixels. Negative widths encode hundredths of a percent.
 int reader_box_width(int column,int margin,int width,int start,int end,

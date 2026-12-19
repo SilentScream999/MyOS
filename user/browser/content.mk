@@ -21,7 +21,7 @@ build/browser/wk/style.o: user/browser/style.cpp user/browser/content.mk | check
 	@mkdir -p $(@D)
 	@$(WK_CXX) $(WK_FLAGS) -c $< -o $@
 -include build/browser/wk/style.d
-build/webcontent.elf: $(PAGE_IPC) build/browser/content.o build/browser/tree.o build/browser/wk/style.o build/browser/script.o $(QJS_OBJ) build/browser/wk/reader.o build/browser/libwebkit-reader.a $(CONTENT_RUNTIME)
+build/browser/quickjs-content.elf: $(PAGE_IPC) build/browser/content.o build/browser/tree.o build/browser/wk/style.o build/browser/script.o $(QJS_OBJ) build/browser/wk/reader.o build/browser/libwebkit-reader.a $(CONTENT_RUNTIME)
 	$(LD) --gc-sections -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 $^ -o $@
 -include $(QJS_OBJ:.o=.d) build/browser/script.d build/browser/content.d build/browser/tree.d
 

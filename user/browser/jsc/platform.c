@@ -1,4 +1,4 @@
-// Process-local services for the static, offline C-loop test executable.
+// Process-local services for the static C-loop content process and test fixture.
 // No filesystem, plugins, signal delivery, or external bytecode cache.
 #define _GNU_SOURCE
 #include <dlfcn.h>

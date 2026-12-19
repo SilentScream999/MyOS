@@ -63,15 +63,23 @@ for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/web
             required += ['reader::decodeLoad(', 'reader::encodeLayout(',
                          'WebCore::AtomHTMLToken::initializeAttributes(', 'WebCore::QualifiedNameCache::getOrCreate(',
                          'IPC::Decoder::create(', 'WebCore::SpaceSplitString::spaceSplitStringContainsValue(',
-                         ' JS_ExecutePendingJob']
+                         'WebCore::CSSParserTokenRange::consumeBlock(']
+            if ' JSEvaluateScript' in symbols:
+                if ' JS_Eval' in symbols:
+                    sys.exit('Two script engines in webcontent.elf')
+                required += [' JSGlobalContextCreate', ' JSEvaluateScript', 'browser_pin_stack']
+                print('PASS: native JavaScriptCore in webcontent.elf')
+            else:
+                required += [' JS_Eval', ' JS_ExecutePendingJob']
+                print('QuickJS development profile in webcontent.elf')
         if elf.name != 'webcontent.elf':
             required.append('WTF::URLParser::serializeIPv4(')
         if elf.name != 'browser.elf':
             required.append('WebCore::HTMLTokenizer::processToken(')
         if elf.name == 'webcontent.elf':
-            required += ['WebCore::CSSTokenizer::tryCreate(', 'reader::construct(', ' JS_Eval',
+            required += ['WebCore::CSSTokenizer::tryCreate(', 'reader::construct(',
                          'WebCore::findCSSProperty(', 'WebCore::findCSSValueKeyword(']
-        elif ' JS_Eval' in symbols or (elf.name == 'browser.elf' and 'WebCore::HTMLTokenizer::processToken(' in symbols):
+        elif ' JSEvaluateScript' in symbols or ' JS_Eval' in symbols or (elf.name == 'browser.elf' and 'WebCore::HTMLTokenizer::processToken(' in symbols):
             sys.exit(f'Content code linked into {elf.name}')
         if elf.name == 'probe.elf':
             required += ['JSC::Yarr::checkSyntax(', 'WebKit::calculateURLCacheDiskCapacity(',

@@ -13,6 +13,22 @@
 
 using namespace WebCore;
 
+extern "C" int reader_class_item(const char* tokens, unsigned index, char* out, unsigned capacity)
+{
+    if (!capacity)
+        return -1;
+    out[0] = 0;
+    if (!tokens || !*tokens)
+        return 0;
+    SpaceSplitString classes(AtomString::fromUTF8(tokens), SpaceSplitString::ShouldFoldCase::No);
+    if (index < classes.size()) {
+        auto token = classes[index].string().utf8();
+        if (!native_https::copy(out, capacity, token.data(), token.length()))
+            return -1;
+    }
+    return classes.size();
+}
+
 extern "C" int reader_has_class(const char* tokens, const char* value)
 {
     if (!tokens || !value || !*value)

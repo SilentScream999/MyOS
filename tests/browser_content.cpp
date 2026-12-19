@@ -141,7 +141,51 @@ int main(){
          "new Intl.NumberFormat('en-US').format(1234567)+' '+'e\\u0301'.normalize().length</script>",2);
     assert(!strcmp(doc.body,"1,234,567 1"));
 #endif
+    load(R"HTML(<style>.highlight{color:blue!important;padding:1px 8px 3px 12px}
+             #answer{color:red; ignored:fn(foo;color:green!important;bar)}</style>
+             <div id=outer><button id=btn>Go</button></div>
+             <script>
+             const outer=document.querySelector('#outer'), btn=outer.firstElementChild;
+             const p=document.createElement('p');
+             p.id='answer'; p.className='a b'; p.classList.remove('a');
+             p.classList.add('highlight'); p.style.color='purple';
+             if (!p.classList.contains('highlight') || p.classList.length!==2) throw 1;
+             p.textContent='ready'; outer.appendChild(p);
+             if (p.parentElement!==outer || btn.nextElementSibling!==p || outer.querySelector('.b')!==p) throw 2;
+             const child=document.createElement('div');
+             child.appendChild(p); outer.appendChild(child);
+             try { p.appendChild(outer); throw 'cycle'; } catch(e) { if(e==='cycle') throw e; }
+             btn.onclick=()=>{p.textContent='clicked'};
+             outer.addEventListener('click',e=>{
+                 if(e.target!==btn||e.currentTarget!==outer)throw 3;
+                 let count=0;
+                 const timer=setInterval(()=>{p.textContent='tick'+(++count);
+                     if(count===2){clearInterval(timer);child.remove();outer.appendChild(p)}},20);
+             },{once:true});
+             </script>)HTML",2);
+    assert(doc.num==2&&doc.runs[1].format.color==0xff0000ff);
+    assert(doc.runs[1].format.paddingStart==12&&doc.runs[1].format.paddingEnd==8);
+    target=doc.runs[0].link-reader::ActionBase;
+    assert(reader::update(doc,{target,1})==reader::Scripted&&script_delay()==20);
+    assert(reader::update(doc,{0,20})==reader::Scripted&&strstr(doc.body,"tick1"));
+    assert(reader::update(doc,{0,20})==reader::Scripted&&strstr(doc.body,"tick2"));
+    assert(reader::update(doc,{target,1})==reader::Scripted&&script_delay()==reader::Idle);
+    assert(strstr(doc.body,"clicked"));
+    load("<table><td>one<td>two<tr><td>three</table><script>"
+         "const group=document.querySelector('table').firstElementChild;"
+         "if(group.tagName!=='TBODY'||group.firstElementChild.nextElementSibling.textContent!=='three'"
+         "||group.firstElementChild.firstElementChild.nextElementSibling.textContent!=='two')throw 1;"
+         "</script>",2);
+    load("<div id=box><style>p{color:#a11234}</style></div><p>visible</p>"
+         "<script>document.getElementById('box').remove()</script>",2);
+    assert(doc.num==1&&doc.runs[0].format.color!=0xffa11234);
     char deep[2048]={};
+    for(unsigned i=0;i<47;++i)strcat(deep,"<div>");
+    strcat(deep,"</div></div><script>let x=document.body;while(x.firstElementChild)x=x.firstElementChild;"
+                "try{x.appendChild(document.createElement('p'));throw 'depth'}catch(e){if(e==='depth')throw e}"
+                "</script>");
+    load(deep,2);
+    deep[0]=0;
     for(unsigned i=0;i<60;++i)strcat(deep,"<div>");
     strcat(deep,"deep text<script>throw 1</script>");
     load(deep);

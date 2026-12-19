@@ -41,7 +41,7 @@ webkit-runtime: webkit-jsc-adapter | check-webkit-sdk
 	@LD_LIBRARY_PATH=$(WK_SDK)/lib/x86_64-linux-gnu$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH} python3 tools/build_webkit_runtime.py \
 		"$(WK_SOURCE)" "$(RUBY)" "$(WK_JOBS)" $(WK_SDK)/bin/clang++-20 $(filter-out -MMD -MP,$(WK_FLAGS))
 
-# Diagnostic final link, independent of the working QuickJS child. Run after
+# Diagnostic partial link, independent of both packaged engine profiles. Run after
 # webkit-runtime. Never package the experimental executable automatically.
 .PHONY: webkit-jsc-link
 webkit-jsc-link: $(PAGE_IPC) build/browser/content.o build/browser/tree.o build/browser/wk/style.o \
@@ -57,6 +57,11 @@ webkit-jsc-link: $(PAGE_IPC) build/browser/content.o build/browser/tree.o build/
 JSC_BUILD ?= $(abspath .storage-test/browser/jsc-source)
 ICU_ARCHIVE ?= .storage-test/browser/src/icu77.tgz
 JSC_LIBS = $(JSC_BUILD)/support.o $(addprefix $(JSC_BUILD)/build/lib/,libJavaScriptCore.a libWTF.a libbmalloc.a) $(JSC_BUILD)/libicu-jsc.a
+# Never silently substitute QuickJS when the image requests JSC.
+$(JSC_LIBS):
+	@echo "Missing $@. Run make webkit-jsc-source first with the same JSC_BUILD. See docs/BROWSER.md." >&2
+	@exit 1
+
 JSC_READER = $(PAGE_IPC) build/browser/wk/reader.o build/browser/wk/style.o
 JSC_HOST_FLAGS = -DTEST_SOURCE_JSC -std=c++20 -fuse-ld=lld -Wl,--exclude-libs,ALL,--gc-sections \
     -Wl,--export-dynamic-symbol=document_op,--export-dynamic-symbol=page_bindings -no-pie -O1 -g -I.
@@ -89,13 +94,33 @@ JSC_NATIVE_LIBS = $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME) $(shell gcc -print-
 JSC_GUEST_LINK = $(LD) --wrap=getenv --gc-sections --error-limit=0 -nostdlib -z max-page-size=0x1000 -Ttext=0x400000
 
 $(JSC_PORT): tools/build_jsc_guest.py user/browser/worker_stack.h $(JSC_BUILD)/support.o $(wildcard user/browser/jsc/* \
-    third_party/jsc-abi/*.* third_party/jsc-abi/*/*.cc third_party/musl/jsc/*.c) | check-webkit-sdk
+    third_party/jsc-abi/*.cc third_party/jsc-abi/*.h third_party/jsc-abi/*/*.cc third_party/musl/jsc/*.c) | check-webkit-sdk
 	python3 tools/build_jsc_guest.py "$(JSC_BUILD)" "$(WK_SDK)"
 
-# Keep the experimental child separate from the packaged application.
-webkit-jsc-source-link: $(JSC_WEB_OBJECTS) build/browser/content.o $(JSC_PORT) $(CONTENT_RUNTIME)
+build/browser/content-jsc.o: user/browser/content.cpp user/browser/jsc.mk
+	@mkdir -p $(@D)
+	$(CXX) $(PORT_CXX) -DBROWSER_JSC -MMD -MP -c $< -o $@
+-include build/browser/content-jsc.d
+
+.PHONY: webcontent-engine
+# Keep ordinary builds possible on hosts that only have the small reader
+# SDK. The dedicated browser image always requests the full interpreter.
+BROWSER_JS ?= $(if $(wildcard $(JSC_BUILD)/support.o),jsc,quickjs)
+ifeq ($(BROWSER_JS),jsc)
+WEB_CHILD := build/browser/jsc/source-content.elf
+else ifeq ($(BROWSER_JS),quickjs)
+WEB_CHILD := build/browser/quickjs-content.elf
+else
+$(error BROWSER_JS must be jsc or quickjs)
+endif
+# Switching profiles must never package an older child from the other VM.
+build/webcontent.elf: $(WEB_CHILD) webcontent-engine
+	@cmp -s $< $@ || cp $< $@
+
+webkit-jsc-source-link: build/browser/jsc/source-content.elf
+build/browser/jsc/source-content.elf: $(JSC_WEB_OBJECTS) build/browser/content-jsc.o $(JSC_PORT) $(CONTENT_RUNTIME) $(JSC_LIBS) user/browser/jsc.mk
 	@mkdir -p build/browser/jsc
-	@$(JSC_GUEST_LINK) $(JSC_WEB_OBJECTS) build/browser/content.o $(JSC_NATIVE_LIBS) \
+	@$(JSC_GUEST_LINK) $(JSC_WEB_OBJECTS) build/browser/content-jsc.o $(JSC_NATIVE_LIBS) \
 	    -o build/browser/jsc/source-content.elf 2>build/browser/jsc/source-link.log || { \
 	    head -12 build/browser/jsc/source-link.log; exit 1; }
 
@@ -109,3 +134,12 @@ webkit-jsc-guest-probe: $(JSC_WEB_OBJECTS) $(JSC_PORT) $(CONTENT_RUNTIME)
 
 test-browser-jsc-guest: wyzar initrd.tar build/init.elf webkit-jsc-guest-probe webkit-jsc-source-link
 	python3 tests/qemu_browser_jsc.py "$(JSC_BUILD)"
+
+# Run a small native IPC parent against the actual packaged webcontent.
+.PHONY: test-browser-jsc-sandbox
+test-browser-jsc-sandbox: wyzar initrd.tar build/init.elf $(PAGE_IPC) build/browser/libwebkit-reader.a $(CONTENT_RUNTIME)
+	@test "$(BROWSER_JS)" = jsc
+	$(CXX) $(PORT_CXX) -c tests/browser_jsc_sandbox.cpp -o $(JSC_BUILD)/sandbox.o
+	@$(LD) --gc-sections -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 \
+	    $(JSC_BUILD)/sandbox.o $(PAGE_IPC) build/browser/libwebkit-reader.a $(CONTENT_RUNTIME) -o $(JSC_BUILD)/sandbox.elf
+	python3 tests/qemu_browser_jsc.py "$(JSC_BUILD)" --sandbox

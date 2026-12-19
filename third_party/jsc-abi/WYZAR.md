@@ -1,4 +1,4 @@
-# C++ support for the JavaScriptCore guest test
+# C++ support for the JavaScriptCore guest runtime
 
 Source from [GCC 11.4.0 libstdc++-v3](https://github.com/gcc-mirror/gcc/tree/releases/gcc-11.4.0/libstdc%2B%2B-v3).
 The type information files and dyncast.cc come from libsupc++.

@@ -51,7 +51,8 @@ class Reader(BaseHTTPRequestHandler):
         seen.append((self.client_address,self.headers.get('Cookie')))
         body=b'<h1>Session probe</h1><p>'+b'Wyzar browser transport test. '*10+b'</p>'
         body+=b'<p id="probe" style="color:#097452"></p>'
-        body+=b'<script>document.querySelector("#probe").textContent="Script finished " + (7*6)</script>'
+        # A timer requires the opted-in child to survive the initial reply.
+        body+=b'<script>setTimeout(()=>{document.querySelector("#probe").textContent="Script finished " + (7*6)},200)</script>'
         self.send_response(200)
         if len(seen)==2:
             self.send_header('Content-Security-Policy',"script-src 'none'")

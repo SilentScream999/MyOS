@@ -38,6 +38,23 @@ bool attach(unsigned parent,unsigned child){
     n.last=child;nodes[child].parent=parent;
     return true;
 }
+void detach(unsigned id){
+    auto& n=nodes[id];
+    if(!n.parent)return;
+    auto& parent=nodes[n.parent];
+    unsigned prev=0;
+    for(unsigned i=parent.first;i&&i!=id;i=nodes[i].next)prev=i;
+    if(prev)nodes[prev].next=n.next;
+    else parent.first=n.next;
+    if(parent.last==id)parent.last=prev;
+    n.parent=n.next=0;
+}
+bool fits(unsigned id,unsigned remaining){
+    if(!remaining)return false;
+    for(unsigned c=nodes[id].first;c;c=nodes[c].next)
+        if(!fits(c,remaining-1))return false;
+    return true;
+}
 unsigned make(const char* tag,unsigned parent){
     if(allocated+1>=MaxNodes){stopped=true;return 0;}
     unsigned i=++allocated;
@@ -83,6 +100,22 @@ void tag(void*,const char* name,const char* href,const char* alt,int end){
             auto t=nodes[i].tag;
             if(is(t,"p")||(is(name,"li")&&is(t,"li"))){top=nodes[i].parent;break;}
             if(oneOf(t,"ul ol section div article body"))break;
+        }
+    }
+    // The table, table-body and row insertion modes in HTMLTreeBuilder
+    // synthesize missing row groups and rows and close prior cells.
+    if(oneOf(name,"thead tbody tfoot tr td th")){
+        for(unsigned i=top;i>1;i=nodes[i].parent){
+            auto t=nodes[i].tag;
+            if(oneOf(t,"template svg object iframe"))break;
+            if(is(t,"table")||(!oneOf(name,"thead tbody tfoot")&&oneOf(t,"thead tbody tfoot"))||
+               (oneOf(name,"td th")&&is(t,"tr"))){
+                top=i;
+                if(is(t,"table")&&oneOf(name,"tr td th"))tag(nullptr,"tbody",nullptr,nullptr,0);
+                if(oneOf(name,"td th")&&!is(nodes[top].tag,"tr"))tag(nullptr,"tr",nullptr,nullptr,0);
+                if(stopped)return;
+                break;
+            }
         }
     }
     if(depth(top)>=MaxDepth){stopped=true;return;}
@@ -132,9 +165,10 @@ unsigned find(unsigned parent,const char* q){
     return 0;
 }
 bool inert(unsigned i){
-    for(unsigned p=nodes[i].parent;p>1;p=nodes[p].parent)
+    unsigned p=nodes[i].parent;
+    for(;p>1;p=nodes[p].parent)
         if(oneOf(nodes[p].tag,"template svg object iframe noscript"))return true;
-    return false;
+    return !p; // Detached styles must no longer affect the document.
 }
 Values cascade(const Node& n){
     Values v{};
@@ -143,8 +177,12 @@ Values cascade(const Node& n){
         const auto& r=sheet.rules[i];
         if(!match(n,r.selector))continue;
         unsigned weight=r.selector[0]=='#'?3:r.selector[0]=='.'?2:1;
-        for(unsigned p=0;p<Count;++p)if((r.values.present&(1u<<p))&&weight>=rank[p]){
-            rank[p]=weight;v.value[p]=r.values.value[p];v.present|=1u<<p;
+        for(unsigned p=0;p<Count;++p){
+            unsigned bit=1u<<p;
+            unsigned priority=weight+((r.values.important&bit)?4:0);
+            if(!(r.values.present&bit)||priority<rank[p])continue;
+            rank[p]=priority;v.value[p]=r.values.value[p];v.present|=bit;
+            if(r.values.important&bit)v.important|=bit;
         }
     }
     if(n.css)parse_declarations(&v,n.css);
@@ -195,7 +233,7 @@ void emit(unsigned i,Document& out){
 
 extern "C" int document_op(int op,int id,const char* value,const char** result){
     if(++work>1024||stopped||id<0||(unsigned)id>allocated)return -1;
-    if(op==DOM_FIND)return is(value,"body")?body:find(1,value);
+    if(op==DOM_FIND)return !id&&is(value,"body")?body:find(id?id:1,value);
     if(op==DOM_CREATE){
         if(!oneOf(value,"p div span h1 h2 h3 ul ol li section article pre strong em br button"))return -1;
         return make(value,0);
@@ -211,13 +249,36 @@ extern "C" int document_op(int op,int id,const char* value,const char** result){
     }
     auto& n=nodes[id];
     if(!n.tag||id==1)return -1;
+    if(op==DOM_PARENT)return n.parent>1?n.parent:0;
+    if(op==DOM_FIRST||op==DOM_NEXT){
+        for(unsigned c=op==DOM_FIRST?n.first:n.next;c;c=nodes[c].next)
+            if(nodes[c].tag)return c;
+        return 0;
+    }
+    if(op==DOM_REMOVE){
+        if((unsigned)id==body||is(n.tag,"html"))return -1;
+        detach(id);return 0;
+    }
+    if(op==DOM_ID){*result=n.id?n.id:"";return 0;}
+    if(op==DOM_CLASS){*result=n.classes?n.classes:"";return 0;}
+    if(op==DOM_SET_ID){n.id=save(value);return 0;}
+    if(op==DOM_SET_CLASS){n.classes=save(value);return 0;}
+    if(op==DOM_HAS_CLASS)return reader_has_class(n.classes,value);
+    if(op==DOM_CLASS_ITEM||op==DOM_CLASS_COUNT){
+        unsigned index=0;
+        for(auto p=value;*p;++p)
+            if(*p<'0'||*p>'9'||(index=index*10+*p-'0')>sizeof(pool))return -1;
+        int count=reader_class_item(n.classes,index,buffer,sizeof(buffer));
+        if(count<0||op==DOM_CLASS_COUNT)return count;
+        *result=buffer;return 0;
+    }
     if(op==DOM_LISTEN){hasListeners=n.click=true;return 0;}
     if(op==DOM_TAG){*result=n.tag;return 0;}
     if(op==DOM_READ){*result=contents(id);return *result?0:-1;}
     if(op==DOM_STYLE){n.css=save(value);return 0;}
     if(op==DOM_GET_STYLE){*result=n.css?n.css:"";return 0;}
     if(op==DOM_WRITE){
-        n.first=n.last=0;
+        while(n.first)detach(n.first);
         unsigned child=make(nullptr,id);
         if(!child)return -1;
         nodes[child].data=save(value);return 0;
@@ -227,12 +288,12 @@ extern "C" int document_op(int op,int id,const char* value,const char** result){
         for(auto p=value;*p;p++){
             if(*p<'0'||*p>'9'||(child=child*10+*p-'0')>allocated)return -1;
         }
-        if(child<=1||nodes[child].parent||!nodes[child].tag||depth(id)>=MaxDepth)return -1;
-        // Only fresh detached elements may be inserted, never an ancestor.
+        if(child<=1||child==body||!nodes[child].tag||is(nodes[child].tag,"html"))return -1;
         for(unsigned p=id;p;p=nodes[p].parent)if(p==child)return -1;
-        if(nodes[child].first&&nodes[child].first!=nodes[child].last)return -1;
-        if(nodes[child].first&&nodes[nodes[child].first].tag)return -1;
-        attach(id,child);return 0;
+        unsigned parentDepth=depth(id);
+        // An implied body can add a level after tokenization.
+        if(parentDepth>=MaxDepth||!fits(child,MaxDepth-parentDepth))return -1;
+        detach(child);attach(id,child);return 0;
     }
     return -1;
 }

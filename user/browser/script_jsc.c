@@ -1,4 +1,4 @@
-// Shared by the GTK and source-built interpreter tests and the guest link probe.
+// Shared by the Wyzar content process, guest probe and host interpreter tests.
 #include "script.h"
 #include <JavaScriptCore/JSContextRef.h>
 #include <JavaScriptCore/JSContextRefPrivate.h>
@@ -23,7 +23,7 @@ static JSValueRef operation(JSContextRef ctx,JSObjectRef fn,JSObjectRef receiver
         return invalid(ctx,exception);
     double op=JSValueToNumber(ctx,args[0],exception);
     double id=JSValueToNumber(ctx,args[1],exception);
-    if(!(op>=0&&op<=DOM_LISTEN&&id>=0&&id<8192)||(unsigned)op!=op||(unsigned)id!=id)
+    if(!(op>=0&&op<=DOM_CLASS_COUNT&&id>=0&&id<8192)||(unsigned)op!=op||(unsigned)id!=id)
         return invalid(ctx,exception);
     JSStringRef text=JSValueToStringCopy(ctx,args[2],exception);
     if(!text)return JSValueMakeUndefined(ctx);

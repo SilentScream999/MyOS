@@ -56,6 +56,7 @@ void stopEvents(Tab& t){
     client.retire(t.live);
 }
 static char contentURL[2049];
+static bool staticRecovery;
 static bool typography;
 static int historyTarget;
 static reader::Layout layout;
@@ -133,9 +134,10 @@ void commitURL(Tab& t,const char* target){
     t.discardSource();
     browser_drop_image(&t.image);
 }
-void buildPage(const char* url,unsigned size,bool scripts,bool local=false){
+void buildPage(const char* url,unsigned size,bool scripts){
+    staticRecovery=false;
     native_copy(contentURL,sizeof(contentURL),url);
-    if(client.start(size,scripts,local))transfer.note("Building document...");
+    if(client.start(size,scripts,scripts))transfer.note("Building document...");
     else {
         owner->note("Cannot start the browser content process.",true);
         owner=nullptr;restore();
@@ -160,20 +162,27 @@ void receivePage(){
     if(!status)return;
     auto& t=*owner;owner=nullptr;
     client.finish(t.live,status);
-    if(status<0)t.note("The content process could not build this page.",true);
+    if(status<0&&client.request.scripting&&
+       !native_https::equal(contentURL,8,"https://")&&client.start(client.request.length,false,false)){
+        // A terminated local script gets one clean, script-free load.
+        // HTTPS already has a validated static page and needs no retry.
+        staticRecovery=true;owner=&t;
+        transfer.note("Recovering readable text...");dirty=true;return;
+    }
+    if(status<0)t.note("Page worker stopped. Reload to try again.",true);
     else {
         commitURL(t,contentURL);
         t.doc=client.result;
-        if(status==reader::ScriptAvailable&&!client.request.scripting&&
+        if(!staticRecovery&&status==reader::ScriptAvailable&&!client.request.scripting&&
            transfer.response.media==native_https::Response::Html&&!transfer.response.content_policy){
             t.sourceLength=client.request.length;
             memcpy(t.source,page,t.sourceLength);
         }
-        if(status==reader::ScriptStopped)t.note("A script stopped. Showing available text.",true);
+        if(staticRecovery||status==reader::ScriptStopped)t.note("A script stopped. Showing available text.",true);
         else if(t.doc.limited)t.note("Page shortened at the reader limit.");
         else if(!t.doc.used)t.note("No readable text found.");
         else if(client.request.scripting)t.note(native_https::equal(contentURL,8,"https://")?
-            "HTTPS  /  Inline JavaScript ran once":"Local page  /  HTML, CSS and JavaScript");
+            "HTTPS  /  Inline JavaScript enabled for this page":"Local page  /  HTML, CSS and JavaScript");
         else t.note("HTTPS  /  Reader view");
     }
     if(&t==&tab()){
@@ -232,7 +241,7 @@ void navigate(const char* target,int index=-1){
         const char* html=reader::is(url,"about:lab")?examplePage:url+prefixLength;
         unsigned n=reader::len(html);
         native_copy(page,sizeof(page),html);
-        buildPage(url,n,true,true);
+        buildPage(url,n,true);
         return;
     }
     native_https::Url check;

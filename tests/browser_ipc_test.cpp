@@ -4,6 +4,21 @@
 #include "src/core/ipc.h"
 
 int main(){
+    ipc::Channel page{};
+    assert(!page.expired(0,true));
+    page.pageWorker=page.restrictedChild=true;
+    assert(page.canAllocate(4096,IPC_PAGE_HEAP_BYTES-4096));
+    assert(!page.canAllocate(4096,IPC_PAGE_HEAP_BYTES-4095));
+    assert(!page.canAllocate(IPC_PAGE_HEAP_BYTES+1,1));
+    assert(!page.expired(10000,false)&&page.expired(0,true));
+    page.progress(IPC_RECV,64,100);
+    page.progress(IPC_RECV,IPC_AGAIN,200);
+    page.progress(IPC_SEND,IPC_AGAIN,300);
+    assert(!page.expired(99+IPC_PAGE_TURN_MS,false)&&page.expired(100+IPC_PAGE_TURN_MS,false));
+    page.progress(IPC_SEND,64,400);
+    assert(!page.expired(10000,false));
+    page.closed[0]=true;
+    assert(page.expired(500,false));
     ipc::Channel pipe{};
     unsigned char data[IPC_MAX]={}, out[IPC_MAX]={};
     auto send=[&](bool child,unsigned n=sizeof(data)){

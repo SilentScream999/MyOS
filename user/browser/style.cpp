@@ -97,15 +97,53 @@ static void declaration(Values& values,const Token& key,const Token& arg)
         if(property==CSSPropertyMarginTop||property==CSSPropertyMargin)set(Margin,std::min(96,n));
     }
 }
-static void declarations(Values& result,const Token* p,const Token* end)
+// WebCore skips complete functions and nested blocks. In particular, a
+// semicolon inside an unsupported function cannot start a new declaration.
+static void declarations(Values& result,CSSParserTokenRange range)
 {
-    while(p<end){
-        auto stop=p;
-        while(stop<end&&stop->type()!=SemicolonToken)++stop;
-        auto next=[&]{while(p<stop&&white(*p))++p;return p==stop?nullptr:p++;};
-        auto key=next(),colon=next(),arg=next();
-        if(key&&colon&&arg&&colon->type()==ColonToken&&!next())declaration(result,*key,*arg);
-        p=stop+(stop<end);
+    while(!range.atEnd()){
+        auto start=range;
+        while(!range.atEnd()&&range.peek().type()!=SemicolonToken)
+            range.consumeComponentValue();
+        auto item=start.rangeUntil(range);
+        if(!range.atEnd())range.consume();
+        item.consumeWhitespace();
+        item.trimTrailingWhitespace();
+        auto& key=item.consumeIncludingWhitespace();
+        if(key.type()!=IdentToken||item.consumeIncludingWhitespace().type()!=ColonToken)continue;
+        Values parsed{};
+        auto& arg=item.consumeIncludingWhitespace();
+        declaration(parsed,key,arg);
+        if(!parsed.present)continue;
+        char name[64];
+        if(identifier(key,name)&&!strcmp(name,"padding")){
+            // Expand 1-4 pixel values to the two supported inline edges.
+            int edges[4]={parsed.value[PaddingStart]};
+            unsigned count=1;
+            while(count<4&&!item.atEnd()&&item.peek().type()!=DelimiterToken){
+                Values next{};
+                declaration(next,key,item.consumeIncludingWhitespace());
+                if(!next.present){count=0;break;}
+                edges[count++]=next.value[PaddingStart];
+            }
+            if(!count)continue;
+            parsed.value[PaddingStart]=edges[count==4?3:count>1?1:0];
+            parsed.value[PaddingEnd]=edges[count>1?1:0];
+        }
+        bool important=false;
+        if(!item.atEnd()){
+            auto& bang=item.consumeIncludingWhitespace();
+            if(bang.type()!=DelimiterToken||bang.delimiter()!='!'||
+               !identifier(item.consumeIncludingWhitespace(),name)||strcmp(name,"important")||!item.atEnd())continue;
+            important=true;
+        }
+        for(unsigned i=0;i<Count;++i){
+            unsigned bit=1u<<i;
+            if(!(parsed.present&bit)||(!important&&(result.important&bit)))continue;
+            result.present|=bit;
+            if(important)result.important|=bit;
+            result.value[i]=parsed.value[i];
+        }
     }
 }
 static bool selector(Rule& rule,const Token* p,const Token* end)
@@ -129,23 +167,16 @@ extern "C" void parse_stylesheet(Sheet* sheet,const char* css)
     auto tokens=CSSTokenizer::tryCreate(String::fromUTF8(css));
     if(!tokens)return;
     auto range=tokens->tokenRange();
-    auto p=range.begin(),end=range.end();
-    while(p<end&&sheet->count<std::size(sheet->rules)){
-        auto start=p;
-        while(p<end&&p->type()!=LeftBraceToken&&p->type()!=SemicolonToken)++p;
-        if(p==end)return;
-        auto open=p++;
-        if(open->type()==SemicolonToken)continue;
-        auto prop=p;
-        unsigned depth=1;
-        while(p<end&&depth){
-            if(p->type()==LeftBraceToken)++depth;
-            if(p->type()==RightBraceToken)--depth;
-            ++p;
-        }
-        if(depth)return;
+    while(!range.atEnd()&&sheet->count<std::size(sheet->rules)){
+        auto start=range.begin();
+        while(!range.atEnd()&&range.peek().type()!=LeftBraceToken&&range.peek().type()!=SemicolonToken)
+            range.consumeComponentValue();
+        if(range.atEnd())return;
+        auto open=range.begin();
+        if(open->type()==SemicolonToken){range.consume();continue;}
+        auto block=range.consumeBlock();
         Values values{};
-        declarations(values,prop,p-1);
+        declarations(values,block);
         while(start<open&&sheet->count<std::size(sheet->rules)){
             auto comma=start;
             while(comma<open&&comma->type()!=CommaToken)++comma;
@@ -164,5 +195,5 @@ extern "C" void parse_declarations(Values* values,const char* css)
     auto tokens=CSSTokenizer::tryCreate(String::fromUTF8(css));
     if(!tokens)return;
     auto range=tokens->tokenRange();
-    declarations(*values,range.begin(),range.end());
+    declarations(*values,range);
 }

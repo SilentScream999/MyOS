@@ -9,6 +9,7 @@ h1 { font-size: 30px; color: #422d83; }
 p { line-height: 27px; }
 .label { font-size: 14px; color: #6752be; margin-top: 24px; }
 #result { font-size: 24px; color: #007566; }
+.generated { color: #6141aa; font-size: 16px; }
 </style></head>
 <body><p class="label">WYZAR  /  BROWSER LAB</p>
 <h1>A page that builds itself</h1>
@@ -25,7 +26,8 @@ function renderSum() {
     result.textContent = numbers.join(" + ") + " = " + sum;
 }
 document.addEventListener("DOMContentLoaded", renderSum);
-document.getElementById("add").addEventListener("click", () => {
+const add = document.body.querySelector("#add");
+add.addEventListener("click", () => {
     numbers.push(numbers[numbers.length-1] + numbers[numbers.length-2]);
     Promise.resolve().then(renderSum);
     result.style.color = "#ab4064";
@@ -33,7 +35,7 @@ document.getElementById("add").addEventListener("click", () => {
 });
 const note = document.createElement("p");
 note.textContent = "The content process added this line after parsing the page.";
-note.setAttribute("style","color: #6141aa; font-size: 16px");
+note.classList.add("generated");
 document.body.appendChild(note);
 document.title = "Browser lab";
 </script></body></html>)HTML";

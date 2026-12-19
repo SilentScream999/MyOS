@@ -64,8 +64,15 @@ and the spawned child have access.
   child can use this once before receiving a document. Success returns
   zero and permanently limits the child to SEND, RECV and CLOSE on peer
   zero, USER_ALLOC, the monotonic clock, SLEEP and EXIT. Other syscall
-  requests return -1. Older kernels reject this operation. The content
-  process requires a successful restriction before accepting any bytes.
+  requests return -1. Older kernels reject this operation.
+- `IPC_RESTRICT_PAGE` (7) takes the same zero arguments. This one-way
+  alternative for the JavaScriptCore child also permits PRIVATE_VM in
+  its 32 MiB non-executable private range and SECURE_RANDOM GET for 1 to
+  256 bytes. USER_ALLOC is capped at 8 MiB including prior use. A successful
+  child receive arms a 3000 ms deadline, refreshed on another receive and
+  cleared on a successful send. The scheduler interrupts an overdue child
+  or one whose parent closed the channel or exited. Both profiles require
+  successful confinement before accepting any document bytes.
 - `IPC_SPAWN` (0) takes peer zero, a path and its byte count including the
   trailing NUL (2 to 256 bytes). It returns the child PID. Ordinary
   `SPAWN` leaves this channel absent.

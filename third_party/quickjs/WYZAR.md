@@ -1,4 +1,4 @@
-# QuickJS in the browser content process
+# QuickJS comparison profile for the browser content process
 
 Imported the interpreter and its support files from the
 [QuickJS 2026-06-04 release](https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz).

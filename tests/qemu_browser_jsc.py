@@ -13,18 +13,20 @@ import qemu_storage_smoke as smoke
 from qemu_browser_runtime import layout, symbols, OUT, ROOT
 
 
-def main(build):
+def main(build, sandbox=False):
     OUT.mkdir(parents=True, exist_ok=True)
     kernel = symbols(ROOT / 'wyzar')
-    for elf in (build / 'probe.elf', ROOT / 'build/browser/jsc/source-content.elf'):
+    fixture = build / ('sandbox.elf' if sandbox else 'probe.elf')
+    for elf in (fixture, ROOT / 'build/browser/jsc/source-content.elf'):
         undefined = subprocess.check_output(['nm', '-u', elf], text=True)
         headers = subprocess.check_output(['readelf', '-lW', elf], text=True, stderr=subprocess.PIPE)
         if undefined.strip() or re.search(r'^\s*(INTERP|DYNAMIC)\s', headers, re.M):
             raise AssertionError(f'Unexpected external dependencies in {elf}')
         names = symbols(elf)
-        if 'JSEvaluateScript' not in names or 'JS_Eval' in names:
+        expected = elf != fixture or not sandbox
+        if ('JSEvaluateScript' in names) != expected or 'JS_Eval' in names:
             raise AssertionError(f'Wrong script engine in {elf}')
-        if elf.name == 'probe.elf':
+        if elf == fixture:
             address = names['jsc_probe']
     assert address % 4096 == 0
     cr3_at, next_at, _ = layout()
@@ -34,7 +36,7 @@ def main(build):
         boot.mkdir(parents=True)
         shutil.copyfile(ROOT / 'wyzar', boot / 'wyzar')
         shutil.copyfile(ROOT / 'build/init.elf', boot / 'init.elf')
-        probe = build / 'probe.stripped'
+        probe = fixture if sandbox else build / 'probe.stripped'
         assert probe.stat().st_size <= 32 * 1024 * 1024
         replaced = False
         with tarfile.open(ROOT / 'initrd.tar') as src, tarfile.open(boot / 'initrd.tar', 'w',
@@ -99,6 +101,10 @@ def main(build):
                     print('JSC probe',*(hex(x) for x in state))
                     old = state
                 if state[0] == 1:
+                    if sandbox:
+                        assert state[2] == 130 and state[3] and state[4] == 1
+                        print('PASS: packaged JSC child, IPC, runaway script termination, memory limit and recovery')
+                        return
                     assert state[2:5] == (50, 84, 1)
                     print('PASS: Wyzar JavaScriptCore arithmetic, Promise, full GC, Intl, Unicode, exceptions, DOM click, timer, VM release and worker join')
                     return
@@ -114,4 +120,4 @@ def main(build):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), '--sandbox' in sys.argv)
