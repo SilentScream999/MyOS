@@ -1,0 +1,2 @@
+/* Separate the target WTF subset from JavaScriptCoreGTK's private ABI. */
+{ local: *; };

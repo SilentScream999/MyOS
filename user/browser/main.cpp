@@ -19,6 +19,7 @@ struct Tab {
     Entry history[historyLimit];
     int position,last;
     reader::Document doc;
+    reader::Session live;
     BrowserImage image;
     char status[192];
     bool error;
@@ -48,7 +49,12 @@ static Tab& tab(){return *order[selected];}
 static constinit Download transfer;
 static char page[512*1024+1],address[2049],pending[2049];
 static Tab* owner;
-static reader::Client client;
+static reader::Client client,events;
+static Tab* updating;
+void stopEvents(Tab& t){
+    if(updating==&t){events.close();updating=nullptr;}
+    client.retire(t.live);
+}
 static char contentURL[2049];
 static bool typography;
 static int historyTarget;
@@ -80,7 +86,7 @@ void scroll(int64_t y){
 void arrange(){
     layout.build(tab().doc,col(),[](int size,char c){
         return ui_font_glyph(ui_font_for_pixels(size),c<0?'?':c)->advance;
-    },typography?browser_shape:nullptr);
+    },typography?browser_shape:nullptr,reader_box_width);
     scroll(tab().current().scroll);
 }
 void restore(){
@@ -106,6 +112,7 @@ void cancel(){
 void closeTab(int i){
     if(count==1){done=true;return;}
     auto* old=order[i];
+    stopEvents(*old);
     browser_drop_image(&old->image);old->discardSource();
     if(old==owner)cancel();
     for(int j=i;j<count-1;++j)order[j]=order[j+1];
@@ -126,9 +133,9 @@ void commitURL(Tab& t,const char* target){
     t.discardSource();
     browser_drop_image(&t.image);
 }
-void buildPage(const char* url,unsigned size,bool scripts){
+void buildPage(const char* url,unsigned size,bool scripts,bool local=false){
     native_copy(contentURL,sizeof(contentURL),url);
-    if(client.start(size,scripts))transfer.note("Building document...");
+    if(client.start(size,scripts,local))transfer.note("Building document...");
     else {
         owner->note("Cannot start the browser content process.",true);
         owner=nullptr;restore();
@@ -151,8 +158,8 @@ void receivePage(){
     if(!client.peer)return;
     int status=client.tick(page);
     if(!status)return;
-    client.close();
     auto& t=*owner;owner=nullptr;
+    client.finish(t.live,status);
     if(status<0)t.note("The content process could not build this page.",true);
     else {
         commitURL(t,contentURL);
@@ -175,11 +182,40 @@ void receivePage(){
     }
     dirty=true;
 }
+// Live page work never borrows the HTTP buffer or the navigation client.
+// Only the selected tab starts new events. An in-flight reply stays bound
+// to its original tab even if focus changes.
+void pumpEvents(){
+    uint64_t now=native_monotonic_ms();
+    if(!updating){
+        auto& t=tab();
+        if(!t.live.peer||(!t.live.pending&&(!t.live.due||now<t.live.due)))return;
+        updating=&t;
+        if(!events.dispatch(t.live,now)){
+            stopEvents(t);
+            t.note("Unsupported page event.",true);dirty=true;
+            return;
+        }
+    }
+    int status=events.tick(nullptr);
+    if(!status)return;
+    auto& t=*updating;
+    updating=nullptr;
+    events.finish(t.live,status);
+    if(status<0)t.note("Page interaction stopped.",true);
+    else{
+        t.doc=events.result;
+        if(status==reader::ScriptStopped)t.note("Script limit or error. Showing the last page.",true);
+        if(&t==&tab())arrange();
+    }
+    dirty=true;
+}
 void navigate(const char* target,int index=-1){
     char url[2049];
     native_copy(url,sizeof(url),target);
     cancel();
     Tab& t=tab();
+    stopEvents(t);
     if(!url[0]){
         if(index>=0)t.position=index;
         else if(t.current().url[0])t.push("");
@@ -196,7 +232,7 @@ void navigate(const char* target,int index=-1){
         const char* html=reader::is(url,"about:lab")?examplePage:url+prefixLength;
         unsigned n=reader::len(html);
         native_copy(page,sizeof(page),html);
-        buildPage(url,n,true);
+        buildPage(url,n,true,true);
         return;
     }
     native_https::Url check;
@@ -259,7 +295,7 @@ void history(int offset){
 }
 void reload(){if(owner==&tab())cancel();else if(tab().current().url[0])history(0);}
 bool linkUrl(int id,char (&out)[2049]){
-    return id>0&&reader_resolve(tab().current().url,tab().doc.links+id,out);
+    return id>0&&(unsigned)id<=tab().doc.linkUsed&&reader_resolve(tab().current().url,tab().doc.links+id,out);
 }
 int cardY(){return top+visible()/2-48;}
 int pointed(int x,int y){
@@ -275,6 +311,11 @@ void activate(int id,bool newTab=false){
     if(id<=0)return;
     char url[2049];
     if(!tab().current().url[0])native_copy(url,sizeof(url),examples[id-1]);
+    else if(reader::action(id)){
+        auto& t=tab();
+        if(t.live.peer||updating==&t)t.live.pending=id-reader::ActionBase;
+        return;
+    }
     else if(!linkUrl(id,url)){tab().note("Only HTTPS links are available.",true);return;}
     if(newTab){
         addTab();
@@ -347,7 +388,7 @@ void content(){
             int y=dy+f.y-top;
             if(y+f.size+8<=0)continue;
             if(y>=visible())break;
-            raster_text(left()+f.x,y,f.size,tab().doc.body+f.start,f.count,f.color?f.color:f.color?f.color:f.color?f.color:f.link?blue:bodyInk);
+            raster_text(left()+f.x,y,f.size,tab().doc.body+f.start,f.count,f.color?f.color:f.link?blue:bodyInk);
         }
         remote=raster_draw(view.pixels+top*view.w);
         if(remote==RASTER_PENDING)return;
@@ -357,13 +398,13 @@ void content(){
         if(y+f.size+8<=top)continue;
         if(y>=view.h-bottom)break;
         const char* run=tab().doc.body+f.start;
-        if(typography&&!remote)browser_paint(view.pixels,view.w,view.h,x,y,f.size,run,f.count,f.link?blue:bodyInk);
+        if(typography&&!remote)browser_paint(view.pixels,view.w,view.h,x,y,f.size,run,f.count,f.color?f.color:f.link?blue:bodyInk);
         if(!typography){
             char text[256];unsigned n=0;
             for(unsigned j=0;j<f.count;++j)
                 if((run[j]&192)!=128)text[n++]=run[j]<0?'?':run[j];
             text[n]=0;
-            view.text(x,y,text,f.link?blue:bodyInk,view.w-12,f.size);
+            view.text(x,y,text,f.color?f.color:f.link?blue:bodyInk,view.w-12,f.size);
         }
         int baseline=typography?f.size:ui_font_for_pixels(f.size)->ascent;
         if(f.link)view.rect(x,y+baseline+3,f.width,hover==(int)f.link?2:1,hover==(int)f.link?blue:0xffc3b9ed);
@@ -418,7 +459,7 @@ void render(){
     view.rect(0,view.h-bottom,view.w,bottom,toolbar);
     char url[2049];
     const char* status=t.error?t.status:owner==&t?transfer.message:layout.limited?"Page shortened at the layout limit.":t.status;
-    if(hover>0&&!t.error)status=!t.current().url[0]?examples[hover-1]:linkUrl(hover,url)?url:"Unsupported link";
+    if(hover>0&&!t.error)status=!t.current().url[0]?examples[hover-1]:reader::action(hover)?"Click to interact":linkUrl(hover,url)?url:"Unsupported link";
     view.text(14,view.h-21,status,t.error?0xffffbfa8:muted,view.w-158,12);
     if(canRun()){
         view.rounded(view.w-154,view.h-24,146,22,6,0xff54437b);
@@ -535,12 +576,14 @@ extern "C" void _start(){
         browser_session_tick();
         if(transfer.pooled.stream)transfer.expire(native_monotonic_ms());
         receivePage();
+        pumpEvents();
         if(raster_tick())dirty=true;
         if(input.cursor.animate(view,win,frame,editing,dirty))dirty=true;
         if(dirty)render();
-        ++frame;native_call(35,owner?1:16);
+        ++frame;native_call(35,owner||updating?1:16);
     }
     client.close();
+    for(int i=0;i<count;++i)stopEvents(*order[i]);
     raster_close();
     browser_display_close();
     browser_session_shutdown();

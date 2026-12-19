@@ -1,8 +1,10 @@
 #include "user/browser/content.h"
 #include "user/browser/example.h"
+#include "user/browser/script.h"
 #include <cstdio>
 #include <cstring>
 #include <cassert>
+#include <initializer_list>
 static reader::Document doc;
 static reader::Layout layout;
 static void load(const char* html,int result=1,bool scripts=true){
@@ -12,6 +14,20 @@ static void load(const char* html,int result=1,bool scripts=true){
     assert(reader::validate(doc));
 }
 int main(){
+    reader::EventFrame frame{};
+    reader::PageEvent event{};
+    assert(reader::encodeEvent(frame,{17,605}));
+    assert(reader::decodeEvent(frame,event)&&event.target==17&&event.elapsed==605);
+    for(unsigned offset : {0u,2u,8u,19u,23u}){
+        auto malformed=frame;
+        malformed.bytes[offset]=0xff;
+        assert(!reader::decodeEvent(malformed,event));
+    }
+    assert(!reader::encodeEvent(frame,{8192,0}));
+    assert(reader::encodeEvent(frame,{0,60000}));
+    assert(reader::decodeEvent(frame,event)&&!event.target&&event.elapsed==60000);
+    frame.bytes[16]=1;
+    assert(!reader::decodeEvent(frame,event));
     load(examplePage,2);
     assert(!strcmp(doc.title,"Browser lab"));
     assert(strstr(doc.body,"3 + 5 + 8 + 13 + 21 = 50"));
@@ -21,6 +37,43 @@ int main(){
         found=true;assert(doc.runs[i].size==24);
     }
     assert(found);
+    unsigned target=0;
+    for(unsigned i=0;i<doc.num;++i)if(reader::action(doc.runs[i].link))
+        target=doc.runs[i].link-reader::ActionBase;
+    assert(target&&reader::listening()&&script_delay()==reader::Idle);
+    assert(reader::update(doc,{8192,0})==reader::Failed);
+    assert(reader::update(doc,{target,10})==reader::Scripted);
+    assert(strstr(doc.body,"34 = 84")&&script_delay()==650);
+    assert(reader::update(doc,{0,649})==reader::Scripted&&script_delay()==1);
+    assert(reader::update(doc,{0,1})==reader::Scripted&&script_delay()==reader::Idle);
+    found=false;
+    for(unsigned i=0;i<doc.num;++i)found|=doc.runs[i].format.color==0xff1a6596;
+    assert(found&&reader::validate(doc));
+    load("<p id=x></p><script>const x=document.querySelector('#x');"
+         "let t=setTimeout(()=>x.textContent='cancel',0);clearTimeout(t);"
+         "document.addEventListener('DOMContentLoaded',()=>{x.textContent='D';queueMicrotask(()=>x.textContent+='C')});"
+         "window.addEventListener('load',()=>{x.textContent+='L'});"
+         "setTimeout(()=>queueMicrotask(()=>x.textContent+='M'),20);</script>",2);
+    assert(!strcmp(doc.body,"DCL")&&script_delay()==20);
+    assert(reader::update(doc,{0,20})==reader::Scripted&&!strcmp(doc.body,"DCLM"));
+    assert(!reader::listening());
+    load("<script>setTimeout(()=>{while(true){}},0)</script>",2);
+    assert(reader::update(doc,{0,0})==reader::ScriptStopped);
+    load("<script>function spin(){queueMicrotask(spin)} spin()</script>",3);
+    load("<style>.right{width:50%;text-align:right}</style><p class='left\tright'>ab</p>");
+    layout.build(doc,401,[](int,char){return 10;},nullptr,reader_box_width);
+    assert(layout.count==1&&layout.pieces[0].x==181);
+    assert(reader_box_width(200,30,400,0,0)==170);
+    load("<div style='padding-left:30px;padding-right:20px;text-align:center'>ab</div>");
+    layout.build(doc,200,[](int,char){return 10;},nullptr,reader_box_width);
+    assert(layout.count==1&&layout.pieces[0].x==95);
+    assert(reader_box_width(200,15,0,10,20)==155);
+    assert(reader_has_class("X\\tY","X")==0);
+    assert(reader_has_class("X\tY","Y")&&!reader_has_class("X\tY","y"));
+    reader::Response bad{reader::Static,0,0,0,0,1,reader::Idle,{}};
+    assert(!bad.valid(doc));
+    bad.status=reader::Scripted;bad.delay=reader::Idle+1;
+    assert(!bad.valid(doc));
     load("<style>div {CoLoR:ReD} #who{font-size:22px} .b {font-size:10px;display:block;} "
          ".hide{display:none}</style><body><div><p class='a b' id=who>abc"
          "<span class=hide>BAD</span><span hidden>BAD</span></p></div></body>");
@@ -57,5 +110,6 @@ int main(){
     strcat(deep,"deep text<script>throw 1</script>");
     load(deep);
     assert(doc.limited&&!strcmp(doc.body,"deep text"));
-    puts("PASS: DOM mutation, script limits, CSS cascade, layout, IPC validation and link hit tests");
+    stop_scripts();
+    puts("PASS: events, timers, microtasks, DOM mutation, script limits, CSS cascade, layout, IPC validation and link hit tests");
 }

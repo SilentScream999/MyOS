@@ -51,7 +51,8 @@ A bare hostname defaults to HTTPS. Click a reader link to follow it.
 
 Open **Browser lab** or enter `about:lab` to try a local document without
 a network connection. The calculated sum, last paragraph and tab title
-come from JavaScript. For small local experiments the address field also
+come from JavaScript. Click **Add another number** to update the total
+from 50 to 84. The color changes again after a timer fires. For small local experiments the address field also
 accepts literal HTML after `data:text/html,` (2048 bytes total, no percent
 decoding). Only use code you trust. Page links can only navigate to HTTPS.
 
@@ -95,7 +96,7 @@ applications. Account sign-in is unsupported.
 
 ## Runtime and mappings
 
-Browser 0.9 requires package ABI 44 and a kernel supporting IPC_RESTRICT_SELF. Applications using IPC messages
+Browser 0.10 requires package ABI 44 and a kernel supporting IPC_RESTRICT_SELF. Applications using IPC messages
 should declare ABI 43 and those using surface handoff need ABI 44. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
@@ -228,11 +229,23 @@ peer and the caller's pages. A short receive leaves the message queued.
 Each HTML navigation starts a fresh `/share/system/webcontent.wiz`. The
 child enters the one-way IPC restriction before reading input. If the
 kernel rejects this operation the child exits. It accepts HTML and a
-scripting flag. It returns title, bounded text runs, links and styling.
+pair of flags for scripting and continued interaction. It returns a title,
+bounded text runs, links, styling and the next timer delay. Only the local
+page path can request continued interaction. An opted-in HTTPS page runs
+through load and its microtask checkpoints once, then its process exits.
 The UI checks counts, offsets, string termination, UTF-8 and style ranges
-before committing a response. It closes the channel after six seconds
-or cancellation. A closed channel discards late output. The UI polls
+before committing a response. Each request times out after six seconds.
+The UI closes the channel on cancellation, navigation or tab closure. A closed channel discards late output. The UI polls
 for exit separately. Timeout does not forcibly terminate a wedged worker.
+
+A live tab keeps its child and DOM. The UI dispatches clicks and due timers
+to the selected tab, with one outstanding event request across tabs and one
+pending click per tab. A reply belongs to its original tab even if focus
+changes. Hidden tabs defer timer delivery until selected again. The child
+sleeps 16 ms between empty input polls. It sends a new validated snapshot
+for each event, and the UI recomputes line breaks and link hit targets.
+Events use a 24-byte WebKit IPC frame with a private message schema and no
+attachments. The HTML load and snapshot protocols remain Wyzar-specific.
 
 The browser lazily launches /share/system/webpaint.wiz for visible page
 text. The UI sends a viewport and up to 64 KiB of positioned text runs
@@ -295,13 +308,14 @@ fails the page falls back to the system atlas. A private 8 MiB heap supplies
 the parser, font and decoder workspaces. Decoded pixels use separate mappings.
 
 The long-term target is [WPE WebKit](https://wpewebkit.org/about/architecture.html).
-Browser 0.9 compiles 44 translation units from WPE WebKit 2.54.5.
-`make webkit` builds the static subset and the two adapter objects. The
-reader uses WebCore HTML and CSS tokenization and WTF URL parsing.
+Browser 0.10 builds 47 WPE WebKit 2.54.5 source units in the reader library
+and two more for WebKit IPC. The reader uses WebCore HTML and CSS
+tokenization, SpaceSplitString class matching, LayoutUnit, BoxGeometry and
+LayoutRect for horizontal padding, width calculation and clipping, and WTF URL parsing.
 The content process, document tree, layout and bindings are Wyzar code.
 Upstream HTMLTreeBuilder still needs the generated style and DOM sources.
-WebKit WebProcess needs generated IPC bindings, WebPage and a native
-implementation of IPC::Attachment for transferring handles. The full
+The full WebKit WebProcess still needs generated IPC bindings, WebPage,
+a platform connection and a native implementation of handle transfer. The full
 JavaScriptCore VM, WebCore layout engine and WPE API remain unported.
 
 Run `make webkit-vm` to compile an additional translation unit,
@@ -310,6 +324,44 @@ definitions. This checks compilation and the resulting VM symbols only.
 Linking and running it still requires the garbage collector, builtins,
 low-level interpreter and other runtime objects. The browser currently
 executes scripts with QuickJS.
+
+### Runtime build and upstream comparison
+
+These optional targets keep the development tools separate from the USB image.
+
+* `make webkit-jsc-adapter` compiles the JavaScriptCore C API adapter with
+  guest flags. It has the same DOM and event interface as the QuickJS adapter.
+* `make webkit-runtime WK_SOURCE=/path/to/wpewebkit-2.54.5/Source` uses
+  a local [release](../third_party/webkit/WYZAR.md), Ruby 3, Python, Perl,
+  tar and ld.lld. Use a Linux filesystem for the source and temporary files.
+  Set `RUBY=ruby3.0` or `WK_JOBS=2` to select a Ruby executable or reduce
+  peak memory. A temporary include tree combines release headers and port
+  changes. The build generates bytecodes, reads settings and offsets from
+  target objects, and emits C-loop interpreter code. It combines 29 units,
+  including the JS API, heap, interpreter, VM, parser and WebCore EventLoop,
+  into `build/browser/jsc/runtime.o`. The adjacent `unresolved.txt` lists
+  external symbols before linking other libraries. This relocatable object
+  cannot run on its own. Rebuild it when target flags or headers change.
+* After this build, `make webkit-jsc-link` attempts to link the restricted
+  content process against JavaScriptCore in place of QuickJS. This
+  development target still lacks the platform run loop, VM thread context,
+  interpreter slow paths, ICU services and many JS runtime objects. Adding
+  VM entry points makes more call paths reachable during section garbage
+  collection, so symbol counts alone cannot measure completion. Inspect
+  `build/browser/jsc/link.log` for the full linker diagnostics. The target
+  leaves the working executable and browser image untouched.
+* `make test-browser-jsc` runs the document suite on Linux via the
+  JavaScriptCoreGTK 4.1 shared library with JIT disabled. Use
+  `WEBKIT_HOST_LIBS` for a nonstandard library path. The test requires
+  Clang, lld and timeout. A version script isolates the target WTF symbols.
+  This harness runs trusted fixtures only. It lacks guest process isolation
+  and QuickJS memory accounting.
+* `make test-browser-upstream` uses Linux WebKitGTK 4.1, GTK 3 and an
+  available display (or xvfb-run) to run Browser Lab in an offscreen web
+  view. The upstream WebProcess must lay out the document, handle the click,
+  execute the Promise and timer, and return the expected text and color.
+  This compares against the host engine, which may differ in version from
+  the pinned WPE sources. No host library is packaged for WyzarOS.
 
 ### Content process limits
 
@@ -322,18 +374,23 @@ executes scripts with QuickJS.
   resolves property names and keywords with its generated lookup tables. The UI
   lays out styled text with wrapping and link hit testing. The cascade
   accepts single tag, class or ID selectors, comma lists and inline
-  declarations. It handles display, text color, pixel font size, width,
+  declarations. It handles display, text color, pixel font size, width in
+  pixels or percentages, horizontal padding,
   line height, alignment, whitespace and limited spacing. The limits are
   192 rules, 32 KiB per style block and 4 KiB per inline declaration.
   Flex, grid, positioned boxes and full selector matching remain open.
 * [QuickJS](../third_party/quickjs/WYZAR.md) evaluates up to 16 classic
   inline scripts after parsing, each up to 32 KiB. The context uses a
   2 MiB runtime limit, a 48 KiB stack budget, a 1024-call binding limit
-  and an interrupt hook checking fuel and a 350 ms deadline. It has no
-  asynchronous browser event loop. It supports document title and body,
+  per turn and an interrupt hook checking fuel and a 350 ms deadline.
+  It supports document title and body,
   getElementById, simple querySelector, createElement, textContent, selected
-  style setters and appendChild for fresh elements. Only the final text
-  and style runs persist. Scripts cannot handle later clicks or scrolls.
+  style setters and appendChild for fresh elements. The bounded event loop
+  supports DOMContentLoaded, load, element clicks, Promise jobs, queueMicrotask,
+  setTimeout and clearTimeout. It limits a document to 256 follow-up turns,
+  32 timers and a 60-second maximum delay. Each QuickJS checkpoint runs
+  at most 64 jobs. Event bubbling, automatic subresource loading, animation
+  frames and scroll events remain open.
 * `make test-browser-content` checks the tree, interpreter, script errors
   and loops, layout and rejected IPC output. The QEMU tests check colors
   of script-generated text, one-shot HTTPS execution, CSP suppression,
@@ -363,5 +420,5 @@ A header check does not establish runtime compatibility.
 | Rendering | Connect the software backend to a WebKit view, implement buffer exchange and extend GL dispatch and keyboard layout support as needed. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
-A full WPE build, JavaScriptCore execution, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
+A full WPE build, guest JavaScriptCore execution, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
 would not test the native OS port.

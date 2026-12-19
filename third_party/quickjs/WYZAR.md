@@ -10,7 +10,8 @@ The Wyzar build disables CONFIG_ATOMICS in quickjs.c. It retains stack checks.
 [content.mk](../../user/browser/content.mk) links the core, number conversion,
 Unicode and regular expression support without QuickJS's libc module or CLI.
 [script.c](../../user/browser/script.c) creates a fresh context with base
-objects, evaluation, JSON and a small document binding for each scripted page.
+objects, evaluation, JSON, Map/Set, Promise and a small document binding
+for each scripted page. Local documents can retain this context across events.
 It also supplies Clang's unsigned 128-bit division helper. The math functions
 use the existing musl 1.2.5 port, including additional unmodified math files
 from the [same archive](https://musl.libc.org/releases/musl-1.2.5.tar.gz).

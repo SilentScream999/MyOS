@@ -5,7 +5,10 @@ namespace reader {
 // Only one navigation owns the input buffer. Drain and reap cancelled
 // workers separately, without accepting a message on a later navigation.
 struct Client {
-    uint32_t peer,retired[8];
+    uint32_t peer;
+    static inline uint32_t retired[24];
+    EventFrame event;
+    bool updating;
     Request request;
     Response reply;
     Document result;
@@ -17,20 +20,43 @@ struct Client {
             if(pid&&native_platform_call(212,pid,(uintptr_t)&status,0)!=0)pid=0;
         }
     }
+    void retire(Session& session){
+        if(session.peer){
+            browser_ipc(session.peer,IPC_CLOSE,nullptr,0);
+            for(auto& pid:retired)if(!pid){pid=session.peer;break;}
+        }
+        session={};
+    }
     void close(){
         if(!peer)return;
-        browser_ipc(peer,IPC_CLOSE,nullptr,0);
-        for(auto& pid:retired)if(!pid){pid=peer;break;}
+        Session session{peer};
+        retire(session);
         peer=0;
     }
-    bool start(unsigned length,bool scripts){
+    bool dispatch(Session& session,uint64_t now){
+        uint64_t elapsed=now-session.last;
+        if(!encodeEvent(event,{session.pending,(unsigned)(elapsed>60000?60000:elapsed)}))return false;
+        peer=session.peer;session.peer=0;
+        session.pending=0;
+        updating=true;request={0,1,1};reply={};result.clear();
+        stage=offset=0;deadline=now+6000;
+        return true;
+    }
+    void finish(Session& session,int status){
+        if(status==Scripted&&reply.live){
+            session.schedule(peer,reply.delay,native_monotonic_ms());
+            peer=0;
+        }else {close();session={};}
+    }
+    bool start(unsigned length,bool scripts,bool interactive){
+        updating=false;
         close();reap();
-        bool slot=false;
-        for(auto pid:retired)if(!pid)slot=true;
-        if(!slot||length>512*1024)return false;
+        unsigned slots=0;
+        for(auto pid:retired)if(!pid)++slots;
+        if(slots<7||length>512*1024)return false;
         auto pid=browser_spawn("/share/system/webcontent.wiz");
         if(pid<=0)return false;
-        peer=pid;request={length,scripts};reply={};result.clear();
+        peer=pid;request={length,scripts,interactive};reply={};result.clear();
         stage=offset=0;deadline=native_monotonic_ms()+6000;
         return true;
     }
@@ -40,7 +66,10 @@ struct Client {
         for(unsigned steps=0;steps<16;++steps){
             void* data;unsigned n;
             switch(stage){
-            case 0:data=&request;n=sizeof(request);break;
+            case 0:
+                if(updating){data=&event;n=sizeof(event);}
+                else {data=&request;n=sizeof(request);}
+                break;
             case 1:data=page;n=request.length;break;
             case 2:data=&reply;n=sizeof(reply);break;
             case 3:data=result.runs;n=reply.runs*sizeof(Document::Run);break;
@@ -65,7 +94,8 @@ struct Client {
                 offset+=size;
                 if(offset<n)continue;
             }
-            if(stage==2&&!reply.valid(result))return -1;
+            if(stage==2&&(!reply.valid(result)||(reply.live&&!request.interactive)||
+                (updating&&reply.status!=Scripted&&reply.status!=ScriptStopped)))return -1;
             offset=0;++stage;
         }
         return 0;

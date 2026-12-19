@@ -1,12 +1,41 @@
 // WyzarOS reader adapter for WebCore's streaming HTML tokenizer.
 #include "config.h"
 #include "HTMLTokenizer.h"
+#include "WebCore/dom/SpaceSplitString.h"
+#include <WebCore/LayoutBoxGeometry.h>
 #include <wtf/URL.h>
 #include "user/tls/http.h"
 #include <wtf/text/CString.h>
 #include "user/browser/tokens.h"
 
 using namespace WebCore;
+
+extern "C" int reader_has_class(const char* tokens, const char* value)
+{
+    if (!tokens || !value || !*value)
+        return 0;
+    // The tokenizer and selectors use UTF-8. Compare bytes case-sensitively
+    // and let WebCore handle HTML's ASCII whitespace separators.
+    return SpaceSplitString::spaceSplitStringContainsValue(
+        StringView(std::span(reinterpret_cast<const Latin1Character*>(tokens), strlen(tokens))),
+        StringView(std::span(reinterpret_cast<const Latin1Character*>(value), strlen(value))),
+        SpaceSplitString::ShouldFoldCase::No);
+}
+
+extern "C" int reader_box_width(int column, int margin, int width, int start, int end)
+{
+    Layout::BoxGeometry geometry;
+    geometry.setTopLeft({ });
+    geometry.setBorder({ });
+    geometry.setHorizontalMargin({ LayoutUnit(margin), LayoutUnit() });
+    geometry.setPadding({ { LayoutUnit(start), LayoutUnit(end) }, { } });
+    auto available = std::max(1, column - geometry.horizontalMarginBorderAndPadding().round());
+    auto extent = width < 0 ? LayoutUnit(column * (-width / 10000.0)) : LayoutUnit(width ? width : available);
+    geometry.setContentBoxSize({ extent, LayoutUnit(1) });
+    LayoutRect content = geometry.contentBox();
+    content.intersect(LayoutRect(start, 0, available, 1));
+    return std::max(1, content.width().round());
+}
 
 HTMLParserOptions::HTMLParserOptions()
     : scriptingFlag(false), usePreHTML5ParserQuirks(false), enhancedSelect(false),

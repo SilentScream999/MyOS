@@ -9,7 +9,8 @@ inline bool is(const char* a,const char* b){return native_https::equal(a,len(a),
 // Pointer-free style passed from the content process to line layout.
 struct Format {
     unsigned color;
-    unsigned short inset,width;
+    unsigned short inset,paddingStart,paddingEnd;
+    short width;
     unsigned char align,leading;
     bool operator==(const Format&) const = default;
 };
@@ -145,7 +146,8 @@ struct Layout {
     int height;
     bool limited;
     using Shape=int (*)(int,const char*,unsigned,int*);
-    template<class Advance> void build(const Document& d,int width,Advance advance,Shape shape=nullptr){
+    using BoxWidth=int (*)(int,int,int,int,int);
+    template<class Advance> void build(const Document& d,int width,Advance advance,Shape shape=nullptr,BoxWidth measure=nullptr){
         int x=0,y=0,row=0;
         count=0;limited=false;
         unsigned first=0;
@@ -160,9 +162,13 @@ struct Layout {
             const auto& r=d.runs[i];
             if(r.gap&&row)flush(r.gap);
             if(!row){
-                inset=r.format.inset<width/2?r.format.inset:width/2;
-                available=width-inset;
-                if(r.format.width&&r.format.width<available)available=r.format.width;
+                int margin=r.format.inset<width/2?r.format.inset:width/2;
+                int start=r.format.paddingStart<width/2-margin?r.format.paddingStart:width/2-margin;
+                int end=r.format.paddingEnd<width/2?r.format.paddingEnd:width/2;
+                inset=margin+start;
+                available=width-inset-end;
+                if(measure)available=measure(width,margin,r.format.width,start,end);
+                else if(r.format.width>0&&r.format.width<available)available=r.format.width;
                 alignment=r.format.align;
             }
             const unsigned end=r.start+r.count;

@@ -110,6 +110,32 @@ def main():
         else:
             raise AssertionError('Content process, DOM, CSS or JavaScript failed')
         print('PASS: restricted child rendered both scripted DOM updates', flush=True)
+        click(q, 220, 426)
+        for _ in range(20):
+            time.sleep(.25)
+            result = shot(q, 'lab-event')
+            # Only the timer sets this color. Check the newly added digits
+            # beyond the original run as well, which require the Promise job.
+            extension = b''.join(result[(1280*y+444)*3:(1280*y+500)*3] for y in range(378,410))
+            if extension.count(bytes.fromhex('1a6596')) > 8:
+                break
+        else:
+            raise AssertionError('Click, Promise or timer did not update the existing document')
+        key(q, 'ctrl-t')
+        key(q, 'ctrl-w')
+        time.sleep(.3)
+        if shot(q, 'lab-resume').count(bytes.fromhex('1a6596')) < 40:
+            raise AssertionError('Switching tabs lost the live document')
+        click(q, 220, 426)
+        for _ in range(20):
+            time.sleep(.25)
+            again = shot(q, 'lab-repeat')
+            extension = b''.join(again[(1280*y+506)*3:(1280*y+580)*3] for y in range(378,410))
+            if extension.count(bytes.fromhex('1a6596')) > 8:
+                break
+        else:
+            raise AssertionError('Returning to the tab lost the content process')
+        print('PASS: live click, Promise, timer repaint and interaction after tab switch', flush=True)
         if '--public' in sys.argv:
             visit(q, 'example.org')
             for _ in range(20):

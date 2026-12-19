@@ -1,6 +1,7 @@
 #include "content.h"
 #include "script.h"
 #include "style.h"
+#include "bindings.h"
 extern "C" {
 #include <string.h>
 }
@@ -11,7 +12,7 @@ using namespace style;
 struct Node {
     const char *tag,*data,*id,*classes,*css,*type,*href,*alt;
     unsigned parent,first,last,next;
-    bool hidden,external;
+    bool hidden,external,click;
 };
 constexpr unsigned MaxNodes=8192,MaxDepth=48;
 static Node nodes[MaxNodes];
@@ -21,7 +22,7 @@ static bool stopped,blockScripts,scripted;
 static unsigned body;
 static Sheet sheet;
 static char newTitle[128];
-static bool hasTitle;
+static bool hasTitle,hasListeners;
 
 const char* save(const char* text,unsigned n){
     if(!text)return nullptr;
@@ -57,7 +58,7 @@ bool oneOf(const char* tag,const char* list){
 bool match(const Node& n,const char* q){
     if(!n.tag||!*q)return false;
     if(*q=='#')return n.id&&!strcmp(n.id,q+1);
-    if(*q=='.')return n.classes&&oneOf(q+1,n.classes);
+    if(*q=='.')return n.classes&&reader_has_class(n.classes,q+1);
     return is(n.tag,q);
 }
 unsigned depth(unsigned i){
@@ -172,10 +173,13 @@ void emit(unsigned i,Document& out){
     if(a[Width])out.format.width=a[Width];
     if(a[Leading])out.format.leading=a[Leading];
     if(a[Inset])out.format.inset+=a[Inset];
+    out.format.paddingStart+=a[PaddingStart];
+    out.format.paddingEnd+=a[PaddingEnd];
     if(v.present&(1<<Align))out.format.align=a[Align];
     if(is(n.tag,"pre"))out.pre=true;
     if(v.present&(1<<Space))out.pre=a[Space];
     if(is(n.tag,"a")||is(n.tag,"img"))out.tag(n.tag,n.href,n.alt,false);
+    if(n.click)out.link=ActionBase+i;
     if(is(n.tag,"li"))out.text("- ",2);
     for(unsigned j=n.first;j&&!out.limited;j=nodes[j].next)emit(j,out);
     if(is(n.tag,"td")||is(n.tag,"th"))out.space=true;
@@ -188,7 +192,7 @@ extern "C" int document_op(int op,int id,const char* value,const char** result){
     if(++work>1024||stopped||id<0||(unsigned)id>allocated)return -1;
     if(op==DOM_FIND)return is(value,"body")?body:find(1,value);
     if(op==DOM_CREATE){
-        if(!oneOf(value,"p div span h1 h2 h3 ul ol li section article pre strong em br"))return -1;
+        if(!oneOf(value,"p div span h1 h2 h3 ul ol li section article pre strong em br button"))return -1;
         return make(value,0);
     }
     if(!id){
@@ -202,6 +206,7 @@ extern "C" int document_op(int op,int id,const char* value,const char** result){
     }
     auto& n=nodes[id];
     if(!n.tag||id==1)return -1;
+    if(op==DOM_LISTEN){hasListeners=n.click=true;return 0;}
     if(op==DOM_TAG){*result=n.tag;return 0;}
     if(op==DOM_READ){*result=contents(id);return *result?0:-1;}
     if(op==DOM_STYLE){n.css=save(value);return 0;}
@@ -227,9 +232,29 @@ extern "C" int document_op(int op,int id,const char* value,const char** result){
     return -1;
 }
 
-// The content child is single-use. Host tests also call this for successive pages.
 namespace reader {
+bool listening(){return hasListeners||script_delay()!=Idle;}
+static void snapshot(Document& out){
+    out.clear();
+    sheet.count=0;
+    for(unsigned i=2;i<=allocated;++i)
+        if(nodes[i].tag&&is(nodes[i].tag,"style")&&!inert(i))parse_stylesheet(&sheet,contents(i));
+    auto title=hasTitle?newTitle:contents(find(1,"title"));
+    if(title){out.inTitle=true;out.text(title,len(title));out.inTitle=false;}
+    emit(1,out);
+    out.limited|=stopped;
+}
+int update(Document& out,PageEvent event){
+    if(!scripted||event.target>allocated||(event.target&&!nodes[event.target].click)||
+       event.elapsed>60000)return Failed;
+    work=0;
+    bool ok=dispatch_script(event.target,event.elapsed);
+    snapshot(out);
+    if(!ok||stopped){stop_scripts();scripted=false;return ScriptStopped;}
+    return Scripted;
+}
 int construct(Document& out,const char* html,unsigned length,bool allowScripts){
+    stop_scripts();hasListeners=false;
     allocated=used=work=sheet.count=0;stopped=hasTitle=blockScripts=scripted=false;
     out.clear();
     body=0;
@@ -271,12 +296,8 @@ int construct(Document& out,const char* html,unsigned length,bool allowScripts){
     }
     scripted=allowScripts&&count;
     bool success=!stopped&&(!scripted||run_scripts(scripts,count));
-    for(unsigned i=2;i<=allocated;++i)
-        if(nodes[i].tag&&is(nodes[i].tag,"style")&&!inert(i))parse_stylesheet(&sheet,contents(i));
-    auto title=hasTitle?newTitle:contents(find(1,"title"));
-    if(title){out.inTitle=true;out.text(title,len(title));out.inTitle=false;}
-    emit(1,out);
-    out.limited|=stopped;
-    return !success?ScriptStopped:scripted?Scripted:count?ScriptAvailable:Static;
+    snapshot(out);
+    if(!success||stopped){stop_scripts();scripted=false;return ScriptStopped;}
+    return scripted?Scripted:count?ScriptAvailable:Static;
 }
 }

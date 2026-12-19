@@ -16,7 +16,7 @@ WK_FLAGS = $(filter-out -ffreestanding,$(PORT_FLAGS)) -std=c++23 -nostdinc++ \
 	-DSIMDUTF_IMPLEMENTATION_WESTMERE=0 -DU_STATIC_IMPLEMENTATION \
 	-include user/browser/cxx_config.h -include $(WK_ROOT)/JavaScriptCore/runtime/JSExportMacros.h \
 	-Ithird_party/icu/source/common -I$(WK_ROOT) $(addprefix -I$(WK_ROOT)/,$(WK_INCLUDES)) -MMD -MP
-WK_DIRS := WebCore/css/parser Derived WTF/wtf WTF/wtf/text WTF/wtf/unicode WebCore/html/parser \
+WK_DIRS := WebCore/layout/layouttree WebCore/dom WebCore/css/parser Derived WTF/wtf WTF/wtf/text WTF/wtf/unicode WebCore/html/parser \
 	WebCore/platform/text WebCore/platform/graphics JavaScriptCore/yarr JavaScriptCore/parser WebKit/Shared
 WK_SRC := $(foreach dir,$(WK_DIRS),$(wildcard $(WK_ROOT)/$(dir)/*.cpp))
 WK_OBJ := $(patsubst $(WK_ROOT)/%.cpp,build/browser/wk/%.o,$(WK_SRC))

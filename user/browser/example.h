@@ -16,10 +16,21 @@ p { line-height: 27px; }
 updates the document and adds a new paragraph. Resize the window to see the text reflow.</p>
 <p class="label">CALCULATED IN THIS TAB</p>
 <p id="result"></p>
+<p><button id="add" style="color:#3453bf">Add another number</button></p>
 <script>
 const numbers = [3, 5, 8, 13, 21];
-const sum = numbers.reduce((a, b) => a + b, 0);
-document.getElementById("result").textContent = numbers.join(" + ") + " = " + sum;
+const result = document.getElementById("result");
+function renderSum() {
+    const sum = numbers.reduce((a, b) => a + b, 0);
+    result.textContent = numbers.join(" + ") + " = " + sum;
+}
+document.addEventListener("DOMContentLoaded", renderSum);
+document.getElementById("add").addEventListener("click", () => {
+    numbers.push(numbers[numbers.length-1] + numbers[numbers.length-2]);
+    Promise.resolve().then(renderSum);
+    result.style.color = "#ab4064";
+    setTimeout(() => { result.style.color = "#1a6596"; }, 650);
+});
 const note = document.createElement("p");
 note.textContent = "The content process added this line after parsing the page.";
 note.setAttribute("style","color: #6141aa; font-size: 16px");

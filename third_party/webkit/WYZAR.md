@@ -60,6 +60,17 @@ The separate [VM build](../../user/browser/jsc.mk) uses the same release's
 JavaScriptCore/runtime/VM.cpp and its header dependencies. Forwarding
 headers in Derived/JavaScriptCore mirror the upstream include layout.
 The VM object stays outside the reader archive and guest image.
+The optional webkit-runtime target compiles additional files directly from
+the full release. See [the runtime instructions](../../docs/BROWSER.md#runtime-build-and-upstream-comparison)
+for generation steps, host comparison tests and guest link status.
+
+The guest also compiles WebCore SpaceSplitString, BoxGeometry and LayoutRect. WebKit's
+IPC Encoder and Decoder are adapted to the native data-only channel.
+MessageNames.h defines private click and timer messages. The port omits
+testing wrappers and logging, rejects flags and synchronous messages, and
+carries no handles. This subset cannot speak to a stock WebKit WebProcess.
+The JavaScriptCore C API headers also support the optional host tests
+and the target adapter compile check.
 
 ## Generated data
 
