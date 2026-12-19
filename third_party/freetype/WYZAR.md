@@ -10,3 +10,6 @@ All rights reserved.
 The build selects the modules and options under `user/browser/platform`.
 It uses memory faces, the bundled zlib and the TrueType and SFNT modules.
 See `user/browser/engine.mk` for the translation units.
+
+The development WebCore guest also links the upstream synthesis module
+(ftsynth.c and ftsynth.h) for Cairo's synthetic bold face.

@@ -20,6 +20,7 @@
 #include <time.h>
 
 using namespace WebCore;
+extern "C" double roundeven(double) noexcept;
 
 // Parse all path data in the fixture. Stroke the wave mark from the masthead
 // on an isolated surface, independently of document layout and CSS painting.
@@ -165,6 +166,18 @@ extern "C" unsigned webcore_measure(double scale, double* measured)
     volatile float x = -2.5f;
     if (roundf(x) != -3 || lroundf(x) != -3 || fmodf(x, 2) != -0.5f || nextafterf(x, 0) != -0x1.3ffffep+1f)
         return 0x20c;
+    if (truncf(x) != -2 || remainderf(x, 2) != -.5f || fabsf(logf(-x) - .91629073f) > .000001f)
+        return 0x20e;
+    volatile double halfway = x;
+    if (roundeven(halfway) != -2 || roundeven(-halfway+1) != 4 || !signbit(roundeven(halfway+2)))
+        return 0x210;
+    struct tm leap { };
+    leap.tm_year = 100;
+    leap.tm_mon = 2;
+    leap.tm_mday = 0;
+    if (timegm(&leap) != 951782400 || leap.tm_mon != 1 || leap.tm_mday != 29 || leap.tm_yday != 59
+        || mktime(&leap) != 951782400 || leap.tm_isdst)
+        return 0x20f;
     time_t epoch = 0;
     auto* utc = localtime(&epoch);
     if (!utc || utc->tm_year != 70 || utc->tm_mon != 0 || utc->tm_mday != 1 || utc->tm_hour != 0)

@@ -13,12 +13,63 @@ import qemu_storage_smoke as smoke
 from qemu_browser_runtime import layout, symbols, OUT, ROOT
 
 
-def main(build, sandbox=False, webcore=False, document=False):
+def read_frame(read, cr3, address, size):
+    """Read a page-aligned guest surface through the task's page tables."""
+    base = 0xffff800000000000
+    mask = 0x000ffffffffff000
+    cache = {}
+    runs = []
+    assert not address % 4096 and size > 0
+    for page in range(address, address + size, 4096):
+        table = cr3
+        for shift in (39, 30, 21, 12):
+            if table not in cache:
+                cache[table] = struct.unpack('<512Q', read(base + table, 4096))
+            entry = cache[table][(page >> shift) & 511]
+            assert entry & 1 and (shift == 12 or not entry & 128)
+            table = entry & mask
+        if runs and runs[-1][0] + runs[-1][1] == table:
+            runs[-1][1] += 4096
+        else:
+            runs.append([table, 4096])
+    return b''.join(read(base + start, length) for start, length in runs)[:size]
+
+
+def save_frame(data, name):
+    from run_explorer_tests import save_png
+    assert len(data) == 1200 * 800 * 4
+    rgb = bytearray(1200 * 800 * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = data[2::4], data[1::4], data[0::4]
+    assert data.count(bytes.fromhex('5079ffff')) > 800
+    assert data.count(bytes.fromhex('3d3c13ff')) > 100
+    # A painted illustration alone cannot satisfy the page check. Look for
+    # dark glyphs in the headline, three article columns and both footers.
+    for left, top, width, height in [(55, 185, 385, 155), (55, 553, 340, 110),
+                                     (440, 553, 320, 110), (805, 553, 330, 110),
+                                     (50, 685, 225, 70), (925, 685, 225, 70)]:
+        dark = sum(rgb[3*(1200*y+x)+1] < 165 for y in range(top, top+height)
+                   for x in range(left, left+width))
+        assert dark > 50, (left, top, dark)
+    with tempfile.TemporaryDirectory() as directory:
+        ppm = Path(directory) / 'frame.ppm'
+        ppm.write_bytes(b'P6\n1200 800\n255\n' + rgb)
+        save_png(ppm, OUT / name)
+
+
+def main(build, sandbox=False, webcore=False, document=False, preview=False):
     OUT.mkdir(parents=True, exist_ok=True)
     kernel = symbols(ROOT / 'wyzar')
     fixture = build / ('document.elf' if document else 'sandbox.elf' if sandbox else 'probe.elf')
-    if sum((sandbox, webcore, document)) > 1:
+    if sum((sandbox, webcore, document, preview)) > 1:
         raise ValueError('Select only one guest fixture')
+    if preview:
+        fixture = build / 'preview.elf'
+        listing = subprocess.check_output(['nm', '-C', fixture], text=True)
+        for symbol in ('WebCore::HTMLTokenizer::', 'WebCore::CSSTokenizer::',
+                       'WebCore::SVGPathParser::parse(', 'WebCore::FontPlatformData::',
+                       'hb_shape', 'FT_New_Memory_Face', 'cairo_show_glyphs'):
+            if symbol not in listing:
+                raise AssertionError(f'Missing guest preview component: {symbol}')
     if document:
         listing = subprocess.check_output(['nm', '-C', fixture], text=True)
         for symbol in ('wyzar_render_document', 'WebCore::DocumentWriter::begin(',
@@ -36,7 +87,7 @@ def main(build, sandbox=False, webcore=False, document=False):
             if symbol not in listing:
                 raise AssertionError(f'Missing upstream code in guest fixture: {symbol}')
     companion = build / 'child.elf' if webcore else ROOT / 'build/browser/jsc/source-content.elf'
-    for elf in ((fixture,) if document else (fixture, companion)):
+    for elf in ((fixture,) if document or preview else (fixture, companion)):
         undefined = subprocess.check_output(['nm', '-u', elf], text=True)
         headers = subprocess.check_output(['readelf', '-lW', elf], text=True, stderr=subprocess.PIPE)
         if undefined.strip() or re.search(r'^\s*(INTERP|DYNAMIC)\s', headers, re.M):
@@ -116,7 +167,7 @@ def main(build, sandbox=False, webcore=False, document=False):
             else:
                 raise AssertionError('Initial task disappeared')
             base = 0xffff800000000000
-            table = number(task+cr3_at)&~4095
+            cr3 = table = number(task+cr3_at)&~4095
             for shift in (39,30,21,12):
                 entry = number(base+table+((address>>shift)&511)*8)
                 assert entry&1
@@ -133,7 +184,13 @@ def main(build, sandbox=False, webcore=False, document=False):
                         print('PASS: packaged JSC child, IPC, runaway script termination, memory limit and recovery')
                         return
                     assert state[2:5] == (50, 84, 1)
+                    if preview:
+                        assert 'preview_frame' in names
+                        save_frame(read_frame(read, cr3, names['preview_frame'], 1200*800*4), 'tideline-guest.png')
+                        print('PASS: native Wyzar component preview saved to', OUT / 'tideline-guest.png')
+                        return
                     if document:
+                        save_frame(read_frame(read, cr3, names['document_frame'], 1200*800*4), 'tideline-document.png')
                         print('PASS: Wyzar WebCore document, layout and Tideline Cairo frame')
                         return
                     if webcore:
@@ -154,4 +211,5 @@ def main(build, sandbox=False, webcore=False, document=False):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]), '--sandbox' in sys.argv, '--webcore' in sys.argv, '--document' in sys.argv)
+    main(Path(sys.argv[1]), '--sandbox' in sys.argv, '--webcore' in sys.argv,
+         '--document' in sys.argv, '--preview' in sys.argv)

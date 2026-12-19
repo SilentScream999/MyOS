@@ -4,7 +4,9 @@
 #include "DocumentLoader.h"
 #include "DocumentView.h"
 #include "DocumentWriter.h"
+#include "Element.h"
 #include "EmptyClients.h"
+#include "ExceptionOr.h"
 #include "FrameLoader.h"
 #include "GraphicsContextCairo.h"
 #include "HTMLDocument.h"
@@ -12,6 +14,8 @@
 #include "LocalFrameInlines.h"
 #include "LocalFrameView.h"
 #include "Page.h"
+#include "PlatformScreen.h"
+#include "DestinationColorSpace.h"
 #include "PageConfiguration.h"
 #include "ProcessWarming.h"
 #include "Settings.h"
@@ -21,6 +25,21 @@
 #include <cairo.h>
 
 using namespace WebCore;
+
+// The offline page has a single virtual display matching its Cairo surface.
+// Keep these answers out of the desktop port, which needs real display data.
+static constexpr int frameWidth = 1200;
+static constexpr int frameHeight = 800;
+namespace WebCore {
+FloatRect screenRect(Widget*) { return { 0, 0, frameWidth, frameHeight }; }
+FloatRect screenAvailableRect(Widget* widget) { return screenRect(widget); }
+int screenDepth(Widget*) { return 24; }
+int screenDepthPerComponent(Widget*) { return 8; }
+DestinationColorSpace screenColorSpace(Widget*) { return DestinationColorSpace::SRGB(); }
+bool screenIsMonochrome(Widget*) { return false; }
+bool screenHasInvertedColors() { return false; }
+bool screenSupportsExtendedColor(Widget*) { return false; }
+}
 
 static bool paintPage(cairo_surface_t* surface)
 {
@@ -57,6 +76,20 @@ static bool paintPage(cairo_surface_t* surface)
     document->updateLayoutIgnorePendingStylesheets();
     if (!document->renderView() || frame->view() != view.ptr())
         return false;
+    auto find = [&](ASCIILiteral selector) -> Element* {
+        auto result = document->querySelector(selector);
+        return result.hasException() ? nullptr : result.releaseReturnValue();
+    };
+    RefPtr first = find("aside > section:first-child"_s);
+    RefPtr last = find("aside > section:nth-child(3):last-child"_s);
+    RefPtr footer = find("footer"_s);
+    if (!first || !last || !footer || !find("article > svg#coast"_s)
+        || !last->textContent().contains("Hermit crab"_s)
+        || first->offsetWidth() <= 0 || first->offsetTop() != last->offsetTop()
+        || first->offsetLeft() >= last->offsetLeft() || footer->offsetTop() <= last->offsetTop()
+        || footer->offsetTop() + footer->offsetHeight() > size.height()
+        || document->documentElement()->scrollWidth() > size.width())
+        return false;
     {
         GraphicsContextCairo context(surface);
         view->paint(context, IntRect({ }, size));
@@ -67,20 +100,22 @@ static bool paintPage(cairo_surface_t* surface)
 
 // Keep the same colors and pixel thresholds as the WebKitGTK reference.
 // This is an independent, strict target: the token test never calls it.
+extern "C" {
+alignas(4096) uint32_t document_frame[frameWidth * frameHeight];
+}
 extern "C" unsigned wyzar_render_document()
 {
-    constexpr int width = 1200;
-    constexpr int height = 800;
-    auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    auto* surface = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(document_frame),
+        CAIRO_FORMAT_ARGB32, frameWidth, frameHeight, frameWidth * 4);
     unsigned ink = 0;
     unsigned sun = 0;
     bool painted = paintPage(surface);
     if (painted) {
         auto* data = cairo_image_surface_get_data(surface);
         int stride = cairo_image_surface_get_stride(surface);
-        for (int y = 0; y < height; ++y) {
+        for (int y = 0; y < frameHeight; ++y) {
             auto* row = reinterpret_cast<const uint32_t*>(data + y * stride);
-            for (int x = 0; x < width; ++x) {
+            for (int x = 0; x < frameWidth; ++x) {
                 ink += row[x] == 0xff133c3d;
                 sun += row[x] == 0xffff7950;
             }

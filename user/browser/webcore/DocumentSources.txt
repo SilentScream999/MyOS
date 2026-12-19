@@ -246,6 +246,7 @@ platform/graphics/FontCascade.cpp
 platform/graphics/FontCascadeFonts.cpp
 platform/graphics/FontDescription.cpp
 platform/graphics/FontGenericFamilies.cpp
+platform/graphics/FontPlatformData.cpp
 platform/graphics/FontRanges.cpp
 platform/graphics/GraphicsContext.cpp
 platform/graphics/GraphicsContextState.cpp

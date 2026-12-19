@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <link.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,18 +31,39 @@ char* strerror_r(int code,char* buf,size_t n){
 div_t div(int a,int b){return (div_t){a/b,a%b};}
 float expf(float f){extern double exp(double);return (float)exp(f);}
 float tanhf(float f){extern double tanh(double);return (float)tanh(f);}
+// Web IDL integer clamping uses ties-to-even regardless of the active
+// rounding mode. Values at or above 2^52 have no fractional bits.
+double roundeven(double value){
+    if(!(fabs(value)<0x1p52))return value;
+    double whole=trunc(value);
+    double fraction=fabs(value-whole);
+    if(fraction>0.5||(fraction==0.5&&((long long)whole%2)))
+        return whole+(value<0?-1:1);
+    return whole;
+}
 void __cxa_bad_typeid(void){abort();}
 
 // Wyzar exposes no system zone database. ICU has its own zone data.
 long __timezone;
 char* tzname[2]={"UTC","UTC"};
 void tzset(void){__timezone=0;tzname[0]=tzname[1]="UTC";}
+// libstdc++ must use atomic reference counts in a multithreaded guest.
+char __libc_single_threaded = 0;
+extern long long __tm_to_secs(const struct tm*);
 extern int __secs_to_tm(long long,struct tm*);
 struct tm* localtime_r(const time_t* t,struct tm* out){
     if(__secs_to_tm(*t,out)){errno=EOVERFLOW;return NULL;}
     out->tm_zone="UTC";out->tm_gmtoff=0;out->tm_isdst=0;
     return out;
 }
+time_t timegm(struct tm* value){
+    time_t seconds=__tm_to_secs(value);
+    struct tm normalized;
+    if(!localtime_r(&seconds,&normalized))return (time_t)-1;
+    *value=normalized;
+    return seconds;
+}
+time_t mktime(struct tm* value){return timegm(value);}
 struct tm* localtime(const time_t* t){
     static _Thread_local struct tm result;
     return localtime_r(t,&result);
@@ -99,6 +121,19 @@ int open(const char* path,int flags,...){
         return 3+i;
     }
     return unavailable(EMFILE);
+}
+int dup(int fd){
+    // Each random descriptor is a stateless stream. Duplicates can be
+    // closed independently and have the same access as the original.
+    if(fd>=3&&fd<19&&(random_fds&(1u<<(fd-3))))
+        return open("/dev/urandom",0);
+    return unavailable(fd==1||fd==2?ENOTSUP:EBADF);
+}
+off_t lseek(int fd,off_t offset,int whence){
+    // Only streams exist here. A seek cannot grant access to a host file.
+    if(fd==1||fd==2||(fd>=3&&fd<19&&(random_fds&(1u<<(fd-3)))))
+        return unavailable(ESPIPE);
+    return unavailable(EBADF);
 }
 int mkostemp(char* pattern,int flags){return unavailable(EACCES);}
 FILE* fopen(const char* path,const char* mode){errno=EACCES;return NULL;}

@@ -87,6 +87,35 @@ patch('WebCore/platform/RunLoopObserver.h', '#if USE(CF) || USE(GLIB)\n',
       '#if USE(CF) || USE(GLIB_EVENT_LOOP)\n')
 
 third = ROOT / 'third_party'
+# Build only the FreeType backend from the same release as the in-tree
+# image backend. This keeps the extra dependency out of the reader.
+cairo = archive('cairo-1.18.4', '445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb')
+with tarfile.open(cairo) as files:
+    write(out / 'cairo-ft-font.c', files.extractfile('cairo-1.18.4/src/cairo-ft-font.c').read())
+write(inc / 'WyzarFont.h', (PORT / 'WyzarFont.h').read_bytes())
+font_data = 'WebCore/platform/graphics/FontPlatformData.cpp'
+# With OpenType math disabled the non-special constructor still needs
+# an ordinary body. C++ cannot default a constructor taking FontPlatformData.
+patch('WebCore/platform/graphics/opentype/OpenTypeMathData.cpp',
+      'OpenTypeMathData::OpenTypeMathData(const FontPlatformData&) = default;',
+      'OpenTypeMathData::OpenTypeMathData(const FontPlatformData&) { }')
+# Use the Cairo/HarfBuzz cluster fallback in the extended engine.
+patch('WebCore/platform/graphics/FontCascade.cpp',
+      '#if !PLATFORM(COCOA) && !USE(HARFBUZZ)',
+      '#if !PLATFORM(COCOA) && !USE(HARFBUZZ) && !OS(WYZAR)')
+# The guest libxml variant enables push parsing and has no output VFS.
+patch('WebCore/xml/parser/XMLDocumentParserLibxml2.cpp',
+      '        xmlRegisterOutputCallbacks(matchFunc, openFunc, writeFunc, closeFunc);',
+      '#ifdef LIBXML_OUTPUT_ENABLED\n        xmlRegisterOutputCallbacks(matchFunc, openFunc, writeFunc, closeFunc);\n#endif')
+patch('WebCore/platform/MainThreadSharedTimer.cpp',
+      '#if USE(GLIB)\n    m_timer.setPriority(RunLoopSourcePriority::MainThreadSharedTimer);',
+      '#if USE(GLIB) && !OS(WYZAR)\n    m_timer.setPriority(RunLoopSourcePriority::MainThreadSharedTimer);')
+patch(font_data, '#include "FontPlatformData.h"', '#include "FontPlatformData.h"\n#include "WyzarFont.h"')
+patch(font_data, ', m_customPlatformData(customPlatformData)\n{\n}',
+      ', m_customPlatformData(customPlatformData)\n{\n    updateSize(m_metadata.pointSize);\n}', 2)
+patch(font_data, '    m_metadata.pointSize = size;',
+      '    m_metadata.pointSize = size;\n'
+      '    m_scaledFont = adoptRef(wyzar_scaled_font(size, syntheticBold(), syntheticOblique()));')
 for name in ('cairo/src/cairo.h', 'cairo/src/cairo-features.h', 'cairo/src/cairo-version.h',
              'cairo/src/cairo-deprecated.h', 'sqlite/sqlite3.h', 'zlib/zlib.h', 'zlib/zconf.h'):
     write(inc / Path(name).name, (third / name).read_bytes())
@@ -251,6 +280,7 @@ for kind, paths in units.items():
     sources.append(ROOT / 'tests' / ('browser_webcore.cpp' if kind == 'WebCore' else 'browser_webkit_ipc.cpp'))
     if kind == 'WebCore':
         sources.append(ROOT / 'tests/browser_webcore_document.cpp')
+        sources.append(PORT / 'FontWyzar.cpp')
     for path in sources:
         target = path.stem + '.o'
         if target in objects:
@@ -274,11 +304,14 @@ rules = ['.DELETE_ON_ERROR:', '.PHONY: all', 'all:', 'dom.pch: prefix.h ../obj/W
          f'\t@{command} -MD -MP -MF dom.d -MT dom.pch -x c++-header "$<" -o "$@"']
 manifest = {name: obj / name for name in objects}
 deps = ['dom.d']
+document_sources = [ROOT / 'tests/browser_webcore_preview.cpp']
 for line in (PORT / 'DocumentSources.txt').read_text().splitlines():
     name = line.partition('#')[0].strip()
     if not name:
         continue
     path = (build if name.startswith('DerivedSources/') else source) / 'WebCore' / name
+    document_sources.append(path)
+for path in document_sources:
     target = path.stem + '.o'
     if target in manifest:
         raise SystemExit(f'Duplicate target: {target}')
@@ -292,4 +325,4 @@ write(more / 'document.mk', ('\n'.join(rules) + '\n').encode())
 run('make', '-C', more, '--no-print-directory', '-j' + jobs, '-f', 'document.mk', 'all')
 # Explicit manifest. Never pick up stale objects from experiments.
 write(out / 'objects.rsp', ('\n'.join(map(str, manifest.values())) + '\n').encode())
-print(f'Built {len(manifest)-3} upstream units and three test units. See webkit-webcore-link-report for link status.')
+print(f'Built {len(manifest)-5} upstream units, the font port and four test units. See webkit-webcore-link-report for link status.')

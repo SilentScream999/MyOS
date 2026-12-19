@@ -343,6 +343,7 @@ or set `WEBCORE_ARCHIVES` to their directory. The build checks the pinned
 SHA-256 digests before extracting the inputs.
 
 * [wpewebkit-2.54.5.tar.xz](https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz)
+* [cairo-1.18.4.tar.xz](https://cairographics.org/releases/cairo-1.18.4.tar.xz)
 * [glib-2.86.5.tar.xz](https://download.gnome.org/sources/glib/2.86/glib-2.86.5.tar.xz)
 * [libsoup-3.6.6.tar.xz](https://download.gnome.org/sources/libsoup/3.6/libsoup-3.6.6.tar.xz)
 
@@ -352,7 +353,9 @@ configuration. Four concurrent compiler jobs can use several GiB of RAM.
 
 ```sh
 export WEBCORE_BUILD=/tmp/wyzar-webcore
-make -j4 test-browser-webcore webkit-webcore-link-report WK_JOBS=4
+make -j4 test-browser-webcore WK_JOBS=4
+make -j4 test-browser-webcore-preview WK_JOBS=4
+make -j4 webkit-webcore-link-report WK_JOBS=4
 ```
 
 The build takes the JSCOnly C-loop configuration and enables WebCore and
@@ -360,8 +363,7 @@ WebKit in a separate release tree. It runs the upstream IDL, CSS, IPC and
 WPE enum generators. `make webkit-webcore-objects` builds PAL with its
 own CMake flags and compiles the translation units listed in
 `tools/build_webcore.py` and `user/browser/webcore/DocumentSources.txt`.
-The latter group shares a precompiled DOM prefix. The test translation
-units build independently of that prefix. The upstream sources
+The latter group and the offline preview share a precompiled DOM prefix. The upstream sources
 include HTMLDocument, the tree builder, DOM bindings, event loop, style
 resolution, block and inline layout, WebProcess, WebPage, WebPageProxy,
 generated receivers and headless WPE view code. The overlay selects
@@ -388,6 +390,17 @@ SVGs and the closing HTML tag. It parses the SVG paths and draws the
 masthead waves on a separate Cairo surface. These checks run without
 creating a Document.
 
+The extended target `webkit-webcore-engine` also builds the remaining
+supported upstream unity groups and separately generated bindings. It
+splits groups into batches of at most ten sources to cap compiler memory.
+The five additional font units adapt the upstream Cairo, FreeType and
+HarfBuzz paths for a single bundled face. They get font bytes directly
+from the executable. The guest has no system Fontconfig database. Its
+private libxml build supports push parsing with file output disabled.
+WebCrypto and SerializedScriptValue still need a platform key provider.
+Those sources are excluded from `engine.rsp`. The linker reports calls
+to their unavailable entry points.
+
 The linker discards unused sections. A passing guest therefore proves
 only the paths the test calls. `webkit-webcore-link-report` independently
 retains the HTMLDocument constructor, Document::updateLayout,
@@ -398,6 +411,18 @@ unresolved symbols for that particular link. Adding objects can expose
 more dependencies, so the counts are unsuitable as completion percentages.
 
 #### Complete page tests
+
+* `make test-browser-webcore-preview` boots a disposable WyzarOS guest.
+  It runs the original Tideline HTML through PAL's UTF-8 codec, WebCore's
+  HTML and CSS tokenizers, box geometry, SVG path parser and font platform
+  data. A fixture-specific tree and layout routine handles the page's
+  desktop CSS subset. HarfBuzz shapes text and Cairo paints into an
+  offscreen surface using FreeType and Selawik. QEMU reads the finished
+  pixels through the task's page tables. The test checks the title, the
+  illustration, three columns and footer before writing
+  `.storage-test/browser/tideline-guest.png` at 1200 × 800.
+  This test accepts only the embedded fixture. It does not use the
+  upstream Document layout pipeline or launch the desktop browser.
 
 * `make test-browser-webcore-reference` loads the same file in a Linux
   WebKitGTK 4.1 WebProcess. It needs GTK 3, Cairo with PNG support,
@@ -410,12 +435,13 @@ more dependencies, so the counts are unsuitable as completion percentages.
   `tests/browser_webcore_document.cpp` creates a Page with empty clients,
   sends the fixture to DocumentWriter, checks the HTMLDocument and
   render view, updates layout and paints into an in-memory Cairo image.
-  It checks ink and sun pixels on the resulting surface. The guest link
-  currently fails. Inspect `browser_webcore_document.missing` for
-  dependencies including generated DOM bindings, style and layout,
-  font services and platform implementations.
+  It checks the three sections, their positions, the footer and horizontal
+  overflow. On success the harness captures `tideline-document.png` in
+  the same output directory. The guest link currently fails. Inspect
+  `browser_webcore_document.missing` for the remaining clipboard, filesystem,
+  structured clone, WebCrypto, accessibility and platform dependencies.
 
-Full page rendering in the guest, WebKit process startup, WPE display
+Full WebCore document rendering, WebKit process startup, WPE display
 integration and live navigation remain open. Keep the port test offline
 until the engine can load untrusted pages in the restricted content process.
 
