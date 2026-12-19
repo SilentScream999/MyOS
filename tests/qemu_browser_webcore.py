@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import zlib
+import gzip
 import struct
 import tempfile
 import threading
@@ -55,7 +56,9 @@ class Site(BaseHTTPRequestHandler):
                 }'''
         elif self.path=='/palette.js':
             mime='text/javascript'
-            page=b"export const color='#175839';"
+            # Exceed the single resource descriptor. The export at the
+            # end only runs after both mapped chunks arrive.
+            page=b" "*(520*1024)+b"export const color='#175839';"
         elif self.path=='/form':
             page=(f'<!doctype html><link rel="stylesheet" crossorigin="anonymous" '
                   f'href="https://10.0.2.2:{self.server.asset_port}/form.css"><body>').encode()+b'''
@@ -190,6 +193,9 @@ a{{color:white;display:block;width:250px;background:#502760;padding:20px}}</styl
 <p>Sent by a live HTTPS server.</p><div style="height:2100px"></div>
 <footer style="height:500px;background:#7b3422">End of document</footer>{script}""".encode()
         self.send_response(200)
+        if self.path=='/palette.js' and '--raw-module' not in sys.argv:
+            page=gzip.compress(page)
+            self.send_header('Content-Encoding','gzip')
         if self.path=='/modules':
             self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'")
         if self.path in ('/open.json','/message.txt','/form.css','/entry.js','/palette.js'):
@@ -204,8 +210,8 @@ a{{color:white;display:block;width:250px;background:#502760;padding:20px}}</styl
         self.wfile.write(page)
 
 
-def wait_page(q, label, color):
-    for _ in range(35):
+def wait_page(q, label, color, attempts=35):
+    for _ in range(attempts):
         time.sleep(.55)
         pixels=browser.shot(q,label)
         if pixels.count(bytes.fromhex(color))>180000:
@@ -262,13 +268,13 @@ def main(worker, public):
                         raise AssertionError('Public script-created link missing')
                 raise AssertionError('Public page not verified')
             browser.visit(q,f'10.0.2.2:{server.server_port}/modules')
-            wait_page(q,'webcore-modules','143951')
+            wait_page(q,'webcore-modules','143951',80 if '--raw-module' in sys.argv else 35)
             browser.click(q,180,205)
             wait_page(q,'webcore-module-click','175839')
             wait_page(q,'webcore-module-timer','6d4771')
             for path in ('/modules','/entry.js','/palette.js'):
                 assert server.requests.count((path,None))==1, path
-            print('PASS: CSP blocked inline script, anonymous module imports, click handler and delayed timer')
+            print('PASS: CSP blocked inline script, 520 KiB anonymous module import, click handler and delayed timer')
             if '--modules' in sys.argv:
                 return
             for route,colour in [('storage','365827'),('recall','346877'),('recall','487921')]:

@@ -1,6 +1,6 @@
 """Capture public pages in storage-free guests. Review the PNGs manually."""
 from pathlib import Path
-import sys
+import argparse
 import tempfile
 import time
 
@@ -15,7 +15,12 @@ SITES = {
 }
 
 
-def capture(worker, sites):
+def check_worker(log, address):
+    if '[page] Isolated' in log or '[page] worker exit' in log:
+        raise AssertionError('Page worker stopped at ' + address)
+
+
+def capture(worker, sites, settle_seconds=30):
     codes = {'/': 'slash', '.': 'dot', '?': 'shift-slash', '=': 'equal'}
     with tempfile.TemporaryDirectory() as directory:
         build(Path(directory), worker, public=True)
@@ -29,7 +34,7 @@ def capture(worker, sites):
                     browser.key(q, 'shift-' + c.lower() if c.isupper() else codes.get(c, c))
                 browser.shot(q, 'webcore-' + name + '-typed')
                 browser.key(q, 'ret')
-                for stage, delay in [('initial', 10), ('settled', 30), ('scrolled', 3)]:
+                for stage, delay in [('initial', 10), ('settled', settle_seconds), ('scrolled', 3)]:
                     if stage == 'scrolled':
                         browser.key(q, 'pgdn')
                     time.sleep(delay)
@@ -47,12 +52,17 @@ def capture(worker, sites):
                             pixels = browser.shot(q, label)
                         if browser.body(pixels) == before:
                             print('No visible page change after Page Down', flush=True)
-                    if '[page] Isolated' in q.capture('browser/' + label):
-                        raise AssertionError('Page worker fault at ' + address)
+                    # A script-free recovery screen also changes the pixels.
+                    check_worker(q.capture('browser/' + label), address)
                     print(browser.OUT / (label + '.png'), flush=True)
             finally:
                 q.close()
 
 
 if __name__ == '__main__':
-    capture(Path(sys.argv[1]) / 'page.stripped', sys.argv[2:] or SITES)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('build', type=Path)
+    parser.add_argument('sites', nargs='*')
+    parser.add_argument('--settle-seconds', type=int, default=30)
+    args = parser.parse_args()
+    capture(args.build / 'page.stripped', args.sites or SITES, args.settle_seconds)

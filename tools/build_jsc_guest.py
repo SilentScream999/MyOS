@@ -67,6 +67,10 @@ def compile_wtf(source, text):
     path.write_text(text)
     run(cxx,*wtf_flags,'-I',root,'-I',source.parent,'-Os','-Wno-unused-function','-c',path,'-o',path.stem+'.o')
 
+# The small reader uses private TLS. Full JSC needs the VM-selected atom table.
+source = root/'third_party/webkit/WTF/wtf/text/AtomStringImpl.cpp'
+compile_wtf(source, '#define WYZAR_JSC_ATOM_TABLE 1\n' + source.read_text())
+
 source = wtf/'posix/ThreadingPOSIX.cpp'
 text = replace_span(source.read_text(), '#if !OS(DARWIN)\nclass Semaphore', '#if OS(LINUX)\nThreadIdentifier',
                     'void Thread::initializePlatformThreading() { }')
@@ -109,7 +113,7 @@ compile_wtf(source,text)
 
 # Use an explicit list so unrelated files from a previous build stay out.
 objects = [source.stem+'.o' for source in c_sources + abi_sources]
-objects += ['numbers.o','data.o','ThreadingPOSIX.o','Signals.o','CurrentTime.o','CPUTimePOSIX.o']
+objects += ['numbers.o','data.o','AtomStringImpl.o','ThreadingPOSIX.o','Signals.o','CurrentTime.o','CPUTimePOSIX.o']
 run('ld.lld','-r',*objects,'-o','port.o')
 
 print('Prepared native interpreter support and compact ICU data in', dest)

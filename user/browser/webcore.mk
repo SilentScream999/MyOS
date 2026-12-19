@@ -100,6 +100,11 @@ build/browser/packet-pair.o: user/browser/webcore/PacketPair.c
 	$(CC) $(ENGINE_C) $(FOUNDATION_INC) -c $< -o $@
 .PHONY: webkit-service-link-report
 webkit-service-link-report: build/browser/webcore-transfer.o $(WEBPROCESS_PORT) webkit-webcore-probe webkit-webcore-engine
+	@set -e; dir="$(WEBCORE_BUILD)/service-soup"; for unit in soup-misc soup-cookie soup-cookie-jar soup-date-utils soup-uri-utils CookiePolicy; do \
+	    $(CC) $(ENGINE_C) $(FOUNDATION_INC) -DG_DISABLE_CHECKS -DG_DISABLE_ASSERT -DGETTEXT_PACKAGE='"libsoup"' \
+	        -I"$(WEBCORE_BUILD)/soup/libsoup" -I"$(WEBCORE_BUILD)/soup" -c "$$dir/$$unit.c" -o "$$dir/$$unit.o"; \
+	done
+	$(CC) $(ENGINE_C) $(FOUNDATION_INC) -DG_DISABLE_CHECKS -DG_DISABLE_ASSERT -DGLIB_COMPILATION -c "$(WEBCORE_BUILD)/service-soup/gdate.c" -o "$(WEBCORE_BUILD)/service-soup/gdate.o"
 	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" --services $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) $(WEBCORE_ENGINE_LINK)
 
 webkit-webcore-link-report: build/browser/webcore-transfer.o $(WEBPROCESS_PORT) webkit-webcore-probe webkit-webcore-engine

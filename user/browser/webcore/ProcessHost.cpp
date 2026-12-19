@@ -47,8 +47,23 @@ public:
         }
         reply(WTF::move(decision));
     }
+    unsigned progress { 0 };
+    void started() { progress = 1; }
+    void changed(double estimate)
+    {
+        if (progress && progress < 100 && estimate >= 0 && estimate <= 1)
+            progress = std::max(progress, std::min(99u, unsigned(estimate * 100)));
+    }
+    void finished() { progress = 100; }
     void didReceiveMessage(IPC::Connection& connection, IPC::Decoder& decoder) final
     {
+        using namespace Messages::WebPageProxy;
+        if (decoder.messageName() == DidStartProgress::name())
+            return IPC::handleMessage<DidStartProgress>(connection, decoder, this, &Controller::started);
+        if (decoder.messageName() == DidChangeProgress::name())
+            return IPC::handleMessage<DidChangeProgress>(connection, decoder, this, &Controller::changed);
+        if (decoder.messageName() == DidFinishProgress::name())
+            return IPC::handleMessage<DidFinishProgress>(connection, decoder, this, &Controller::finished);
         using Response = Messages::WebPageProxy::DecidePolicyForResponse;
         if (decoder.messageName() == Response::name())
             return IPC::handleMessageAsync<Response>(connection, decoder, this, &Controller::response);
@@ -150,6 +165,11 @@ WebCore::Page* wyzarCreatePage(int width, int height, bool scripts)
     }
     auto* result = process.webPage(id);
     return result && result->corePage() && result->drawingArea() ? result->corePage() : nullptr;
+}
+
+unsigned wyzarPageProgress()
+{
+    return ui().progress;
 }
 
 bool wyzarNavigate(const URL& url)

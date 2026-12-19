@@ -42,6 +42,7 @@ extern "C" int web_resource(void*, unsigned, unsigned);
 extern "C" size_t wyzarHeapBytes();
 extern "C" int web_transfer(unsigned, void*, unsigned);
 #include <zlib.h>
+extern unsigned wyzarPageProgress();
 extern bool wyzarNavigate(const URL&);
 extern WebCore::Page* wyzarCreatePage(int, int, bool);
 extern bool wyzarResizePage(const WebCore::IntSize&);
@@ -86,7 +87,7 @@ struct Pending {
 };
 Pending pending[maxResources];
 unsigned queued, consumed;
-uint8_t asset[maxResource];
+uint8_t asset[maxScript];
 
 void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& resourceRequest,
     const ResourceLoaderOptions& options, CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& done)
@@ -196,8 +197,23 @@ bool drain()
                 }
             }
             if (!web_transfer(1,&ask,sizeof(ask)) || !web_transfer(0,&received,sizeof(received))
-                || length>sizeof(asset) || !(received.descriptor ? web_resource(asset,length,received.descriptor) : web_transfer(0,asset,length)))
+                || length>((item.kind==Script || item.kind==PublicScript) ? maxScript : maxResource))
                 return false;
+            // Only one mapped offer may be outstanding per peer.
+            for (unsigned done=0; done<length;) {
+                if (!received.descriptor) {
+                    if (!web_transfer(0,asset+done,length-done)) return false;
+                    break;
+                }
+                unsigned count=std::min(length-done,maxResource);
+                if (!web_resource(asset+done,count,received.descriptor)) return false;
+                done+=count;
+                if (done==length) break;
+                AssetReply next{};
+                if (!web_transfer(1,&received.descriptor,sizeof(received.descriptor))
+                    || !web_transfer(0,&next,sizeof(next)) || next.length!=length) return false;
+                received.descriptor=next.descriptor;
+            }
         }
         // WebCore's guest decoder consumes PNG. Keep JPEG/WebP parsing
         // in the restricted process, using the browser's bounded decoders.
@@ -305,6 +321,7 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     // Suppress redundant IPC and compression when the visible frame,
     // links and title are unchanged after a timer tick.
     reply.more=consumed<queued;
+    reply.progress=wyzarPageProgress();
     auto checksum=crc32(0,reinterpret_cast<const uint8_t*>(&reply),sizeof(reply));
     checksum=crc32(checksum,reinterpret_cast<const uint8_t*>(pixels),reply.columns*reply.rows*4);
     if (repeat && lastFrame==checksum) {

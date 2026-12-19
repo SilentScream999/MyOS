@@ -17,7 +17,8 @@ roots = [
     ('WebPage', '_ZN6WebKit7WebPage11loadRequestE'),
 ]
 failed = False
-if link and link[0] == '--services':
+services = bool(link and link[0] == '--services')
+if services:
     link.pop(0)
     roots = [
         ('WebProcessPool', '_ZN6WebKit14WebProcessPoolC1'),
@@ -37,7 +38,15 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
         matches = [line.split()[-1] for line in symbols.splitlines() if line.split()[-1].startswith(prefix)]
         if len(matches) != 1:
             raise SystemExit(f'Expected a unique entry point in {obj}, found {matches}')
-        result = subprocess.run([*link, '-u', matches[0], '-o', Path(tmp) / 'trial.elf'],
+        # Do not pull the renderer probe's startup and cookie dependencies
+        # into a standalone service. Retain exactly the audited entry.
+        args = [*link, '-e', matches[0]] if services else link
+        if unit.startswith(('Network', 'SWServer', 'WebSW')):
+            # Resolve the full Soup helpers before the reduced archive
+            # can supply its case-insensitive string helpers.
+            args.insert(1, str(out / 'service-soup/soup-misc.o'))
+            args = ['@' + str(out / 'network.rsp') if arg == '@' + str(out / 'objects.rsp') else arg for arg in args]
+        result = subprocess.run([*args, '-u', matches[0], '-o', Path(tmp) / 'trial.elf'],
                                 stderr=subprocess.PIPE, text=True)
         missing = set()
         for line in result.stderr.splitlines():

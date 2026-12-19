@@ -5,7 +5,19 @@
 #include "WebPageProxyMessages.h"
 #include <wpe/WPEKeyUnicode.h>
 #include <wtf/RunLoop.h>
+#include <wtf/Threading.h>
+#include <wtf/text/AtomStringImpl.h>
 #include <WebCore/ServiceWorkerRegistrationKey.h>
+
+// Module loading interns strings via an explicit VM table and releases
+// them through the implicit current table. Both paths must find one atom.
+extern "C" bool wyzar_atom_probe()
+{
+    auto key = String::fromUTF8("wyzar-module-atom-probe");
+    auto atom = AtomStringImpl::addWithStringTableProvider(WTF::Thread::currentSingleton(), key.impl());
+    auto second = AtomStringImpl::add("wyzar-module-atom-probe"_s);
+    return atom && atom.get() == second.ptr();
+}
 
 // Exercise the upstream worker scope and storage partition checks in the
 // guest without granting a page permission to register a worker.

@@ -17,34 +17,6 @@ void ResourceLoader::loadGResource()
     didFail(ResourceError("Wyzar"_s, 1, request().url(), "Local resources unavailable"_s));
 }
 
-// No cookie store or cross-host relaxation in the isolated document guest.
-void NetworkStorageSession::setCookie(const Cookie&) { }
-void NetworkStorageSession::setCookiesFromDOM(const URL&, const SameSiteInfo&, const URL&,
-    std::optional<FrameIdentifier>, std::optional<PageIdentifier>, ApplyTrackingPrevention,
-    RequiresScriptTrackingPrivacy, const String&, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const { }
-void NetworkStorageSession::deleteCookie(const URL&, const URL&, const String&, CompletionHandler<void()>&& done) const
-{
-    done();
-}
-bool NetworkStorageSession::getRawCookies(const URL&, const SameSiteInfo&, const URL&,
-    std::optional<FrameIdentifier>, std::optional<PageIdentifier>, ApplyTrackingPrevention,
-    ShouldRelaxThirdPartyCookieBlocking, Vector<Cookie>& cookies) const
-{
-    cookies.clear();
-    return false;
-}
-std::pair<String, bool> NetworkStorageSession::cookiesForDOM(const URL&, const SameSiteInfo&, const URL&,
-    std::optional<FrameIdentifier>, std::optional<PageIdentifier>, IncludeSecureCookies,
-    ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
-{
-    return { emptyString(), false };
-}
-std::pair<String, bool> NetworkStorageSession::cookieRequestHeaderFieldValue(const URL&, const SameSiteInfo&, const URL&,
-    std::optional<FrameIdentifier>, std::optional<PageIdentifier>, IncludeSecureCookies,
-    ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
-{
-    return { emptyString(), false };
-}
 bool PublicSuffixStore::platformIsPublicSuffix(StringView) const { return true; }
 String PublicSuffixStore::platformTopPrivatelyControlledDomain(StringView host) const { return host.toString(); }
 

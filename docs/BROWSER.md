@@ -569,12 +569,19 @@ invalidates the recovery buffer.
 The software view requests images eagerly, paints
 synchronously and passes SVG image responses to WebCore.
 The WebCore browser accepts up to 4 MiB of HTML after decompression.
-Each asset has a 512 KiB limit. The worker yields between batches of
+Scripts can use up to 4 MiB. Other assets are capped at 512 KiB.
+The worker yields between batches of
 four resources for progressive painting. The parent offers each resource
-as a tagged transfer of private pages. The child takes the mapping once,
+in tagged transfers of at most 512 KiB. The renderer acknowledges each
+nonfinal chunk by tag before the parent offers another. The child takes each mapping once,
 copies it into its decoder buffer and releases it. If an offer fails, the
 public build falls back to datagrams. The local fixture requires successful
-page transfers. Anonymous CORS stylesheets require a wildcard response
+page transfers. Its 520 KiB module exports a value after the first chunk.
+The default fixture uses gzip. To exercise a large response on the wire,
+run `python3 tests/qemu_browser_webcore.py "$WEBCORE_BUILD" --modules --raw-module`
+after building the worker, with `WEBCORE_BUILD` set to its build directory.
+
+Anonymous CORS stylesheets require a wildcard response
 and a CSS media type. The worker converts bounded
 JPEG and static WebP images to PNG for WebCore's guest image decoder.
 
@@ -653,15 +660,19 @@ run loop and Cairo paint. The browser receives frame metadata and an
 immutable snapshot over the existing kernel channel.
 
 Run `make test-browser-webprocess` for the offline guest test. It checks
-the IPC handshake, 128 KiB HTML transfer, script-updated title, background
-pixel and JSC. The guest also serializes and restores a service worker
+the IPC handshake, 128 KiB HTML transfer, title change after ten nested DOM events, background
+pixel, page progress and agreement between explicit and implicit atom
+lookups in JavaScriptCore. The guest also serializes and restores a service worker
 registration key and checks its scope, port and top-level origin.
 Run the navigation test above to exercise the parent and child together.
 
 The controller and network endpoints are local to the worker. Their
 bounded packet queues support duplicate read-only snapshot handles.
 They do not implement a system-wide Unix socket API. WebKit's service
-notifications terminate locally. The Wyzar browser still owns HTTPS,
+notifications terminate locally. The local page proxy receives WebKit start,
+change and finish progress messages. The browser paints the estimate from
+each frame below the toolbar. The renderer runs on a 4 MiB stack and uses
+the WebProcess JavaScript VM. The Wyzar browser still owns HTTPS,
 cookies, navigation, history and input. It supplies top-level HTML over the Wyzar
 channel and serves the restricted loader. Worker cookie writes,
 key import and injected bundles are disabled. A standalone WebKit
@@ -671,7 +682,10 @@ Run `make webkit-service-link-report` separately to retain WebProcessPool,
 NetworkProcess, NetworkConnectionToWebProcess, SWServer and
 WebSWServerConnection constructors. It also checks page creation,
 network initialization, job scheduling and registration lookup. Each
-entry point has its own list of missing symbols. The command fails while dependencies remain unresolved. Constructor
+entry point has its own list of missing symbols. Network and service worker
+checks link the Soup storage session and cookie jar separately from the
+renderer, which has no cookie access. The command fails while dependencies
+remain unresolved. Constructor
 linkage alone does not exercise process launch, registration, worker
 execution or fetch interception.
 
@@ -705,7 +719,9 @@ make test-browser-jsc-sandbox
 The first step builds ICU common and i18n with embedded data, then builds
 the JSCOnly C-loop interpreter from a private copy of the release. JIT and
 WebAssembly are off. The build uses emulated thread-local storage and
-optimizes for size except for the generated C-loop dispatch unit.
+optimizes for size except for the generated C-loop dispatch unit. That
+unit uses `-O1` with a 64 KiB stack frame check. Rebuild existing
+interpreter archives with `make webkit-jsc-source` to pick up this change.
 The Linux test isolates the VM and its WTF symbols in an adapter library. It runs the content suite and a separate
 process over a socket pair using the guest's page loop and IPC frames.
 The test rejects direct dependencies on shared ICU or JavaScriptCore.

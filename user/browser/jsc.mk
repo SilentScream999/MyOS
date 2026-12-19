@@ -93,7 +93,7 @@ JSC_PORT = $(JSC_BUILD)/guest/port.o
 JSC_NATIVE_LIBS = $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME) $(shell gcc -print-libgcc-file-name)
 JSC_GUEST_LINK = $(LD) --wrap=getenv --gc-sections --error-limit=0 -nostdlib -z max-page-size=0x1000 -Ttext=0x400000
 
-$(JSC_PORT): tools/build_jsc_guest.py user/browser/worker_stack.h $(JSC_BUILD)/support.o $(wildcard user/browser/jsc/* \
+$(JSC_PORT): tools/build_jsc_guest.py third_party/webkit/WTF/wtf/text/AtomStringImpl.cpp user/browser/worker_stack.h $(JSC_BUILD)/support.o $(wildcard user/browser/jsc/* \
     third_party/jsc-abi/*.cc third_party/jsc-abi/*.h third_party/jsc-abi/*/*.cc third_party/musl/jsc/*.c) | check-webkit-sdk
 	python3 tools/build_jsc_guest.py "$(JSC_BUILD)" "$(WK_SDK)"
 

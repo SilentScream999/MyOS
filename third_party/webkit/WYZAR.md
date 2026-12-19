@@ -31,7 +31,9 @@ library with no public WPE WebKit API.
   compiler still consumes selected GNU declarations. The target links
   without a Linux dynamic loader, C library or C++ runtime library.
 * AtomStringImpl.cpp uses a thread-local AtomStringTable with Wyzar worker
-  destructors. The reader does not transfer atom pointers across workers.
+  destructors for the reader. The JavaScriptCore guest builds this file with
+  WYZAR_JSC_ATOM_TABLE so registration and removal use the current WTF
+  thread's atom table, including when the VM selects its own table.
 * URLParser.cpp, URLParser.h and URL.cpp reject hostnames that need the
   unavailable ICU IDNA conversion. The browser also checks the resolved
   authority and link syntax against its HTTPS transport.

@@ -74,9 +74,15 @@ using StringTableImpl = AtomStringTable::StringTableImpl;
 
 static ALWAYS_INLINE StringTableImpl& stringTable()
 {
-    // Wyzar cooperative workers use compiler-emulated TLS.
+#if defined(WYZAR_JSC_ATOM_TABLE)
+    // JSLock switches the current table on VM entry. Explicit VM atom
+    // insertions and implicit lookups/removals must use the same table.
+    return Thread::currentSingleton().atomStringTable()->table();
+#else
+    // The standalone reader has no WTF thread runtime.
     static thread_local AtomStringTable atoms;
     return atoms.table();
+#endif
 }
 
 template<typename T, typename HashTranslator>

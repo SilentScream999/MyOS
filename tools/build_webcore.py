@@ -133,6 +133,10 @@ patch('WebCore/platform/graphics/FontCascade.cpp',
 patch('WebCore/xml/parser/XMLDocumentParserLibxml2.cpp',
       '        xmlRegisterOutputCallbacks(matchFunc, openFunc, writeFunc, closeFunc);',
       '#ifdef LIBXML_OUTPUT_ENABLED\n        xmlRegisterOutputCallbacks(matchFunc, openFunc, writeFunc, closeFunc);\n#endif')
+# The Wyzar run loop supports timer expiry at default priority only.
+patch('WebKit/NetworkProcess/glib/DNSCache.cpp',
+      '    m_expiredTimer.setPriority(RunLoopSourcePriority::ReleaseUnusedResourcesTimer);',
+      '#if !OS(WYZAR)\n    m_expiredTimer.setPriority(RunLoopSourcePriority::ReleaseUnusedResourcesTimer);\n#endif')
 patch('WebCore/platform/MainThreadSharedTimer.cpp',
       '#if USE(GLIB)\n    m_timer.setPriority(RunLoopSourcePriority::MainThreadSharedTimer);',
       '#if USE(GLIB) && !OS(WYZAR)\n    m_timer.setPriority(RunLoopSourcePriority::MainThreadSharedTimer);')
@@ -153,9 +157,44 @@ stage_headers(third / 'libsoup', out / 'soup')
 write(out / 'glib/glibconfig.h', (ROOT / 'user/browser/platform/glibconfig.h').read_bytes())
 write(out / 'soup/libsoup/soup.h', (PORT / 'soup.h').read_bytes())
 soup = archive('libsoup-3.6.6', '51ed0ae06f9d5a40f401ff459e2e5f652f9a510b7730e1359ee66d14d4872740')
+service_headers = '''auth/soup-auth.h
+auth/soup-auth-manager.h
+cookies/soup-cookie-jar-db.h
+cookies/soup-cookie-jar-text.h
+hsts/soup-hsts-enforcer.h
+hsts/soup-hsts-enforcer-db.h
+soup-logger.h
+soup-session-feature.h
+content-sniffer/soup-content-sniffer.h
+websocket/soup-websocket-extension-manager.h'''.split()
 with tarfile.open(soup) as files:
-    for name in ('websocket/soup-websocket.h', 'cookies/soup-cookie.h', 'hsts/soup-hsts-policy.h'):
+    for name in service_headers + ['websocket/soup-websocket.h', 'cookies/soup-cookie.h', 'hsts/soup-hsts-policy.h']:
         write(out / 'soup/libsoup' / Path(name).name, files.extractfile('libsoup-3.6.6/libsoup/' + name).read())
+
+# Keep the service's private libsoup headers separate from the public
+# message-only subset used by the renderer and Wyzar browser.
+cookies = out / 'service-soup'
+cookies.mkdir(exist_ok=True)
+cookie_units = ('soup-misc', 'soup-cookie', 'soup-cookie-jar', 'soup-date-utils', 'soup-uri-utils')
+with tarfile.open(soup) as files:
+    for entry in files:
+        name = Path(entry.name).name
+        if not entry.isfile() or not entry.name.startswith('libsoup-3.6.6/libsoup/'):
+            continue
+        if name == 'soup.h' or not (name.endswith('.h') or name in {unit + '.c' for unit in cookie_units}):
+            continue
+        data = files.extractfile(entry).read()
+        if name == 'soup-message-private.h':
+            data = data.replace(b'auth/soup-auth.h', b'soup-auth.h').replace(
+                b'content-sniffer/soup-content-sniffer.h', b'soup-content-sniffer.h')
+        write(cookies / name, data)
+headers = ['soup-cookie-jar.h', *service_headers, 'soup-date-utils.h', 'soup-tld.h']
+write(cookies / 'soup.h', (PORT / 'soup.h').read_bytes() + (
+    ''.join(f'#include "{Path(header).name}"\n' for header in headers)
+    + 'GType soup_cookie_jar_accept_policy_get_type(void);\n'
+    + '#define SOUP_TYPE_COOKIE_JAR_ACCEPT_POLICY (soup_cookie_jar_accept_policy_get_type())\n'
+).encode())
+write(cookies / 'CookiePolicy.c', (PORT / 'CookiePolicy.c').read_bytes())
 
 os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(filter(None, [
     str(sdk / 'lib/x86_64-linux-gnu'), os.getenv('LD_LIBRARY_PATH')]))
@@ -227,6 +266,7 @@ for field, value in zip(('MAJOR', 'MINOR', 'MICRO'), release.split('-')[1].split
 write(api / 'wpe/WPEVersion.h', version.encode())
 glib = archive('glib-2.86.5', 'ce85a947bb8b3c0204dbeff79aec39bcb46371c6fafb64ba5b8726c71e038d5f')
 with tarfile.open(glib) as files:
+    write(cookies / 'gdate.c', files.extractfile('glib-2.86.5/glib/gdate.c').read())
     write(out / 'glib-mkenums', files.extractfile('glib-2.86.5/gobject/glib-mkenums.in').read())
 headers = (platform / 'CMakeLists.txt').read_text().split('set(WPEPlatform_INSTALLED_HEADERS')[1].split(')')[0]
 installed = [wpe / filename for filename in re.findall(r'WPEPlatform/wpe/(\w+\.h)', headers)]
@@ -240,6 +280,9 @@ write(api / 'wpe/WPEEnumTypes.h', enums.encode())
 # units rather than unity files to make missing port dependencies visible.
 units = {
     'WebCore': '''
+        platform/network/soup/CookieSoup platform/network/soup/URLSoup
+        platform/network/glib/NetworkStateNotifierGLib
+        platform/network/soup/SoupNetworkSession platform/network/soup/NetworkStorageSessionSoup
         workers/service/server/SWServer
         platform/graphics/cairo/ShareableBitmapCairo
         bindings/js/JSDOMGlobalObject dom/DOMImplementation dom/DocumentFragment dom/ContainerNode
@@ -269,6 +312,31 @@ units = {
     ''',
     'WebKit': '''
         WebProcess/WebProcess WebProcess/WebPage/WebPage UIProcess/WebPageProxy
+        NetworkProcess/storage/OriginStorageManager
+        NetworkProcess/storage/LocalStorageManager
+        NetworkProcess/storage/IDBStorageManager
+        NetworkProcess/Cookies/soup/WebCookieManagerSoup
+        NetworkProcess/glib/WebKitCachedResolver
+        NetworkProcess/glib/WebKitOverridingResolver
+        NetworkProcess/soup/NetworkSessionSoup
+        NetworkProcess/cache/PrefetchCache
+        NetworkProcess/cache/NetworkCache
+        NetworkProcess/glib/DNSCache
+        NetworkProcess/storage/CacheStorageCache
+        NetworkProcess/storage/CacheStorageRegistry
+        NetworkProcess/storage/CacheStorageMemoryStore
+        NetworkProcess/storage/CacheStorageDiskStore
+        NetworkProcess/storage/CacheStorageRecord
+        NetworkProcess/storage/CacheStorageManager
+        UIProcess/WebBackForwardCacheEntry
+        UIProcess/WebFramePolicyListenerProxy
+        UIProcess/WebFrameProxy
+        UIProcess/WebBackForwardList
+        UIProcess/API/APIFrameInfo
+        UIProcess/API/APINavigation
+        UIProcess/API/APIPageConfiguration
+        Shared/WebBackForwardListItem
+        DerivedSources/NetworkProcess/ServiceWorker/WebSWServerToContextConnectionMessageReceiver
         NetworkProcess/NetworkResourceLoadMap
         NetworkProcess/NetworkActivityTracker
         NetworkProcess/NetworkSession
@@ -539,6 +607,15 @@ for kind, paths in units.items():
         write(wrapper, ('#include "config.h"\n' + f'#include "{PORT}/ProxyIPC.h"\n#include "{network}"\n').encode())
         sources.append(wrapper)
         sources.append(PORT / 'WebPageWyzar.cpp')
+        sources.append(PORT / 'RendererCookies.cpp')
+        # JSC already provides URL::hostIsIPAddress. Retain GLib's URI
+        # conversions without defining that common method twice.
+        url_glib = (source / 'WTF/wtf/glib/URLGLib.cpp').read_text()
+        start = url_glib.index('bool URL::hostIsIPAddress(')
+        end = url_glib.index('} // namespace WTF', start)
+        write(obj / 'NetworkURL.cpp', (url_glib[:start] + url_glib[end:]).replace(
+            '#include "URL.h"', '#include <wtf/URL.h>').encode())
+        sources.append(obj / 'NetworkURL.cpp')
         sources.append(PORT / 'ProcessHost.cpp')
         # Wyzar uses WTF's generic loop. Dispatch each socket's private
         # GLib context on its owning loop without draining unrelated sources.
@@ -584,6 +661,9 @@ static void scheduleSocketCheck(RunLoop& loop, GRefPtr<GMainContext> context, GR
                 test_includes += ' -I' + shlex.quote(str(source / 'WebKit' / subdir))
         if path.stem in ('NetworkSession', 'NetworkProcessSoup'):
             test_includes += ' -include ' + shlex.quote(str(out / 'soup/libsoup/soup-websocket.h'))
+        if path.stem in ('NetworkSessionSoup', 'SoupNetworkSession', 'NetworkStorageSessionSoup'):
+            for header in ['soup.h', 'soup-cookie-jar.h', 'soup-websocket.h'] + service_headers:
+                test_includes += ' -include ' + shlex.quote(str(out / 'soup/libsoup' / Path(header).name))
         if path.stem == 'NetworkProcessMessageReceiver':
             test_includes += ' -include config.h -include ' + shlex.quote(str(PORT / 'ProxyIPC.h'))
         rules.extend([f'all: {target}', f'{target}: {path} {kind}.flags',
@@ -601,7 +681,8 @@ command = (obj / 'WebCore.flags').read_text()
 rules = ['.DELETE_ON_ERROR:', '.PHONY: all', 'all:', 'dom.pch: prefix.h ../obj/WebCore.flags',
          '\t@echo Precompiling WebCore DOM headers',
          f'\t@{command} -MD -MP -MF dom.d -MT dom.pch -x c++-header "$<" -o "$@"']
-manifest = {name: obj / name for name in objects}
+# The cookie-free worker and the network service have different storage implementations.
+manifest = {name: obj / name for name in objects if name not in ('NetworkStorageSessionSoup.o', 'CookieSoup.o', 'URLSoup.o', 'NetworkURL.o')}
 deps = ['dom.d']
 document_sources = [ROOT / 'tests/browser_webcore_preview.cpp']
 for line in (PORT / 'DocumentSources.txt').read_text().splitlines():
@@ -645,5 +726,14 @@ run('make', '-C', more, '--no-print-directory', '-j' + jobs, '-f', 'document.mk'
 # replace entries in the WebCore unity groups.
 write(out / 'webcore-units.txt', ('\n'.join(core_objects) + '\n').encode())
 # Explicit manifest. Never pick up stale objects from experiments.
+network = dict(manifest)
+network.pop('RendererCookies.o')
+for name in ('NetworkStorageSessionSoup.o', 'CookieSoup.o', 'URLSoup.o', 'NetworkURL.o'):
+    network[name] = obj / name
+for unit in (*cookie_units, 'CookiePolicy', 'gdate'):
+    if unit == 'soup-misc':
+        continue  # Must precede the reduced libnetwork archive.
+    network[unit] = cookies / (unit + '.o')
+write(out / 'network.rsp', ('\n'.join(map(str, network.values())) + '\n').encode())
 write(out / 'objects.rsp', ('\n'.join(map(str, manifest.values())) + '\n').encode())
 print(f'Built {len(manifest)-5} upstream units, the font port and four test units. See webkit-webcore-link-report for link status.')

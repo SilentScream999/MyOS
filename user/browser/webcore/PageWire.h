@@ -4,10 +4,10 @@
 // One navigation per restricted process, x86-64 little endian. No pointers,
 // ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x42504657, width=1440, height=1024, maxLinks=64;
+constexpr unsigned magic=0x42504658, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
 constexpr unsigned maxDocument=4*1024*1024;
-constexpr unsigned maxResource=512*1024, maxResources=160;
+constexpr unsigned maxResource=512*1024, maxScript=4*1024*1024, maxResources=160;
 enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, PublicScript, Unchanged, SurfaceReady, FormGet, FormPost, LocalStore, SessionStore };
 struct AssetReply {
     uint32_t length;
@@ -56,11 +56,11 @@ struct Link {
 };
 struct Reply {
     uint32_t version, bytes, count, rows;
-    uint32_t columns, scroll, total, textFocus, more;
+    uint32_t columns, scroll, total, textFocus, more, progress;
     char title[128];
     Link links[maxLinks];
     bool valid() const {
-        if(textFocus>1||more>1||version!=magic||!bytes||bytes>maxBytes||count>maxLinks||!rows||rows>height)return false;
+        if(progress>100||textFocus>1||more>1||version!=magic||!bytes||bytes>maxBytes||count>maxLinks||!rows||rows>height)return false;
         if(!columns||columns>width||total<rows||total>0x3fffffff||scroll>total-rows)return false;
         for(unsigned i=0;i<count;++i){
             const auto& a=links[i];
@@ -71,5 +71,5 @@ struct Reply {
         return !title[127];
     }
 };
-static_assert(sizeof(Load)==13368 && sizeof(Reply)==33444);
+static_assert(sizeof(Load)==13368 && sizeof(Reply)==33448);
 }

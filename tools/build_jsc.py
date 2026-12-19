@@ -44,11 +44,13 @@ for name, before, after in (
     patched = patched.replace('        generic/MemoryFootprintGeneric.cpp', '')
     write(wtf / name, patched.encode())
 
-# LLVM spends disproportionate time optimizing the single generated
-# C-loop dispatch function. Keep the rest of the engine size optimized.
+# Nested JS callbacks re-enter CLoop::execute. At -O0 its frame alone
+# consumes over 700 KiB on x86-64, exhausting a 4 MiB guest thread.
+# Preserve stack slot reuse. Skip LLVM's expensive replication of the
+# indirect dispatch branch across the generated opcode handlers.
 llint = Path('JavaScriptCore/CMakeLists.txt')
 write(tree / 'Source' / llint, (source / llint).read_bytes() +
-      b'\ntarget_compile_options(LowLevelInterpreterLib PRIVATE -O0 -DRELEASE_WITHOUT_OPTIMIZATIONS)\n')
+      b'\ntarget_compile_options(LowLevelInterpreterLib PRIVATE -O1 "SHELL:-mllvm -disable-early-taildup" "SHELL:-mllvm -disable-tail-duplicate" -Wframe-larger-than=65536 -Werror=frame-larger-than)\n')
 
 def run(*args):
     subprocess.run(args, check=True)

@@ -72,7 +72,9 @@ struct Surface {
 };
 
 struct Client {
-    enum Stage { Start, Html, Request, Fetch, Size, Body, Metadata, Pixels, Repaint };
+    enum Stage { Start, Html, Request, Fetch, Size, Body, Metadata, Pixels, Repaint, ChunkAck };
+    unsigned transferred;
+    uint32_t ack;
     uint32_t pid;
     Load load;
     Origins* local;
@@ -84,7 +86,7 @@ struct Client {
     uint64_t deadline,hardDeadline;
     uint8_t compressed[maxBytes];
     struct Lane {
-        char bytes[maxResource+1];
+        char bytes[maxScript+1];
         native_https::Download download;
         void stop(){download.cancel();download.evict();}
     } lanes[2];
@@ -171,7 +173,7 @@ struct Client {
         if(download.publicOnly && target.port!=443)return false;
         download.transport=(script||assetRequest.kind==PublicData||assetRequest.kind==PublicStyle)?&browser_public_data:&browser_resources;
         download.reader_formats=download.subresource=true;
-        return download.begin_page(assetRequest.url,asset,sizeof(asset),nullptr,0);
+        return download.begin_page(assetRequest.url,asset,(script||assetRequest.kind==Script?maxScript:maxResource)+1,nullptr,0);
     }
     bool fetch(){
         if(message.paired>3 || (message.paired&&message.kind!=Image))return false;
@@ -211,16 +213,22 @@ struct Client {
     }
     void offer(){
         auto& download=lanes[lane].download;
-        auto& asset=lanes[lane].bytes;
+        transferred=0;
         received={length,unsigned(length&&download.response.media==native_https::Response::Text),
             unsigned(length&&download.response.media==native_https::Response::Svg),0};
-        if(!length)return;
-        auto address=native_platform_call(SYS_PRIVATE_VM,0,length,VM_READ|VM_WRITE);
+        if(length)offerChunk();
+    }
+    void offerChunk(){
+        static_assert(IPC_RESOURCE_LIMIT==maxResource);
+        received.descriptor=0;
+        unsigned count=length-transferred;
+        if(count>maxResource)count=maxResource;
+        auto address=native_platform_call(SYS_PRIVATE_VM,0,count,VM_READ|VM_WRITE);
         if((int64_t)address<=0)return;
-        memcpy((void*)address,asset,length);
-        IpcResource resource{uint64_t(address),length,++tag};
+        memcpy((void*)address,lanes[lane].bytes+transferred,count);
+        IpcResource resource{uint64_t(address),count,++tag};
         if(!browser_ipc(pid,IPC_OFFER_RESOURCE,&resource,sizeof(resource)))received.descriptor=tag;
-        else native_platform_call(SYS_PRIVATE_VM,address,length,VM_RELEASE);
+        else native_platform_call(SYS_PRIVATE_VM,address,count,VM_RELEASE);
     }
     void progress(){
         using namespace native_https;
@@ -231,13 +239,20 @@ struct Client {
             started=beginAsset(1,hint);
         }
         if(ahead&&started&&lanes[1].download.active())lanes[1].download.step();
-        if(download.active())download.step();
+        // Drain up to four buffered TLS reads. Stop immediately on a
+        // would-block or a handshake step so input and paint remain responsive.
+        auto initial=download.response.received;
+        for(unsigned i=0;i<4&&download.active();++i){
+            auto before=download.response.received;
+            download.step();
+            if(download.response.received<=before)break;
+        }
+        if(!download.active()||download.response.received>initial){
+            uint64_t next=native_monotonic_ms()+20000;
+            if(next>deadline)deadline=next<hardDeadline?next:hardDeadline;
+        }
         if(download.active())return;
         stage=Size;
-        // Asset downloads can outlast a single navigation timeout.
-        // Allow progress to extend the idle deadline within the total budget.
-        uint64_t next=native_monotonic_ms()+20000;
-        if(next>deadline)deadline=next<hardDeadline?next:hardDeadline;
         auto& r=download.response;
         if(download.stage!=Download::Complete||(r.content_policy && (message.kind==Script||message.kind==PublicScript||message.kind==PublicData))||
            (message.kind==PublicData&&(!r.publicRead||(r.media!=Response::Json&&r.media!=Response::Text)))||
@@ -246,7 +261,7 @@ struct Client {
            (message.kind==Image&&!r.image()&&r.media!=Response::Svg)||
            ((message.kind==Script||message.kind==PublicScript)&&r.media!=Response::Javascript))return;
         length=r.received;
-        if(r.gzip&&!browser_gzip(asset,&length,sizeof(asset)))length=0;
+        if(r.gzip&&!browser_gzip(asset,&length,(message.kind==Script||message.kind==PublicScript?maxScript:maxResource)+1))length=0;
         if(length&&message.kind==Image){
             unsigned char first=asset[0];
             if((r.media==Response::Png&&first!=137)||(r.media==Response::Jpeg&&first!=255)||
@@ -304,11 +319,11 @@ struct Client {
                 return 0;
             }
 
-            void* parts[]={&load,html,&message,nullptr,&received,lanes[lane].bytes,&reply,compressed,&load.view};
-            unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(received),length,sizeof(reply),reply.bytes,sizeof(load.view)};
+            void* parts[]={&load,html,&message,nullptr,&received,lanes[lane].bytes,&reply,compressed,&load.view,&ack};
+            unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(received),length,sizeof(reply),reply.bytes,sizeof(load.view),sizeof(ack)};
             unsigned left=sizes[stage]-offset;
             int size=left>IPC_MAX?IPC_MAX:left;
-            bool receive=stage==Request||stage==Metadata||stage==Pixels;
+            bool receive=stage==ChunkAck||stage==Request||stage==Metadata||stage==Pixels;
             int rc=browser_ipc(pid,receive?IPC_RECV:IPC_SEND,
                 static_cast<uint8_t*>(parts[stage])+offset,size);
             if(rc==IPC_AGAIN)return 0;
@@ -353,7 +368,19 @@ struct Client {
                 if(message.kind==Paint||message.kind==SurfaceReady)stage=Metadata;
                 else if(message.kind<Style||message.kind>PublicScript||!fetch())return -1;
                 break;
-            case Size: stage=length&&!received.descriptor?Body:Request;break;
+            case Size:
+                if(length&&!received.descriptor){offset=transferred;stage=Body;}
+                else stage=length&&length-transferred>maxResource?ChunkAck:Request;
+                break;
+            case ChunkAck:
+                if(ack!=received.descriptor)return -1;
+                transferred+=maxResource;
+                offerChunk();
+#ifdef WYZAR_ASSET_TEST_PORT
+                if(!received.descriptor)return -1;
+#endif
+                stage=Size;
+                break;
             case Metadata:
                 if(!reply.valid()||reply.columns!=load.view.columns||reply.rows!=load.view.rows)return -1;
                 if(message.kind==SurfaceReady)return present(surface,client);

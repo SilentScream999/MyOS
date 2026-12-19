@@ -675,6 +675,11 @@ void render(){
     if(owner==&t)view.centered_text(0,top,view.w,visible(),transfer.message,blue,16);
     else if(t.current().url[0])content();else startPage();
     renderToolbar();
+#ifdef WYZAR_WEBCORE_BROWSER
+    auto progress=t.surface.info.progress;
+    if(!owner&&t.surface.pixels.data&&progress&&progress<100&&!t.error)
+        view.rect(0,top-2,view.w*progress/100,2,accent);
+#endif
     view.rect(0,view.h-bottom,view.w,bottom,toolbar);
     char url[2049];
     const char* status=t.error?t.status:owner==&t?transfer.message:layout.limited?"Page shortened at the layout limit.":t.status;
