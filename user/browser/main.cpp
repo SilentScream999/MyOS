@@ -9,6 +9,9 @@
 #include "display.h"
 #include "raster.h"
 
+#ifdef WYZAR_WEBCORE_BROWSER
+#include "webcore/PageClient.h"
+#endif
 namespace {
 using native_https::Download;
 constexpr int top=84,bottom=26,limit=5,historyLimit=16;
@@ -16,6 +19,9 @@ constexpr uint32_t ink=0xffefedf9,muted=0xffb9b3cf,accent=0xffb69afc,
     toolbar=0xff282437,field=0xff181622,paper=PAINT_PAPER,bodyInk=0xff302c40,blue=0xff5341b1;
 struct Entry {char url[2049];int scroll;};
 struct Tab {
+#ifdef WYZAR_WEBCORE_BROWSER
+    WebFrame::Surface surface;
+#endif
     Entry history[historyLimit];
     int position,last;
     reader::Document doc;
@@ -48,6 +54,9 @@ static int selected,count;
 static Tab& tab(){return *order[selected];}
 static constinit Download transfer;
 static char page[512*1024+1],address[2049],pending[2049];
+#ifdef WYZAR_WEBCORE_BROWSER
+static WebFrame::Client web;
+#endif
 static Tab* owner;
 static reader::Client client,events;
 static Tab* updating;
@@ -77,7 +86,14 @@ int tabWidth(){int w=(view.w-56)/count;return w<190?w:190;}
 int col(){return view.w>800?720:view.w-80;}
 int left(){return (view.w-col())/2;}
 int visible(){return view.h-top-bottom;}
-int maxScroll(){int n=layout.height+66-visible();return n>0?n:0;}
+int maxScroll(){
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(tab().surface.pixels.data){
+        int limit=int(tab().surface.info.rows)-visible();
+        return limit>0?limit:0;
+    }
+#endif
+    int n=layout.height+66-visible();return n>0?n:0;}
 static uint64_t revision=1;
 void scroll(int64_t y){
     ++revision;
@@ -104,6 +120,10 @@ void select(int index){
 }
 void cancel(){
     if(owner){
+#ifdef WYZAR_WEBCORE_BROWSER
+        if(web.pid)web.close(client);
+        else
+#endif
         if(client.peer)client.close();
         else {browser_session_cancel();transfer.cancel();browser_page_close();}
         owner->note("Loading stopped.");
@@ -114,6 +134,9 @@ void closeTab(int i){
     if(count==1){done=true;return;}
     auto* old=order[i];
     stopEvents(*old);
+#ifdef WYZAR_WEBCORE_BROWSER
+    old->surface.clear();
+#endif
     browser_drop_image(&old->image);old->discardSource();
     if(old==owner)cancel();
     for(int j=i;j<count-1;++j)order[j]=order[j+1];
@@ -131,12 +154,23 @@ void commitURL(Tab& t,const char* target){
         t.position=historyTarget;
         native_copy(t.current().url,sizeof(t.current().url),target);
     }
+#ifdef WYZAR_WEBCORE_BROWSER
+    t.surface.clear();
+#endif
     t.discardSource();
     browser_drop_image(&t.image);
 }
 void buildPage(const char* url,unsigned size,bool scripts){
     staticRecovery=false;
     native_copy(contentURL,sizeof(contentURL),url);
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(!scripts){
+        if(web.start(url,size))transfer.note("Rendering in WebCore...");
+        else {owner->note("Cannot start WebCore.",true);owner=nullptr;restore();}
+        dirty=true;
+        return;
+    }
+#endif
     if(client.start(size,scripts,scripts))transfer.note("Building document...");
     else {
         owner->note("Cannot start the browser content process.",true);
@@ -157,6 +191,30 @@ void runInline(){
 }
 void receivePage(){
     client.reap();
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(web.pid){
+        auto& t=*owner;
+        int status=web.pump(page,t.surface);
+        if(!status)return;
+        web.close(client);
+        owner=nullptr;
+        if(status<0)t.note("WebCore stopped. Reload to retry.",true);
+        else {
+            if(historyTarget<0)t.push(contentURL);
+            else {
+                t.position=historyTarget;
+                native_copy(t.current().url,sizeof(t.current().url),contentURL);
+            }
+            browser_drop_image(&t.image);
+            t.discardSource();t.doc.clear();
+            native_copy(t.doc.title,sizeof(t.doc.title),t.surface.info.title);
+            t.note("HTTPS  /  WebCore  /  Static HTML  /  First 1024 pixels");
+        }
+        if(&t==&tab()){if(!editing)restore();arrange();}
+        dirty=true;
+        return;
+    }
+#endif
     if(!client.peer)return;
     int status=client.tick(page);
     if(!status)return;
@@ -228,6 +286,9 @@ void navigate(const char* target,int index=-1){
     if(!url[0]){
         if(index>=0)t.position=index;
         else if(t.current().url[0])t.push("");
+#ifdef WYZAR_WEBCORE_BROWSER
+        t.surface.clear();
+#endif
         t.discardSource();browser_drop_image(&t.image);t.doc.clear();t.note("Ready");select(selected);return;
     }
     historyTarget=index;
@@ -304,6 +365,17 @@ void history(int offset){
 }
 void reload(){if(owner==&tab())cancel();else if(tab().current().url[0])history(0);}
 bool linkUrl(int id,char (&out)[2049]){
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(tab().surface.pixels.data){
+        auto& info=tab().surface.info;
+        if(id<1||unsigned(id)>info.count)return false;
+        const char* href=info.links[id-1].href;
+        native_https::Url check;
+        if(!check.parse(href))return false;
+        native_copy(out,sizeof(out),href);
+        return true;
+    }
+#endif
     return id>0&&(unsigned)id<=tab().doc.linkUsed&&reader_resolve(tab().current().url,tab().doc.links+id,out);
 }
 int cardY(){return top+visible()/2-48;}
@@ -313,6 +385,9 @@ int pointed(int x,int y){
         for(int i=0;i<4;++i)if(tool_hit(x,y,view.w/2-220,cardY()+i*48,440,42))return i+1;
         return -1;
     }
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(tab().surface.pixels.data)return tab().surface.hit(x,y-top+tab().current().scroll);
+#endif
     unsigned id=layout.hit(x-left(),y-top-30+tab().current().scroll);
     return id?(int)id:-1;
 }
@@ -341,6 +416,15 @@ void nextLink(bool reverse){
         if(id<1||id>4)focus();else hover=keyboardLink=id;
         return;
     }
+#ifdef WYZAR_WEBCORE_BROWSER
+    if(tab().surface.pixels.data){
+        const auto& info=tab().surface.info;
+        int id=previous<0?(reverse?info.count:1):previous+(reverse?-1:1);
+        if(id<1||unsigned(id)>info.count)focus();
+        else {scroll(int(info.links[id-1].top)-visible()/3);hover=keyboardLink=id;}
+        return;
+    }
+#endif
     for(unsigned i=0;i<layout.count;++i){
         auto& piece=layout.pieces[reverse?layout.count-1-i:i];
         int id=piece.link;
@@ -374,6 +458,16 @@ void startPage(){
     }
 }
 void content(){
+#ifdef WYZAR_WEBCORE_BROWSER
+    auto& surface=tab().surface;
+    if(surface.pixels.data){
+        int cols=view.w<int(WebFrame::width)?view.w:WebFrame::width;
+        int first=tab().current().scroll;
+        for(int y=0;y<visible()&&unsigned(first+y)<surface.info.rows;++y)
+            memcpy(view.pixels+(top+y)*view.w,surface.pixels.data+(first+y)*WebFrame::width,cols*4);
+        return;
+    }
+#endif
     const auto& image=tab().image;
     if(image.pixels){
         int w=image.width,h=image.height;
@@ -629,6 +723,9 @@ extern "C" void _start(){
         if(dirty)render();
         ++frame;native_call(35,owner||updating?1:16);
     }
+#ifdef WYZAR_WEBCORE_BROWSER
+    web.close(client);
+#endif
     client.close();
     for(int i=0;i<count;++i)stopEvents(*order[i]);
     raster_close();

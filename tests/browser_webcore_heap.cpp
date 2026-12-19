@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstring>
+#include "user/browser/webcore/PageWire.h"
 #define NATIVE_HOST_TEST
 #include "user/browser/webcore/DocumentHeap.h"
 
@@ -7,6 +8,33 @@ static uint64_t native_call(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, ui
 
 int main()
 {
+    // Treat the renderer as untrusted, including the final datagram.
+    using namespace WebFrame;
+    Reply frame{magic, maxBytes, 1, height};
+    auto& link = frame.links[0];
+    link = {0, 0, width, height, "https://example.org/"};
+    assert(frame.valid());
+    frame.bytes++;
+    assert(!frame.valid());
+    frame.bytes = 1;
+    frame.rows--;
+    assert(!frame.valid());
+    frame.rows++;
+    frame.count = maxLinks+1;
+    assert(!frame.valid());
+    frame.count = 1;
+    link.right = 0;
+    assert(!frame.valid());
+    link.right = width;
+    link.href[0] = '\n';
+    assert(!frame.valid());
+    memset(link.href, 'a', sizeof(link.href));
+    assert(!frame.valid());
+    link.href[511] = 0;
+    assert(frame.valid());
+    frame.title[127] = 'x';
+    assert(!frame.valid());
+
     DocumentHeap heap;
     assert(!heap.allocate(0) && !heap.allocate(UINT64_MAX));
     native_memory::fail_requests = true;

@@ -21,16 +21,27 @@ def symbols(path):
         ['nm', '--defined-only', '-n', '-C', str(path)], text=True).splitlines() if len(p := line.split()) >= 3}
 
 
-def make_iso(browser=None):
+def make_iso(browser=None, worker=None):
     with tempfile.TemporaryDirectory() as directory:
         stage = Path(directory)
         boot = stage / 'boot'
         boot.mkdir()
         for target, source in [('wyzar','wyzar'), ('init.elf','build/init.elf')]:
+            if worker and target == "wyzar":
+                source = OUT / "wyzar-webcore"
             (boot/target).write_bytes((ROOT/source).read_bytes())
         with tarfile.open(ROOT/'initrd.tar') as src, tarfile.open(
                 boot/'initrd.tar','w',format=tarfile.USTAR_FORMAT) as dst:
+            if worker:
+                info = tarfile.TarInfo('share/system/webcore-page.elf')
+                info.size = worker.stat().st_size
+                assert 0 < info.size <= 64 * 1024 * 1024
+                info.mode = 0o755
+                with worker.open('rb') as data:
+                    dst.addfile(info, data)
             for item in src:
+                if worker and item.name.lstrip('./').startswith(('share/samples/', 'share/doom/')):
+                    continue
                 if browser and item.name.lstrip('./') == 'bin/browser.wiz':
                     data = browser.read_bytes()
                     item.size = len(data)
@@ -45,6 +56,8 @@ def make_iso(browser=None):
         for name in ('limine.conf','limine-uefi-cd.bin'):
             (stage/name).write_bytes((ROOT/('limine/'+name if name.endswith('.bin') else name)).read_bytes())
         smoke.ISO_PATH = OUT/('session.iso' if browser else 'runtime.iso')
+        if worker:
+            smoke.ISO_PATH = browser.parent/'navigation.iso'
         smoke.BOOT_ISO = True
         subprocess.run(['xorriso','-as','mkisofs','--efi-boot','limine-uefi-cd.bin',
                         '-efi-boot-part','--efi-boot-image','--protective-msdos-label',str(stage),

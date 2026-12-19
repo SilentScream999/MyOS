@@ -464,10 +464,42 @@ The document guest has a separate 48 MiB heap with size-based free lists.
 `test-browser-webcore-heap` checks alignment, reuse, coalescing and
 allocation failures under AddressSanitizer and UndefinedBehaviorSanitizer.
 
-The window displays a single offline frame. Only window close is handled.
-It cannot navigate, accept addresses or load an arbitrary page. The full
-WebKit WebProcess, WPE display integration and restricted network loading
-remain separate work. Keep this initial-task test limited to trusted inputs.
+The initial-task test displays a single offline frame. Keep it limited to
+trusted inputs.
+
+### Interactive WebCore test browser
+
+With the same SDK and build directories as the document test, run
+`make test-browser-webcore-navigation`. A temporary HTTPS server serves two
+pages. QEMU drives the address bar, follows a relative link and uses Back
+and Forward. A script would turn the background red if it ran. The test
+checks the expected background on each navigation. Its temporary trust
+anchor lives only in the test browser package. The separate opt-in
+`make test-browser-webcore-public` uses the regular CA bundle and visits
+example.org. Its pixel checks depend on that site's styling. Screenshots
+are saved as `.storage-test/browser/webcore-*.png`.
+
+These disposable ISOs boot the desktop with 1536 MiB of guest RAM.
+Only their test kernel permits a 64 MiB ELF at
+`/share/system/webcore-page.elf`. The regular kernel retains its 32 MiB
+limit. Neither test installs a browser on the USB image.
+
+The Browser process owns the HTTPS session and navigation history. Each
+HTML response goes to a fresh Wyzar page worker, which restricts its IPC
+and system calls before receiving the URL or document. Upstream WebCore
+constructs the DOM, lays out the page and paints through Cairo. The worker
+sends bounded title and link data and a compressed raster. The UI checks
+the message sizes, coordinates and decompressed length before display,
+then validates HTTPS destinations again when following links. Cancellation
+closes the channel and the UI reaps children separately.
+
+This is a static HTML preview with a 512 KiB document limit, 900 CSS pixel
+width, up to 1024 rows and 64 link rectangles. Resizing clips the frame.
+Link rectangles are approximate, especially for overlapping elements.
+Remote scripts, forms and external subresources are unsupported. The
+renderer exits after painting. It uses Wyzar IPC. The upstream WebKit
+WebProcess and WPE view integration remain incomplete. Run
+`make webkit-webcore-link-report` to track the separate WebPage link.
 
 ### Source-built JavaScriptCore
 

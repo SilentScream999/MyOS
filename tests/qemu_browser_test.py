@@ -39,7 +39,7 @@ def body(pixels):
 
 def click(q, x, y):
     symbols = {p[-1]:int(p[0],16) for line in subprocess.check_output(
-        ['nm','-n',str(smoke.ROOT/'wyzar')], text=True).splitlines()
+        ['nm','-n',str(q.kernel)], text=True).splitlines()
         if len(p:=line.split())>=3 and p[-1] in ('g_mouse_x','g_mouse_y')}
     def coord(axis):
         path = OUT/'pointer'
@@ -91,9 +91,9 @@ def visit(q, address):
     key(q, 'ret')
 
 
-def machine():
+def machine(memory='512M', kernel=smoke.ROOT/'wyzar'):
     rtc = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
-    return smoke.Qemu(storage=not smoke.BOOT_ISO, resolution=(1280,800), monitor_port=45459,
+    return smoke.Qemu(storage=not smoke.BOOT_ISO, resolution=(1280,800), monitor_port=45459, memory=memory, kernel=kernel,
         extra_args=('-snapshot','-netdev','user,id=net','-device','rtl8139,netdev=net',
                     '-cpu','max','-smp','4','-rtc','base='+rtc))
 

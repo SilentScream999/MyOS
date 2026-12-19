@@ -20,9 +20,10 @@ ISO_PATH = ROOT / 'wyzar.iso'
 
 class Qemu:
     def __init__(self, storage=True, resolution=None, hub_depth=0, extra_args=(), input_devices=True,
-                 monitor_port=45454):
+                 monitor_port=45454, memory='512M', kernel=ROOT/'wyzar'):
+        self.kernel = kernel
         command = [
-            'qemu-system-x86_64', '-machine', 'q35', '-m', '512M',
+            'qemu-system-x86_64', '-machine', 'q35', '-m', memory,
             '-bios', '/usr/share/OVMF/OVMF_CODE.fd', '-display', 'none',
             '-device', 'qemu-xhci,id=xhci',
             '-qmp', f'tcp:127.0.0.1:{monitor_port},server=on,wait=off',
@@ -86,7 +87,7 @@ class Qemu:
 
     def capture(self, label):
         self.command('screendump', {'filename': str(OUT / f'{label}.ppm')})
-        symbols = subprocess.check_output(['nm', '-n', str(ROOT / 'wyzar')], text=True)
+        symbols = subprocess.check_output(['nm', '-n', str(self.kernel)], text=True)
         address = re.search(r'^([0-9a-f]+) . g_klog_buffer$', symbols, re.M)[1]
         path = OUT / f'{label}.log'
         result = self.monitor(f'memsave 0x{address} 65536 "{path}"')

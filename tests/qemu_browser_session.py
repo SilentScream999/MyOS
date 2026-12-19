@@ -11,7 +11,7 @@ import qemu_browser_test as browser
 from qemu_browser_runtime import make_iso, ROOT
 
 
-def build(directory):
+def build(directory, worker=None, public=False):
     # Relink a disposable package with an ephemeral trust anchor. Build
     # commands and link order come from the same rules as the release ELF.
     cert, key = directory/'cert.pem', directory/'key.pem'
@@ -23,23 +23,30 @@ def build(directory):
     header = directory/'roots.h'
     header.write_text('static const unsigned char tls_roots[] = {' +
                       ','.join(map(str,cert.read_bytes()))+',0};\n')
-    commands = subprocess.check_output(['make','-n','-W','user/browser/secure.cpp',
+    commands = subprocess.check_output(['make','-n','-W','user/browser/secure.cpp','-W','user/browser/main.cpp',
                                          'build/browser.elf'],cwd=ROOT,text=True)
     obj, elf, package = directory/'secure.o',directory/'browser.elf',directory/'browser.wiz'
     for line in commands.splitlines():
-        if 'user/browser/secure.cpp' in line and ' -c ' in line:
+        if worker and 'user/browser/main.cpp' in line and ' -c ' in line:
+            args=shlex.split(line)
+            args[args.index('-o')+1]=str(directory/'main.o')
+            subprocess.run(args+['-DWYZAR_WEBCORE_BROWSER'],cwd=ROOT,check=True)
+        if not public and 'user/browser/secure.cpp' in line and ' -c ' in line:
             args=shlex.split(line)
             args[args.index('-o')+1]=str(obj)
             subprocess.run(args+[f'-DBROWSER_ROOTS_HEADER="{header}"'],cwd=ROOT,check=True)
         if line.startswith('ld.lld ') and ' -o build/browser.elf' in line:
             args=shlex.split(line)
-            args[args.index('build/browser/secure.o')]=str(obj)
+            if worker:
+                args[args.index('build/browser/main.o')]=str(directory/'main.o')
+            if not public:
+                args[args.index('build/browser/secure.o')]=str(obj)
             args[args.index('-o')+1]=str(elf)
             subprocess.run(args,cwd=ROOT,check=True)
     subprocess.run(['python3','tools/wiz_pack.py','pack','--elf',str(elf),
                     '--manifest','assets/apps/browser/app.manifest','--icons','assets/icons/hicolor',
                     '-o',str(package)],cwd=ROOT,check=True,stdout=subprocess.DEVNULL)
-    make_iso(package)
+    make_iso(package,worker)
     return context
 
 

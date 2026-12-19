@@ -84,3 +84,21 @@ test-browser-webcore-heap:
 	@mkdir -p .storage-test/browser
 	$(CXX) -std=c++20 -O1 -g -no-pie -I. -fsanitize=address,undefined tests/browser_webcore_heap.cpp -o .storage-test/browser/document-heap
 	.storage-test/browser/document-heap
+
+# Separate test kernel. No changes to installed app or production image limits.
+.storage-test/browser/kernel-webcore.o: src/kernel.cpp .storage-test/kernel-config
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -DWYZAR_WEBCORE_ISO -MMD -MP -I. -c $< -o $@
+-include .storage-test/browser/kernel-webcore.d
+.storage-test/browser/wyzar-webcore: .storage-test/browser/kernel-webcore.o .storage-test/s3-wake.o $(filter-out src/kernel.o,$(OBJ)) $(EXT4_OBJ) linker.ld
+	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(filter %.o,$^)
+
+.PHONY: webcore-page-worker
+webcore-page-worker: webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
+	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c user/browser/webcore/worker.c -o "$(WEBCORE_BUILD)/worker.o"
+	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
+	strip -s -o "$(WEBCORE_BUILD)/page.stripped" "$(WEBCORE_BUILD)/page.elf"
+
+.PHONY: test-browser-webcore-navigation test-browser-webcore-public
+test-browser-webcore-navigation test-browser-webcore-public: wyzar initrd.tar build/init.elf build/browser.elf .storage-test/browser/wyzar-webcore webcore-page-worker
+	python3 tests/qemu_browser_webcore.py "$(WEBCORE_BUILD)" $(if $(filter test-browser-webcore-public,$@),--public)

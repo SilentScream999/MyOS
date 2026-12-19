@@ -241,6 +241,12 @@ units = {
     ''',
     'WebKit': '''
         WebProcess/WebProcess WebProcess/WebPage/WebPage UIProcess/WebPageProxy
+        WebProcess/WebPage/WebFrame WebProcess/WebPage/WebURLSchemeHandlerProxy
+        WebProcess/WebPage/FindController WebProcess/WebPage/WebFoundTextRangeController
+        Shared/AuxiliaryProcess Shared/WebPreferencesStore DerivedSources/WebPreferencesKeys
+        DerivedSources/GeneratedSerializersPlatform DerivedSources/GeneratedSerializersWebProcess
+        DerivedSources/GeneratedSerializersSharedWebCoreArgumentCodersNetwork
+        DerivedSources/GeneratedSerializersSharedWebCoreArgumentCodersAuth
         DerivedSources/WebProcess/WebProcessMessageReceiver
         DerivedSources/WebProcess/WebPage/WebPageMessageReceiver DerivedSources/UIProcess/WebPageProxyMessageReceiver
         Platform/IPC/Connection Platform/IPC/MessageSender

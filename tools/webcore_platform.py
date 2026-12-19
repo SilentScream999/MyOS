@@ -95,7 +95,7 @@ def build_platform(source, unit):
     port = root / 'user/browser/webcore'
     check = root / 'tests/browser_webcore_platform.cpp'
     unit("native-platform-check", f'#include "{check}"\n', "guest")
-    profiles = {'GuestCrypto': 'digest', 'GuestImages': 'png'}
+    profiles = {'GuestCrypto': 'digest', 'GuestImages': 'png', 'GuestPage': 'png'}
     for path in sorted(port.glob('Guest*.cpp')):
         unit('native-' + path.stem, f'#include "{path}"\n', profiles.get(path.stem, 'guest'))
 
