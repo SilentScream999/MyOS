@@ -154,7 +154,7 @@ write(out / 'glib/glibconfig.h', (ROOT / 'user/browser/platform/glibconfig.h').r
 write(out / 'soup/libsoup/soup.h', (PORT / 'soup.h').read_bytes())
 soup = archive('libsoup-3.6.6', '51ed0ae06f9d5a40f401ff459e2e5f652f9a510b7730e1359ee66d14d4872740')
 with tarfile.open(soup) as files:
-    for name in ('cookies/soup-cookie.h', 'hsts/soup-hsts-policy.h'):
+    for name in ('websocket/soup-websocket.h', 'cookies/soup-cookie.h', 'hsts/soup-hsts-policy.h'):
         write(out / 'soup/libsoup' / Path(name).name, files.extractfile('libsoup-3.6.6/libsoup/' + name).read())
 
 os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(filter(None, [
@@ -240,6 +240,7 @@ write(api / 'wpe/WPEEnumTypes.h', enums.encode())
 # units rather than unity files to make missing port dependencies visible.
 units = {
     'WebCore': '''
+        workers/service/server/SWServer
         platform/graphics/cairo/ShareableBitmapCairo
         bindings/js/JSDOMGlobalObject dom/DOMImplementation dom/DocumentFragment dom/ContainerNode
         dom/ScriptExecutionContext dom/EventLoop dom/WindowEventLoop dom/EventTarget
@@ -268,6 +269,36 @@ units = {
     ''',
     'WebKit': '''
         WebProcess/WebProcess WebProcess/WebPage/WebPage UIProcess/WebPageProxy
+        NetworkProcess/NetworkResourceLoadMap
+        NetworkProcess/NetworkActivityTracker
+        NetworkProcess/NetworkSession
+        NetworkProcess/NetworkOriginAccessPatterns
+        NetworkProcess/NetworkBroadcastChannelRegistry
+        NetworkProcess/NetworkProcessPlatformStrategies
+        NetworkProcess/NetworkResourceLoader
+        NetworkProcess/storage/NetworkStorageManager
+        NetworkProcess/Cookies/WebCookieManager
+        NetworkProcess/Downloads/DownloadManager
+        NetworkProcess/soup/NetworkProcessSoup
+        NetworkProcess/ServiceWorker/WebSWServerToContextConnection
+        NetworkProcess/Authentication/AuthenticationManager
+        UIProcess/WebProcessCache
+        UIProcess/WebGeolocationManagerProxy
+        UIProcess/WebPageGroup
+        UIProcess/AuxiliaryProcessProxy
+        UIProcess/LegacyGlobalSettings
+        UIProcess/VisitedLinkStore
+        UIProcess/ProcessAssertion
+        UIProcess/WebProcessProxy
+        UIProcess/WebBackForwardCache
+        UIProcess/Notifications/WebNotificationManagerProxy
+        UIProcess/Network/NetworkProcessProxy
+        UIProcess/API/APIProcessPoolConfiguration
+        DerivedSources/NetworkProcess/NetworkProcessMessageReceiver
+        DerivedSources/NetworkProcess/NetworkConnectionToWebProcessMessageReceiver
+        DerivedSources/NetworkProcess/ServiceWorker/WebSWServerConnectionMessageReceiver
+        UIProcess/WebProcessPool NetworkProcess/NetworkProcess
+        NetworkProcess/NetworkConnectionToWebProcess NetworkProcess/ServiceWorker/WebSWServerConnection
         WebProcess/WebPage/WebFrame WebProcess/WebPage/WebURLSchemeHandlerProxy
         Shared/API/APIArray
         Shared/API/APIData
@@ -380,6 +411,8 @@ units = {
         WebProcess/WebPage/WebUndoStep
         WebProcess/WebStorage/WebStorageNamespaceProvider
         Shared/DebuggableInfoData
+        Shared/SharedStringHashStore Shared/SharedStringHashTable
+        NetworkProcess/ServiceWorker/WebSWOriginStore
         Shared/SharedStringHashTableReadOnly
         Shared/WebPopupItem
         WebProcess/Automation/WebAutomationDOMWindowObserver
@@ -544,6 +577,15 @@ static void scheduleSocketCheck(RunLoop& loop, GRefPtr<GMainContext> context, GR
             for directory in ('WebKit/WebProcess/WebCoreSupport/soup', 'WebCore/platform/network',
                               'WebKit/WebProcess/InjectedBundle/API/glib'):
                 test_includes += ' -iquote ' + shlex.quote(str(source / directory))
+        if kind == 'WebKit' and (path.is_relative_to(source / 'WebKit/UIProcess') or
+                                 path.is_relative_to(source / 'WebKit/NetworkProcess') or
+                                 path.is_relative_to(build / 'WebKit/DerivedSources/NetworkProcess')):
+            for subdir in ('Platform/classifier', 'NetworkProcess/soup', 'NetworkProcess/glib'):
+                test_includes += ' -I' + shlex.quote(str(source / 'WebKit' / subdir))
+        if path.stem in ('NetworkSession', 'NetworkProcessSoup'):
+            test_includes += ' -include ' + shlex.quote(str(out / 'soup/libsoup/soup-websocket.h'))
+        if path.stem == 'NetworkProcessMessageReceiver':
+            test_includes += ' -include config.h -include ' + shlex.quote(str(PORT / 'ProxyIPC.h'))
         rules.extend([f'all: {target}', f'{target}: {path} {kind}.flags',
                       '\t@echo Compiling $@',
                       f'\t@{command}{test_includes} -MD -MP -c "$<" -o "$@"'])

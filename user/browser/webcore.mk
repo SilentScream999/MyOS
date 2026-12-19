@@ -98,6 +98,10 @@ build/browser/webcore-transfer.o: user/browser/webcore/transfer.c user/browser/i
 build/browser/packet-pair.o: user/browser/webcore/PacketPair.c
 	@mkdir -p $(@D)
 	$(CC) $(ENGINE_C) $(FOUNDATION_INC) -c $< -o $@
+.PHONY: webkit-service-link-report
+webkit-service-link-report: build/browser/webcore-transfer.o $(WEBPROCESS_PORT) webkit-webcore-probe webkit-webcore-engine
+	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" --services $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) $(WEBCORE_ENGINE_LINK)
+
 webkit-webcore-link-report: build/browser/webcore-transfer.o $(WEBPROCESS_PORT) webkit-webcore-probe webkit-webcore-engine
 	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) $(WEBCORE_ENGINE_LINK)
 

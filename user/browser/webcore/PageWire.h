@@ -4,11 +4,11 @@
 // One navigation per restricted process, x86-64 little endian. No pointers,
 // ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x41504657, width=1440, height=1024, maxLinks=64;
+constexpr unsigned magic=0x42504657, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
 constexpr unsigned maxDocument=4*1024*1024;
-constexpr unsigned maxResource=512*1024, maxResources=48;
-enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, Unchanged, SurfaceReady, FormGet, FormPost, LocalStore, SessionStore };
+constexpr unsigned maxResource=512*1024, maxResources=160;
+enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, PublicScript, Unchanged, SurfaceReady, FormGet, FormPost, LocalStore, SessionStore };
 struct AssetReply {
     uint32_t length;
     uint32_t plainText;
@@ -48,6 +48,7 @@ struct Load {
     char url[2049];
     uint8_t reserved[3];
     Store local,session;
+    char contentPolicy[8192];
 };
 struct Link {
     uint16_t left,top,right,bottom;
@@ -70,5 +71,5 @@ struct Reply {
         return !title[127];
     }
 };
-static_assert(sizeof(Load)==5176 && sizeof(Reply)==33444);
+static_assert(sizeof(Load)==13368 && sizeof(Reply)==33444);
 }

@@ -5,6 +5,23 @@
 #include "WebPageProxyMessages.h"
 #include <wpe/WPEKeyUnicode.h>
 #include <wtf/RunLoop.h>
+#include <WebCore/ServiceWorkerRegistrationKey.h>
+
+// Exercise the upstream worker scope and storage partition checks in the
+// guest without granting a page permission to register a worker.
+extern "C" bool wyzar_registration_probe()
+{
+    using namespace WebCore;
+    auto top = SecurityOriginData::fromURL(URL { "https://example.invalid/"_s });
+    auto other = SecurityOriginData::fromURL(URL { "https://other.invalid/"_s });
+    ServiceWorkerRegistrationKey key { SecurityOriginData { top }, URL { "https://example.invalid/app/"_s } };
+    auto restored = ServiceWorkerRegistrationKey::fromDatabaseKey(key.toDatabaseKey());
+    URL client { "https://example.invalid/app/index.html"_s };
+    return restored && *restored == key && restored->isMatching(top, client)
+        && !restored->isMatching(other, client)
+        && !restored->isMatching(top, URL { "https://example.invalid/application/"_s })
+        && !restored->isMatching(top, URL { "https://example.invalid:8443/app/"_s });
+}
 
 using namespace WyzarWebKit;
 using Scale = Messages::WebPage::DidScaleView;

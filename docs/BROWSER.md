@@ -533,14 +533,16 @@ WebKit::InitializeWebKit2() before constructing its WebCore page. WebCore's
 DocumentWriter builds the document. The guest loader queues WebCore
 SubresourceLoader objects and delivers responses through their normal
 completion callbacks. JavaScriptCore runs scripts inside that worker.
-The main frame keeps its sandboxed opaque origin. The browser permits
-scripts in that frame only when the HTML response lacks a Content Security
-Policy header. With a policy present, the parent disables scripts and data
-requests. For external stylesheets and images it recognizes explicit
-self and exact HTTPS host sources using style-src-elem, style-src, img-src
-and default-src in fallback order. It rejects combined, repeated, oversized
-or missing policies on this restricted path. This subset does not enforce
-all CSP directives or govern inline styles. Local GLib resources are denied.
+The main frame keeps its sandboxed opaque origin. WebCore receives the
+document's Content Security Policy with the main response. For documents
+with a policy, the parent also restricts asset requests to explicit self
+and exact HTTPS hosts. Styles and images follow style-src-elem, style-src,
+img-src and default-src in fallback order. Anonymous script requests need
+an explicit script-src-elem or script-src match, JavaScript MIME type and
+a wildcard CORS response. Classic no-CORS scripts, data requests, forms
+and storage remain disabled on this path. Combined, repeated, oversized
+and non-ASCII policies disable scripting and external assets. Local GLib
+resources are denied.
 
 Browser owns HTTPS, history and the cookie jar. It compares each asset
 with the final document origin. Cross-origin embeds require HTTPS port
@@ -551,12 +553,20 @@ GET and require application/json or text/plain with a single wildcard
 Access-Control-Allow-Origin header. The browser supplies its own headers.
 Preflight, credentialed requests and arbitrary methods are unsupported. Asset
 requests omit cookies, ignore Set-Cookie, reject redirects and require a
-matching media type. Each document can request up to 48 assets.
+matching media type. Each document can request up to 160 assets.
+Queued stylesheets take precedence over module preloads. Once the heap
+has committed 192 MiB of the 256 MiB allowance the worker declines
+additional script resources to leave space for rendering.
 Two adjacent image requests can share a turn using independent TLS
 connections. The broker advances both cooperatively and delivers the
 results in document order. Other requests remain serial.
 Completed asset requests can extend the initial 45-second timeout up to
-120 seconds overall. The software view requests images eagerly, paints
+120 seconds overall. After an interactive page with a policy loses its worker during repaint,
+the UI can retry the most recently buffered document once with scripts
+disabled. It reuses the HTML, discards pending input and keeps the history
+position. External assets may be fetched again. Starting a navigation
+invalidates the recovery buffer.
+The software view requests images eagerly, paints
 synchronously and passes SVG image responses to WebCore.
 The WebCore browser accepts up to 4 MiB of HTML after decompression.
 Each asset has a 512 KiB limit. The worker yields between batches of
@@ -632,27 +642,38 @@ multi-writer coordination or IndexedDB support.
 Each navigation in the test browser starts a restricted Wyzar process.
 Its main thread runs the upstream WebProcess singleton. The local
 controller sends the generated InitializeWebProcess, MainThreadPing and
-CreateWebPage messages over GLib IPC. LoadData carries the HTTPS response
-to the page. The policy handler approves only the expected main-frame URL
-once. Service workers are disabled. The worker creates one private WebPage
+CreateWebPage messages over GLib IPC. LoadRequest starts a native
+main-frame navigation. The controller checks the navigation URL and the
+response URL, status and MIME type. The restricted loader consumes the
+parent's buffered HTML once and delivers it through SubresourceLoader.
+The worker does not issue a second network request. Service workers are disabled. The worker creates one private WebPage
 with a fresh frame identifier and an opaque origin. It uses WebPage's main
 frame, loader and software drawing area. A foreground tick drives the
 run loop and Cairo paint. The browser receives frame metadata and an
 immutable snapshot over the existing kernel channel.
 
 Run `make test-browser-webprocess` for the offline guest test. It checks
-the IPC handshake, 128 KiB HTML transfer, script-updated title, background pixel and JSC.
+the IPC handshake, 128 KiB HTML transfer, script-updated title, background
+pixel and JSC. The guest also serializes and restores a service worker
+registration key and checks its scope, port and top-level origin.
 Run the navigation test above to exercise the parent and child together.
 
 The controller and network endpoints are local to the worker. Their
 bounded packet queues support duplicate read-only snapshot handles.
 They do not implement a system-wide Unix socket API. WebKit's service
 notifications terminate locally. The Wyzar browser still owns HTTPS,
-cookies, navigation, history and input. It supplies top-level HTML through WebKit
-IPC and serves the restricted loader. Worker cookie writes,
+cookies, navigation, history and input. It supplies top-level HTML over the Wyzar
+channel and serves the restricted loader. Worker cookie writes,
 key import and injected bundles are disabled. A standalone WebKit
-UIProcess, NetworkProcess and WebPage::loadRequest navigation still
-require integration.
+UIProcess and NetworkProcess still require integration.
+
+Run `make webkit-service-link-report` separately to retain WebProcessPool,
+NetworkProcess, NetworkConnectionToWebProcess, SWServer and
+WebSWServerConnection constructors. It also checks page creation,
+network initialization, job scheduling and registration lookup. Each
+entry point has its own list of missing symbols. The command fails while dependencies remain unresolved. Constructor
+linkage alone does not exercise process launch, registration, worker
+execution or fetch interception.
 
 The foreground tick is throttled and does not provide display-rate
 animation. General asynchronous applications, arbitrary DOM input,

@@ -125,6 +125,7 @@ struct Client {
         requests=offset=changes=0;
         load={view,unsigned(active),magic,size};
         native_copy(load.url,sizeof(load.url),url);
+        native_copy(load.contentPolicy,sizeof(load.contentPolicy),policy.text);
         deadline=native_monotonic_ms()+45000;
         hardDeadline=deadline+75000;
         return true;
@@ -146,7 +147,7 @@ struct Client {
         stage=Repaint;
         requests=s.requests;
         offset=0;
-        deadline=native_monotonic_ms()+7000;
+        deadline=native_monotonic_ms()+(s.info.more?20000:7000);
         hardDeadline=deadline+38000;
     }
     bool beginAsset(unsigned index,const Message& assetRequest){
@@ -158,8 +159,9 @@ struct Client {
            !target.parse(assetRequest.url))return false;
         bool same=target.port==origin.port&&equal(target.host,native_length(target.host),origin.host);
         bool style=assetRequest.kind==Style||assetRequest.kind==PublicStyle;
-        if(!load.allowActive && ((!style && assetRequest.kind!=Image) ||
-            !policy.permits(style,same,target)))return false;
+        bool script=assetRequest.kind==PublicScript;
+        if(!load.allowActive && ((!style && !script && assetRequest.kind!=Image) ||
+            !policy.permits(style,same,target,script)))return false;
         download.publicOnly=!same;
 #ifdef WYZAR_ASSET_TEST_PORT
         // Only the temporary test CA and its second fixture listener.
@@ -167,7 +169,7 @@ struct Client {
             download.publicOnly=false;
 #endif
         if(download.publicOnly && target.port!=443)return false;
-        download.transport=(assetRequest.kind==PublicData||assetRequest.kind==PublicStyle)?&browser_public_data:&browser_resources;
+        download.transport=(script||assetRequest.kind==PublicData||assetRequest.kind==PublicStyle)?&browser_public_data:&browser_resources;
         download.reader_formats=download.subresource=true;
         return download.begin_page(assetRequest.url,asset,sizeof(asset),nullptr,0);
     }
@@ -237,12 +239,12 @@ struct Client {
         uint64_t next=native_monotonic_ms()+20000;
         if(next>deadline)deadline=next<hardDeadline?next:hardDeadline;
         auto& r=download.response;
-        if(download.stage!=Download::Complete||(r.content_policy && (message.kind==Script||message.kind==PublicData))||
+        if(download.stage!=Download::Complete||(r.content_policy && (message.kind==Script||message.kind==PublicScript||message.kind==PublicData))||
            (message.kind==PublicData&&(!r.publicRead||(r.media!=Response::Json&&r.media!=Response::Text)))||
-           (message.kind==PublicStyle&&!r.publicRead)||
+           ((message.kind==PublicStyle||message.kind==PublicScript)&&!r.publicRead)||
            ((message.kind==Style||message.kind==PublicStyle)&&r.media!=Response::Css)||
            (message.kind==Image&&!r.image()&&r.media!=Response::Svg)||
-           (message.kind==Script&&r.media!=Response::Javascript))return;
+           ((message.kind==Script||message.kind==PublicScript)&&r.media!=Response::Javascript))return;
         length=r.received;
         if(r.gzip&&!browser_gzip(asset,&length,sizeof(asset)))length=0;
         if(length&&message.kind==Image){
@@ -349,7 +351,7 @@ struct Client {
                     return 2;
                 }
                 if(message.kind==Paint||message.kind==SurfaceReady)stage=Metadata;
-                else if(message.kind<Style||message.kind>PublicStyle||!fetch())return -1;
+                else if(message.kind<Style||message.kind>PublicScript||!fetch())return -1;
                 break;
             case Size: stage=length&&!received.descriptor?Body:Request;break;
             case Metadata:

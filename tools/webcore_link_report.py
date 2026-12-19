@@ -17,9 +17,22 @@ roots = [
     ('WebPage', '_ZN6WebKit7WebPage11loadRequestE'),
 ]
 failed = False
+if link and link[0] == '--services':
+    link.pop(0)
+    roots = [
+        ('WebProcessPool', '_ZN6WebKit14WebProcessPoolC1'),
+        ('NetworkProcess', '_ZN6WebKit14NetworkProcessC1'),
+        ('NetworkConnectionToWebProcess', '_ZN6WebKit29NetworkConnectionToWebProcessC1'),
+        ('SWServer', '_ZN7WebCore8SWServerC1'),
+        ('WebSWServerConnection', '_ZN6WebKit21WebSWServerConnectionC1'),
+        ('WebProcessPool.createWebPage', '_ZN6WebKit14WebProcessPool13createWebPageE'),
+        ('NetworkProcess.initialize', '_ZN6WebKit14NetworkProcess24initializeNetworkProcessE'),
+        ('SWServer.scheduleJob', '_ZN7WebCore8SWServer11scheduleJobE'),
+        ('WebSWServerConnection.matchRegistration', '_ZN6WebKit21WebSWServerConnection17matchRegistrationE'),
+    ]
 with tempfile.TemporaryDirectory(dir=out) as tmp:
     for unit, prefix in roots:
-        obj = out / 'obj' / (unit + '.o')
+        obj = out / 'obj' / (unit.partition('.')[0] + '.o')
         symbols = subprocess.check_output(['nm', '-g', '--defined-only', obj], text=True)
         matches = [line.split()[-1] for line in symbols.splitlines() if line.split()[-1].startswith(prefix)]
         if len(matches) != 1:

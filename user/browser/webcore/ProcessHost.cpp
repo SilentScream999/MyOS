@@ -30,18 +30,33 @@ public:
     {
         WebKit::PolicyDecision decision;
         if (action.frameInfo.isMainFrame && pending.isValid() && action.request.url() == pending) {
-            pending = URL { };
+            approved = std::exchange(pending, URL { });
+            decision.policyAction = WebCore::PolicyAction::Use;
+        }
+        reply(WTF::move(decision));
+    }
+    void response(WebKit::FrameInfoData&& frame, std::optional<WebCore::NavigationIdentifier>,
+        const WebCore::ResourceResponse& resource, const WebCore::ResourceRequest& request, bool,
+        String&&, bool, WebCore::CrossOriginOpenerPolicyValue, CompletionHandler<void(WebKit::PolicyDecision&&)>&& reply)
+    {
+        WebKit::PolicyDecision decision;
+        if (frame.isMainFrame && approved.isValid() && request.url()==approved && resource.url()==approved
+            && resource.mimeType()=="text/html"_s && resource.httpStatusCode()==200) {
+            approved = URL { };
             decision.policyAction = WebCore::PolicyAction::Use;
         }
         reply(WTF::move(decision));
     }
     void didReceiveMessage(IPC::Connection& connection, IPC::Decoder& decoder) final
     {
+        using Response = Messages::WebPageProxy::DecidePolicyForResponse;
+        if (decoder.messageName() == Response::name())
+            return IPC::handleMessageAsync<Response>(connection, decoder, this, &Controller::response);
         using Decide = Messages::WebPageProxy::DecidePolicyForNavigationActionAsync;
         if (decoder.messageName() == Decide::name())
             IPC::handleMessageAsync<Decide>(connection, decoder, this, &Controller::decide);
     }
-    URL pending;
+    URL pending, approved;
     IPC::Connection* channel { nullptr };
     bool failed { false };
     bool initialized { false };
@@ -137,13 +152,11 @@ WebCore::Page* wyzarCreatePage(int width, int height, bool scripts)
     return result && result->corePage() && result->drawingArea() ? result->corePage() : nullptr;
 }
 
-bool wyzarLoadHTML(const URL& url, std::span<const uint8_t> data)
+bool wyzarNavigate(const URL& url)
 {
     WebKit::LoadParameters load { };
     ui().pending = url;
-    load.data = WebCore::SharedBuffer::create(data);
-    load.baseURLString = url.string();
-    load.MIMEType = "text/html"_s;
-    load.encodingName = "UTF-8"_s;
-    return ui().channel->send(Messages::WebPage::LoadData(WTF::move(load)), WebCore::PageIdentifier { 1 }) == IPC::Error::NoError;
+    load.request = WebCore::ResourceRequest { URL { url } };
+    load.isRequestFromClientOrUserInput = true;
+    return ui().channel->send(Messages::WebPage::LoadRequest(WTF::move(load)), WebCore::PageIdentifier { 1 }) == IPC::Error::NoError;
 }

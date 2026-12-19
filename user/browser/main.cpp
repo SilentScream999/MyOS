@@ -67,6 +67,10 @@ static char page[512*1024+1];
 static char address[2049],pending[2049];
 #ifdef WYZAR_WEBCORE_BROWSER
 static constinit WebFrame::Client web{};
+// Only the last document still owns the bytes in page[]. Invalidate the
+// association before another navigation can reuse that buffer.
+static Tab* bufferedTab;
+static unsigned bufferedLength;
 #endif
 static Tab* owner;
 static reader::Client client,events;
@@ -107,7 +111,10 @@ void repaintWeb(){
     auto& s=t.surface;
     if(owner||web.pid||!s.worker.peer)return;
     auto v=viewport(t.current().scroll);
-    if(s.clickX||s.keyCount||((s.active||s.info.more) && native_monotonic_ms()>=s.nextTick)||v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
+    // Policy-controlled modules also need foreground ticks after the
+    // download queue empties. Keep storage and form permissions separate.
+    bool runScripts=s.active || (s.policy.text[0] && !s.policy.blockScripts);
+    if(s.clickX||s.keyCount||((runScripts||s.info.more) && native_monotonic_ms()>=s.nextTick)||v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
         web.repaint(s,v,t.current().url);
 }
 #endif
@@ -160,6 +167,7 @@ void closeTab(int i){
     auto* old=order[i];
     stopEvents(*old);
 #ifdef WYZAR_WEBCORE_BROWSER
+    if(bufferedTab==old)bufferedTab=nullptr;
     if(web.refreshing==&old->surface)web.close(client);
     old->surface.clear(client);
     old->surface.session={};
@@ -200,7 +208,15 @@ void buildPage(const char* url,unsigned size,bool scripts){
         client.retire(owner->surface.worker);
         if(web.start(url,size,viewport(first),transfer.response)){
             web.local=&profile.plain.local;
-            if(profile.blocked(url))web.load.allowActive=0;
+            if(profile.blocked(url)){
+                web.load.allowActive=0;
+                web.load.contentPolicy[0]=0;
+                web.policy.blockScripts=true;
+            }
+            if(web.load.contentPolicy[0] && !transfer.formPost){
+                bufferedTab=owner;
+                bufferedLength=size;
+            }
             if(web.load.allowActive){
                 if(auto* saved=web.local->find(url,false))web.load.local=*saved;
                 if(auto* saved=owner->surface.session.find(url,false))web.load.session=*saved;
@@ -247,8 +263,30 @@ void receivePage(){
                 memset(web.message.body,0,sizeof(web.message.body));
                 return;
             }
+            // Retry a failed interactive CSP page once without scripts.
+            // Keep the original URL and history slot. Never submit a second
+            // navigation or replay input to the replacement process.
+            if(result<0 && bufferedTab==&tab() && surface->policy.text[0] && !surface->policy.blockScripts){
+                bufferedTab=nullptr;
+                web.close(client);
+                auto& t=tab();
+                if(web.start(t.current().url,bufferedLength,viewport(t.current().scroll),transfer.response)){
+                    web.policy=surface->policy;
+                    web.policy.blockScripts=true;
+                    web.load.allowActive=0;
+                    web.load.contentPolicy[0]=0;
+                    owner=&t;
+                    historyTarget=t.position;
+                    native_copy(contentURL,sizeof(contentURL),t.current().url);
+                    staticRecovery=true;
+                    transfer.note("Restoring page without scripts...");
+                    dirty=true;
+                    return;
+                }
+            }
             if(result>0)native_copy(tab().doc.title,sizeof(tab().doc.title),surface->info.title);
-            if(result<0)tab().note("WebCore stopped. Reload to retry.",true);
+            if(result<0)tab().note(result==-2?"WebCore frame timed out. Reload to retry.":
+                "WebCore stopped. Reload to retry.",true);
             else if(unsigned(tab().current().scroll)==web.load.view.scroll)
                 tab().current().scroll=surface->info.scroll;
         }
@@ -273,7 +311,8 @@ void receivePage(){
             t.discardSource();t.doc.clear();
             native_copy(t.doc.title,sizeof(t.doc.title),t.surface.info.title);
             t.current().scroll=t.surface.info.scroll;
-            t.note(t.surface.mappedBytes?"HTTPS  /  WebCore  /  Shared surface":web.load.allowActive?"HTTPS  /  WebCore  /  Cookie-free assets":"HTTPS  /  WebCore  /  Restricted by policy");
+            if(staticRecovery)t.note("Page worker stopped. Restored without scripts.");
+            else t.note(t.surface.mappedBytes?"HTTPS  /  WebCore  /  Shared surface":web.load.allowActive?"HTTPS  /  WebCore  /  Cookie-free assets":"HTTPS  /  WebCore  /  Restricted by policy");
         }
         if(&t==&tab()){if(!editing)restore();arrange();}
         dirty=true;
@@ -346,6 +385,7 @@ void navigate(const char* target,int index,const char* body){
     char url[2049];
     native_copy(url,sizeof(url),target);
 #ifdef WYZAR_WEBCORE_BROWSER
+    bufferedTab=nullptr;
     if(web.refreshing)web.close(client);
 #endif
     cancel();

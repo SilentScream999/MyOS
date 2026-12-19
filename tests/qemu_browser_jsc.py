@@ -226,7 +226,7 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False, pro
                         return
                     assert state[2:5] == (50, 84, 1)
                     if process:
-                        print('PASS: WebProcess initialization, main thread ping, WebPage creation, HTML paint, script title and JavaScriptCore')
+                        print('PASS: WebProcess initialization, main thread ping, worker registration scope, WebPage creation, HTML paint, script title and JavaScriptCore')
                         return
                     if preview:
                         assert 'preview_frame' in names

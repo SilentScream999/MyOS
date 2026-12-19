@@ -39,9 +39,10 @@ extern void (*guestLoad)(LocalFrame&, CachedResource&, ResourceRequest&&, const 
 #include <cairo.h>
 extern "C" int web_publish(const uint32_t*, unsigned, unsigned);
 extern "C" int web_resource(void*, unsigned, unsigned);
+extern "C" size_t wyzarHeapBytes();
 extern "C" int web_transfer(unsigned, void*, unsigned);
 #include <zlib.h>
-extern bool wyzarLoadHTML(const URL&, std::span<const uint8_t>);
+extern bool wyzarNavigate(const URL&);
 extern WebCore::Page* wyzarCreatePage(int, int, bool);
 extern bool wyzarResizePage(const WebCore::IntSize&);
 extern bool wyzarPaintPage(WebCore::GraphicsContext&, const WebCore::IntRect&);
@@ -91,6 +92,32 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
     const ResourceLoaderOptions& options, CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& done)
 {
     auto type=resource.type();
+    // Consume only the single response fetched by the parent for this navigation.
+    if (type==CachedResource::Type::MainResource && frame.isMainFrame() && request.length
+        && resourceRequest.url()==URL { String::fromUTF8(request.url) }
+        && resourceRequest.httpMethod()=="GET"_s) {
+        auto length=std::exchange(request.length,0U);
+        SubresourceLoader::create(frame,resource,WTF::move(resourceRequest),options,
+            [length,done=WTF::move(done)](RefPtr<SubresourceLoader>&& loader) mutable {
+                RefPtr retained=loader;
+                done(WTF::move(loader));
+                RunLoop::mainSingleton().dispatch([loader=WTF::move(retained),length] {
+                    if (!loader || loader->reachedTerminalState()) return;
+                    ResourceResponse response(URL { String::fromUTF8(request.url) },"text/html"_s,length,"UTF-8"_s);
+                    response.setHTTPStatusCode(200);
+                    response.setHTTPHeaderField(HTTPHeaderName::ContentType,"text/html; charset=utf-8"_s);
+                    if (request.contentPolicy[0])
+                        response.setHTTPHeaderField(HTTPHeaderName::ContentSecurityPolicy,String::fromUTF8(request.contentPolicy));
+                    loader->didReceiveResponse(WTF::move(response),[loader,length] {
+                        if (!loader->reachedTerminalState())
+                            loader->didReceiveBuffer(SharedBuffer::create(std::span<const uint8_t>(html,length)).get(),length,DataPayloadWholeResource);
+                        if (!loader->reachedTerminalState())
+                            loader->didFinishLoading(NetworkLoadMetrics { });
+                    });
+                });
+            });
+        return;
+    }
     // The page has an opaque origin. No author headers, body, or
     // credentials are forwarded. Only public JSON and text is exposed to script.
     bool dataRequest=type==CachedResource::Type::RawResource && options.mode==FetchOptions::Mode::Cors
@@ -100,7 +127,10 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
     if (kind==WebFrame::Style && options.mode==FetchOptions::Mode::Cors
         && options.credentials!=FetchOptions::Credentials::Include)
         kind=PublicStyle;
-    if ((!dataRequest && kind!=PublicStyle && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || (!request.allowActive && (kind==Script || dataRequest)) || !resourceRequest.url().protocolIs("https"_s)
+    if (type==CachedResource::Type::Script && options.mode==FetchOptions::Mode::Cors
+        && options.credentials!=FetchOptions::Credentials::Include)
+        kind=PublicScript;
+    if ((!dataRequest && kind!=PublicStyle && kind!=PublicScript && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || (!request.allowActive && (kind==Script || dataRequest)) || !resourceRequest.url().protocolIs("https"_s)
         || resourceRequest.httpMethod()!="GET"_s || (kind==Script && type!=CachedResource::Type::Script)) {
         done(nullptr);
         return;
@@ -118,6 +148,17 @@ bool drain()
 {
     bool prefetched=false;
     while (consumed<queued && remaining) {
+        // Module preloads can precede every stylesheet in the document.
+        // Give render-blocking sheets priority without reordering scripts
+        // or separating an image pair already offered to the broker.
+        if (!prefetched) {
+            for (unsigned i=consumed;i<queued && pending[i].loader;++i) {
+                if (pending[i].kind==WebFrame::Style || pending[i].kind==PublicStyle) {
+                    std::rotate(pending+consumed,pending+i,pending+i+1);
+                    break;
+                }
+            }
+        }
         --remaining;
         auto item=WTF::move(pending[consumed++]);
         auto& loader=item.loader;
@@ -131,6 +172,12 @@ bool drain()
             continue;
         }
         URL url=loader->request().url();
+        // Leave room for layout, frame buffers and JavaScriptCore garbage
+        // collection once the document has committed most of its heap.
+        if ((item.kind==PublicScript || item.kind==Script) && wyzarHeapBytes()>=192ull*1024*1024) {
+            loader->didFail(ResourceError("Wyzar"_s,1,url,"Page memory budget"_s));
+            continue;
+        }
         Message ask{item.kind,{}};
         AssetReply received{};
         auto& length=received.length;
@@ -175,7 +222,7 @@ bool drain()
         ResourceResponse response(WTF::move(url),WTF::move(mime),length,"UTF-8"_s);
         response.setHTTPStatusCode(200);
         response.setHTTPHeaderField(HTTPHeaderName::ContentType,response.mimeType());
-        if (item.kind==PublicData || item.kind==PublicStyle)
+        if (item.kind==PublicData || item.kind==PublicStyle || item.kind==PublicScript)
             response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin,"*"_s);
         auto buffer=SharedBuffer::create(bytes);
         loader->didReceiveResponse(WTF::move(response),[loader,buffer,length] {
@@ -216,7 +263,9 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     document->updateLayoutIgnorePendingStylesheets();
     document->updateIntersectionObservers();
     if (document->view()!=view) return false;
-    reply.scroll=view->scrollPosition().y();
+    // Scroll handlers and observer callbacks can change the document height.
+    reply.total=std::max<int>(view->contentsHeight(),reply.rows);
+    reply.scroll=std::clamp(view->scrollPosition().y(),0,int(reply.total-reply.rows));
     if (!asciiCopy(reply.title,sizeof(reply.title),document->title()))
         reply.title[0]=0;
     auto result = document->querySelectorAll("a[href]"_s);
@@ -413,12 +462,13 @@ bool loadPage()
     URL url { String::fromUTF8(request.url) };
     if (!url.isValid() || !url.protocolIs("https"_s))
         return false;
-    RefPtr page = wyzarCreatePage(request.view.columns, request.view.rows, request.allowActive);
+    bool scripts=request.allowActive || request.contentPolicy[0];
+    RefPtr page = wyzarCreatePage(request.view.columns, request.view.rows, scripts);
     if (!page)
         return false;
     // This ephemeral guest has no service worker registration store.
     page->settings().setServiceWorkersEnabled(false);
-    page->settings().setScriptEnabled(request.allowActive);
+    page->settings().setScriptEnabled(scripts);
     page->settings().setLocalStorageEnabled(request.allowActive);
     page->settings().setSessionStorageEnabled(request.allowActive);
     // The software view has no compositor visibility callbacks or decode thread.
@@ -433,7 +483,7 @@ bool loadPage()
     if (!frame)
         return false;
     remaining = 4;
-    if (!wyzarLoadHTML(url, std::span<const uint8_t>(html, request.length)))
+    if (!wyzarNavigate(url))
         return false;
     auto end = MonotonicTime::now() + 4_s;
     do {
@@ -516,7 +566,7 @@ RefPtr<StorageArea> wyzarStorageArea(Document& document,bool local)
 extern "C" unsigned render_web_frame()
 {
     ProcessWarming::initializeNames();
-    if (!web_transfer(0,&request,sizeof(request)) || request.version!=magic || request.url[2048]
+    if (!web_transfer(0,&request,sizeof(request)) || request.version!=magic || request.url[2048] || request.contentPolicy[sizeof(request.contentPolicy)-1]
         || !request.length || request.length>sizeof(html) || !web_transfer(0,html,request.length))
         return 2;
     return request.view.valid() && loadPage() ? 0 : 3;

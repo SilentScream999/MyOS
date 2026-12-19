@@ -39,7 +39,24 @@ class Site(BaseHTTPRequestHandler):
             self.send_header('Content-Length','0')
             self.end_headers()
             return
-        if self.path=='/form':
+        if self.path=='/modules':
+            page=b'''<!doctype html><body><button style="width:400px;height:180px">Run</button>
+                <script>window.inlineRan=true</script>
+                <script type=module crossorigin=anonymous src="/entry.js"></script>'''
+        elif self.path=='/entry.js':
+            mime='text/javascript'
+            page=b'''import { color } from './palette.js';
+                if (!window.inlineRan) {
+                    document.body.style.background='#143951';
+                    document.querySelector('button').onclick=()=>{
+                        document.body.style.background=color;
+                        setTimeout(()=>document.body.style.background='#6d4771',2000);
+                    };
+                }'''
+        elif self.path=='/palette.js':
+            mime='text/javascript'
+            page=b"export const color='#175839';"
+        elif self.path=='/form':
             page=(f'<!doctype html><link rel="stylesheet" crossorigin="anonymous" '
                   f'href="https://10.0.2.2:{self.server.asset_port}/form.css"><body>').encode()+b'''
             <form action="/results"><input type=hidden name=lang value=en>
@@ -173,7 +190,9 @@ a{{color:white;display:block;width:250px;background:#502760;padding:20px}}</styl
 <p>Sent by a live HTTPS server.</p><div style="height:2100px"></div>
 <footer style="height:500px;background:#7b3422">End of document</footer>{script}""".encode()
         self.send_response(200)
-        if self.path in ('/open.json','/message.txt','/form.css'):
+        if self.path=='/modules':
+            self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'")
+        if self.path in ('/open.json','/message.txt','/form.css','/entry.js','/palette.js'):
             self.send_header('Access-Control-Allow-Origin','*')
         if self.path=='/':
             self.send_header('Set-Cookie','test=private; Secure; Path=/')
@@ -242,6 +261,16 @@ def main(worker, public):
                                 return
                         raise AssertionError('Public script-created link missing')
                 raise AssertionError('Public page not verified')
+            browser.visit(q,f'10.0.2.2:{server.server_port}/modules')
+            wait_page(q,'webcore-modules','143951')
+            browser.click(q,180,205)
+            wait_page(q,'webcore-module-click','175839')
+            wait_page(q,'webcore-module-timer','6d4771')
+            for path in ('/modules','/entry.js','/palette.js'):
+                assert server.requests.count((path,None))==1, path
+            print('PASS: CSP blocked inline script, anonymous module imports, click handler and delayed timer')
+            if '--modules' in sys.argv:
+                return
             for route,colour in [('storage','365827'),('recall','346877'),('recall','487921')]:
                 if colour=='487921':
                     browser.key(q,'ctrl-t')

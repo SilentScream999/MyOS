@@ -22,7 +22,21 @@ int main(){
     capture("default-src 'self'; style-src-elem 'none'; img-src https://images.test");
     assert(!policy.permits(true,true,target));
     assert(policy.permits(false,false,target));
+    assert(!policy.permits(false,true,target,true));
+    capture("script-src images.test; script-src-elem 'none'");
+    assert(!policy.permits(false,false,target,true));
+    capture("script-src 'none'; script-src-elem https://images.test");
+    assert(policy.permits(false,false,target,true));
+    policy.blockScripts=true;
+    assert(!policy.permits(false,false,target,true));
+    capture("script-src 'self'");
+    assert(policy.permits(false,true,target,true));
+    assert(!policy.permits(false,false,target,true));
+    capture("script-src images.test, script-src 'none'");
+    assert(!policy.permits(false,false,target,true));
+    capture("img-src https://images.test; script-src images.test");
     target.port=444;
+    assert(!policy.permits(false,false,target,true));
     assert(!policy.permits(false,false,target));
     target.port=443;
     for(auto text:{"", "img-src badimages.test", "img-src images.test.bad", "img-src 'none'; img-src images.test",
@@ -30,5 +44,5 @@ int main(){
         capture(text);
         assert(!policy.permits(false,false,target));
     }
-    puts("PASS: passive resource CSP fallback, scope and rejection");
+    puts("PASS: resource CSP fallback, scope and rejection");
 }

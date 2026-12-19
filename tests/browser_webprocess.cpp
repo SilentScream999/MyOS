@@ -6,7 +6,8 @@ extern "C" volatile uint64_t jsc_probe[5];
 extern "C" unsigned wyzar_start_process(volatile uint64_t*);
 extern "C" unsigned render_web_frame();
 static bool painted, received;
-// Force the HTML through WebKit's out-of-line shared buffer path.
+extern "C" bool wyzar_registration_probe();
+// Exercise a large main response through the restricted request loader.
 static constexpr unsigned documentBytes = 128 * 1024;
 static const char html[] = "<!doctype html><body style='background:#123456'><h1>Test</h1><script>document.title='Ready'</script>";
 
@@ -46,6 +47,8 @@ extern "C" unsigned wyzar_process_probe()
 {
     if (auto failure = wyzar_start_process(jsc_probe))
         return failure;
+    if (!wyzar_registration_probe())
+        return 0x322;
     jsc_probe[0] = 36;
     if (auto failure = render_web_frame())
         return 0x310 + failure;
