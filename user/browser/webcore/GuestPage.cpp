@@ -36,13 +36,16 @@ extern void (*guestLoad)(LocalFrame&, CachedResource&, ResourceRequest&&, const 
     CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&&);
 }
 #include "HTMLAnchorElement.h"
+#include "HTMLElement.h"
 #include "NodeList.h"
 #include <wtf/MainThread.h>
 #include <wtf/RunLoop.h>
 #include <cairo.h>
+extern "C" int web_publish(const uint32_t*, unsigned, unsigned);
 extern "C" int web_transfer(unsigned, void*, unsigned);
 #include <zlib.h>
 extern "C" void wyzarInstallStrategies();
+namespace WebKit { void InitializeWebKit2(); }
 
 using namespace WebCore;
 namespace {
@@ -78,12 +81,12 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
 {
     auto type=resource.type();
     // The page has an opaque origin. No author headers, body, or
-    // credentials are forwarded. Only public JSON is exposed to script.
-    bool json=type==CachedResource::Type::RawResource && options.mode==FetchOptions::Mode::Cors
+    // credentials are forwarded. Only public JSON and text is exposed to script.
+    bool dataRequest=type==CachedResource::Type::RawResource && options.mode==FetchOptions::Mode::Cors
         && options.credentials!=FetchOptions::Credentials::Include;
-    Kind kind=json ? Json : type==CachedResource::Type::ImageResource ? WebFrame::Image :
+    Kind kind=dataRequest ? PublicData : type==CachedResource::Type::ImageResource ? WebFrame::Image :
         type==CachedResource::Type::CSSStyleSheet ? WebFrame::Style : Script;
-    if ((!json && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || !request.allowActive || !resourceRequest.url().protocolIs("https"_s)
+    if ((!dataRequest && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || !request.allowActive || !resourceRequest.url().protocolIs("https"_s)
         || resourceRequest.httpMethod()!="GET"_s || (kind==Script && type!=CachedResource::Type::Script)) {
         done(nullptr);
         return;
@@ -105,9 +108,10 @@ bool drain()
             continue;
         URL url=loader->request().url();
         Message ask{item.kind,{}};
-        uint32_t length=0;
+        AssetReply received{};
+        auto& length=received.length;
         if (asciiCopy(ask.url,sizeof(ask.url),url.string())) {
-            if (!web_transfer(1,&ask,sizeof(ask)) || !web_transfer(0,&length,sizeof(length))
+            if (!web_transfer(1,&ask,sizeof(ask)) || !web_transfer(0,&received,sizeof(received))
                 || length>sizeof(asset) || !web_transfer(0,asset,length))
                 return false;
         }
@@ -130,10 +134,11 @@ bool drain()
             loader->didFail(ResourceError("Wyzar"_s,1,url,"Resource unavailable"_s));
             continue;
         }
-        String mime=item.kind==Json ? "application/json"_s : item.kind==WebFrame::Image ? "image/png"_s : item.kind==WebFrame::Style ? "text/css"_s : "text/javascript"_s;
+        String mime=item.kind==PublicData ? (received.plainText ? "text/plain"_s : "application/json"_s) : item.kind==WebFrame::Image ? "image/png"_s : item.kind==WebFrame::Style ? "text/css"_s : "text/javascript"_s;
         ResourceResponse response(WTF::move(url),WTF::move(mime),length,"UTF-8"_s);
         response.setHTTPStatusCode(200);
-        if (item.kind==Json)
+        response.setHTTPHeaderField(HTTPHeaderName::ContentType,response.mimeType());
+        if (item.kind==PublicData)
             response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin,"*"_s);
         auto buffer=SharedBuffer::create(bytes);
         loader->didReceiveResponse(WTF::move(response),[loader,buffer,length] {
@@ -203,6 +208,11 @@ bool paint(Document* document, LocalFrameView* view)
         return web_transfer(1,&unchanged,sizeof(unchanged));
     }
     lastFrame=checksum;
+    if (web_publish(pixels,reply.columns,reply.rows)) {
+        reply.bytes=reply.columns*reply.rows*4;
+        Message ready{SurfaceReady,{}};
+        return reply.valid() && web_transfer(1,&ready,sizeof(ready)) && web_transfer(1,&reply,sizeof(reply));
+    }
     uLongf size=sizeof(compressed);
     if (compress2(compressed,&size,reinterpret_cast<const uint8_t*>(pixels),reply.columns*reply.rows*4,Z_BEST_SPEED)!=Z_OK)
         return false;
@@ -261,6 +271,14 @@ bool loadPage()
     if (!document->renderView() || frame->view() != view.ptr())
         return false;
     do {
+        auto input=request.view;
+        if (input.clickX && input.clickY && input.clickX<=input.columns && input.clickY<=input.rows) {
+            RefPtr target=document->elementFromPoint(input.clickX-1,input.clickY-1);
+            while (target && !is<HTMLElement>(*target))
+                target=target->parentElement();
+            if (auto* element=dynamicDowncast<HTMLElement>(target.get()))
+                element->click();
+        }
         // The UI supplies a foreground tick even when the viewport is
         // stationary. Limit each turn so IPC and navigation can progress.
         for (unsigned i=0;i<4;++i) {
@@ -279,7 +297,7 @@ bool loadPage()
 
 extern "C" unsigned render_web_frame()
 {
-    WTF::initializeMainThread();
+    WebKit::InitializeWebKit2();
     wyzarInstallStrategies();
     ProcessWarming::initializeNames();
     if (!web_transfer(0,&request,sizeof(request)) || request.version!=magic || request.url[2048]

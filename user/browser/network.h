@@ -4,7 +4,7 @@
 extern "C" {
 #endif
 extern const HttpsTransport browser_network;
-extern const HttpsTransport browser_resources, browser_json;
+extern const HttpsTransport browser_resources, browser_public_data;
 typedef struct {
     const char* bytes;
     const char* headers;

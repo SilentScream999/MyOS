@@ -487,7 +487,10 @@ behaviors.
   twice while the mouse and keyboard remain idle. The second update uses
   requestAnimationFrame.
 * An anonymous fetch reads JSON with wildcard CORS permission. The same
-  content without permission must reject the promise.
+  content without permission must reject the promise. Clicking a button
+  then fetches plain text from the second listener and changes the page
+  color. The local test requires native surface transfer for frames up
+  to 1,048,576 pixels.
 
 The temporary trust anchor and second listener exception live only in
 the local test package. The opt-in
@@ -510,7 +513,8 @@ HarfBuzz use the same font for shaping and drawing. See
 
 #### Process and network boundaries
 
-Each HTML navigation starts a restricted page process. WebCore's
+Each HTML navigation starts a restricted page process. The worker calls
+WebKit::InitializeWebKit2() before constructing its WebCore page. WebCore's
 DocumentWriter builds the document. The guest loader queues WebCore
 SubresourceLoader objects and delivers responses through their normal
 completion callbacks. JavaScriptCore runs scripts inside that worker.
@@ -524,8 +528,8 @@ Browser owns HTTPS, history and the cookie jar. It compares each asset
 with the final document origin. Cross-origin embeds require HTTPS port
 443 and a public IPv4 destination checked after resolution. WebCore
 accepts no-CORS image, stylesheet and classic script loads. For CORS
-requests the opaque page origin is sent as `null`. The only supported
-data response is a GET with application/json and a single wildcard
+requests the opaque page origin is sent as `null`. Data requests use
+GET and require application/json or text/plain with a single wildcard
 Access-Control-Allow-Origin header. The browser supplies its own headers.
 Preflight, credentialed requests and arbitrary methods are unsupported. Asset
 requests omit cookies, ignore Set-Cookie, reject redirects and require a
@@ -538,8 +542,15 @@ requests an event loop turn. RunLoop cycles service timers and newly
 queued loads. The document also services animation frame callbacks. Unchanged frames skip compression and transmission.
 Background tabs pause until selected again. Resize and scroll requests carry
 the current viewport and vertical offset. WebCore lays out the existing
-DOM and paints only the viewport. The UI validates the compressed frame,
-dimensions and up to 64 visible link rectangles. Paints are bounded to
+DOM and paints only the viewport. Non-link clicks are sent as viewport
+coordinates for elementFromPoint and HTMLElement.click(). This provides
+DOM activation without a full pointer event sequence.
+
+The worker copies changed frames of up to 1,048,576 pixels to a private
+mapping and transfers the pages to its parent through Wyzar IPC. The UI
+checks the sender, dimensions and byte count and displays the read-only
+mapping until replacement or close. Larger frames and failed publications
+use compressed IPC. The UI validates up to 64 visible link rectangles. Paints are bounded to
 1440 by 1024 pixels. Tall pages scroll beyond that buffer. Larger windows
 can leave unused space. Link rectangles are approximate for overlapping
 elements. Closing a tab releases its worker and pixel buffer.
@@ -550,8 +561,11 @@ The test browser uses Wyzar IPC. The separate upstream WebKit link
 includes generated serializers and receivers, message dispatch tables,
 WebFrame and WebPage components. Run `make webkit-webcore-link-report`
 to see unresolved references retained by WebPage::loadRequest. The GLib
-IPC::Connection backend compiles. Native socket and descriptor passing,
-shared memory handles, drawing area integration and multiple WebProcess
+IPC::Connection backend compiles. The link includes native IPv4 socket
+calls and platform initialization hooks. The socket monitor runs a private
+GLib context from a 10 ms WTF timer while a source is active. This adapter
+has link coverage only. Unix-domain sockets with descriptor
+passing, WebKit shared memory handles, drawing areas and multiple WebProcess
 services remain unfinished. The normal WPE
 WebProcess cannot launch yet.
 

@@ -76,8 +76,13 @@ test-browser-webcore-document: wyzar initrd.tar build/init.elf webkit-webcore-en
 
 # Diagnostic only. This records unresolved entry points, never ships a trial ELF.
 .PHONY: webkit-webcore-link-report
-webkit-webcore-link-report: webkit-webcore-probe webkit-webcore-engine
-	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" $(WEBCORE_ENGINE_LINK)
+# WebCore supplies its own stream I/O in the guest runtime.
+build/browser/webcore-sockets.o: user/browser/sockets.c user/browser/webcore.mk
+	@mkdir -p $(@D)
+	$(CC) $(PORT_C) -target x86_64-elf -nostdlibinc -Iuser/browser/freestanding -Iuser/tls/libc -DWYZAR_WEBCORE_RUNTIME -c $< -o $@
+-include build/browser/webcore-sockets.d
+webkit-webcore-link-report: build/browser/webcore-sockets.o webkit-webcore-probe webkit-webcore-engine
+	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" build/browser/webcore-sockets.o $(WEBCORE_ENGINE_LINK)
 
 .PHONY: test-browser-webcore-heap
 test-browser-webcore-heap:

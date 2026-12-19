@@ -1,5 +1,6 @@
 #pragma once
 #include "PageWire.h"
+#include "src/core/vm_abi.h"
 #include "user/native_memory.h"
 #include "user/browser/content_client.h"
 #include "user/browser/media.h"
@@ -16,9 +17,16 @@ struct Surface {
     uint64_t nextTick;
     unsigned requests;
     bool active;
+    unsigned mappedBytes;
+    uint16_t clickX,clickY;
     void clear(reader::Client& client){
         client.retire(worker);
-        pixels.reset();
+        if(mappedBytes){
+            native_platform_call(SYS_PRIVATE_VM,(uintptr_t)pixels.data,mappedBytes,VM_RELEASE);
+            pixels={};
+            mappedBytes=0;
+        }else pixels.reset();
+        clickX=clickY=0;
         info={};
     }
     int hit(int x,int y) const {
@@ -38,6 +46,7 @@ struct Client {
     Message message;
     Stage stage;
     unsigned offset,requests,length;
+    AssetReply received;
     uint64_t deadline;
     uint8_t compressed[maxBytes];
     char asset[maxResource+1];
@@ -74,6 +83,9 @@ struct Client {
         s.worker={};
         refreshing=&s;
         load.view=view;
+        load.view.clickX=s.clickX;
+        load.view.clickY=s.clickY;
+        s.clickX=s.clickY=0;
         native_copy(load.url,sizeof(load.url),url);
         load.allowActive=s.active;
         stage=Repaint;
@@ -96,7 +108,7 @@ struct Client {
             download.publicOnly=false;
 #endif
         if(download.publicOnly && target.port!=443)return;
-        download.transport=message.kind==Json?&browser_json:&browser_resources;
+        download.transport=message.kind==PublicData?&browser_public_data:&browser_resources;
         download.reader_formats=download.subresource=true;
         if(download.begin_page(message.url,asset,sizeof(asset),nullptr,0))stage=Fetch;
     }
@@ -107,7 +119,7 @@ struct Client {
         stage=Size;
         auto& r=download.response;
         if(download.stage!=Download::Complete||r.content_policy||
-           (message.kind==Json&&(!r.publicRead||r.media!=Response::Json))||
+           (message.kind==PublicData&&(!r.publicRead||(r.media!=Response::Json&&r.media!=Response::Text)))||
            (message.kind==Style&&r.media!=Response::Css)||
            (message.kind==Image&&!r.image())||
            (message.kind==Script&&r.media!=Response::Javascript))return;
@@ -122,11 +134,31 @@ struct Client {
     int present(Surface& surface,reader::Client& client){
         NativeBuffer<uint32_t,width*height> next;
         unsigned long bytes=reply.rows*reply.columns*4;
-        if(!next.ensure(bytes/4,false)||
+        bool mapped=message.kind==SurfaceReady;
+#ifdef WYZAR_ASSET_TEST_PORT
+        // The local QEMU fixture must exercise ownership transfer.
+        if(!mapped && reply.columns*reply.rows<=IPC_MAX_PIXELS)return -1;
+#endif
+        if(mapped){
+            IpcSurface frame{};
+            if(reply.bytes!=bytes||browser_acquire(pid,&frame)!=0)return -1;
+            if(frame.width!=reply.columns||frame.height!=reply.rows){
+                native_platform_call(SYS_PRIVATE_VM,frame.address,frame.width*frame.height*4,VM_RELEASE);
+                return -1;
+            }
+            next.data=(uint32_t*)frame.address;
+        }else if(!next.ensure(bytes/4,false)||
             uncompress(reinterpret_cast<unsigned char*>(next.data),&bytes,compressed,reply.bytes)
             ||bytes!=reply.rows*reply.columns*4){next.reset();return -1;}
+        // A second click can arrive while the worker paints this frame.
+        auto pendingX=surface.clickX, pendingY=surface.clickY;
         surface.clear(client);
+        if(refreshing==&surface){
+            surface.clickX=pendingX;
+            surface.clickY=pendingY;
+        }
         surface.pixels=next;
+        surface.mappedBytes=mapped?bytes:0;
         surface.info=reply;
         surface.worker.peer=pid;
         surface.active=load.allowActive;
@@ -139,8 +171,9 @@ struct Client {
         if(native_monotonic_ms()>deadline)return -1;
         for(unsigned budget=0;budget<16;++budget){
             if(stage==Fetch){progress();return 0;}
-            void* parts[]={&load,html,&message,nullptr,&length,asset,&reply,compressed,&load.view};
-            unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(length),length,sizeof(reply),reply.bytes,sizeof(load.view)};
+            if(stage==Size)received={length,unsigned(length&&download.response.media==native_https::Response::Text)};
+            void* parts[]={&load,html,&message,nullptr,&received,asset,&reply,compressed,&load.view};
+            unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(received),length,sizeof(reply),reply.bytes,sizeof(load.view)};
             unsigned left=sizes[stage]-offset;
             int size=left>IPC_MAX?IPC_MAX:left;
             bool receive=stage==Request||stage==Metadata||stage==Pixels;
@@ -162,13 +195,14 @@ struct Client {
                     pid=0;
                     return 2;
                 }
-                if(message.kind==Paint)stage=Metadata;
-                else if(message.kind<Style||message.kind>Json||++requests>maxResources)return -1;
+                if(message.kind==Paint||message.kind==SurfaceReady)stage=Metadata;
+                else if(message.kind<Style||message.kind>PublicData||++requests>maxResources)return -1;
                 else fetch();
                 break;
             case Size: stage=length?Body:Request;break;
             case Metadata:
                 if(!reply.valid()||reply.columns!=load.view.columns||reply.rows!=load.view.rows)return -1;
+                if(message.kind==SurfaceReady)return present(surface,client);
                 stage=Pixels;break;
             case Pixels:return present(surface,client);
             case Fetch:return -1;

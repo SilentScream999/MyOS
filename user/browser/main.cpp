@@ -89,14 +89,14 @@ int visible(){return view.h-top-bottom;}
 #ifdef WYZAR_WEBCORE_BROWSER
 WebFrame::Viewport viewport(int scroll){
     return {unsigned(view.w)<WebFrame::width?unsigned(view.w):WebFrame::width,
-        unsigned(visible())<WebFrame::height?unsigned(visible()):WebFrame::height,unsigned(scroll)};
+        unsigned(visible())<WebFrame::height?unsigned(visible()):WebFrame::height,unsigned(scroll),0,0};
 }
 void repaintWeb(){
     auto& t=tab();
     auto& s=t.surface;
     if(owner||web.pid||!s.worker.peer)return;
     auto v=viewport(t.current().scroll);
-    if((s.active && native_monotonic_ms()>=s.nextTick)||v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
+    if(s.clickX||(s.active && native_monotonic_ms()>=s.nextTick)||v.columns!=s.info.columns||v.rows!=s.info.rows||v.scroll!=s.info.scroll)
         web.repaint(s,v,t.current().url);
 }
 #endif
@@ -241,7 +241,7 @@ void receivePage(){
             t.discardSource();t.doc.clear();
             native_copy(t.doc.title,sizeof(t.doc.title),t.surface.info.title);
             t.current().scroll=t.surface.info.scroll;
-            t.note(web.load.allowActive?"HTTPS  /  WebCore  /  Cookie-free assets":"HTTPS  /  WebCore  /  Restricted by policy");
+            t.note(t.surface.mappedBytes?"HTTPS  /  WebCore  /  Shared surface":web.load.allowActive?"HTTPS  /  WebCore  /  Cookie-free assets":"HTTPS  /  WebCore  /  Restricted by policy");
         }
         if(&t==&tab()){if(!editing)restore();arrange();}
         dirty=true;
@@ -671,6 +671,13 @@ void event(const NativeEvent& e){
     if(y<top){
         if(x<40)history(-1);else if(x<74)history(1);else reload();
     }else if(x>=view.w-14&&y<view.h-bottom)scroll((int64_t)(y-top)*maxScroll()/visible());
+#ifdef WYZAR_WEBCORE_BROWSER
+    else if(auto& s=tab().surface; !owner && s.pixels.data && pointed(x,y)<1 &&
+            x>=0 && unsigned(x)<s.info.columns && unsigned(y-top)<s.info.rows){
+        s.clickX=x+1;
+        s.clickY=y-top+1;
+    }
+#endif
     else activate(pointed(x,y),e.mods&1);
 }
 }

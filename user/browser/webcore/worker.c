@@ -1,4 +1,18 @@
 #include "user/browser/ipc.h"
+#include "src/core/vm_abi.h"
+#include <string.h>
+
+// Publish consumes the private allocation. Only the parent can map it.
+int web_publish(const uint32_t* pixels,unsigned width,unsigned height){
+    if(!width||!height||width>IPC_MAX_PIXELS/height)return 0;
+    unsigned bytes=width*height*4;
+    int64_t address=native_platform_call(SYS_PRIVATE_VM,0,bytes,VM_READ|VM_WRITE);
+    if(address<=0)return 0;
+    memcpy((void*)address,pixels,bytes);
+    if(!browser_publish((uint32_t*)address,width,height))return 1;
+    native_platform_call(SYS_PRIVATE_VM,address,bytes,VM_RELEASE);
+    return 0;
+}
 #include "user/browser/sdk/pthread.h"
 #include <JavaScriptCore/JSContextRef.h>
 extern void browser_runtime_init(void);

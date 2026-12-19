@@ -74,7 +74,7 @@ static unsigned build_request(char* buf,unsigned capacity,const char* target,con
         soup_message_headers_append(h,"Cookie",cookie);
     soup_message_headers_append(h,"Accept-Encoding",gzip?"gzip":"identity");
     if(resource==2)soup_message_headers_append(h,"Origin","null");
-    soup_message_headers_append(h,"Accept",resource==2?"application/json":resource?"text/css, text/javascript, application/javascript, image/png, image/jpeg, image/webp":"text/html, text/plain, image/png, image/jpeg, image/webp");
+    soup_message_headers_append(h,"Accept",resource==2?"application/json, text/plain":resource?"text/css, text/javascript, application/javascript, image/png, image/jpeg, image/webp":"text/html, text/plain, image/png, image/jpeg, image/webp");
     const char* agent=outgoing?soup_message_headers_get_one(outgoing,"User-Agent"):NULL;
     soup_message_headers_append(h,"User-Agent",agent?agent:"WyzarOS-HTTPS/1");
     SoupMessageHeadersIter iter;
@@ -151,11 +151,11 @@ static int resource_resolved(void* lookup,uint32_t* address){
     return browser_lookup_result(lookup,address);
 }
 // Resource requests from a sandboxed page never read or mutate the session cookie jar.
-static unsigned json_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
+static unsigned public_data_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
     return build_request(buf,capacity,target,host,port,gzip,2);
 }
-const HttpsTransport browser_json={
-    tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,json_request,headers,
+const HttpsTransport browser_public_data={
+    tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,public_data_request,headers,
     browser_lookup,resource_resolved,browser_lookup_close,
     browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response
 };

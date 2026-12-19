@@ -4,16 +4,21 @@
 // One navigation per restricted process, x86-64 little endian. No pointers,
 // ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x34504657, width=1440, height=1024, maxLinks=64;
+constexpr unsigned magic=0x35504657, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
 constexpr unsigned maxResource=512*1024, maxResources=24;
-enum Kind : uint32_t { Paint=1, Style, Image, Script, Json, Unchanged };
+enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, Unchanged, SurfaceReady };
+struct AssetReply {
+    uint32_t length;
+    uint32_t plainText;
+};
 struct Message {
     uint32_t kind;
     char url[1536];
 };
 struct Viewport {
     uint32_t columns, rows, scroll;
+    uint16_t clickX, clickY; // One-based. Zero means no input.
     bool valid() const { return columns && columns<=width && rows && rows<=height && scroll<=0x3fffffff; }
 };
 struct Load {
@@ -44,5 +49,5 @@ struct Reply {
         return !title[127];
     }
 };
-static_assert(sizeof(Load)==2076 && sizeof(Reply)==33436);
+static_assert(sizeof(Load)==2080 && sizeof(Reply)==33436);
 }

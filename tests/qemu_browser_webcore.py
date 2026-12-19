@@ -23,7 +23,19 @@ class Site(BaseHTTPRequestHandler):
             return
         if self.path=='/data':
             origin=f'https://10.0.2.2:{self.server.asset_port}'
-            page=f"""<!doctype html><body>Fetching public JSON<script>
+            page=f"""<!doctype html><style>
+            body{{font:24px sans-serif;color:white;padding:24px}}
+            button{{font:22px sans-serif;background:#ffffff;color:#372374;width:270px;height:88px;border:0}}
+            </style><body><button id="load">Load message</button>
+            <p id="result">Checking access...</p><script>
+            document.getElementById('load').onclick=async function() {{
+                const response=await fetch('{origin}/message.txt');
+                const text=await response.text();
+                if(text==='Hello from Wyzar' && response.headers.get('Content-Type').startsWith('text/plain')) {{
+                    document.getElementById('result').textContent=text;
+                    document.body.style.background='#146155';
+                }}
+            }};
             async function verify() {{
                 const data=await (await fetch('{origin}/open.json')).json();
                 if(data.value!==45) return;
@@ -32,6 +44,10 @@ class Site(BaseHTTPRequestHandler):
             }}
             verify().catch(()=>document.body.style.background='red');
             </script>""".encode()
+        elif self.path=='/message.txt':
+            mime='text/plain'
+            page=b'Hello from Wyzar'
+            self.server.origins.append(self.headers.get('Origin'))
         elif self.path in ('/open.json','/private.json'):
             mime='application/json'
             page=b'{"value":45}'
@@ -87,7 +103,7 @@ a{{color:white;display:block;width:250px;background:#502760;padding:20px}}</styl
 <p>Sent by a live HTTPS server.</p><div style="height:2100px"></div>
 <footer style="height:500px;background:#7b3422">End of document</footer>{script}""".encode()
         self.send_response(200)
-        if self.path=='/open.json':
+        if self.path in ('/open.json','/message.txt'):
             self.send_header('Access-Control-Allow-Origin','*')
         if self.path=='/':
             self.send_header('Set-Cookie','test=private; Secure; Path=/')
@@ -191,6 +207,9 @@ def main(worker, public):
             wait_page(q,'webcore-json','573a9a')
             assert assets.origins==['null','null']
             assert assets.requests[-2:]==[('/open.json',None),('/private.json',None)]
+            browser.click(q,180,205)
+            wait_page(q,'webcore-click','146155')
+            assert assets.requests[-1]==('/message.txt',None) and assets.origins[-1]=='null'
             for path,cookie in server.requests:
                 assert path not in ('/blocked.js','/blocked.png')
                 if path not in ('/','/next','/policy','/timer','/data'):

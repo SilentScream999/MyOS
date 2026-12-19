@@ -61,7 +61,7 @@ struct Download {
     size_t capacity=0;
     bool reader_formats=false,subresource=false,publicOnly=false;
     bool readable()const{
-        if(subresource)return response.media==Response::Json||response.media==Response::Css||response.media==Response::Javascript||response.image();
+        if(subresource)return response.media==Response::Text||response.media==Response::Json||response.media==Response::Css||response.media==Response::Javascript||response.image();
         return response.media==Response::Html||response.media==Response::Text||
                (reader_formats&&response.image());
     }

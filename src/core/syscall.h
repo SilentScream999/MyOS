@@ -894,6 +894,10 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         bool endpoint=nr==SYS_IPC && (a1==IPC_SEND||a1==IPC_RECV||a1==IPC_CLOSE);
         bool clock=nr==SYS_PLATFORM_CLOCK && a1==PLATFORM_CLOCK_MONOTONIC_MS;
         auto* channel=(ipc::Channel*)g_current_task->parent_channel;
+#ifdef WYZAR_WEBCORE_ISO
+        // Page workers may donate their own VM pages to the parent only.
+        if(channel->pageWorker && nr==SYS_IPC && a1==IPC_PUBLISH)endpoint=true;
+#endif
         bool heap=nr==SYS_USER_ALLOC&&channel->canAllocate(g_current_task->user_arena_used,a1);
         // The VM syscall only manages the caller's bounded NX arena.
         bool page=channel->pageWorker&&(nr==SYS_PRIVATE_VM||

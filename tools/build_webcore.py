@@ -471,6 +471,31 @@ for kind, paths in units.items():
         write(wrapper, ('#include "config.h"\n' + f'#include "{PORT}/ProxyIPC.h"\n#include "{network}"\n').encode())
         sources.append(wrapper)
         sources.append(PORT / 'WebPageWyzar.cpp')
+        # Wyzar uses WTF's generic loop. Dispatch each socket's private
+        # GLib context on its owning loop without draining unrelated sources.
+        monitor = source / 'WTF/wtf/glib/GSocketMonitor.cpp'
+        attachment = 'g_source_attach(m_source.get(), runLoop.mainContext());'
+        code = monitor.read_text()
+        if code.count(attachment) != 1:
+            raise SystemExit('Unexpected GSocketMonitor attachment')
+        wrapper = obj / 'SocketMonitorWyzar.cpp'
+        code = code.replace('#include "GSocketMonitor.h"', '#include <wtf/glib/GSocketMonitor.h>')
+        code = code.replace('namespace WTF {', '''namespace WTF {
+static void scheduleSocketCheck(RunLoop& loop, GRefPtr<GMainContext> context, GRefPtr<GSource> source)
+{
+    loop.dispatchAfter(Seconds::fromMilliseconds(10), [&loop, context, source] {
+        if (g_source_is_destroyed(source.get()))
+            return;
+        g_main_context_iteration(context.get(), false);
+        if (!g_source_is_destroyed(source.get()))
+            scheduleSocketCheck(loop, context, source);
+    });
+}
+''', 1)
+        write(wrapper, code.replace(attachment, '''auto context = adoptGRef(g_main_context_new());
+    g_source_attach(m_source.get(), context.get());
+    scheduleSocketCheck(runLoop, context, m_source);''').encode())
+        sources.append(wrapper)
     for path in sources:
         target = path.stem + '.o'
         if target in objects:
