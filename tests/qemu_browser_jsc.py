@@ -1,0 +1,117 @@
+"""Boot the trusted interpreter fixture as the initial task on a disposable ISO."""
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+import qemu_storage_smoke as smoke
+from qemu_browser_runtime import layout, symbols, OUT, ROOT
+
+
+def main(build):
+    OUT.mkdir(parents=True, exist_ok=True)
+    kernel = symbols(ROOT / 'wyzar')
+    for elf in (build / 'probe.elf', ROOT / 'build/browser/jsc/source-content.elf'):
+        undefined = subprocess.check_output(['nm', '-u', elf], text=True)
+        headers = subprocess.check_output(['readelf', '-lW', elf], text=True, stderr=subprocess.PIPE)
+        if undefined.strip() or re.search(r'^\s*(INTERP|DYNAMIC)\s', headers, re.M):
+            raise AssertionError(f'Unexpected external dependencies in {elf}')
+        names = symbols(elf)
+        if 'JSEvaluateScript' not in names or 'JS_Eval' in names:
+            raise AssertionError(f'Wrong script engine in {elf}')
+        if elf.name == 'probe.elf':
+            address = names['jsc_probe']
+    assert address % 4096 == 0
+    cr3_at, next_at, _ = layout()
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory) / 'iso'
+        boot = stage / 'boot'
+        boot.mkdir(parents=True)
+        shutil.copyfile(ROOT / 'wyzar', boot / 'wyzar')
+        shutil.copyfile(ROOT / 'build/init.elf', boot / 'init.elf')
+        probe = build / 'probe.stripped'
+        assert probe.stat().st_size <= 32 * 1024 * 1024
+        replaced = False
+        with tarfile.open(ROOT / 'initrd.tar') as src, tarfile.open(boot / 'initrd.tar', 'w',
+                                                                   format=tarfile.USTAR_FORMAT) as dst:
+            for item in src:
+                if item.name.lstrip('./') == 'bin/init.elf':
+                    assert not replaced and item.isfile()
+                    item.size = probe.stat().st_size
+                    with probe.open('rb') as data:
+                        dst.addfile(item, data)
+                    replaced = True
+                else:
+                    dst.addfile(item, src.extractfile(item) if item.isfile() else None)
+        assert replaced
+        shutil.copyfile(ROOT / 'limine.conf', stage / 'limine.conf')
+        shutil.copyfile(ROOT / 'limine/limine-uefi-cd.bin', stage / 'limine-uefi-cd.bin')
+        smoke.ISO_PATH = Path(directory) / 'jsc.iso'
+        smoke.BOOT_ISO = True
+        subprocess.run(['xorriso', '-as', 'mkisofs', '--efi-boot', 'limine-uefi-cd.bin',
+                        '-efi-boot-part', '--efi-boot-image', '--protective-msdos-label', str(stage),
+                        '-o', str(smoke.ISO_PATH)], check=True, stderr=subprocess.DEVNULL)
+        q = smoke.Qemu(storage=False, monitor_port=45468, resolution=(1280,800),
+                       extra_args=('-cpu','max','-smp','2','-snapshot','-nic','none'))
+        q.sock.settimeout(15)
+        def read(addr, size=8):
+            path = Path(directory) / 'memory'
+            error = q.monitor(f'memsave 0x{addr:x} {size} "{path}"')
+            if error:
+                raise ValueError(error)
+            return path.read_bytes()
+        def number(addr, size=8):
+            return int.from_bytes(read(addr,size),'little')
+        try:
+            deadline = time.monotonic() + 75
+            while time.monotonic() < deadline:
+                time.sleep(.25)
+                try:
+                    pid = number(kernel['g_terminal_shell_pid'],4)
+                except ValueError:
+                    continue
+                if pid:
+                    break
+            else:
+                raise AssertionError('Initial task never started')
+            task = number(kernel['g_task_list'])
+            for _ in range(100):
+                if number(task,4) == pid:
+                    break
+                task = number(task+next_at)
+            else:
+                raise AssertionError('Initial task disappeared')
+            base = 0xffff800000000000
+            table = number(task+cr3_at)&~4095
+            for shift in (39,30,21,12):
+                entry = number(base+table+((address>>shift)&511)*8)
+                assert entry&1
+                table = entry&0x000ffffffffff000
+            old = None
+            for _ in range(280):
+                state = struct.unpack('<5Q', read(base+table, 40))
+                if state != old:
+                    print('JSC probe',*(hex(x) for x in state))
+                    old = state
+                if state[0] == 1:
+                    assert state[2:5] == (50, 84, 1)
+                    print('PASS: Wyzar JavaScriptCore arithmetic, Promise, full GC, Intl, Unicode, exceptions, DOM click, timer, VM release and worker join')
+                    return
+                if state[0] > 100:
+                    break
+                time.sleep(.1)
+            raise AssertionError(f'Interpreter stopped at {old}')
+        except Exception:
+            print(q.capture('browser/jsc')[-600:])
+            raise
+        finally:
+            q.close()
+
+
+if __name__ == '__main__':
+    main(Path(sys.argv[1]))

@@ -1,6 +1,6 @@
 #include <string.h>
 #include <stddef.h>
-#include <pthread.h>
+#include "user/browser/worker_stack.h"
 #include <netinet/in.h>
 #include <poll.h>
 #include <unistd.h>
@@ -83,11 +83,26 @@ static void* stack_probe(void* expected){
     CHECK(!pthread_attr_destroy(&attr));
     return base;
 }
+static void* pin_probe(void* arg){
+    *(int*)arg=1;
+    handoff();
+    *(int*)arg=2;
+    return NULL;
+}
 static void threads(void){
     CHECK(stack_probe((void*)ELF_STACK_BYTES)==(void*)(ELF_STACK_TOP-ELF_STACK_BYTES));
     pthread_attr_t attr;
     pthread_t id;
     void* base;
+    int phase=0;
+    CHECK(!browser_pin_stack(pthread_self()));
+    CHECK(!pthread_create(&id,NULL,pin_probe,&phase));
+    handoff();
+    CHECK(phase==1&&browser_pin_stack(id)&&!browser_pin_stack(id));
+    handoff();
+    CHECK(phase==1);
+    browser_unpin_stack(id);
+    CHECK(!pthread_join(id,NULL)&&phase==2&&!browser_pin_stack(id));
     CHECK(!pthread_attr_init(&attr));
     CHECK(pthread_attr_setstacksize(&attr,4096)==EINVAL);
     CHECK(!pthread_attr_setstacksize(&attr,524288));

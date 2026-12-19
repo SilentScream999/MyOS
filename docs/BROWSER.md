@@ -329,8 +329,11 @@ a platform connection and handle transfer. QuickJS runs scripts in the image.
 The optional interpreter build uses the [WPE release](../third_party/webkit/WYZAR.md)
 and the [ICU 77.1 archive](../third_party/icu/WYZAR.md). Use the Clang SDK
 above, CMake, a C++ build environment, ICU development files for CMake
-discovery, Ruby 3, Perl, Python, ar and ld.lld. Put the build and extracted
-release on a Linux filesystem. Choose a fresh build directory when changing
+discovery, Ruby 3, Perl, Python, ar and ld.lld. The guest build also uses
+icupkg, GCC with libstdc++ development headers (tested with GCC 11 on
+x86-64 Linux), binutils and the normal QEMU test tools. Use CMake's Unix
+Makefiles generator so the guest build can reuse WTF's compile flags.
+Put the build and extracted release on a Linux filesystem. Choose a fresh build directory when changing
 release, compiler, headers or configuration. These commands run in order.
 
 ```sh
@@ -339,36 +342,49 @@ export ICU_ARCHIVE=/path/to/icu4c-77_1-src.tgz
 export JSC_BUILD=/tmp/wyzar-jsc
 make webkit-jsc-source WK_JOBS=4
 make test-browser-jsc-source
-make webkit-jsc-source-link
+make test-browser-jsc-guest
 ```
 
 The first step builds ICU common and i18n with embedded data, then builds
 the JSCOnly C-loop interpreter from a private copy of the release. JIT and
-WebAssembly are off. The development build uses unoptimized C++ and
-emulated thread-local storage. The Linux test isolates the VM and its WTF
-symbols in an adapter library. It runs the content suite and a separate
+WebAssembly are off. The build uses emulated thread-local storage and
+optimizes for size except for the generated C-loop dispatch unit.
+The Linux test isolates the VM and its WTF symbols in an adapter library. It runs the content suite and a separate
 process over a socket pair using the guest's page loop and IPC frames.
 The test rejects direct dependencies on shared ICU or JavaScriptCore.
 It exercises localized number formatting, Unicode normalization, page
 updates, malformed requests, truncated input and child shutdown. Only
 use trusted offline fixtures here. Linux supplies POSIX services.
 
-The final command is a diagnostic guest link. It currently fails on missing
-platform and C++ runtime services. Inspect `build/browser/jsc/source-link.log`.
-The full archives still use host system declarations. In the 0.11 build
-the link reports 68 missing symbols. The following work remains even
-when all symbol names resolve.
+The guest test links two static Wyzar executables. `make webkit-jsc-source-link`
+alone builds the experimental `build/browser/jsc/source-content.elf`. The
+QEMU test checks both executables for unresolved symbols, dynamic loading
+and script engine identity. It boots a temporary ISO with no network adapter
+and replaces only the ISO's initial shell executable with the test fixture.
+The kernel loads the fixture through the usual ELF file loader.
 
-* Reconcile pthread data layouts with the guest SDK. WTF suspends threads
-  with POSIX signals and semaphores. Wyzar uses cooperative workers.
-  GC stack scanning needs a way to stop workers and recover their registers.
-* Adapt memory residency queries and physical page release. Budget the
-  VM, stacks and ICU data against process limits before loading the ELF.
-* Supply the remaining C++ containers, RTTI for ICU, math and compiler
-  helpers. Select target alternatives for dynamic loading, file and time
-  services while keeping the content process restricted.
+The fixture creates a VM on a cooperative worker with a 2 MiB stack.
+It checks an array reduction, a Promise, synchronous garbage collection,
+Intl formatting, Unicode normalization and exception handling. It then runs
+the bundled Browser Lab page through the reader's DOM bindings, layout,
+click handler, microtasks and timer. The test reads results through the QEMU
+monitor and requires VM release and successful worker join.
 
-This target never replaces webcontent.
+Guest-specific WTF objects use saved stack pointers and cooperative worker
+pinning for collection. Elapsed-time waits use the monotonic clock even
+before the system has confirmed UTC. The guest uses compact ICU data for
+English and root locales, [C++ runtime sources](../third_party/jsc-abi/WYZAR.md)
+and [musl helpers](../third_party/musl/jsc/WYZAR.md). The runtime supplies
+random bytes from Wyzar. Dynamic libraries and general file access are
+unavailable. Releasing pages via MADV_DONTNEED clears writable private
+memory without reclaiming physical frames.
+
+**Scope.** The fixture runs trusted offline input as an initial user task.
+The restricted content child is link-tested only. Its syscall policy lacks
+private VM mappings and entropy access. A cooperative worker also cannot
+preempt a runaway script. Before using JSC on network pages, provide those
+services within the sandbox and enforce execution and memory limits.
+The packaged browser continues to use QuickJS.
 
 ### Runtime build and upstream comparison
 
@@ -467,5 +483,5 @@ A header check does not establish runtime compatibility.
 | Rendering | Connect the software backend to a WebKit view, implement buffer exchange and extend GL dispatch and keyboard layout support as needed. |
 | Optional features | Evaluate crypto, accessibility, Wayland, DRM and GStreamer according to the selected options. Delay multimedia until a minimal web process can display local HTML. |
 
-A full WPE build, guest JavaScriptCore execution, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
+A full WPE build, JavaScriptCore in the packaged browser, Gmail and streaming remain outside this version. The target header probes show why compiling a host WPE binary
 would not test the native OS port.

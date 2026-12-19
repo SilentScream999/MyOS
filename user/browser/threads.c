@@ -1,6 +1,6 @@
 // Cooperative, single-kernel-task threads. Context changes occur only at
 // explicit scheduling points. No timer callbacks or signal handlers.
-#include <pthread.h>
+#include "worker_stack.h"
 #include <sys/mman.h>
 #include <errno.h>
 #include <setjmp.h>
@@ -9,7 +9,7 @@
 #include <string.h>
 #include "user/native_platform.h"
 
-enum { SLOTS=16, KEYS=32, GUARD=4096, STACK=256*1024 };
+enum { SLOTS=BROWSER_WORKER_SLOTS, KEYS=32, GUARD=4096, STACK=256*1024 };
 enum state { EMPTY, READY, WAIT, FINISHED };
 typedef struct {void (*fn)(void*);void* object;} Destructor;
 typedef struct {
@@ -18,7 +18,7 @@ typedef struct {
     pthread_t id;
     void* stack; // first usable byte, excluding the guard
     size_t stack_bytes;
-    int owns_stack;
+    int owns_stack, pinned;
     void* (*start)(void*);
     void* arg;
     void* result;
@@ -95,6 +95,19 @@ static void reap(void){
         }
     }
 }
+// Wyzar workers run only one at a time. Pinning excludes the worker
+// from rescheduling even when a condition or timeout wakes it.
+void* browser_pin_stack(pthread_t id){
+    Worker* w=&pool[id%SLOTS];
+    if(!id||w->id!=id||w==self()||!w->env[6]||w->pinned||w->state==FINISHED)return NULL;
+    w->pinned=1;
+    return (void*)w->env[6];
+}
+void browser_unpin_stack(pthread_t id){
+    Worker* w=&pool[id%SLOTS];
+    if(!id||w->id!=id||!w->pinned)abort();
+    w->pinned=0;
+}
 static int schedule(void){
     for(;;){
         uint64_t earliest=UINT64_MAX;
@@ -115,8 +128,13 @@ static int schedule(void){
         }
         for(unsigned n=1;n<SLOTS;++n){
             unsigned next=(current+n)%SLOTS;
-            if(pool[next].state!=READY)continue;
+            if(pool[next].state!=READY||pool[next].pinned)continue;
             if(!setjmp(self()->env)){
+                // Materialize the nonvolatile register roots in the stack
+                // interval visited by the conservative collector.
+                volatile uintptr_t roots[6];
+                for(unsigned i=0;i<6;++i)roots[i]=self()->env[i];
+                __asm__ volatile(""::"m"(roots):"memory");
                 current=next;
                 longjmp(self()->env,1);
             }

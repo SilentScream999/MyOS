@@ -20,5 +20,8 @@ character-set detection and ICU break iteration remain unavailable.
 The separate `webkit-jsc-icu` development target verifies the same source
 archive by SHA-256 and builds common and i18n with Clang 20, emulated TLS
 and embedded little-endian ICU data. The archive stays in JSC_BUILD.
-It is separate from the guest subset described above. See the [interpreter
+The JSC QEMU fixture supplies a smaller data symbol before linking the
+archive. This keeps shared tables and English and root locale resources
+while omitting converters, dictionaries and most other locales. The
+packaged reader continues to use the subset above. See the [interpreter
 build](../../docs/BROWSER.md#source-built-javascriptcore).

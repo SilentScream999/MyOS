@@ -75,8 +75,11 @@ and the target adapter compile check.
 The [interpreter build](../../docs/BROWSER.md#source-built-javascriptcore)
 copies the release into JSC_BUILD, applies the Wyzar platform and URL
 files and selects generic memory pressure handling. It omits URLHelpers
-and MemoryFootprintGeneric. The resulting VM runs on the Linux test host.
-The guest link is experimental.
+and MemoryFootprintGeneric. The VM runs in host tests and in a dedicated Wyzar QEMU
+fixture. The [guest build](../../tools/build_jsc_guest.py) compiles private
+copies of ThreadingPOSIX, Signals, CurrentTime and CPUTimePOSIX with
+cooperative stack suspension and monotonic time support. These objects
+stay outside the packaged reader.
 
 ## Generated data
 

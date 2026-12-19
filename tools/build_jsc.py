@@ -44,6 +44,12 @@ for name, before, after in (
     patched = patched.replace('        generic/MemoryFootprintGeneric.cpp', '')
     write(wtf / name, patched.encode())
 
+# LLVM spends disproportionate time optimizing the single generated
+# C-loop dispatch function. Keep the rest of the engine size optimized.
+llint = Path('JavaScriptCore/CMakeLists.txt')
+write(tree / 'Source' / llint, (source / llint).read_bytes() +
+      b'\ntarget_compile_options(LowLevelInterpreterLib PRIVATE -O0 -DRELEASE_WITHOUT_OPTIMIZATIONS)\n')
+
 def run(*args):
     subprocess.run(args, check=True)
 
@@ -66,7 +72,7 @@ run('cmake', '-S', tree, '-B', build, '-DPORT=JSCOnly', '-DENABLE_STATIC_JSC=ON'
     '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=' + str(cc),
     '-DCMAKE_C_COMPILER=' + str(sdk / 'bin/clang-20'),
     '-DCMAKE_CXX_FLAGS=' + shlex.join(flags),
-    '-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG -DRELEASE_WITHOUT_OPTIMIZATIONS',
+    '-DCMAKE_CXX_FLAGS_RELEASE=-Os -DNDEBUG',
     '-DRUBY_EXECUTABLE=' + (shutil.which(ruby) or ruby))
 config = (build / 'cmakeconfig.h').read_text().splitlines()
 for feature in ('ENABLE_JIT 0', 'ENABLE_C_LOOP 1', 'ENABLE_WEBASSEMBLY 0', 'USE_SYSTEM_MALLOC 1'):

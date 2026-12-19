@@ -21,6 +21,7 @@
 /third_party/libwebp/** text eol=lf -whitespace
 /third_party/libwpe/** text eol=lf -whitespace
 /third_party/cairo/** text eol=lf -whitespace
+/third_party/jsc-abi/** text eol=lf -whitespace
 /third_party/musl/** text eol=lf -whitespace
 /third_party/pixman/** text eol=lf -whitespace
 /third_party/libxkbcommon/** text eol=lf -whitespace

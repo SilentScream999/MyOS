@@ -1,9 +1,9 @@
 # Standalone compile check. The reader archive deliberately excludes this
-# object until JSC has a native heap, interpreter and runtime.
+# object because the full C-loop build supplies its own VM.
 .PHONY: webkit-vm
 webkit-vm: build/browser/jsc/VM.o
 	@nm -C $< | grep -q ' T JSC::VM::'
-	@echo "JavaScriptCore VM object compiled (link and execution pending)"
+	@echo "JavaScriptCore VM object compiled"
 
 JSC_VM_DIRS := API assembler dfg domjit jit tools wasm
 build/browser/jsc/VM.o: $(WK_ROOT)/JavaScriptCore/runtime/VM.cpp user/browser/jsc.mk user/browser/webkit.mk | check-webkit-sdk
@@ -82,11 +82,30 @@ test-browser-jsc-source: $(JSC_READER) build/browser/libwebkit-reader.a
 	done
 
 # The full archives provide their own Lexer, Yarr and WTF implementations.
-# Never include host ICU or a Linux runtime archive in the guest target.
-webkit-jsc-source-link: $(JSC_READER) build/browser/content.o build/browser/tree.o build/browser/script_jsc.o \
-        $(filter-out build/browser/wk/WTF/% build/browser/wk/JavaScriptCore/%,$(WK_OBJ)) $(CONTENT_RUNTIME)
+JSC_WEB_OBJECTS = $(JSC_READER) build/browser/tree.o build/browser/script_jsc.o \
+    $(filter-out build/browser/wk/WTF/% build/browser/wk/JavaScriptCore/%,$(WK_OBJ))
+JSC_PORT = $(JSC_BUILD)/guest/port.o
+JSC_NATIVE_LIBS = $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME) $(shell gcc -print-libgcc-file-name)
+JSC_GUEST_LINK = $(LD) --wrap=getenv --gc-sections --error-limit=0 -nostdlib -z max-page-size=0x1000 -Ttext=0x400000
+
+$(JSC_PORT): tools/build_jsc_guest.py user/browser/worker_stack.h $(JSC_BUILD)/support.o $(wildcard user/browser/jsc/* \
+    third_party/jsc-abi/*.* third_party/jsc-abi/*/*.cc third_party/musl/jsc/*.c) | check-webkit-sdk
+	python3 tools/build_jsc_guest.py "$(JSC_BUILD)" "$(WK_SDK)"
+
+# Keep the experimental child separate from the packaged application.
+webkit-jsc-source-link: $(JSC_WEB_OBJECTS) build/browser/content.o $(JSC_PORT) $(CONTENT_RUNTIME)
 	@mkdir -p build/browser/jsc
-	@$(LD) --gc-sections --error-limit=0 -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 \
-	    $(filter-out $(CONTENT_RUNTIME),$^) $(JSC_LIBS) $(CONTENT_RUNTIME) -o build/browser/jsc/source-content.elf 2>build/browser/jsc/source-link.log || { \
-	    head -12 build/browser/jsc/source-link.log; \
-	    echo "See build/browser/jsc/source-link.log for all diagnostics"; exit 1; }
+	@$(JSC_GUEST_LINK) $(JSC_WEB_OBJECTS) build/browser/content.o $(JSC_NATIVE_LIBS) \
+	    -o build/browser/jsc/source-content.elf 2>build/browser/jsc/source-link.log || { \
+	    head -12 build/browser/jsc/source-link.log; exit 1; }
+
+.PHONY: webkit-jsc-guest-probe test-browser-jsc-guest
+webkit-jsc-guest-probe: $(JSC_WEB_OBJECTS) $(JSC_PORT) $(CONTENT_RUNTIME)
+	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c tests/browser_jsc_probe.c -o $(JSC_BUILD)/probe.o
+	$(CXX) $(PORT_CXX) -c tests/browser_jsc_page.cpp -o $(JSC_BUILD)/page.o
+	@$(JSC_GUEST_LINK) --wrap=abort $(JSC_BUILD)/probe.o $(JSC_BUILD)/page.o \
+	    $(JSC_WEB_OBJECTS) $(JSC_NATIVE_LIBS) -o $(JSC_BUILD)/probe.elf
+	strip -s -o $(JSC_BUILD)/probe.stripped $(JSC_BUILD)/probe.elf
+
+test-browser-jsc-guest: wyzar initrd.tar build/init.elf webkit-jsc-guest-probe webkit-jsc-source-link
+	python3 tests/qemu_browser_jsc.py "$(JSC_BUILD)"
