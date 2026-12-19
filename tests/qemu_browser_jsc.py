@@ -54,6 +54,29 @@ def save_frame(data, name):
         ppm = Path(directory) / 'frame.ppm'
         ppm.write_bytes(b'P6\n1200 800\n255\n' + rgb)
         save_png(ppm, OUT / name)
+    return rgb
+
+
+def check_window(q, directory, rgb):
+    from run_explorer_tests import save_png
+    # Compare full scanlines from both SVGs, captions and footer to the
+    # composed desktop. Allow for the cursor and asynchronous window flips.
+    window = Path(directory) / 'desktop.ppm'
+    for _ in range(12):
+        time.sleep(.2)
+        q.command('screendump', {'filename': str(window)})
+        _, dimensions, _, desktop = window.read_bytes().split(b'\n', 3)
+        width, height = map(int, dimensions.split())
+        x, y = 96, 50 + 84
+        assert x + 1200 <= width and y + 800 <= height
+        matches = 0
+        for row in range(0, 800, 8):
+            start = 3 * ((y + row) * width + x)
+            matches += desktop[start:start + 3600] == rgb[row * 3600:(row + 1) * 3600]
+        if matches >= 90:
+            save_png(window, OUT / 'tideline-window.png')
+            return
+    raise AssertionError(f'WebCore desktop scanlines matched {matches}/100')
 
 
 def main(build, sandbox=False, webcore=False, document=False, preview=False):
@@ -90,6 +113,10 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
     for elf in ((fixture,) if document or preview else (fixture, companion)):
         undefined = subprocess.check_output(['nm', '-u', elf], text=True)
         headers = subprocess.check_output(['readelf', '-lW', elf], text=True, stderr=subprocess.PIPE)
+        # Clang emits an optional TLS initializer for a zero-initialized
+        # counter. There is no dynamic loader and this weak reference is null.
+        if document and undefined.split() == ["w", "_ZTHN7WebCore21ScriptDisallowedScope7s_countE"]:
+            undefined = ""
         if undefined.strip() or re.search(r'^\s*(INTERP|DYNAMIC)\s', headers, re.M):
             raise AssertionError(f'Unexpected external dependencies in {elf}')
         names = symbols(elf)
@@ -105,9 +132,12 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
         boot = stage / 'boot'
         boot.mkdir(parents=True)
         shutil.copyfile(ROOT / 'wyzar', boot / 'wyzar')
-        shutil.copyfile(ROOT / 'build/init.elf', boot / 'init.elf')
         probe = fixture if sandbox else fixture.with_suffix('.stripped')
-        assert probe.stat().st_size <= 32 * 1024 * 1024
+        # Full WebCore exceeds the regular 32 MiB application limit. Only
+        # this disposable ISO uses the kernel's existing Limine init module
+        # fallback, with the normal console host still in the ramdisk.
+        assert 0 < probe.stat().st_size <= (128 if document else 32) * 1024 * 1024
+        shutil.copyfile(probe if document else ROOT / 'build/init.elf', boot / 'init.elf')
         replaced = False
         with tarfile.open(ROOT / 'initrd.tar') as src, tarfile.open(boot / 'initrd.tar', 'w',
                                                                    format=tarfile.USTAR_FORMAT) as dst:
@@ -122,6 +152,9 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
             for item in src:
                 if item.name.lstrip('./') == 'bin/init.elf':
                     assert not replaced and item.isfile()
+                    if document:
+                        replaced = True
+                        continue
                     item.size = probe.stat().st_size
                     with probe.open('rb') as data:
                         dst.addfile(item, data)
@@ -136,7 +169,7 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
         subprocess.run(['xorriso', '-as', 'mkisofs', '--efi-boot', 'limine-uefi-cd.bin',
                         '-efi-boot-part', '--efi-boot-image', '--protective-msdos-label', str(stage),
                         '-o', str(smoke.ISO_PATH)], check=True, stderr=subprocess.DEVNULL)
-        q = smoke.Qemu(storage=False, monitor_port=45468, resolution=(1280,800),
+        q = smoke.Qemu(storage=False, monitor_port=45468, resolution=(1600,1050) if document else (1280,800),
                        extra_args=('-cpu','max','-smp','2','-snapshot','-nic','none'))
         q.sock.settimeout(15)
         def read(addr, size=8):
@@ -190,8 +223,9 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False):
                         print('PASS: native Wyzar component preview saved to', OUT / 'tideline-guest.png')
                         return
                     if document:
-                        save_frame(read_frame(read, cr3, names['document_frame'], 1200*800*4), 'tideline-document.png')
-                        print('PASS: Wyzar WebCore document, layout and Tideline Cairo frame')
+                        pixels = read_frame(read, cr3, names['document_frame'], 1200*800*4)
+                        check_window(q, directory, save_frame(pixels, 'tideline-document.png'))
+                        print('PASS: Wyzar WebCore document, layout, clipboard, AX, digest and Browser window')
                         return
                     if webcore:
                         print('PASS: native JSC, WTF run loop, PAL UTF-8, Tideline HTML/CSS tokens, SVG paths, '

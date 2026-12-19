@@ -355,6 +355,8 @@ configuration. Four concurrent compiler jobs can use several GiB of RAM.
 export WEBCORE_BUILD=/tmp/wyzar-webcore
 make -j4 test-browser-webcore WK_JOBS=4
 make -j4 test-browser-webcore-preview WK_JOBS=4
+make test-browser-webcore-heap
+make -j4 test-browser-webcore-document WK_JOBS=4
 make -j4 webkit-webcore-link-report WK_JOBS=4
 ```
 
@@ -397,9 +399,21 @@ The five additional font units adapt the upstream Cairo, FreeType and
 HarfBuzz paths for a single bundled face. They get font bytes directly
 from the executable. The guest has no system Fontconfig database. Its
 private libxml build supports push parsing with file output disabled.
-WebCrypto and SerializedScriptValue still need a platform key provider.
-Those sources are excluded from `engine.rsp`. The linker reports calls
-to their unavailable entry points.
+The full document guest uses the following platform services.
+
+* The editor copies selected text to a process-local pasteboard. The
+  pasteboard has no desktop connection, rich text reader or font transfer.
+* The guest adapts WTF path operations and queries its own libc for file
+  metadata. Directory enumeration, creation and deletion are unavailable.
+* SerializedScriptValue supports ordinary values, including cycles. The
+  WebCrypto registry exposes SHA digests through mbedTLS. Key operations
+  are unavailable and the serializer rejects CryptoKey objects.
+* WebCore builds a local accessibility tree. A bounded notification queue
+  records event types without text. A desktop screen reader bridge is
+  still needed.
+* The offline loader refuses external requests. It has no cookie store,
+  downloadable fonts or plugin support. Raster image handling in this
+  profile is limited to PNG. WebCore paints inline SVGs directly.
 
 The linker discards unused sections. A passing guest therefore proves
 only the paths the test calls. `webkit-webcore-link-report` independently
@@ -430,20 +444,30 @@ more dependencies, so the counts are unsuitable as completion percentages.
   article and footer positions, horizontal overflow and painted colors.
   Full-page PNGs for 1200 and 390 CSS pixels wide go in
   `.storage-test/browser/webcore-frames/`. This is a host reference.
-* `make test-browser-webcore-document` is a strict guest test under
-  development. It requires a complete static link before QEMU runs.
-  `tests/browser_webcore_document.cpp` creates a Page with empty clients,
-  sends the fixture to DocumentWriter, checks the HTMLDocument and
-  render view, updates layout and paints into an in-memory Cairo image.
-  It checks the three sections, their positions, the footer and horizontal
-  overflow. On success the harness captures `tideline-document.png` in
-  the same output directory. The guest link currently fails. Inspect
-  `browser_webcore_document.missing` for the remaining clipboard, filesystem,
-  structured clone, WebCrypto, accessibility and platform dependencies.
+* `make test-browser-webcore-document` runs upstream WebCore in WyzarOS.
+  The test uses embedded Tideline HTML, with page
+  scripts disabled. DocumentWriter creates the HTMLDocument. The test
+  verifies selectors, text, grid positions, the footer and horizontal
+  overflow, then paints through LocalFrameView to a Cairo surface. It
+  copies a programmatic selection through the editor, checks an accessibility
+  load notification and exercises a cyclic clone, SHA-256 and PNG decoding.
+  The browser draws its normal tab strip and address bar above the fixed
+  page. The harness compares 100 sampled scanlines against the desktop,
+  allowing ten for the mouse pointer and transient overlays. It saves
+  `tideline-document.png` and `tideline-window.png` in
+  `.storage-test/browser/`.
 
-Full WebCore document rendering, WebKit process startup, WPE display
-integration and live navigation remain open. Keep the port test offline
-until the engine can load untrusted pages in the restricted content process.
+The stripped test executable exceeds the normal 32 MiB app limit. The
+disposable ISO omits the ramdisk shell and supplies the trusted test as
+Limine's initial ELF module. The kernel and installed Browser stay unchanged.
+The document guest has a separate 48 MiB heap with size-based free lists.
+`test-browser-webcore-heap` checks alignment, reuse, coalescing and
+allocation failures under AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The window displays a single offline frame. Only window close is handled.
+It cannot navigate, accept addresses or load an arbitrary page. The full
+WebKit WebProcess, WPE display integration and restricted network loading
+remain separate work. Keep this initial-task test limited to trusted inputs.
 
 ### Source-built JavaScriptCore
 

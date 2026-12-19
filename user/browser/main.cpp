@@ -424,11 +424,8 @@ void content(){
         view.rounded(view.w-10,top+4+(int)((int64_t)(track-thumb)*tab().current().scroll/maxScroll()),6,thumb,3,0xffc2bbd2);
     }
 }
-void render(){
+void renderToolbar(){
     Tab& t=tab();
-    view.rect(0,0,view.w,view.h,paper);
-    if(owner==&t)view.centered_text(0,top,view.w,visible(),transfer.message,blue,16);
-    else if(t.current().url[0])content();else startPage();
     view.rect(0,0,view.w,36,field);
     int tw=tabWidth();
     for(int i=0;i<count;++i){
@@ -465,6 +462,13 @@ void render(){
     input.draw(view,126,52,view.w-56,address,editing&&replace,14,ink,field);
     if(!address[0]&&!editing)view.text(126,52,"Enter an HTTPS address",muted);
     arrow(view.w-34,60,1,accent);
+}
+void render(){
+    Tab& t=tab();
+    view.rect(0,0,view.w,view.h,paper);
+    if(owner==&t)view.centered_text(0,top,view.w,visible(),transfer.message,blue,16);
+    else if(t.current().url[0])content();else startPage();
+    renderToolbar();
     view.rect(0,view.h-bottom,view.w,bottom,toolbar);
     char url[2049];
     const char* status=t.error?t.status:owner==&t?transfer.message:layout.limited?"Page shortened at the layout limit.":t.status;
@@ -537,6 +541,40 @@ void event(const NativeEvent& e){
     else activate(pointed(x,y),e.mods&1);
 }
 }
+#ifdef WYZAR_WEBCORE_DOCUMENT
+// Static, local-only document mode for the disposable WebCore ISO. Draw
+// the same tab strip and address bar as the desktop reader.
+extern "C" unsigned wyzar_present_document(const uint32_t* pixels, int width, int height){
+    int h=height+top+bottom;
+    win=native_call(200,(uint64_t)"Browser",96,50,width,h);
+    if(!win||win==UINT64_MAX)return 0x241;
+    view={(uint32_t*)native_call(203,win),width,h};
+    if(!view.pixels||view.pixels==(uint32_t*)-1)return 0x242;
+    order[0]=&tabs[0];count=1;
+    native_copy(tab().doc.title,sizeof(tab().doc.title),"Tideline");
+    native_copy(address,sizeof(address),"about:tideline");
+    memcpy(view.pixels+top*width,pixels,width*height*sizeof(uint32_t));
+    renderToolbar();
+    view.rect(0,h-bottom,width,bottom,toolbar);
+    view.text(14,h-21,"WebCore   /   Offline document",muted,0,12);
+    if((int64_t)native_call(222,win,0)<0)return 0x243;
+    return 0;
+}
+extern "C" void wyzar_document_window_loop(){
+    // This worker owns WebCore's main-thread timer for the process lifetime.
+    for(;;){
+        NativeEvent e{};
+        while(native_call(205,win,(uint64_t)&e)){
+            if(e.type==7){
+                native_call(202,win);
+                native_call(60,0);
+                return;
+            }
+        }
+        native_call(35,30);
+    }
+}
+#else
 extern "C" void _start(){
     browser_runtime_init();
     typography=browser_text_init();
@@ -603,3 +641,4 @@ extern "C" void _start(){
     browser_runtime_shutdown();
     native_call(202,win);native_call(60,0);for(;;){}
 }
+#endif

@@ -31,6 +31,15 @@ WEBCORE_CAIRO = build/browser/webcore-font.o build/browser/selawik.o build/brows
     $(WEBCORE_BUILD)/cairo-ft-font.o build/browser/libcairo.a build/browser/scale.o
 WEBCORE_PORT = $(WEBCORE_CAIRO) build/browser/sqlite_os.o build/browser/socket_ops.o
 WEBCORE_LINK = @"$(WEBCORE_BUILD)/objects.rsp" "$(WEBCORE_BUILD)/build/lib/libPAL.a" $(WEBCORE_PORT) build/browser/libports.a build/browser/libwebcore-xml.a $(JSC_NATIVE_LIBS)
+# Select the guest filesystem before the archive's host implementation.
+WEBCORE_ENGINE_LINK = build/browser/webcore-window.o build/browser/network.o @"$(WEBCORE_BUILD)/engine.rsp" $(subst build/browser/runtime.o,build/browser/webcore-runtime.o,$(WEBCORE_LINK))
+build/browser/webcore-runtime.o: user/browser/runtime.cpp user/browser/webcore/DocumentHeap.h .storage-test/user-config
+	@mkdir -p $(@D)
+	$(CXX) $(USER_CFLAGS) -DWYZAR_WEBCORE_DOCUMENT -O2 -std=c++20 -fno-exceptions -fno-rtti -nostdlibinc -I. -Iuser/tls/libc $(TLS_INC) $(TLS_CONFIG) -MMD -MP -c $< -o $@
+build/browser/webcore-window.o: user/browser/main.cpp build/tls/roots.h .storage-test/user-config
+	@mkdir -p $(@D)
+	$(CXX) $(USER_CFLAGS) -DWYZAR_WEBCORE_DOCUMENT -ffunction-sections -fdata-sections -O2 -std=c++20 -fno-exceptions -fno-rtti -nostdlibinc -I. -Iuser/tls/libc $(TLS_INC) $(TLS_CONFIG) -MMD -MP -c $< -o $@
+-include build/browser/webcore-runtime.d build/browser/webcore-window.d
 WEBCORE_PARENT = $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" $(WEBCORE_LINK)
 webkit-webcore-probe: webkit-webcore-objects $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c tests/browser_jsc_probe.c -o "$(WEBCORE_BUILD)/probe.o"
@@ -53,19 +62,25 @@ test-browser-webcore-preview: wyzar initrd.tar build/init.elf webkit-webcore-obj
 
 # The full link also needs the rest of the upstream compilation groups.
 .PHONY: webkit-webcore-engine
-webkit-webcore-engine: webkit-webcore-objects
+webkit-webcore-engine: webkit-webcore-objects build/browser/network.o build/browser/webcore-runtime.o build/browser/webcore-window.o
 	python3 tools/build_webcore_engine.py "$(WEBCORE_BUILD)" "$(WK_JOBS)"
 
 # Strict offline test. Reuse the JSC worker and report the document test's
 # status instead of running the IPC fixture. Never boot an incomplete link.
 .PHONY: test-browser-webcore-document
 test-browser-webcore-document: wyzar initrd.tar build/init.elf webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
-	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -Djsc_test_page=wyzar_render_document -c tests/browser_jsc_probe.c -o "$(WEBCORE_BUILD)/document.o"
-	$(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/document.o" $(WEBCORE_LINK) @"$(WEBCORE_BUILD)/engine.rsp" -o "$(WEBCORE_BUILD)/document.elf"
+	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -DWYZAR_WEBCORE_DOCUMENT -Djsc_test_page=wyzar_render_document -c tests/browser_jsc_probe.c -o "$(WEBCORE_BUILD)/document.o"
+	$(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/document.o" $(WEBCORE_ENGINE_LINK) -o "$(WEBCORE_BUILD)/document.elf"
 	strip -s -o "$(WEBCORE_BUILD)/document.stripped" "$(WEBCORE_BUILD)/document.elf"
 	python3 tests/qemu_browser_jsc.py "$(WEBCORE_BUILD)" --document
 
 # Diagnostic only. This records unresolved entry points, never ships a trial ELF.
 .PHONY: webkit-webcore-link-report
 webkit-webcore-link-report: webkit-webcore-probe webkit-webcore-engine
-	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(WEBCORE_PARENT) @"$(WEBCORE_BUILD)/engine.rsp"
+	python3 tools/webcore_link_report.py "$(WEBCORE_BUILD)" $(JSC_GUEST_LINK) --wrap=abort "$(WEBCORE_BUILD)/probe.o" $(WEBCORE_ENGINE_LINK)
+
+.PHONY: test-browser-webcore-heap
+test-browser-webcore-heap:
+	@mkdir -p .storage-test/browser
+	$(CXX) -std=c++20 -O1 -g -no-pie -I. -fsanitize=address,undefined tests/browser_webcore_heap.cpp -o .storage-test/browser/document-heap
+	.storage-test/browser/document-heap

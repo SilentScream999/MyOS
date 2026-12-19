@@ -11,7 +11,13 @@
 // GUI applications provide strong versions via native_ui.h.
 extern "C" void* memcpy(void*,const void*,size_t) __attribute__((weak,alias("browser_private_copy")));
 extern "C" void* memset(void*,int,size_t) __attribute__((weak,alias("browser_private_set")));
+#ifdef WYZAR_WEBCORE_DOCUMENT
+#include "webcore/DocumentHeap.h"
+static DocumentHeap parser_heap;
+extern "C" size_t wyzarHeapBytes(){return parser_heap.committed;}
+#else
 static NativeHeap<8ull*1024*1024> parser_heap;
+#endif
 extern "C" {
 int* __errno_location();
 void* malloc(size_t n){return parser_heap.allocate(n?n:1);}
@@ -37,11 +43,15 @@ int posix_memalign(void** out,size_t alignment,size_t n){
     auto* original=(Block*)raw-1;
     uintptr_t addr=((uintptr_t)raw+sizeof(Block)+alignment-1)&~(alignment-1);
     auto* aligned=(Block*)addr-1;
+#ifdef WYZAR_WEBCORE_DOCUMENT
+    DocumentHeap::split(original,aligned,addr-(uintptr_t)raw-sizeof(Block));
+#else
     aligned->size=original->size-(addr-(uintptr_t)raw);
     aligned->next=original->next;
     aligned->free=false;
     original->next=aligned;
     original->size=addr-(uintptr_t)raw-sizeof(Block);
+#endif
     free(raw);
     *out=(void*)addr;
     return 0;

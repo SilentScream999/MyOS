@@ -53,6 +53,11 @@ static void* run(void* unused){
     unsigned failure=jsc_test_page();
     if(failure)finish(failure);
     jsc_probe[4]=1;
+#ifdef WYZAR_WEBCORE_DOCUMENT
+    extern void wyzar_document_window_loop(void);
+    jsc_probe[0]=1;
+    wyzar_document_window_loop();
+#endif
     return NULL;
 }
 void _start(void){

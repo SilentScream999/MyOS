@@ -4,6 +4,7 @@ import re
 import shlex
 import subprocess
 import sys
+from webcore_platform import build_platform
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -44,9 +45,24 @@ fonts = shlex.join(['-DCAIRO_HAS_FT_FONT=1', '-I' + str(graphics / 'harfbuzz'),
                       ('freetype/include', 'harfbuzz/src', 'cairo/src')]])
 profiles = {
     'base': common,
+    'guest': common + ' ' + shlex.join(['-I' + str(source / name) for name in (
+        'platform/glib', 'platform/network/glib', 'platform/playstation', 'platform/graphics/glib',
+        'platform/network/soup', 'platform/text', 'crypto', 'crypto/algorithms', 'crypto/keys',
+        'crypto/parameters', 'bindings/js')]),
     'fonts': common + ' ' + fonts,
     'glib': common + ' -I' + str(source / 'platform/glib') + ' -I' + str(source / 'platform/network/glib'),
 }
+tls = root / 'third_party/mbedtls'
+crypto = tls / 'tf-psa-crypto'
+profiles['digest'] = profiles['guest'] + ' ' + shlex.join([
+    '-DMBEDTLS_CONFIG_FILE="user/tls/config.h"', '-DTF_PSA_CRYPTO_CONFIG_FILE="user/tls/crypto_config.h"',
+    '-I' + str(root), '-I' + str(tls / 'include'), '-I' + str(tls / 'library'),
+    *['-I' + str(crypto / path) for path in ('include', 'core', 'platform', 'utilities', 'extras',
+                                             'dispatch', 'drivers/builtin/include', 'drivers/builtin/src')]])
+write(core / 'pnglibconf.h', (root / 'user/browser/sdk/pnglibconf.h').read_text())
+profiles['png'] = profiles['fonts'] + ' ' + shlex.join([
+    '-I' + str(path) for path in (core, root / 'third_party/libpng', root / 'third_party/zlib',
+                                  source / 'platform/image-decoders/png')])
 for profile, flags in profiles.items():
     write(core / (profile + '.flags'), flags)
 
@@ -100,8 +116,8 @@ extern "C" hb_face_t* wyzar_reference_hb_face();''')
 
 port_fonts()
 # Split the upstream unity groups before filtering to cap peak memory.
-# WebCrypto and its structured clone path require a platform key
-# provider. Leave these references visible in the link report.
+# The offline profile builds structured cloning and digest algorithms
+# individually in webcore_platform.py.
 excluded = {'bindings/js/SerializedScriptValue.cpp'}
 for group in sorted((derived / 'unified-sources').glob('UnifiedSource-*.cpp')):
     files = re.findall('^#include "([^"]+)"', group.read_text(), re.M)
@@ -147,9 +163,10 @@ for name in (
         unit('port-' + path.stem, f'#include "{path}"\n')
         compiled.add(path)
 
+build_platform(source, unit)
 rules.append('-include ' + ' '.join(deps))
 write(core / 'engine.mk', '\n'.join(rules) + '\n')
 subprocess.run(['make', '-C', more, '--no-print-directory', '-j' + sys.argv[2],
                 '-f', '../core/engine.mk', 'all'], check=True)
 write(out / 'engine.rsp', ''.join(str(obj) + '\n' for obj in objects))
-print(f'Extended WebCore set includes {len(compiled)} sources plus five font units.')
+print(f'Extended WebCore set includes {len(compiled)} grouped sources plus font and guest platform units.')

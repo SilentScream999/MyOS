@@ -18,7 +18,7 @@ PROBE = ROOT / 'build/browser/probe.elf'
 
 def symbols(path):
     return {p[-1]: int(p[0], 16) for line in subprocess.check_output(
-        ['nm', '-n', '-C', str(path)], text=True).splitlines() if len(p := line.split()) >= 3}
+        ['nm', '--defined-only', '-n', '-C', str(path)], text=True).splitlines() if len(p := line.split()) >= 3}
 
 
 def make_iso(browser=None):
