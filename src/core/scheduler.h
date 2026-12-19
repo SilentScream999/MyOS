@@ -553,6 +553,27 @@ static void task_complete(Task* exiting, uint64_t code) {
     }
 }
 
+// Called with kernel ownership on the scheduling CPU. Never recover
+// hardware failures, supervisor faults or a task inside a syscall here.
+void isolate_page_fault(uint64_t vector,uint64_t ip){
+    auto* task=g_current_task;
+    if(!task || !task->pid || task->in_syscall || !task->owns_address_space ||
+       !task->parent_channel || !((ipc::Channel*)task->parent_channel)->pageWorker)return;
+    switch(vector){
+        case 0: case 3: case 4: case 5: case 6: case 11: case 12:
+        case 13: case 14: case 16: case 17: case 19:
+#ifdef WYZAR_WEBCORE_ISO
+            char location[20];
+            print((char*)"[page] Isolated user exception");
+            to_str(vector,location);print(location);
+            to_hex(ip,location);print(location);
+#else
+            (void)ip;
+#endif
+            task_exit(128+vector);
+    }
+}
+
 // ── scheduler_tick ────────────────────────────────────────────────────────────
 // Call from your timer IRQ handler every tick (1000 Hz).
 // Ordinary time slices remain SCHEDULER_TICKS = 10 ms. A due compositor

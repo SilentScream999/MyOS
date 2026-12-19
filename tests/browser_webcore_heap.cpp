@@ -1,7 +1,9 @@
 #include <cassert>
 #include <cstring>
 #include "user/browser/webcore/PageWire.h"
+#include "src/core/ipc_abi.h"
 #define NATIVE_HOST_TEST
+#define NATIVE_HOST_ARENA_BYTES IPC_WEBCORE_HEAP_BYTES
 #include "user/browser/webcore/DocumentHeap.h"
 
 static uint64_t native_call(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) { return -1; }
@@ -91,4 +93,13 @@ int main()
     for (auto& slot : slots)
         heap.release(slot.ptr);
     assert(!heap.allocate(DocumentHeap::limit));
+    // Fill all remaining reservations including those past the reader arena.
+    constexpr size_t chunk=8u<<20;
+    while (DocumentHeap::limit-heap.committed >= chunk)
+        assert(heap.allocate(chunk-sizeof(DocumentHeap::Block)));
+    auto left=DocumentHeap::limit-heap.committed;
+    if(left)assert(heap.allocate(left-sizeof(DocumentHeap::Block)));
+    assert(heap.committed==IPC_WEBCORE_HEAP_BYTES);
+    assert(!heap.allocate(chunk));
+    assert(heap.allocate(32)); // Free blocks remain reusable at the cap.
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "PageWire.h"
+#include "PassivePolicy.h"
 #include "src/core/vm_abi.h"
 #include "user/native_memory.h"
 #include "user/browser/content_client.h"
@@ -17,6 +18,7 @@ struct Surface {
     uint64_t nextTick;
     unsigned requests;
     bool active;
+    PassivePolicy policy;
     unsigned mappedBytes;
     uint16_t clickX,clickY;
     void clear(reader::Client& client){
@@ -47,11 +49,12 @@ struct Client {
     Stage stage;
     unsigned offset,requests,length;
     AssetReply received;
-    uint64_t deadline;
+    uint64_t deadline,hardDeadline;
     uint8_t compressed[maxBytes];
     char asset[maxResource+1];
     native_https::Download download;
     Surface* refreshing;
+    PassivePolicy policy;
 
     void close(reader::Client& client){
         download.cancel();
@@ -63,12 +66,20 @@ struct Client {
         }
         refreshing=nullptr;
     }
-    bool start(const char* url,unsigned size,Viewport view,bool active){
+    bool start(const char* url,unsigned size,Viewport view,const native_https::Response& response){
+        bool active=!response.content_policy;
+        policy.capture(response);
         if(pid||!size||size>512*1024)return false;
         unsigned slots=0;
         for(auto p:reader::Client::retired)if(!p)++slots;
         if(slots<7)return false;
-        auto child=browser_spawn("/share/system/webcore-page.elf");
+        const char* worker="/share/system/webcore-page.elf";
+#ifdef WYZAR_ASSET_TEST_PORT
+        unsigned n=native_length(url);
+        if(n>=6 && native_https::equal(url+n-6,6,"/fault"))
+            worker="/share/system/fault-test.elf";
+#endif
+        auto child=browser_spawn(worker);
         if(child<=0||child>UINT32_MAX)return false;
         pid=child;
         stage=Start;
@@ -76,6 +87,7 @@ struct Client {
         load={view,unsigned(active),magic,size};
         native_copy(load.url,sizeof(load.url),url);
         deadline=native_monotonic_ms()+45000;
+        hardDeadline=deadline+75000;
         return true;
     }
     void repaint(Surface& s,Viewport view,const char* url){
@@ -88,19 +100,23 @@ struct Client {
         s.clickX=s.clickY=0;
         native_copy(load.url,sizeof(load.url),url);
         load.allowActive=s.active;
+        policy=s.policy;
         stage=Repaint;
         requests=s.requests;
         offset=0;
         deadline=native_monotonic_ms()+7000;
+        hardDeadline=deadline+38000;
     }
     void fetch(){
         using namespace native_https;
         length=0;
         stage=Size;
         Url origin,target;
-        if(!load.allowActive||message.url[sizeof(message.url)-1]||!origin.parse(load.url)||
+        if(message.url[sizeof(message.url)-1]||!origin.parse(load.url)||
            !target.parse(message.url))return;
         bool same=target.port==origin.port&&equal(target.host,native_length(target.host),origin.host);
+        if(!load.allowActive && ((message.kind!=Style && message.kind!=Image) ||
+            !policy.permits(message.kind==Style,same,target)))return;
         download.publicOnly=!same;
 #ifdef WYZAR_ASSET_TEST_PORT
         // Only the temporary test CA and its second fixture listener.
@@ -117,11 +133,15 @@ struct Client {
         download.step();
         if(download.active())return;
         stage=Size;
+        // Serial asset downloads can outlast a single navigation timeout.
+        // Allow progress to extend the idle deadline within the total budget.
+        uint64_t next=native_monotonic_ms()+20000;
+        if(next>deadline)deadline=next<hardDeadline?next:hardDeadline;
         auto& r=download.response;
-        if(download.stage!=Download::Complete||r.content_policy||
+        if(download.stage!=Download::Complete||(r.content_policy && (message.kind==Script||message.kind==PublicData))||
            (message.kind==PublicData&&(!r.publicRead||(r.media!=Response::Json&&r.media!=Response::Text)))||
            (message.kind==Style&&r.media!=Response::Css)||
-           (message.kind==Image&&!r.image())||
+           (message.kind==Image&&!r.image()&&r.media!=Response::Svg)||
            (message.kind==Script&&r.media!=Response::Javascript))return;
         length=r.received;
         if(r.gzip&&!browser_gzip(asset,&length,sizeof(asset)))length=0;
@@ -162,16 +182,17 @@ struct Client {
         surface.info=reply;
         surface.worker.peer=pid;
         surface.active=load.allowActive;
+        surface.policy=policy;
         surface.requests=requests;
         surface.nextTick=native_monotonic_ms()+200;
         pid=0;
         return 1;
     }
     int pump(char* html,Surface& surface,reader::Client& client){
-        if(native_monotonic_ms()>deadline)return -1;
+        if(native_monotonic_ms()>deadline)return -2;
         for(unsigned budget=0;budget<16;++budget){
             if(stage==Fetch){progress();return 0;}
-            if(stage==Size)received={length,unsigned(length&&download.response.media==native_https::Response::Text)};
+            if(stage==Size)received={length,unsigned(length&&download.response.media==native_https::Response::Text),unsigned(length&&download.response.media==native_https::Response::Svg)};
             void* parts[]={&load,html,&message,nullptr,&received,asset,&reply,compressed,&load.view};
             unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(received),length,sizeof(reply),reply.bytes,sizeof(load.view)};
             unsigned left=sizes[stage]-offset;

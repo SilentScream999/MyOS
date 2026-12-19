@@ -80,9 +80,19 @@ class Site(BaseHTTPRequestHandler):
             mime='image/webp'
             # Lossless single pixel RGB 21d5ba
             page=bytes.fromhex('524946461e000000574542505650384c110000002f0000000007d0ea8654b7ff8188e87f0000')
+        elif self.path=='/fault':
+            page=b'<!doctype html><body>Test'
+        elif self.path=='/allowed.css':
+            mime='text/css'
+            page=b'body{background:#416372}'
+        elif self.path=='/wordmark.svg':
+            mime='image/svg+xml'
+            page=b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="100" height="80" fill="#f7c010"/></svg>'
         elif self.path=='/policy':
-            page=b'''<!doctype html><style>body{background:#416372}</style><body>
-<script>document.body.style.background='red'</script><script src="/blocked.js"></script>'''
+            page=f'''<!doctype html><link rel="stylesheet" href="/allowed.css"><body>
+<img loading="lazy" decoding="async" src="/wordmark.svg">
+<img src="https://10.0.2.2:{self.server.asset_port}/blocked.png">
+<script>document.body.style.background='red'</script><script src="/blocked.js"></script>'''.encode()
         elif self.path=='/pixel.png':
             mime='image/png'
             def chunk(tag,data):
@@ -108,7 +118,7 @@ a{{color:white;display:block;width:250px;background:#502760;padding:20px}}</styl
         if self.path=='/':
             self.send_header('Set-Cookie','test=private; Secure; Path=/')
         if self.path=='/policy':
-            self.send_header('Content-Security-Policy',"script-src 'none'")
+            self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'")
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length',str(len(page)))
         self.end_headers()
@@ -196,7 +206,10 @@ def main(worker, public):
             browser.key(q,'end')
             wait_page(q,'webcore-end','7b3422')
             browser.visit(q,f'10.0.2.2:{server.server_port}/policy')
-            wait_page(q,'webcore-policy','416372')
+            policy=wait_page(q,'webcore-policy','416372')
+            assert policy.count(bytes.fromhex('f7c010'))>7000, 'Missing allowed SVG'
+            assert ('/wordmark.svg',None) in server.requests
+            assert not any(path=='/blocked.png' for path,_ in assets.requests)
             browser.visit(q,f'10.0.2.2:{server.server_port}/timer')
             initial=wait_page(q,'webcore-assets','894196')
             assert initial.count(bytes.fromhex('ffc341'))>7000
@@ -210,14 +223,29 @@ def main(worker, public):
             browser.click(q,180,205)
             wait_page(q,'webcore-click','146155')
             assert assets.requests[-1]==('/message.txt',None) and assets.origins[-1]=='null'
+            assert ('/allowed.css',None) in server.requests
+            browser.key(q,'ctrl-t')
+            browser.visit(q,f'10.0.2.2:{server.server_port}/fault')
+            for _ in range(24):
+                time.sleep(.5)
+                pixels=browser.shot(q,'webcore-fault')
+                if pixels[1280*630*3:1280*660*3].count(bytes.fromhex('ffbfa8'))>5:
+                    break
+            else:
+                raise AssertionError('Faulted worker did not report an error')
+            assert '[page] Isolated user exception' in q.capture('browser/isolated')
+            browser.key(q,'ctrl-w')
+            wait_page(q,'webcore-survived','146155')
+            browser.visit(q,f'10.0.2.2:{server.server_port}/policy')
+            wait_page(q,'webcore-recovered','416372')
             for path,cookie in server.requests:
                 assert path not in ('/blocked.js','/blocked.png')
-                if path not in ('/','/next','/policy','/timer','/data'):
+                if path not in ('/','/next','/policy','/timer','/data','/fault'):
                     assert cookie is None, path
             assert any(path=='/redirect.png' for path,_ in server.requests)
             assert any(path=='/next' and cookie=='test=private' for path,cookie in server.requests)
             assert sum(path=='/change.js' for path,_ in server.requests)==2
-            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds, JS intervals and JSON access control')
+            print('PASS: HTTPS, CSS, PNG/JPEG/WebP, JS, resize, scroll, history, policy, anonymous cross-origin embeds, JS intervals and JSON access control, isolated tab fault and recovery')
         finally:
             q.close()
             server.shutdown()

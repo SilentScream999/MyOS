@@ -6,8 +6,17 @@
 #include "NetworkStorageSession.h"
 #include "PublicSuffixStore.h"
 #include "ResourceResponse.h"
+#include "ResourceLoader.h"
+#include "ResourceError.h"
 
 namespace WebCore {
+// Application resources are private. A document can only fetch through
+// the parent HTTPS broker, even if a GLib resource URL reaches this hook.
+void ResourceLoader::loadGResource()
+{
+    didFail(ResourceError("Wyzar"_s, 1, request().url(), "Local resources unavailable"_s));
+}
+
 // No cookie store or cross-host relaxation in the isolated document guest.
 void NetworkStorageSession::setCookie(const Cookie&) { }
 void NetworkStorageSession::setCookiesFromDOM(const URL&, const SameSiteInfo&, const URL&,

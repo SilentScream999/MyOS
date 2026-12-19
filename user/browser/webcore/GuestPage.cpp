@@ -12,6 +12,7 @@
 #include "LocalFrameInlines.h"
 #include "LocalFrameView.h"
 #include "Page.h"
+#include "PaintPhase.h"
 #include "PlatformScreen.h"
 #include "DestinationColorSpace.h"
 #include "PageConfiguration.h"
@@ -86,7 +87,7 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
         && options.credentials!=FetchOptions::Credentials::Include;
     Kind kind=dataRequest ? PublicData : type==CachedResource::Type::ImageResource ? WebFrame::Image :
         type==CachedResource::Type::CSSStyleSheet ? WebFrame::Style : Script;
-    if ((!dataRequest && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || !request.allowActive || !resourceRequest.url().protocolIs("https"_s)
+    if ((!dataRequest && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || (!request.allowActive && (kind==Script || dataRequest)) || !resourceRequest.url().protocolIs("https"_s)
         || resourceRequest.httpMethod()!="GET"_s || (kind==Script && type!=CachedResource::Type::Script)) {
         done(nullptr);
         return;
@@ -119,7 +120,7 @@ bool drain()
         // in the restricted process, using the browser's bounded decoders.
         Vector<uint8_t> png;
         std::span<const uint8_t> bytes(asset,length);
-        if (length && item.kind==WebFrame::Image && asset[0]!=137) {
+        if (length && item.kind==WebFrame::Image && !received.svg && asset[0]!=137) {
             BrowserImage decoded{};
             auto decode=asset[0]==255 ? browser_jpeg : browser_webp;
             if (decode(&decoded,asset,length)) {
@@ -134,7 +135,7 @@ bool drain()
             loader->didFail(ResourceError("Wyzar"_s,1,url,"Resource unavailable"_s));
             continue;
         }
-        String mime=item.kind==PublicData ? (received.plainText ? "text/plain"_s : "application/json"_s) : item.kind==WebFrame::Image ? "image/png"_s : item.kind==WebFrame::Style ? "text/css"_s : "text/javascript"_s;
+        String mime=item.kind==PublicData ? (received.plainText ? "text/plain"_s : "application/json"_s) : item.kind==WebFrame::Image ? (received.svg ? "image/svg+xml"_s : "image/png"_s) : item.kind==WebFrame::Style ? "text/css"_s : "text/javascript"_s;
         ResourceResponse response(WTF::move(url),WTF::move(mime),length,"UTF-8"_s);
         response.setHTTPStatusCode(200);
         response.setHTTPHeaderField(HTTPHeaderName::ContentType,response.mimeType());
@@ -191,6 +192,7 @@ bool paint(Document* document, LocalFrameView* view)
         CAIRO_FORMAT_ARGB32,reply.columns,reply.rows,reply.columns*4);
     {
         GraphicsContextCairo context(surface);
+        view->setPaintBehavior(PaintBehavior::ForceSynchronousImageDecode);
         view->paint(context,IntRect(0,0,reply.columns,reply.rows));
     }
     cairo_surface_flush(surface);
@@ -237,6 +239,10 @@ bool loadPage()
     }
     auto page = Page::create(WTF::move(config));
     page->settings().setScriptEnabled(request.allowActive);
+    // The software view has no compositor visibility callbacks or decode thread.
+    page->settings().setLazyImageLoadingEnabled(false);
+    page->settings().setLargeImageAsyncDecodingEnabled(false);
+    page->settings().setAnimatedImageAsyncDecodingEnabled(false);
     page->settings().setImagesEnabled(true);
     page->settings().setLoadsImagesAutomatically(true);
     guestLoad=enqueue;

@@ -1,11 +1,12 @@
 #pragma once
 #include "user/native_memory.h"
+#include "src/core/ipc_abi.h"
 
 // Only the full WebCore guest needs tens of thousands of simultaneous
 // allocations. Search free blocks by size, coalesce physical neighbors on
 // release, and never merge across independent kernel reservations.
 struct DocumentHeap {
-    static constexpr uint64_t limit = 48ull << 20;
+    static constexpr uint64_t limit = IPC_WEBCORE_HEAP_BYTES;
     struct alignas(16) Block {
         uint64_t size;
         Block* next;

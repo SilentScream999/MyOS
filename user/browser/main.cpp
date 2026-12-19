@@ -183,7 +183,10 @@ void buildPage(const char* url,unsigned size,bool scripts){
         int first=historyTarget<0?0:owner->history[historyTarget].scroll;
         // The TLS engine has one slot. Retire the navigation stream before assets.
         transfer.evict();
-        if(web.start(url,size,viewport(first),!transfer.response.content_policy))transfer.note("Rendering in WebCore...");
+        // Keep the last pixels for display, but close the old worker
+        // before granting the replacement its own page heap.
+        client.retire(owner->surface.worker);
+        if(web.start(url,size,viewport(first),transfer.response))transfer.note("Rendering in WebCore...");
         else {owner->note("Cannot start WebCore.",true);owner=nullptr;restore();}
         dirty=true;
         return;
@@ -230,7 +233,7 @@ void receivePage(){
         if(!status)return;
         web.close(client);
         owner=nullptr;
-        if(status<0)t.note("WebCore stopped. Reload to retry.",true);
+        if(status<0)t.note(status==-2?"WebCore load timed out.":"WebCore stopped. Reload to retry.",true);
         else {
             if(historyTarget<0)t.push(contentURL);
             else {

@@ -32,6 +32,8 @@ def make_iso(browser=None, worker=None):
             (boot/target).write_bytes((ROOT/source).read_bytes())
         with tarfile.open(ROOT/'initrd.tar') as src, tarfile.open(
                 boot/'initrd.tar','w',format=tarfile.USTAR_FORMAT) as dst:
+            if worker and (browser.parent/'fault-test.elf').exists():
+                dst.add(browser.parent/'fault-test.elf',arcname='share/system/fault-test.elf')
             if worker:
                 info = tarfile.TarInfo('share/system/webcore-page.elf')
                 info.size = worker.stat().st_size

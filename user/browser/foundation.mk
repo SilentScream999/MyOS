@@ -48,6 +48,8 @@ test-browser-ipc:
 	@mkdir -p .storage-test/browser
 	$(CXX) -I. -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_ipc_test.cpp -o .storage-test/browser/ipc-test
 	.storage-test/browser/ipc-test
+	$(CXX) -I. -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_passive_policy_test.cpp -o .storage-test/browser/passive-policy-test
+	.storage-test/browser/passive-policy-test
 test-browser-runtime: test-browser-ipc
 
 $(FOUNDATION_OBJ) build/browser/font.o build/browser/page_stream.o build/browser/channel.o \

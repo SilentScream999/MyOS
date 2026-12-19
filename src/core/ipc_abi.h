@@ -18,10 +18,13 @@
 #define IPC_PUBLISH 4u
 #define IPC_ACQUIRE 5u
 #define IPC_RESTRICT_SELF 6u
-// One-way page worker profile. No surface sharing or channel creation.
+// One-way worker profiles. Only the WebCore test kernel accepts op 8.
 #define IPC_RESTRICT_PAGE 7u
+#define IPC_RESTRICT_WEBCORE 8u
+#define IPC_WEBCORE_HEAP_BYTES (256ull*1024*1024)
 #define IPC_PAGE_HEAP_BYTES (8ull*1024*1024)
 #define IPC_PAGE_TURN_MS 3000u
+#define IPC_WEBCORE_TURN_MS 12000u
 #define IPC_MAX_PIXELS (1024u*1024u)
 typedef struct {
     uint64_t address;

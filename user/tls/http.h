@@ -104,9 +104,10 @@ inline bool resolve(const Url& base,const char* ref,char (&out)[2049]){
     return true;
 }
 struct Response {
-    enum Media {Missing,Html,Text,Png,Jpeg,WebP,Css,Javascript,Json,Other};
+    enum Media {Missing,Html,Text,Png,Jpeg,WebP,Css,Javascript,Json,Svg,Other};
     bool image()const{return media==Png||media==Jpeg||media==WebP;}
     int (*validate)(const char*,unsigned,unsigned,int,int,uint64_t)=nullptr;
+    unsigned policyOffset=0,policyLength=0;
     bool originSeen=false,publicRead=false;
     bool allow_gzip=false,gzip=false,content_policy=false;
     Media media=Missing;
@@ -133,11 +134,15 @@ struct Response {
                 publicRead=!originSeen && n==1 && value[0]=='*';
                 originSeen=true;
             }
-            if(equal(header+at,colon-at,"content-security-policy"))content_policy=true;
+            if(equal(header+at,colon-at,"content-security-policy")){
+                policyOffset=first;
+                policyLength=content_policy?0:n;
+                content_policy=true;
+            }
             if(equal(header+at,colon-at,"content-type")){
                 unsigned k=0;while(k<n&&value[k]!=';'&&value[k]!=' '&&value[k]!='\t')++k;
                 media=media!=Missing?Other:equal(value,k,"text/html")?Html:equal(value,k,"text/plain")?Text:equal(value,k,"image/png")?Png:
-                    equal(value,k,"image/jpeg")?Jpeg:equal(value,k,"image/webp")?WebP:
+                    equal(value,k,"image/jpeg")?Jpeg:equal(value,k,"image/webp")?WebP:equal(value,k,"image/svg+xml")?Svg:
                     equal(value,k,"application/json")?Json:equal(value,k,"text/css")?Css:(equal(value,k,"text/javascript")||equal(value,k,"application/javascript"))?Javascript:Other;
             }else if(equal(header+at,colon-at,"content-length")){
                 if(known_length||!n)return fail("Invalid or repeated Content-Length");known_length=true;uint64_t size=0;

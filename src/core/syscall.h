@@ -645,15 +645,20 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
     Task* caller=g_current_task;
     if(!caller||!caller->pid||!caller->owns_address_space)return IPC_BAD_PEER;
     unsigned op=(uint32_t)command,peer=command>>32;
-    if(op==IPC_RESTRICT_SELF||op==IPC_RESTRICT_PAGE){
+    bool webCore=false;
+#ifdef WYZAR_WEBCORE_ISO
+    webCore=op==IPC_RESTRICT_WEBCORE;
+#endif
+    if(op==IPC_RESTRICT_SELF||op==IPC_RESTRICT_PAGE||webCore){
         if(peer||buffer||bytes)return IPC_INVALID;
         if(!caller->parent_channel)return IPC_BAD_PEER;
         TtyIrqGuard guard;
         auto* channel=(ipc::Channel*)caller->parent_channel;
-        if(op==IPC_RESTRICT_PAGE){
+        if(op==IPC_RESTRICT_PAGE||webCore){
             if(!caller->parent_pid||channel->closed[0]||
                caller->user_arena_used>IPC_PAGE_HEAP_BYTES)return IPC_INVALID;
             channel->pageWorker=true;
+            channel->webCoreWorker=webCore;
         }
         channel->restrictedChild=true;
         return 0;
@@ -882,7 +887,13 @@ static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
         }
         void checkpoint(){kernel_gate_checkpoint();}
     } io{task->cr3};
-    auto address=user_arena_allocate(task->user_arena_used,bytes,io);
+    uint64_t limit=USER_ARENA_BYTES;
+    if(task->parent_channel && ((ipc::Channel*)task->parent_channel)->webCoreWorker){
+        // Keep physical headroom for other tasks and page tables.
+        if(bytes>IPC_WEBCORE_HEAP_BYTES || get_free_ram_count()<bytes+(64ull<<20))return (uint64_t)-1;
+        limit=IPC_WEBCORE_HEAP_BYTES;
+    }
+    auto address=user_arena_allocate(task->user_arena_used,bytes,io,limit);
     return address?address:(uint64_t)-1;
 }
 
@@ -896,7 +907,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         auto* channel=(ipc::Channel*)g_current_task->parent_channel;
 #ifdef WYZAR_WEBCORE_ISO
         // Page workers may donate their own VM pages to the parent only.
-        if(channel->pageWorker && nr==SYS_IPC && a1==IPC_PUBLISH)endpoint=true;
+        if(channel->webCoreWorker && nr==SYS_IPC && a1==IPC_PUBLISH)endpoint=true;
 #endif
         bool heap=nr==SYS_USER_ALLOC&&channel->canAllocate(g_current_task->user_arena_used,a1);
         // The VM syscall only manages the caller's bounded NX arena.

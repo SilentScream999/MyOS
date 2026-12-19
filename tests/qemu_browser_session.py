@@ -48,6 +48,11 @@ def build(directory, worker=None, public=False, asset_port=None):
     subprocess.run(['python3','tools/wiz_pack.py','pack','--elf',str(elf),
                     '--manifest','assets/apps/browser/app.manifest','--icons','assets/icons/hicolor',
                     '-o',str(package)],cwd=ROOT,check=True,stdout=subprocess.DEVNULL)
+    if worker and not public and asset_port:
+        subprocess.run(['clang','-target','x86_64-elf','-ffreestanding','-fno-stack-protector',
+                        '-nostdlib','-fuse-ld=lld','-Wl,-Ttext=0x400000','-I.',
+                        'tests/browser_fault_worker.c','-o',str(directory/'fault-test.elf')],
+                       cwd=ROOT,check=True)
     make_iso(package,worker)
     return context
 

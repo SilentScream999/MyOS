@@ -32,18 +32,20 @@ struct Channel {
     bool closed[2];
     bool restrictedChild;
     bool pageWorker;
+    bool webCoreWorker;
     uint64_t deadline;
     bool expired(uint64_t now,bool orphan) const {
         return pageWorker&&(orphan||closed[0]||(deadline&&now>=deadline));
     }
     bool canAllocate(uint64_t committed,uint64_t bytes) const {
-        return !pageWorker||(committed<=IPC_PAGE_HEAP_BYTES&&bytes<=IPC_PAGE_HEAP_BYTES-committed);
+        const auto limit=webCoreWorker?IPC_WEBCORE_HEAP_BYTES:IPC_PAGE_HEAP_BYTES;
+        return !pageWorker||(committed<=limit&&bytes<=limit-committed);
     }
     // A page turn runs from the last input chunk to the first reply.
     // Polls and failed writes never extend the budget. Idle tabs have no timer.
     void progress(unsigned op,int bytes,uint64_t now){
         if(pageWorker&&bytes>0){
-            if(op==IPC_RECV)deadline=now+IPC_PAGE_TURN_MS;
+            if(op==IPC_RECV)deadline=now+(webCoreWorker?IPC_WEBCORE_TURN_MS:IPC_PAGE_TURN_MS);
             if(op==IPC_SEND)deadline=0;
         }
     }

@@ -73,6 +73,16 @@ and the spawned child have access.
   cleared on a successful send. The scheduler interrupts an overdue child
   or one whose parent closed the channel or exited. Both profiles require
   successful confinement before accepting any document bytes.
+- `IPC_RESTRICT_WEBCORE` (8) is available only in the disposable WebCore
+  test kernel. It uses the page restrictions above with a 12-second
+  turn deadline for software layout and image decoding,
+  a 256 MiB per-process USER_ALLOC limit and permission to publish
+  surfaces to the parent. Heap reservations are charged as pages are
+  requested. The kernel declines a reservation if it would leave less
+  than 64 MiB of free physical memory at the initial check. The separate
+  PRIVATE_VM budget, executable and stack are outside the heap limit.
+  Synchronous user faults such as page faults and invalid instructions
+  terminate a confined page worker with status 128 plus the vector.
 - `IPC_SPAWN` (0) takes peer zero, a path and its byte count including the
   trailing NUL (2 to 256 bytes). It returns the child PID. Ordinary
   `SPAWN` leaves this channel absent.

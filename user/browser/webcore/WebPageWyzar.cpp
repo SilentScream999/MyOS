@@ -1,13 +1,63 @@
 #include "config.h"
 #include "WebPage.h"
 #include "WebProcess.h"
+#include "EditorState.h"
+#include "WebEditorClient.h"
+#include <WebCore/LocalFrame.h>
+#include <WebCore/DocumentView.h>
+#include <WebCore/LocalFrameView.h>
+#include <WebCore/UserAgent.h>
+#include <WebCore/PlatformKeyboardEvent.h>
 #include "WebProcessCreationParameters.h"
 #include <WebCore/MemoryCache.h>
 #include <WebCore/Page.h>
 #include <WebCore/Settings.h>
 #include <WebCore/PointerCharacteristics.h>
 
+namespace WebCore {
+void PlatformKeyboardEvent::disambiguateKeyDownEvent(Type type, bool legacy)
+{
+    ASSERT(m_type == Type::KeyDown);
+    m_type = type;
+    if (legacy)
+        return;
+    if (type == Type::RawKeyDown) {
+        m_text = String();
+        m_unmodifiedText = String();
+    } else
+        m_keyIdentifier = String();
+}
+
+String standardUserAgent(const String& name, const String& version)
+{
+    if (name.isEmpty())
+        return "WyzarOS-HTTPS/1"_s;
+    if (version.isEmpty())
+        return makeString("WyzarOS-HTTPS/1 "_s, name);
+    return makeString("WyzarOS-HTTPS/1 "_s, name, '/', version);
+}
+}
+
 namespace WebKit {
+// Hardware keyboard events have no platform IME composition on Wyzar.
+void WebEditorClient::handleInputMethodKeydown(WebCore::KeyboardEvent&) { }
+
+// Like WebProcessGLib, the guest has no platform data store or asset
+// service extensions. It uses only the fonts embedded in the worker.
+void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&) { }
+void WebProcess::grantAccessToAssetServices(Vector<SandboxExtension::Handle>&&) { }
+void WebProcess::revokeAccessToAssetServices() { }
+void WebProcess::switchFromStaticFontRegistryToUserFontRegistry(Vector<SandboxExtension::Handle>&&) { }
+void WebPage::platformDetach()
+{
+    // No platform accessibility root was registered.
+}
+void WebPage::getPlatformEditorState(WebCore::LocalFrame& frame, EditorState& state) const
+{
+    if (state.hasPostLayoutAndVisualData() && frame.view() && !frame.view()->needsLayout())
+        state.visualData->rootFrameID = frame.rootFrame().frameID();
+}
+
 void InitializeWebKit2();
 void WebProcess::platformInitializeProcess(const AuxiliaryProcessInitializationParameters&)
 {

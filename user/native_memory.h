@@ -17,7 +17,11 @@ static void* reserve(uint64_t bytes){
 #ifdef NATIVE_HOST_TEST
     if(fail_requests)return nullptr;
     ++requests;requested_bytes+=bytes;if(bytes>largest_request)largest_request=bytes;
+#ifdef NATIVE_HOST_ARENA_BYTES
+    constexpr uint64_t host_limit=NATIVE_HOST_ARENA_BYTES;
+#else
     constexpr uint64_t host_limit=192ull*1024*1024;
+#endif
     if(bytes>host_limit-host_used)return nullptr;
     if(!host_base)host_base=(uint8_t*)aligned_alloc(4096,host_limit);
     if(!host_base)return nullptr;

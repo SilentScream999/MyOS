@@ -210,6 +210,7 @@ void exception_dispatch(ExceptionFrame* f) {
     scheduler_idle_interrupt();
     kernel_gate_enter();
     KernelCpuScope cpu_scope(KCPU_INTERRUPTS);
+    if((f->cs&3)==3 && f->vector<32) isolate_page_fault(f->vector,f->rip);
     if (f->vector == LOCAL_SPURIOUS_VECTOR) return; // APIC spurious: no EOI
     if (f->vector == LOCAL_TIMER_VECTOR && g_local_timer_handler) {
         g_local_timer_handler();

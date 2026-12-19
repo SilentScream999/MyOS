@@ -460,7 +460,12 @@ more dependencies, so the counts are unsuitable as completion percentages.
 The stripped test executable exceeds the normal 32 MiB app limit. The
 disposable ISO omits the ramdisk shell and supplies the trusted test as
 Limine's initial ELF module. The kernel and installed Browser stay unchanged.
-The document guest has a separate 48 MiB heap with size-based free lists.
+The document allocator uses size-based free lists and grows in 256 KiB
+increments. The interactive test kernel permits a 256 MiB heap per WebCore
+worker. The offline guest still has the ordinary 192 MiB kernel arena.
+Each tab owns its worker. The browser closes the old worker's channel
+before starting a replacement and keeps its last pixels until the next
+paint. The kernel reclaims the arena when the worker is reaped.
 `test-browser-webcore-heap` checks alignment, reuse, coalescing and
 allocation failures under AddressSanitizer and UndefinedBehaviorSanitizer.
 
@@ -491,6 +496,9 @@ behaviors.
   then fetches plain text from the second listener and changes the page
   color. The local test requires native surface transfer for frames up
   to 1,048,576 pixels.
+* A test-only child faults while loading a second tab. The test checks
+  the exception log, the browser error, the surviving tab and a subsequent
+  navigation. Public ISO builds omit the fault fixture.
 
 The temporary trust anchor and second listener exception live only in
 the local test package. The opt-in
@@ -520,9 +528,12 @@ SubresourceLoader objects and delivers responses through their normal
 completion callbacks. JavaScriptCore runs scripts inside that worker.
 The main frame keeps its sandboxed opaque origin. The browser permits
 scripts in that frame only when the HTML response lacks a Content Security
-Policy header. If the header is present it disables scripts and external
-resources together. This conservative behavior does not implement the
-full policy language.
+Policy header. With a policy present, the parent disables scripts and data
+requests. For external stylesheets and images it recognizes explicit
+self and exact HTTPS host sources using style-src-elem, style-src, img-src
+and default-src in fallback order. It rejects combined, repeated, oversized
+or missing policies on this restricted path. This subset does not enforce
+all CSP directives or govern inline styles. Local GLib resources are denied.
 
 Browser owns HTTPS, history and the cookie jar. It compares each asset
 with the final document origin. Cross-origin embeds require HTTPS port
@@ -533,7 +544,10 @@ GET and require application/json or text/plain with a single wildcard
 Access-Control-Allow-Origin header. The browser supplies its own headers.
 Preflight, credentialed requests and arbitrary methods are unsupported. Asset
 requests omit cookies, ignore Set-Cookie, reject redirects and require a
-matching media type. Each document can request up to 24 assets in serial.
+matching media type. Each document can request up to 48 assets in serial.
+Completed asset requests can extend the initial 45-second timeout up to
+120 seconds overall. The software view requests images eagerly, paints
+synchronously and passes SVG image responses to WebCore.
 The HTML and each asset have a 512 KiB limit. The worker converts bounded
 JPEG and static WebP images to PNG for WebCore's guest image decoder.
 
@@ -559,7 +573,10 @@ elements. Closing a tab releases its worker and pixel buffer.
 
 The test browser uses Wyzar IPC. The separate upstream WebKit link
 includes generated serializers and receivers, message dispatch tables,
-WebFrame and WebPage components. Run `make webkit-webcore-link-report`
+WebFrame and WebPage components, editor and context menu clients,
+preference defaults and user content buffer serialization. The guest has
+no platform input method or asset service. The WebProcess client code
+is currently checked by linking only. Run `make webkit-webcore-link-report`
 to see unresolved references retained by WebPage::loadRequest. The GLib
 IPC::Connection backend compiles. The link includes native IPv4 socket
 calls and platform initialization hooks. The socket monitor runs a private

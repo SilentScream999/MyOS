@@ -10,6 +10,16 @@ int main(){
     assert(page.canAllocate(4096,IPC_PAGE_HEAP_BYTES-4096));
     assert(!page.canAllocate(4096,IPC_PAGE_HEAP_BYTES-4095));
     assert(!page.canAllocate(IPC_PAGE_HEAP_BYTES+1,1));
+    page.webCoreWorker=true;
+    static_assert(IPC_WEBCORE_HEAP_BYTES==256ull*1024*1024);
+    assert(page.canAllocate(IPC_WEBCORE_HEAP_BYTES-4096,4096));
+    assert(!page.canAllocate(IPC_WEBCORE_HEAP_BYTES-4096,4097));
+    assert(!page.canAllocate(IPC_WEBCORE_HEAP_BYTES+1,1));
+    page.progress(IPC_RECV,64,100);
+    assert(!page.expired(100+IPC_PAGE_TURN_MS,false));
+    assert(page.expired(100+IPC_WEBCORE_TURN_MS,false));
+    page.progress(IPC_SEND,64,200);
+    page.webCoreWorker=false;
     assert(!page.expired(10000,false)&&page.expired(0,true));
     page.progress(IPC_RECV,64,100);
     page.progress(IPC_RECV,IPC_AGAIN,200);

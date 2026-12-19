@@ -320,6 +320,13 @@ units = {
         WebProcess/Storage/WebSharedWorkerProvider
         WebProcess/UserContent/SharedMemoryJSBuffer
         WebProcess/WebCoreSupport/RemoteWebLockRegistry
+        WebProcess/WebCoreSupport/WebBadgeClient
+        WebProcess/WebCoreSupport/WebContextMenuClient
+        WebProcess/WebCoreSupport/WebEditorClient
+        WebProcess/WebCoreSupport/wpe/WebEditorClientWPE
+        WebProcess/WebPage/soup/WebCookieCacheSoup
+        Shared/WebUserContentControllerDataTypes
+        DerivedSources/WebPreferencesStoreDefaultsMap
         WebProcess/WebCoreSupport/WebChromeClient
         WebProcess/WebCoreSupport/WebCryptoClient
         WebProcess/WebCoreSupport/WebDiagnosticLoggingClient

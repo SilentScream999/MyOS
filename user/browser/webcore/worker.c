@@ -43,7 +43,7 @@ static void* render(void* unused){
 }
 void _start(void){
     browser_runtime_init();
-    if(!browser_ipc(0,IPC_RESTRICT_PAGE,0,0)&&browser_ipc(0,IPC_SPAWN,0,0)==-1){
+    if(!browser_ipc(0,IPC_RESTRICT_WEBCORE,0,0)&&browser_ipc(0,IPC_SPAWN,0,0)==-1){
         pthread_attr_t attr;
         pthread_t thread;
         if(!pthread_attr_init(&attr)&&!pthread_attr_setstacksize(&attr,2*1024*1024)&&

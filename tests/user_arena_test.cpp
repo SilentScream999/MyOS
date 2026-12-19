@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <set>
 #include "src/core/user_arena.h"
+#include "src/core/ipc_abi.h"
 struct IO {
     std::set<uint64_t> pages;
     unsigned checkpoints=0;
@@ -25,6 +26,11 @@ int main(){
     io.pages.erase(USER_ARENA_BASE+used+4096);
     uint64_t other=0;IO second;
     assert(user_arena_allocate(other,4096,second)==USER_ARENA_BASE); // private address space
+    uint64_t tabUsed=IPC_WEBCORE_HEAP_BYTES-4096;
+    assert(!user_arena_allocate(tabUsed,1,io));
+    assert(user_arena_allocate(tabUsed,1,io,IPC_WEBCORE_HEAP_BYTES));
+    assert(tabUsed==IPC_WEBCORE_HEAP_BYTES);
+    assert(!user_arena_allocate(tabUsed,1,io,IPC_WEBCORE_HEAP_BYTES));
     used=USER_ARENA_BYTES-4096;
     assert(!user_arena_allocate(used,4097,io));
     assert(user_arena_allocate(used,4096,io)==USER_ARENA_BASE+USER_ARENA_BYTES-4096);
