@@ -22,8 +22,8 @@ build/browser/libports.a: $(PORT_OBJS)
 	$(AR) rcs $@ $^
 -include $(PORT_OBJS:.o=.d) build/browser/threads.d
 
-PORT_RUNTIME = build/browser/threads.o build/browser/context.o build/browser/media.o
-build/browser/media.o build/browser/sqlite_os.o: build/browser/%.o: user/browser/%.c user/browser/ports.mk
+PORT_RUNTIME = build/browser/threads.o build/browser/context.o build/browser/media.o build/browser/document_decode.o
+build/browser/media.o build/browser/document_decode.o build/browser/sqlite_os.o: build/browser/%.o: user/browser/%.c user/browser/ports.mk
 	@mkdir -p $(@D)
 	$(CC) $(PORT_C) -c $< -o $@
--include build/browser/media.d build/browser/sqlite_os.d
+-include build/browser/media.d build/browser/document_decode.d build/browser/sqlite_os.d

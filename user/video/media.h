@@ -22,11 +22,14 @@ typedef int (*MediaCancel)(void*);
 Media* media_open(void*,MediaRead,MediaSeek,MediaCancel);
 // Independent cursors let the player refill sound without decoding video or
 // replacing queued pictures. mask: 1 video, 2 audio, 3 both (adapter tests).
+// Bit 4 additionally permits an audio-only container for browser playback.
 Media* media_open_tracks(void*,MediaRead,MediaSeek,MediaCancel,unsigned mask);
 void* media_surface_hold(void*);
 void media_surface_drop(void*);
 int media_surface_copy(void*,uint8_t*,unsigned,unsigned);
 void media_close(Media*);
+int media_video_size(Media*,unsigned*,unsigned*);
+int media_audio_format(Media*,unsigned*,unsigned*);
 // 1 video, 2 planar float audio, 0 end, -1 unsupported/damaged data.
 int media_step(Media*,MediaFrame*);
 int media_has_audio(Media*);

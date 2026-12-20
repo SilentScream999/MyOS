@@ -45,6 +45,7 @@ int posix_memalign(void** out,size_t alignment,size_t n){
     auto* aligned=(Block*)addr-1;
 #ifdef WYZAR_WEBCORE_DOCUMENT
     DocumentHeap::split(original,aligned,addr-(uintptr_t)raw-sizeof(Block));
+    parser_heap.trim(aligned,n);
 #else
     aligned->size=original->size-(addr-(uintptr_t)raw);
     aligned->next=original->next;

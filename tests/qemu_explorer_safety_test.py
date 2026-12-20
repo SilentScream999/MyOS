@@ -2,7 +2,7 @@
 """GUI + real-syscall tests on disposable copies; never open the user's OS disk.
 
 Build the seed with:
-  make iso PERSIST_DISK=.storage-test/explorer-hardening-seed.img ROOT_MIB=64
+  make iso PERSIST_DISK=.storage-test/explorer-hardening-seed.img ROOT_MIB=192
 """
 from pathlib import Path
 import argparse

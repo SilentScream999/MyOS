@@ -7,6 +7,7 @@ namespace native_https {
 constexpr uint64_t DownloadLimit=64ull*1024*1024;
 inline char lower(char c){return c>='A'&&c<='Z'?c+32:c;}
 inline bool equal(const char* a,size_t n,const char* b){size_t i=0;while(b[i]){if(i==n||lower(a[i])!=b[i])return false;++i;}return i==n;}
+inline bool equalBytes(const char* a,size_t n,const char* b){size_t i=0;while(b[i]){if(i==n||a[i]!=b[i])return false;++i;}return i==n;}
 inline bool copy(char* output,size_t capacity,const char* input,size_t n){if(n>=capacity)return false;for(size_t i=0;i<n;++i)output[i]=input[i];output[n]=0;return true;}
 inline int hex(char c){if(c>='0'&&c<='9')return c-'0';c=lower(c);return c>='a'&&c<='f'?c-'a'+10:-1;}
 // Conservative IPv4 destinations for anonymous third-party embeds.
@@ -104,12 +105,16 @@ inline bool resolve(const Url& base,const char* ref,char (&out)[2049]){
     return true;
 }
 struct Response {
-    enum Media {Missing,Html,Text,Png,Jpeg,WebP,Css,Javascript,Json,Svg,Other};
+    enum Media {Missing,Html,Text,Png,Jpeg,WebP,Css,Javascript,Json,Binary,Svg,Other};
     bool image()const{return media==Png||media==Jpeg||media==WebP;}
     int (*validate)(const char*,unsigned,unsigned,int,int,uint64_t)=nullptr;
     unsigned policyOffset=0,policyLength=0;
+    unsigned retrySeconds=0,avType=0;
+    const char* expectedOrigin=nullptr;
     bool originSeen=false,publicRead=false;
-    bool allow_gzip=false,gzip=false,content_policy=false;
+    const char* frameRestriction=nullptr;
+    bool requireCorp=false,crossOriginResource=false;
+    bool allow_gzip=false,gzip=false,content_policy=false,allowRateLimitPage=false,allowFrameError=false;
     Media media=Missing;
     enum State {Headers,Fixed,UntilClose,ChunkSize,ChunkData,ChunkEnd,Trailers,Done,Failed};
     State state=Headers;char header[32768]{},line[1024]{},location[2049]{};
@@ -119,9 +124,11 @@ struct Response {
     bool fail(const char* reason){state=Failed;error=reason;return false;}
     static bool token(char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='!'||c=='#'||c=='$'||c=='%'||c=='&'||c=='\''||c=='*'||c=='+'||c=='-'||c=='.'||c=='^'||c=='_'||c=='`'||c=='|'||c=='~';}
     bool parse_headers(){
+        bool retrySeen=false;
         unsigned end=0;while(end+1<header_used&&!(header[end]=='\r'&&header[end+1]=='\n'))++end;
         if(end<13||(!equal(header,8,"http/1.1")&&!equal(header,8,"http/1.0"))||header[8]!=' '||header[12]!=' ')return fail("Invalid HTTP status line");
         for(unsigned i=9;i<12;++i){if(header[i]<'0'||header[i]>'9')return fail("Invalid HTTP status");status=status*10+header[i]-'0';}
+        bool corpSeen=false,coepSeen=false;
         bool transfer=false,encoding=false,located=false;unsigned at=end+2;
         while(at+2<header_used){end=at;while(end+1<header_used&&!(header[end]=='\r'&&header[end+1]=='\n'))++end;if(end==at)break;
             if(++headers>128)return fail("Too many HTTP headers");unsigned colon=at;
@@ -130,9 +137,46 @@ struct Response {
             unsigned first=colon+1,last=end;while(first<last&&(header[first]==' '||header[first]=='\t'))++first;
             while(last>first&&(header[last-1]==' '||header[last-1]=='\t'))--last;
             const char* value=header+first;unsigned n=last-first;
+            // Numeric Retry-After is a display hint only. Never schedule a
+            // new request or show arbitrary server text in browser chrome.
+            if(status==429&&equal(header+at,colon-at,"retry-after")){
+                unsigned seconds=0;
+                if(!retrySeen&&n<=9){
+                    for(unsigned i=0;i<n;++i){
+                        if(value[i]<'0'||value[i]>'9'){seconds=0;break;}
+                        seconds=seconds*10+unsigned(value[i]-'0');
+                    }
+                }
+                retrySeen=true;
+                retrySeconds=seconds;
+            }
             if(equal(header+at,colon-at,"access-control-allow-origin")){
-                publicRead=!originSeen && n==1 && value[0]=='*';
+                publicRead=!originSeen && ((n==1 && value[0]=='*') || (expectedOrigin && equalBytes(value,n,expectedOrigin)));
                 originSeen=true;
+            }
+            // The guest synthesizes response headers. Refuse embedding
+            // when it would lose a framing or isolation requirement.
+            if(equal(header+at,colon-at,"x-frame-options"))frameRestriction="X-Frame-Options";
+            // Duplicate policies cannot grant permission. Opaque frames
+            // cannot establish a same-site or same-origin exception.
+            if(equal(header+at,colon-at,"cross-origin-resource-policy")){
+                crossOriginResource=!corpSeen && n==12;
+                for(unsigned i=0;crossOriginResource && i<n;++i)
+                    if(value[i]!="cross-origin"[i])crossOriginResource=false;
+                if(!crossOriginResource)frameRestriction="Resource policy";
+                corpSeen=true;
+            }
+            if(equal(header+at,colon-at,"cross-origin-embedder-policy")){
+                unsigned k=0;
+                while(k<n && value[k]!=';')++k;
+                // Reporting parameters never relax enforcement. This guest
+                // uses require-corp even for credentialless child frames.
+                requireCorp=equal(value,k,"require-corp")||equal(value,k,"credentialless");
+                bool combined=false;
+                for(unsigned i=k;i<n;++i)if(value[i]==',')combined=true;
+                if(coepSeen || combined || (!requireCorp && !equal(value,k,"unsafe-none")))
+                    frameRestriction="Embedder policy";
+                coepSeen=true;
             }
             if(equal(header+at,colon-at,"content-security-policy")){
                 policyOffset=first;
@@ -141,8 +185,11 @@ struct Response {
             }
             if(equal(header+at,colon-at,"content-type")){
                 unsigned k=0;while(k<n&&value[k]!=';'&&value[k]!=' '&&value[k]!='\t')++k;
+                avType=equal(value,k,"video/mp4")?1:(equal(value,k,"audio/mp4")||equal(value,k,"audio/x-m4a"))?2:
+                    equal(value,k,"audio/mpeg")?3:(equal(value,k,"audio/wav")||equal(value,k,"audio/x-wav")||equal(value,k,"audio/wave"))?4:0;
                 media=media!=Missing?Other:equal(value,k,"text/html")?Html:equal(value,k,"text/plain")?Text:equal(value,k,"image/png")?Png:
                     equal(value,k,"image/jpeg")?Jpeg:equal(value,k,"image/webp")?WebP:equal(value,k,"image/svg+xml")?Svg:
+                    (avType||equal(value,k,"application/octet-stream")||equal(value,k,"application/x-protobuf")||equal(value,k,"application/x-protobuffer"))?Binary:
                     equal(value,k,"application/json")?Json:equal(value,k,"text/css")?Css:(equal(value,k,"text/javascript")||equal(value,k,"application/javascript"))?Javascript:Other;
             }else if(equal(header+at,colon-at,"content-length")){
                 if(known_length||!n)return fail("Invalid or repeated Content-Length");known_length=true;uint64_t size=0;
@@ -165,7 +212,8 @@ struct Response {
             return fail("HTTP response header mismatch");
         redirect=status==301||status==302||status==303||status==307||status==308;
         if(redirect){if(!located)return fail("Redirect has no Location");state=Done;return true;}
-        if(status!=200)return fail("Server returned an unsuccessful HTTP status");
+        if(status!=200&&!(media==Html&&((allowRateLimitPage&&status==429)||(allowFrameError&&status==400))))
+            return fail("Server returned an unsuccessful HTTP status");
         if(transfer)state=ChunkSize;else if(known_length){remaining=content_length;state=remaining?Fixed:Done;}else state=UntilClose;
         return true;
     }

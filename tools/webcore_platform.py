@@ -39,6 +39,7 @@ def build_platform(source, unit):
         text = transform(path.read_text()) if transform else f'#include "{path}"\n'
         unit('native-' + path.stem, text, 'guest')
 
+    unit('native-ClockGeneric', f'#include "{source}/PAL/pal/system/ClockGeneric.cpp"\n', 'guest')
     add('bindings/js/SerializedScriptValue', digest_only_clone)
     add('crypto/CryptoKey', lambda s: omit_function(
         re.sub(r'#include "CryptoKey\w+\.h"', '', s), 'RefPtr<CryptoKey> CryptoKey::create(', ''))
@@ -95,7 +96,7 @@ def build_platform(source, unit):
     port = root / 'user/browser/webcore'
     check = root / 'tests/browser_webcore_platform.cpp'
     unit("native-platform-check", f'#include "{check}"\n', "guest")
-    profiles = {'GuestMemory': 'digest', 'GuestCrypto': 'digest', 'GuestImages': 'png', 'GuestPage': 'png'}
+    profiles = {'GuestMemory': 'digest', 'GuestCrypto': 'digest', 'GuestImages': 'png', 'GuestPage': 'png', 'GuestMedia': 'png'}
     for path in sorted(port.glob('Guest*.cpp')):
         unit('native-' + path.stem, f'#include "{path}"\n', profiles.get(path.stem, 'guest'))
 

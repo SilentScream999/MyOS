@@ -91,7 +91,18 @@ int main(){
     assert(!channel.surface(vm,true,&s,false));
     channel.discard([&](uint64_t page){vm.drop(page);});
     assert(!vm.live.count(frame)&&!vm.live.count(tail));
+    vm.budget=2000;
+    constexpr unsigned fullBytes=1440*1024*4;
+    IpcSurface full{(uint64_t)control(vm,0,fullBytes,3),1440,1024};
+    assert(channel.surface(vm,true,&full,false)==IPC_INVALID);
     channel.webCoreWorker=true;
+    full.height++;
+    assert(channel.surface(vm,true,&full,false)==IPC_INVALID);
+    full.height--;
+    assert(!channel.surface(vm,true,&full,false));
+    assert(!channel.surface(vm,false,&full,false));
+    assert((vm.entry(full.address+fullBytes-4096)&7)==5);
+    assert(!control(vm,full.address,fullBytes,VM_RELEASE));
     vm.budget=64;
     IpcResource resource{(uint64_t)control(vm,0,4200,3),4200,17};
     assert(!channel.resource(vm,false,&resource,false));

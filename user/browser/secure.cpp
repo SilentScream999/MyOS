@@ -7,9 +7,12 @@
 #define BROWSER_ROOTS_HEADER "build/tls/roots.h"
 #endif
 #include BROWSER_ROOTS_HEADER
-// Fixed addresses are required by mbedTLS. Both slots run cooperatively.
+// Fixed addresses are required by mbedTLS. Bound the pool to one document,
+// two ordinary assets and four cooperative binary downloads.
 struct Slot { native_tls::Client engine; void* owner; };
-static Slot slots[2];
+static Slot slots[7];
+static native_tls::BrowserTrust browserTrust;
+void secure_shutdown(){browserTrust.shutdown();}
 static native_tls::Client* connection(void* owner){
     if(owner)for(auto& slot:slots)if(slot.owner==owner)return &slot.engine;
     return nullptr;
@@ -25,7 +28,7 @@ static int receive_bytes(void* socket,unsigned char* data,size_t n){
 int secure_begin(void* owner,const char* name,void* socket){
     if(!owner||connection(owner))return native_tls::BusyError;
     for(auto& slot:slots)if(!slot.owner){
-        int result=slot.engine.begin(name,tls_roots,sizeof(tls_roots),socket,send_bytes,receive_bytes,2);
+        int result=slot.engine.begin(name,tls_roots,sizeof(tls_roots),socket,send_bytes,receive_bytes,sizeof(slots)/sizeof(slots[0]),&browserTrust);
         if(!result)slot.owner=owner;
         return result;
     }

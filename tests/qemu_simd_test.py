@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify user selectors and SSE state across syscalls and timer preemption.
 
-Build: make iso PERSIST_DISK=.storage-test/viewer-seed.img ROOT_MIB=64
+Build: make iso PERSIST_DISK=.storage-test/viewer-seed.img ROOT_MIB=192
 Run: python3 tests/qemu_simd_test.py
 """
 from pathlib import Path

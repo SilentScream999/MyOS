@@ -38,6 +38,6 @@ $(WK_ALL): user/browser/webkit.mk user/browser/cxx_config.h | check-webkit-sdk
 build/browser/libwebkit-reader.a: $(WK_OBJ)
 	$(AR) rcs $@ $^
 webkit: build/browser/libwebkit-reader.a build/browser/wk/reader.o build/browser/wk/probe.o
-build/browser.elf build/browser/probe.elf: build/browser/wk/reader.o build/browser/libwebkit-reader.a build/browser/libwyzar-cxx.a
+build/browser/probe.elf: build/browser/wk/reader.o build/browser/libwebkit-reader.a build/browser/libwyzar-cxx.a
 build/browser/probe.elf: build/browser/wk/probe.o
 -include $(WK_ALL:.o=.d)

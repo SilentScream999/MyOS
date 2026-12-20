@@ -59,3 +59,6 @@ network-devices*.txt
 /5c3a649c-2f88-4017-aca4-c405510b1d43.json
 /b6502e2d-feb2-470b-8e4c-5df642395a4a.json
 /d420481c-ab27-4360-88c1-a1a6cd5ed043.json
+
+# Local conversation screenshots and attachments.
+.codex-attachments/

@@ -665,7 +665,7 @@ static bool render_glass(unsigned back,VisibleRect region,GpuRenderSurface overl
            pass(2,quarter,bounds(quarter),screen,pane,overlay);
 }
 
-static bool render_upload_source(const void*,uint64_t,uint64_t);
+static bool render_upload_source(const void*,uint64_t,uint64_t=0,GpuUploadBand={});
 static bool g_render_fused_glass=false;
 static bool gpu_render_glass(VisibleRect region,const GpuSceneClient* client,bool& fused){
     if(!g_render_ready||g_gpu_direct_back<0)return false;
@@ -674,7 +674,7 @@ static bool gpu_render_glass(VisibleRect region,const GpuSceneClient* client,boo
 #if GPU_FRAME_DIAGNOSTICS
         GpuPerfTimer upload_timer(g_gpu_timeline.glass.upload);
 #endif
-        if(!render_upload_source(client->pixels,(uint64_t)client->pitch*client->height,client->revision))return false;
+        if(!render_upload_source(client->pixels,(uint64_t)client->pitch*client->height,client->revision,client->uploadBand))return false;
         overlay={render_source_address(g_render_upload_slot),client->width,client->height,client->pitch};
     }
     fused=overlay.address!=0;
@@ -875,7 +875,7 @@ static void render_collect_uploads(){
         }
     }
 }
-static bool render_upload_source(const void* source,uint64_t bytes,uint64_t revision=0) {
+static bool render_upload_source(const void* source,uint64_t bytes,uint64_t revision,GpuUploadBand band) {
     GpuPerfTimer timer(g_gpu_perf.upload_ticks);
     if(!source||!bytes||bytes>GPU_SOURCE_BYTES)
         return render_stop("GPU: invalid RCS upload size","SIZE");
@@ -898,12 +898,14 @@ static bool render_upload_source(const void* source,uint64_t bytes,uint64_t revi
             return render_stop("GPU: RCS upload allocation/mapping failed","UPLOAD");
         ++g_render_map_updates;
     }else ++g_render_map_reuses;
-    memcpy(upload.pixels,source,bytes);
+    auto range=upload.cache.range(source,bytes,revision,g_gpu_surface_epoch,band);
+    auto* destination=(uint8_t*)upload.pixels+range.offset;
+    memcpy(destination,(const uint8_t*)source+range.offset,range.length);
     upload.width=0;
-    gpu_clflush_nofence(upload.pixels,bytes);gpu_mfence();
+    gpu_clflush_nofence(destination,range.length);gpu_mfence();
     upload.cache.record(source,bytes,revision,g_gpu_surface_epoch);
     upload.retired=false;
-    ++g_gpu_perf.uploads;g_gpu_perf.upload_bytes+=bytes;
+    ++g_gpu_perf.uploads;g_gpu_perf.upload_bytes+=range.length;
     return true;
 }
 
@@ -922,7 +924,7 @@ static bool gpu_render_scene(const GpuScenePlan& plan) {
         // regular upload path for alpha coverage and nonvideo sources.
         uint32_t direct=c.premultiplied?0:gpu_video::mapped_source(c.pixels,c.revision);
         if(!direct&&uploaded_source!=copy.source){
-            if(!render_upload_source(c.pixels,bytes,c.revision))return false;
+            if(!render_upload_source(c.pixels,bytes,c.revision,c.uploadBand))return false;
             uploaded_source=copy.source;
         }
         auto& upload=g_render_uploads[g_render_upload_slot];
@@ -1350,6 +1352,7 @@ static bool gpu_video_unbind_decode(unsigned index){
     for(unsigned off=0;off<video_pool::stride;off+=4096)*gtt_pte_ptr(address+off)=0;
     gtt_flush();video_pool::mapped[index]=false;return true;
 }
+#include "../core/user_memory.h"
 #include "gpu_video_present.h"
 static int64_t sys_video_present(int id,uint64_t addr,uint64_t size){
     return gpu_video::publish(id,addr,size);

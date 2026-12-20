@@ -102,21 +102,6 @@ build/browser/content-jsc.o: user/browser/content.cpp user/browser/jsc.mk
 	$(CXX) $(PORT_CXX) -DBROWSER_JSC -MMD -MP -c $< -o $@
 -include build/browser/content-jsc.d
 
-.PHONY: webcontent-engine
-# Keep ordinary builds possible on hosts that only have the small reader
-# SDK. The dedicated browser image always requests the full interpreter.
-BROWSER_JS ?= $(if $(wildcard $(JSC_BUILD)/support.o),jsc,quickjs)
-ifeq ($(BROWSER_JS),jsc)
-WEB_CHILD := build/browser/jsc/source-content.elf
-else ifeq ($(BROWSER_JS),quickjs)
-WEB_CHILD := build/browser/quickjs-content.elf
-else
-$(error BROWSER_JS must be jsc or quickjs)
-endif
-# Switching profiles must never package an older child from the other VM.
-build/webcontent.elf: $(WEB_CHILD) webcontent-engine
-	@cmp -s $< $@ || cp $< $@
-
 webkit-jsc-source-link: build/browser/jsc/source-content.elf
 build/browser/jsc/source-content.elf: $(JSC_WEB_OBJECTS) build/browser/content-jsc.o $(JSC_PORT) $(CONTENT_RUNTIME) $(JSC_LIBS) user/browser/jsc.mk
 	@mkdir -p build/browser/jsc
@@ -135,10 +120,9 @@ webkit-jsc-guest-probe: $(JSC_WEB_OBJECTS) $(JSC_PORT) $(CONTENT_RUNTIME)
 test-browser-jsc-guest: wyzar initrd.tar build/init.elf webkit-jsc-guest-probe webkit-jsc-source-link
 	python3 tests/qemu_browser_jsc.py "$(JSC_BUILD)"
 
-# Run a small native IPC parent against the actual packaged webcontent.
+# The legacy IPC compatibility probe supplies its own test-only child.
 .PHONY: test-browser-jsc-sandbox
-test-browser-jsc-sandbox: wyzar initrd.tar build/init.elf $(PAGE_IPC) build/browser/libwebkit-reader.a $(CONTENT_RUNTIME)
-	@test "$(BROWSER_JS)" = jsc
+test-browser-jsc-sandbox: build/browser/jsc/source-content.elf wyzar initrd.tar build/init.elf $(PAGE_IPC) build/browser/libwebkit-reader.a $(CONTENT_RUNTIME)
 	$(CXX) $(PORT_CXX) -c tests/browser_jsc_sandbox.cpp -o $(JSC_BUILD)/sandbox.o
 	@$(LD) --gc-sections -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 \
 	    $(JSC_BUILD)/sandbox.o $(PAGE_IPC) build/browser/libwebkit-reader.a $(CONTENT_RUNTIME) -o $(JSC_BUILD)/sandbox.elf

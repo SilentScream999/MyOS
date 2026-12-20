@@ -165,7 +165,7 @@ static GpuInfo gpu_info_snapshot();
 
 #define SYS_WIN_CREATE    200u
 #define SYS_WIN_SYNC      201u
-#define SYS_WIN_PUBLISH   222u // (id, top-damage height or 0=full): publish an immutable image.
+#define SYS_WIN_PUBLISH   222u // (id, first row << 32 | height, 0=full): publish an immutable image.
 #define SYS_WIN_ALPHA     223u // (owned id, 0=opaque, 1=premultiplied source-over, 2=frosted backdrop)
 #define SYS_WIN_DESTROY   202u
 #define SYS_WIN_GET_BUFFER 203u
@@ -328,6 +328,17 @@ static uint64_t sys_getpid() {
 
 [[noreturn]] static void sys_exit(uint64_t code) {
     if (g_current_task) {
+#ifdef WYZAR_WEBCORE_ISO
+        auto* channel=(ipc::Channel*)g_current_task->parent_channel;
+        if(code&&channel&&channel->webCoreWorker){
+            char value[20];
+            if(code==130 && channel->closed[0])print((char*)"[page] parent closed channel");
+            else print((char*)"[page] worker exit");
+            to_hex(code,value);print(value);
+            print((char*)"[page] committed arena bytes");
+            to_hex(g_current_task->user_arena_used,value);print(value);
+        }
+#endif
         task_exit(code);   // wakes a waiting parent, then schedules away
     }
     hcf();
@@ -645,9 +656,9 @@ static __attribute__((noinline)) int64_t sys_ipc(uint64_t command,uint64_t buffe
     Task* caller=g_current_task;
     if(!caller||!caller->pid||!caller->owns_address_space)return IPC_BAD_PEER;
     unsigned op=(uint32_t)command,peer=command>>32;
-    bool webCore=false;
-#ifdef WYZAR_WEBCORE_ISO
-    webCore=op==IPC_RESTRICT_WEBCORE;
+    bool webCore=op==IPC_RESTRICT_WEBCORE;
+#ifndef WYZAR_WEBCORE_ISO
+    if(webCore&&strcmp(caller->executable,"/share/system/webcore-page.elf"))return IPC_INVALID;
 #endif
     if(op==IPC_RESTRICT_SELF||op==IPC_RESTRICT_PAGE||webCore){
         if(peer||buffer||bytes)return IPC_INVALID;
@@ -784,7 +795,18 @@ static __attribute__((noinline)) uint64_t sys_dispatch_launch(uint64_t a1, uint6
 
 static __attribute__((noinline)) uint64_t sys_dispatch_open_with(uint64_t a1, uint64_t a2, uint64_t a3) {
     char app[256],document[256];
-    if(a3>1||!get_user_path(a1,app,sizeof(app))||!get_user_path(a2,document,sizeof(document)))return (uint64_t)-1;
+    if(a3>1||!a2||!get_user_path(a1,app,sizeof(app)))return (uint64_t)-1;
+    // Preserve the authority and query for the browser. Files still use
+    // normal path resolution. Never launch with a truncated address.
+    if(!strcmp(app,"/bin/browser.wiz")){
+        copy_string_from_user(document,a2,sizeof(document));
+        if(strlen(document)>=sizeof(document)-1)return (uint64_t)-1;
+        const char scheme[]="https://";
+        bool https=true;
+        for(unsigned i=0;i<sizeof(scheme)-1;++i)
+            if(document[i]!=scheme[i]){https=false;break;}
+        if(!https&&!get_user_path(a2,document,sizeof(document)))return (uint64_t)-1;
+    }else if(!get_user_path(a2,document,sizeof(document)))return (uint64_t)-1;
     bool gui=false;return launch_program(app,a3==0,&gui,document);
 }
 
@@ -909,10 +931,8 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         bool endpoint=nr==SYS_IPC && (a1==IPC_SEND||a1==IPC_RECV||a1==IPC_CLOSE);
         bool clock=nr==SYS_PLATFORM_CLOCK && a1==PLATFORM_CLOCK_MONOTONIC_MS;
         auto* channel=(ipc::Channel*)g_current_task->parent_channel;
-#ifdef WYZAR_WEBCORE_ISO
         // The worker can only receive parent offers and donate reply pages.
         if(channel->webCoreWorker && nr==SYS_IPC && (a1==IPC_PUBLISH||a1==IPC_TAKE_RESOURCE||a1==IPC_OFFER_REPLY))endpoint=true;
-#endif
         bool heap=nr==SYS_USER_ALLOC&&channel->canAllocate(g_current_task->user_arena_used,a1);
         // The VM syscall only manages the caller's bounded NX arena.
         bool page=channel->pageWorker&&(nr==SYS_PRIVATE_VM||
@@ -1147,9 +1167,10 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             Window* win=wm_find_window((int)a1);
             if(!win || !g_current_task || win->is_system || win->owner_pid!=g_current_task->pid)
                 return (uint64_t)-1;
-            // Optional source-space damage height; zero preserves full publish
-            // behavior for existing clients such as Task Manager.
-            if(a2>(uint64_t)win->canvas_height)return (uint64_t)-1;
+            // Low word is the source-space height, high word the first row.
+            // A zero argument still publishes the full canvas.
+            uint32_t top=a2>>32,rows=(uint32_t)a2;
+            if(a2&&(!rows||top>=win->canvas_height||rows>win->canvas_height-top))return (uint64_t)-1;
             if(g_gpu_quarantine_sources)return sys_win_sync(a1);
             unsigned next=1-win->published_slot;
             auto& slot=win->published[next];
@@ -1169,7 +1190,20 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
                 slot.pixels=(uint32_t*)slot.allocation;
                 slot.capacity=pages*PAGE_SIZE;
             }
-            memcpy(slot.pixels,win->buffer,bytes);
+            auto& prior=win->published[win->published_slot];
+            uint32_t first=top,end=a2?top+rows:win->canvas_height;
+            // Only the new offset-band API promises unchanged outside rows.
+            // Preserve full-copy semantics for legacy height-only callers.
+            slot.baseRevision=prior.revision;
+            slot.damageTop=top;
+            slot.damageEnd=top?end:win->canvas_height;
+            if(top)prior.copyRange(slot,win->canvas_width,win->canvas_height,first,end);
+            else end=win->canvas_height;
+            uint64_t offset=uint64_t(first)*win->buffer_pitch;
+            // Staging follows the reused slot, not the preceding front buffer.
+            slot.uploadBand={slot.revision,offset,uint64_t(end-first)*win->buffer_pitch};
+            memcpy((uint8_t*)slot.pixels+offset,(uint8_t*)win->buffer+offset,
+                   uint64_t(end-first)*win->buffer_pitch);
             slot.video=nullptr;
             slot.width=win->canvas_width;slot.height=win->canvas_height;
             {
@@ -1184,7 +1218,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
                 gpu_launch_paint(win->id);
             }
             if(a2){
-                wm_surface_damage(win,0,0,win->canvas_width,(int32_t)a2);
+                wm_surface_damage(win,0,top,win->canvas_width,top+rows);
                 return 0;
             }
             return sys_win_sync(a1);

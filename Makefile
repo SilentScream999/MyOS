@@ -272,7 +272,7 @@ APP_ELFS := $(addprefix build/,archive_manager.elf browser.elf bundle_demo.elf c
              doom.elf explorer.elf extract.elf file_search.elf fn_diag.elf fn_special_diag.elf \
              glass_test.elf gpu_test.elf https.elf image_viewer.elf init.elf mp3_player.elf music_player.elf \
              notepad.elf power_diag.elf screenshot.elf settings.elf task_manager.elf \
-             video_player.elf webpaint.elf webcontent.elf wifi_check.elf win_test.elf)
+             video_player.elf wifi_check.elf win_test.elf)
 $(APP_ELFS): | build
 build:
 	@mkdir -p $@
@@ -283,7 +283,7 @@ $(notdir $(APP_ELFS)): %.elf: build/%.elf
 
 all: wyzar build/init.elf build/counter.elf build/win_test.elf build/gpu_test.elf initrd.tar build/wyzarboot.efi build/profiles.efi
 
-initrd.tar: $(IWL8265_ASSETS)
+initrd.tar: $(IWL8265_ASSETS) build/browser/webcore-page.elf
 
 # Backward compatibility alias
 myos: wyzar
@@ -431,7 +431,7 @@ test-explorer-safety: test-explorer test-fat32 test-exfat
 	ASAN_OPTIONS=detect_leaks=0 .storage-test/ramfs-guard-test
 
 test-explorer-safety-qemu:
-	$(MAKE) iso PERSIST_DISK=.storage-test/explorer-hardening-seed.img ROOT_MIB=64
+	$(MAKE) iso PERSIST_DISK=.storage-test/explorer-hardening-seed.img ROOT_MIB=192
 	python3 tests/qemu_explorer_safety_test.py
 .PHONY: test-explorer-safety test-explorer-safety-qemu
 
@@ -765,7 +765,7 @@ initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) b
 	cp $(PACKAGES) initrd_root/share/samples/
 	cp $(BUNDLED_PACKAGES) initrd_root/bin/
 	mkdir -p initrd_root/share/system
-	cp $(HELPER_PACKAGES) initrd_root/share/system/
+	cp $(HELPER_PACKAGES) build/browser/webcore-page.elf initrd_root/share/system/
 	cp build/mp3_player.elf initrd_root/share/system/
 	cp build/fn_diag.elf build/fn_special_diag.elf initrd_root/share/system/
 	cp build/power_diag.elf initrd_root/share/system/
@@ -845,12 +845,13 @@ ifeq ($(DEBUG),1)
 USB_IMAGE_FLAGS += --debug
 endif
 
+QEMU_RAM ?= 1536M
 run: iso
 	$(if $(OVMF),,$(error No OVMF firmware found; set OVMF=/path/to/OVMF_CODE.fd))
 	qemu-system-x86_64 \
 		-machine q35 \
 		-cpu $(QEMU_CPU) \
-		-m 512M \
+		-m $(QEMU_RAM) \
 		-bios $(OVMF) \
 		-drive if=none,id=bootcd,media=cdrom,readonly=on,file=wyzar.iso \
 		-device ide-cd,drive=bootcd,bootindex=1 \
@@ -869,7 +870,7 @@ run: iso
 QEMU_AUDIO ?= -audiodev driver=none,id=audio
 run-audio: iso
 	$(if $(OVMF),,$(error No OVMF firmware found; set OVMF=/path/to/OVMF_CODE.fd))
-	qemu-system-x86_64 -machine q35 -cpu $(QEMU_CPU) -m 512M -bios $(OVMF) \
+	qemu-system-x86_64 -machine q35 -cpu $(QEMU_CPU) -m $(QEMU_RAM) -bios $(OVMF) \
 		-drive if=none,id=bootcd,media=cdrom,readonly=on,file=wyzar.iso \
 		-device ide-cd,drive=bootcd,bootindex=1 \
 		-device qemu-xhci,id=xhci -device usb-kbd -device usb-mouse \
@@ -927,7 +928,7 @@ usb-image: all
 # Boot directly from the USB image (uses its embedded kernel/initrd).
 run-usb: usb-image
 	$(if $(OVMF),,$(error No OVMF firmware found; set OVMF=/path/to/OVMF_CODE.fd))
-	qemu-system-x86_64 -machine q35 -cpu $(QEMU_CPU) -m 512M -bios $(OVMF) \
+	qemu-system-x86_64 -machine q35 -cpu $(QEMU_CPU) -m $(QEMU_RAM) -bios $(OVMF) \
 		-device qemu-xhci,id=xhci -device usb-kbd -device usb-mouse \
 		-drive if=none,id=stick,format=raw,file=$(PERSIST_DISK) \
 		-device usb-storage,drive=stick,bootindex=1 -rtc base=localtime

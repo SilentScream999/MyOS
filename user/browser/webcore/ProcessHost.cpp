@@ -8,6 +8,7 @@
 #include "NavigationActionData.h"
 #include "PolicyDecision.h"
 #include <WebCore/SharedBuffer.h>
+#include <WebCore/FormData.h>
 #include <WebCore/SandboxFlags.h>
 #include "WebPageCreationParameters.h"
 #include "WebProcessCreationParameters.h"
@@ -32,7 +33,21 @@ public:
         if (action.frameInfo.isMainFrame && pending.isValid() && action.request.url() == pending) {
             approved = std::exchange(pending, URL { });
             decision.policyAction = WebCore::PolicyAction::Use;
+        } else if (!action.frameInfo.isMainFrame && !pending.isValid()
+            && action.request.httpMethod()=="GET"_s && action.request.url().protocolIs("https"_s)
+            && action.request.url().string().length()<1536 && childCount<8) {
+            // Keep subframe approvals separate from the top-level navigation.
+            children[childCount++]={action.frameInfo.frameID,action.request.url()};
+            decision.policyAction = WebCore::PolicyAction::Use;
+        } else if (action.frameInfo.isMainFrame && !pending.isValid()
+            && action.request.httpMethod() == "GET"_s && action.request.url().protocolIs("https"_s)
+            && action.request.url().string().length() <= 2048) {
+            // A hint only. The UI must check origin and obtain user input.
+            requested = action.request.url();
         }
+        if (action.frameInfo.isMainFrame && !pending.isValid() &&
+            action.request.httpMethod()=="POST"_s && action.request.url().protocolIs("https"_s))
+            requestedForm=action.request;
         reply(WTF::move(decision));
     }
     void response(WebKit::FrameInfoData&& frame, std::optional<WebCore::NavigationIdentifier>,
@@ -40,8 +55,17 @@ public:
         String&&, bool, WebCore::CrossOriginOpenerPolicyValue, CompletionHandler<void(WebKit::PolicyDecision&&)>&& reply)
     {
         WebKit::PolicyDecision decision;
-        if (frame.isMainFrame && approved.isValid() && request.url()==approved && resource.url()==approved
-            && resource.mimeType()=="text/html"_s && resource.httpStatusCode()==200) {
+        if (!frame.isMainFrame && resource.mimeType()=="text/html"_s && (resource.httpStatusCode()==200 || resource.httpStatusCode()==400)) {
+            for (unsigned i=0;i<childCount;++i) {
+                auto& child=children[i];
+                if (child.id==frame.frameID && child.url.isValid() && child.url==request.url() && child.url==resource.url()) {
+                    child.url=URL { };
+                    decision.policyAction=WebCore::PolicyAction::Use;
+                    break;
+                }
+            }
+        } else if (frame.isMainFrame && approved.isValid() && request.url()==approved && resource.url()==approved
+            && resource.mimeType()=="text/html"_s && (resource.httpStatusCode()==200 || resource.httpStatusCode()==429)) {
             approved = URL { };
             decision.policyAction = WebCore::PolicyAction::Use;
         }
@@ -71,7 +95,11 @@ public:
         if (decoder.messageName() == Decide::name())
             IPC::handleMessageAsync<Decide>(connection, decoder, this, &Controller::decide);
     }
-    URL pending, approved;
+    struct Child { std::optional<WebCore::FrameIdentifier> id; URL url; };
+    Child children[8];
+    unsigned childCount { 0 };
+    URL pending, approved, requested;
+    std::optional<WebCore::ResourceRequest> requestedForm;
     IPC::Connection* channel { nullptr };
     bool failed { false };
     bool initialized { false };
@@ -135,7 +163,7 @@ extern "C" unsigned wyzar_start_process(volatile uint64_t* stage)
     return ui().failed ? 0x305 : ui().initialized ? 0x306 : 0x307;
 }
 
-WebCore::Page* wyzarCreatePage(int width, int height, bool scripts)
+WebCore::Page* wyzarCreatePage(int width, int height, bool scripts, bool ephemeralError)
 {
     using namespace WebKit;
     auto& process = WebProcess::singleton();
@@ -153,8 +181,19 @@ WebCore::Page* wyzarCreatePage(int width, int height, bool scripts)
         .initialSandboxFlags = WebCore::SandboxFlags::all()
     };
     WebCore::PageIdentifier id { 1 };
-    if (scripts)
+    if (scripts) {
         page.initialSandboxFlags.remove(WebCore::SandboxFlag::Scripts);
+        // Match allow-scripts: media autoplay and autofocus use the
+        // AutomaticFeatures flag too. Audible media still needs a gesture.
+        page.initialSandboxFlags.remove(WebCore::SandboxFlag::AutomaticFeatures);
+    }
+    // Error documents have a fresh worker with no cookie or profile access.
+    // Use WebCore's HTTPS origin checks for addressed frame messages. All
+    // other sandbox flags and server-imposed restrictions remain in force.
+    if (scripts) {
+        page.initialSandboxFlags.remove(WebCore::SandboxFlag::Origin);
+        page.initialSandboxFlags.remove(WebCore::SandboxFlag::Forms);
+    }
     if (!ui().channel || process.webPage(id) || ui().channel->send(
         Messages::WebProcess::CreateWebPage(id, WTF::move(page)), 0) != IPC::Error::NoError)
         return nullptr;
@@ -165,6 +204,16 @@ WebCore::Page* wyzarCreatePage(int width, int height, bool scripts)
     }
     auto* result = process.webPage(id);
     return result && result->corePage() && result->drawingArea() ? result->corePage() : nullptr;
+}
+
+std::optional<WebCore::ResourceRequest> wyzarTakeForm()
+{
+    return std::exchange(ui().requestedForm,std::nullopt);
+}
+
+const URL& wyzarRequestedNavigation()
+{
+    return ui().requested;
 }
 
 unsigned wyzarPageProgress()

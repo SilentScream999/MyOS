@@ -27,7 +27,11 @@ static void exec_trampoline() {
 }
 // Yield only outside allocator/page-table/filesystem critical sections. Each
 // loader owns its file and unpublished address space until the task is ready.
-static void exec_load_checkpoint(){
+// A yield with no runnable peer sleeps until the next interrupt. Throttle
+// voluntary yields by elapsed time, keeping the small filesystem lock holds.
+static void exec_load_checkpoint(uint64_t& last){
+    if(g_tick_count-last<2)return;
+    last=g_tick_count;
     uint64_t flags;__asm__ volatile("pushfq; popq %0":"=r"(flags)::"memory");
     if(g_scheduler_ready&&(flags&(1u<<9)))yield();
 }
@@ -50,6 +54,7 @@ static Task* execve_memory(const uint8_t* elf_data,WifiServiceLaunch** wifi_star
     uint64_t new_cr3;
     { TtyIrqGuard guard; new_cr3=create_user_page_table(); }
     
+    uint64_t checkpoint=g_tick_count;
     // Iterate over Program Headers to map segments
     const Elf64_Phdr* phdr = (const Elf64_Phdr*)(elf_data + ehdr->e_phoff);
     for (int i = 0; i < ehdr->e_phnum; i++) {
@@ -77,7 +82,7 @@ static Task* execve_memory(const uint8_t* elf_data,WifiServiceLaunch** wifi_star
                 uint64_t end=p+PAGE_SIZE;
                 if(end>vaddr+filesz)end=vaddr+filesz;
                 if(end>begin)memcpy(destination+(begin-p),elf_data+offset+(begin-vaddr),end-begin);
-                if(((p-start_page)/PAGE_SIZE+1)%64==0)exec_load_checkpoint();
+                if(((p-start_page)/PAGE_SIZE+1)%64==0)exec_load_checkpoint(checkpoint);
             }
         }
     }
@@ -149,6 +154,23 @@ static Task* execve_path(const char* path) {
         return nullptr;
     }
 
+    uint64_t checkpoint=g_tick_count;
+    const bool worker=!strcmp(path,"/share/system/webcore-page.elf");
+    FileSnapshot snapshot{};
+    bool cacheable=worker && g_current_task && !vfs_file_snapshot(&f,path,&snapshot)
+        && snapshot.size==f.vn->size && snapshot.size<=80*1024*1024;
+    if(worker && g_current_task && pageExecutable.owner==g_current_task){
+        const auto& saved=pageExecutable.snapshot;
+        if(cacheable && saved.identity==snapshot.identity && saved.revision==snapshot.revision
+           && saved.size==snapshot.size){
+            vfs_close(&f);
+            Task* child=execve_memory(pageExecutable.bytes);
+            if(child)strcpy(child->executable,path);
+            return child;
+        }
+        kfree(pageExecutable.bytes);
+        pageExecutable={};
+    }
     uint64_t sz = f.vn->size;
     if (sz < sizeof(Elf64_Ehdr)) {
         vfs_close(&f);
@@ -159,10 +181,8 @@ static Task* execve_path(const char* path) {
         return nullptr;
     }
     uint64_t image_limit = 32 * 1024 * 1024;
-#ifdef WYZAR_WEBCORE_ISO
-    // Only the disposable WebCore integration kernel accepts this larger worker.
-    if (!strcmp(path, "/share/system/webcore-page.elf")) image_limit = 80 * 1024 * 1024;
-#endif
+    // Only the bundled page worker needs the larger WebKit image.
+    if (worker) image_limit = 80 * 1024 * 1024;
     if (sz < sizeof(Elf64_Ehdr) || sz > image_limit) {
         vfs_close(&f);
         return nullptr;
@@ -174,15 +194,16 @@ static Task* execve_path(const char* path) {
         return nullptr;
     }
 
-    // Bound each filesystem-lock hold. A different launch can read its small
-    // executable between these chunks instead of waiting behind the whole ELF.
+    // Bound each filesystem-lock hold. Batch the large bundled worker to
+    // amortize repeated filesystem open/seek work, then yield outside the lock.
     uint64_t read_bytes=0,revision=f.vn->revision;
     while(read_bytes<sz){
-        uint64_t amount=sz-read_bytes;if(amount>65536)amount=65536;
+        uint64_t amount=sz-read_bytes;if(amount>(worker?262144u:65536u))amount=worker?262144u:65536u;
         uint64_t got=vfs_read(&f,buf+read_bytes,amount);
         if(!got||got>amount||f.vn->revision!=revision)break;read_bytes+=got;
-        exec_load_checkpoint();
+        exec_load_checkpoint(checkpoint);
     }
+    cacheable=cacheable && read_bytes==sz && vfs_snapshot_matches(&f,path,snapshot);
     vfs_close(&f);
 
     if (read_bytes != sz) {
@@ -193,7 +214,14 @@ static Task* execve_path(const char* path) {
     Task* t = execve_memory(buf);
     if (t) vfs_resolve_path(g_current_task ? g_current_task->cwd : "/", path,
                             t->executable, sizeof(t->executable));
-    kfree(buf);
+    if(t && cacheable){
+        TtyIrqGuard guard;
+        if(!pageExecutable.owner){
+            pageExecutable={g_current_task,snapshot,buf};
+            buf=nullptr;
+        }
+    }
+    if(buf)kfree(buf);
     return t;
 }
 

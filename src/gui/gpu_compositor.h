@@ -2,6 +2,7 @@
 #define WYZAR_GPU_COMPOSITOR_H
 
 #include <stdint.h>
+#include "src/drivers/gpu_upload_cache.h"
 #include "visibility.h"
 #include "damage.h"
 #include "src/drivers/gpu_perf.h"
@@ -16,7 +17,9 @@ struct GpuSceneClient {
     bool visible, rainbow;
     bool resize_grip=true;
     bool premultiplied=false;
+
     uint64_t revision=0; // nonzero only for a uniquely published immutable snapshot
+    GpuUploadBand uploadBand{};
 };
 struct GpuSceneCopy {
     unsigned source;

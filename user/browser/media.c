@@ -5,26 +5,42 @@
 #include <string.h>
 #include <stdlib.h>
 
-int browser_gzip(char* bytes,unsigned* length,unsigned capacity){
-    if(capacity<2||*length>=capacity)return 0;
-    char* data=malloc(capacity);
-    if(!data)return 0;
+// The browser supplies its idle frame transport buffer. No second 4 MiB
+// allocation from the UI heap. Commit only after every gzip member passes
+// zlib's checksum and length checks. Reserve a terminating byte for callers.
+enum BrowserGzipResult browser_gzip_decode(char* bytes,unsigned* length,unsigned capacity,uint8_t* scratch){
+    if(!bytes||!length||!scratch||!*length||capacity<2||*length>=capacity)return BROWSER_GZIP_INVALID;
     z_stream stream={0};
+    int rc=inflateInit2(&stream,15+16);
+    if(rc!=Z_OK)return rc==Z_MEM_ERROR?BROWSER_GZIP_MEMORY:BROWSER_GZIP_INVALID;
     stream.next_in=(Bytef*)bytes;
     stream.avail_in=*length;
-    stream.next_out=(Bytef*)data;
+    stream.next_out=scratch;
     stream.avail_out=capacity;
-    int ok=0;
-    if(inflateInit2(&stream,15+16)==Z_OK){
-        if(inflate(&stream,Z_FINISH)==Z_STREAM_END&&!stream.avail_in&&stream.avail_out){
-            *length=(unsigned)stream.total_out;
-            memcpy(bytes,data,*length);
+    enum BrowserGzipResult result=BROWSER_GZIP_INVALID;
+    for(;;){
+        rc=inflate(&stream,Z_FINISH);
+        if(rc==Z_MEM_ERROR){result=BROWSER_GZIP_MEMORY;break;}
+        if(!stream.avail_out){result=BROWSER_GZIP_LIMIT;break;}
+        if(rc!=Z_STREAM_END)break;
+        if(!stream.avail_in){
+            *length=capacity-stream.avail_out;
+            memcpy(bytes,scratch,*length);
             bytes[*length]=0;
-            ok=1;
+            result=BROWSER_GZIP_OK;
+            break;
         }
-        inflateEnd(&stream);
+        if(inflateReset(&stream)!=Z_OK)break;
     }
-    free(data);
+    inflateEnd(&stream);
+    return result;
+}
+int browser_gzip(char* bytes,unsigned* length,unsigned capacity){
+    if(capacity<2||*length>=capacity)return 0;
+    uint8_t* scratch=malloc(capacity);
+    if(!scratch)return 0;
+    int ok=browser_gzip_decode(bytes,length,capacity,scratch)==BROWSER_GZIP_OK;
+    free(scratch);
     return ok;
 }
 void browser_drop_image(BrowserImage* image){
@@ -35,7 +51,6 @@ void browser_drop_image(BrowserImage* image){
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
-#define STBI_NO_SIMD
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
 #define STBI_NO_THREAD_LOCALS
@@ -43,7 +58,7 @@ void browser_drop_image(BrowserImage* image){
 #include "third_party/stb/stb_image.h"
 
 static uint32_t* allocate_image(unsigned w,unsigned h){
-    if(!w||!h||w>4096||h>4096||w*h>1024*1024)return NULL;
+    if(!w||!h||w>4096||h>4096||w*h>4*1024*1024)return NULL;
     void* p=mmap(NULL,w*h*4,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     return p==MAP_FAILED?NULL:p;
 }

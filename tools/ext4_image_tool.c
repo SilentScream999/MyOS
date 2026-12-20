@@ -70,7 +70,8 @@ int main(int argc, char **argv) {
             else if (exists == ENOENT) rc = ext4_dir_mk(path);
             else rc = exists;
         } else if (fields == 2 && !strcmp(op, "retire") &&
-                   (!strcmp(path, "/bin/wifi_check.wiz") || !strcmp(path, "/share/samples/wifi_check.wiz"))) {
+                   (!strcmp(path, "/bin/wifi_check.wiz") || !strcmp(path, "/share/samples/wifi_check.wiz") ||
+                    !strcmp(path, "/share/system/webcontent.wiz") || !strcmp(path, "/share/system/webpaint.wiz"))) {
             uint32_t mode;
             int exists = ext4_mode_get(path, &mode);
             if (exists == ENOENT) rc = EOK;

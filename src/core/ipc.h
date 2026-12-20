@@ -51,7 +51,7 @@ struct Channel {
     }
     // Only an opt-in child can submit. A pending frame belongs to the
     // channel until acquired or the child is reaped.
-    uint64_t frames[IPC_MAX_PIXELS/1024];
+    uint64_t frames[(IPC_WEBCORE_MAX_PIXELS+1023)/1024];
     uint32_t width,height;
     struct Offer {
         uint64_t pages[IPC_RESOURCE_LIMIT/4096];
@@ -93,7 +93,7 @@ struct Channel {
             if(width)return IPC_AGAIN;
             IpcSurface s=*descriptor;
             if(!s.address||!s.width||!s.height||s.width>4096||s.height>4096||
-               s.width*s.height>IPC_MAX_PIXELS)return IPC_INVALID;
+               s.width*s.height>(webCoreWorker?IPC_WEBCORE_MAX_PIXELS:IPC_MAX_PIXELS))return IPC_INVALID;
             int result=private_vm::control(io,s.address,s.width*s.height*4,VM_RELEASE,frames);
             if(result<0)return result;
             width=s.width;

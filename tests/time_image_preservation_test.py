@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'.storage-test'
 def main():
     OUT.mkdir(exist_ok=True);image=OUT/'time-profile-preservation.img';volume=OUT/'time-profile-preservation-root.img'
     assert image.resolve().parent==OUT.resolve() and not image.is_symlink()
-    def build(mode):subprocess.run(['python3','tools/make_usb_image.py','--output',str(image),'--root-mib','64',mode],check=True,stdout=subprocess.DEVNULL)
+    def build(mode):subprocess.run(['python3','tools/make_usb_image.py','--output',str(image),'--root-mib','192',mode],check=True,stdout=subprocess.DEVNULL)
     def extract():
         with image.open('rb') as source:
             mbr=source.read(512);start,count=struct.unpack_from('<II',mbr,446+16+8);source.seek(start*512);volume.write_bytes(source.read(count*512))

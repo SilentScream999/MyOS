@@ -7,6 +7,7 @@
 #include "PlatformKeyboardEvent.h"
 #include "RenderTheme.h"
 #include "Theme.h"
+#include "MediaControls.h"
 #include <wtf/glib/ChassisType.h>
 #include <wtf/MemoryFootprint.h>
 #include <wtf/NeverDestroyed.h>
@@ -42,7 +43,11 @@ size_t memoryFootprint() { return wyzarHeapBytes(); }
 }
 namespace WebCore {
 class GuestTheme final : public Theme { };
-class GuestRenderTheme final : public RenderTheme { };
+class GuestRenderTheme final : public RenderTheme {
+#if ENABLE(VIDEO)
+    Vector<String, 2> mediaControlsScripts() final { return { String::fromUTF8(wyzarMediaControlsScript) }; }
+#endif
+};
 Theme& Theme::singleton()
 {
     static NeverDestroyed<GuestTheme> theme;

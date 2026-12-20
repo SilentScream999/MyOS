@@ -13,7 +13,7 @@ ROOT,OUT=smoke.ROOT,smoke.OUT
 def main():
     OUT.mkdir(exist_ok=True);image=OUT/'network-settings.img';volume=OUT/'network-settings-root.img'
     assert image.resolve().parent==OUT.resolve() and not image.is_symlink()
-    subprocess.run(['python3','tools/make_usb_image.py','--output',str(image),'--root-mib','64','--fresh'],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['python3','tools/make_usb_image.py','--output',str(image),'--root-mib','192','--fresh'],check=True,stdout=subprocess.DEVNULL)
     obj=OUT/'network-settings-probe.o';elf=OUT/'network-settings-probe.elf'
     subprocess.run(['clang++','-std=c++20','-O1','-g','-ffreestanding','-fno-exceptions','-fno-rtti','-fno-stack-protector','-fno-pic','-fno-pie','-mno-red-zone','-target','x86_64-elf','-I.','-c','tests/network_settings_probe.cpp','-o',str(obj)],check=True)
     subprocess.run(['ld.lld','-nostdlib','-Ttext=0x400000',str(obj),'-o',str(elf)],check=True)

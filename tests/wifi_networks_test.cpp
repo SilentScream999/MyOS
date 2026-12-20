@@ -217,6 +217,16 @@ static void band_policy(){
     history.success(low);assert(!history.cooling(low));
 }
 int main(){
+    for(int size=13;size<=48;++size){
+        unsigned area=0;
+        for(int y=0;y<size;++y)for(int x=0;x<size;++x){
+            unsigned coverage=EthernetTrayIcon{}.coverage(x,y,size);
+            assert(coverage<=64);
+            area+=coverage;
+        }
+        assert(area>size*size*12u&&area<size*size*24u);
+        assert(!EthernetTrayIcon{}.coverage(size/2,size/3,size));
+    }
     band_policy();
     tray_states();
     switch_survey();

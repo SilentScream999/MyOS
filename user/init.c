@@ -229,7 +229,7 @@ void add_history(const char* cmd) {
 
 // Known commands for green highlighting
 static const char* known_commands[] = {
-    "clear", "shutdown", "restart", "bsod", "open bootlog", "ls", "run", "help",
+    "clear", "shutdown", "restart", "bsod", "open bootlog", "open https://", "ls", "run", "help",
     "write", "append", "mv", "cat", "rm", "stat", "cd", "pwd", "mkdir", "rmdir", "df", "wiz", "audio", "net", "time", 0
 };
 
@@ -437,6 +437,7 @@ void _start() {
             print("  run <path>      - Run a .wiz or .elf app; wait until it exits\n");
             print("  wiz <command>   - Inspect/install/pin/remove .wiz app packages (try 'wiz')\n");
             print("  open bootlog    - Display kernel boot log\n");
+            print("  open https://... - Review an address in Browser, then press Enter\n");
             print("  audio           - Probe audio and list analog outputs\n");
             print("  audio firmware  - Inspect supported ThinkPad hardware mute state\n");
             print("  audio unmute    - Clear supported ThinkPad hardware mute\n");
@@ -727,6 +728,11 @@ void _start() {
         } else if (streq(buf, "restart", 7)) {
             sys_reboot();
             print("Restart request returned without restarting.\n");
+        } else if (streq(buf, "open https://", 13)) {
+            int64_t result;
+            __asm__ volatile("syscall":"=a"(result):"a"(216UL),"D"("/bin/browser.wiz"),
+                             "S"(buf+5),"d"(0UL):"rcx","r11","memory");
+            if (result < 0) print("Cannot open Browser with that address.\n");
         } else if (streq(buf, "open bootlog", 12)) {
             uint64_t fd = sys_open("/bootlog.txt", 0);
             if (fd != (uint64_t)-1) {

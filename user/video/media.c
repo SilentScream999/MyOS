@@ -152,7 +152,7 @@ void media_close(Media*m){
 }
 Media*media_open(void*opaque,MediaRead read,MediaSeek seek,MediaCancel cancel){return media_open_tracks(opaque,read,seek,cancel,3);}
 Media*media_open_tracks(void*opaque,MediaRead read,MediaSeek seek,MediaCancel cancel,unsigned mask){
-    if(!mask||(mask&~3u))return NULL;
+    if(!(mask&3)||(mask&~7u))return NULL;
     av_log_set_callback(quiet);av_max_alloc(48*1024*1024);
     // Baseline x86-64 SIMD only. The kernel saves FXSAVE state, not AVX/YMM.
     av_force_cpu_flags(AV_CPU_FLAG_MMX|AV_CPU_FLAG_MMXEXT|AV_CPU_FLAG_SSE|AV_CPU_FLAG_SSE2|AV_CPU_FLAG_CMOV);
@@ -178,8 +178,8 @@ Media*media_open_tracks(void*opaque,MediaRead read,MediaSeek seek,MediaCancel ca
             m->ai=i;
         }
     }
-    if(m->vi<0){error="This MP4 contains no H.264 video track.";goto fail;}
-    if(mask&1)m->video=decoder(m->format->streams[m->vi]);
+    if(m->vi<0&&(!(mask&4)||m->ai<0)){error="This MP4 contains no H.264 video track.";goto fail;}
+    if((mask&1)&&m->vi>=0)m->video=decoder(m->format->streams[m->vi]);
     if(m->video&&submit_avc(NULL)==1){
         m->gpu.pixels=av_malloc(1920*1088*3/2);
         if(m->gpu.pixels){m->gpu.direct=split_avc&&doom_call(234,0,2,0,0,0)==WYZ_AVC_SURFACES;
@@ -190,10 +190,18 @@ Media*media_open_tracks(void*opaque,MediaRead read,MediaSeek seek,MediaCancel ca
     for(unsigned i=0;i<m->format->nb_streams;++i)
         if(!((m->video&&(int)i==m->vi)||(m->audio&&(int)i==m->ai)))m->format->streams[i]->discard=AVDISCARD_ALL;
     m->packet=av_packet_alloc();m->frame=av_frame_alloc();
-    if(((mask&1)&&!m->video)||((mask&2)&&m->ai>=0&&!m->audio)||!m->packet||!m->frame){error="Cannot initialize video/audio decoder (or out of memory).";goto fail;}
+    if(((mask&1)&&m->vi>=0&&!m->video)||((mask&2)&&m->ai>=0&&!m->audio)||!m->packet||!m->frame){error="Cannot initialize video/audio decoder (or out of memory).";goto fail;}
     m->origin=m->format->start_time==AV_NOPTS_VALUE?0:m->format->start_time/1000;
     return m;
 fail:media_close(m);return NULL;
+}
+int media_video_size(Media*m,unsigned*w,unsigned*h){
+    *w=*h=0;if(!m||m->vi<0)return 0;
+    AVCodecParameters*p=m->format->streams[m->vi]->codecpar;*w=p->width;*h=p->height;return 1;
+}
+int media_audio_format(Media*m,unsigned*rate,unsigned*channels){
+    *rate=*channels=0;if(!m||m->ai<0)return 0;
+    AVCodecParameters*p=m->format->streams[m->ai]->codecpar;*rate=p->sample_rate;*channels=p->ch_layout.nb_channels;return 1;
 }
 int media_has_audio(Media*m){return m&&m->ai>=0;}
 void media_skip_nonref(Media*m,int enabled){if(m&&m->video)m->video->skip_frame=enabled?AVDISCARD_NONREF:AVDISCARD_DEFAULT;}

@@ -49,10 +49,10 @@ void PlatformKeyboardEvent::disambiguateKeyDownEvent(Type type, bool legacy)
 String standardUserAgent(const String& name, const String& version)
 {
     if (name.isEmpty())
-        return "WyzarOS-HTTPS/1"_s;
+        return "WyzarOS-Browser/0.13 WPEWebKit/2.54.5"_s;
     if (version.isEmpty())
-        return makeString("WyzarOS-HTTPS/1 "_s, name);
-    return makeString("WyzarOS-HTTPS/1 "_s, name, '/', version);
+        return makeString("WyzarOS-Browser/0.13 WPEWebKit/2.54.5 "_s, name);
+    return makeString("WyzarOS-Browser/0.13 WPEWebKit/2.54.5 "_s, name, '/', version);
 }
 }
 
@@ -144,6 +144,6 @@ OptionSet<PointerCharacteristics> WebPage::pointerCharacteristicsOfAllAvailableP
 
 String WebPage::platformUserAgent(const URL&) const
 {
-    return "WyzarOS-HTTPS/1"_s;
+    return "WyzarOS-Browser/0.13 WPEWebKit/2.54.5"_s;
 }
 }

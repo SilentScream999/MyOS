@@ -21,4 +21,5 @@ typedef struct {
     int (*valid)(void*);
     int (*idle)(void*);
     int (*response)(const char*,uint16_t,const char*,const char*,unsigned);
+    unsigned (*cors_request)(char*,unsigned,const char*,const char*,unsigned,int,const char*);
 } HttpsTransport;

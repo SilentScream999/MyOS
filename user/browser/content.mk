@@ -15,14 +15,12 @@ $(PAGE_IPC): user/browser/content.mk | check-webkit-sdk
 	@mkdir -p $(@D)
 	@$(WK_CXX) $(WK_FLAGS) -c $(firstword $(filter %.cpp,$^)) -o $@
 -include $(PAGE_IPC:.o=.d)
-build/browser.elf: $(PAGE_IPC)
+
 CONTENT_RUNTIME := build/browser/runtime.o build/browser/threads.o build/browser/context.o build/browser/compat.o build/browser/glib_port.o build/tls/platform.o build/tls/runtime.o build/browser/libgraphics.a build/browser/libengine.a build/browser/libfoundation.a build/browser/libwyzar-cxx.a build/tls/libmbedtls.a
 build/browser/wk/style.o: user/browser/style.cpp user/browser/content.mk | check-webkit-sdk
 	@mkdir -p $(@D)
 	@$(WK_CXX) $(WK_FLAGS) -c $< -o $@
 -include build/browser/wk/style.d
-build/browser/quickjs-content.elf: $(PAGE_IPC) build/browser/content.o build/browser/tree.o build/browser/wk/style.o build/browser/script.o $(QJS_OBJ) build/browser/wk/reader.o build/browser/libwebkit-reader.a $(CONTENT_RUNTIME)
-	$(LD) --gc-sections -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 $^ -o $@
 -include $(QJS_OBJ:.o=.d) build/browser/script.d build/browser/content.d build/browser/tree.d
 
 .PHONY: test-browser-content

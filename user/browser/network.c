@@ -64,13 +64,54 @@ static void forget_form(void){
     for(unsigned i=0;i<sizeof(form_body);++i)ptr[i]=0;
     posting=0;
 }
-static unsigned build_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip,int resource){
+// A page may supply one temporary cookie for its next same-query GET.
+// Never merge script input into the server jar or send it on a redirect.
+static char search_pair[1536],search_target[2049];
+void browser_search_clear(void){
+    memset(search_pair,0,sizeof(search_pair));
+    memset(search_target,0,sizeof(search_target));
+}
+int browser_search_stage(const char* target,const char* assignment){
+    browser_search_clear();
+    if(strncmp(target,"/search?",8)||strlen(target)>=sizeof(search_target))return 0;
+    const char* end=strchr(assignment,';');
+    if(!end)end=assignment+strlen(assignment);
+    const char* eq=strchr(assignment,'=');
+    if(!eq||eq==assignment||eq+1>=end||end-assignment>=sizeof(search_pair))return 0;
+    for(const char* p=assignment;p<end;++p){
+        if(*p<33||*p>126||*p==','||*p=='"'||*p=='\\')return 0;
+        if(p<eq&&strchr("()<>@:/[]?{}",*p))return 0;
+    }
+    if(!strncmp(assignment,"__Host-",7)||!strncmp(assignment,"__Http-",7))return 0;
+    for(const char* p=end;*p;){
+        ++p;
+        while(*p==' ')++p;
+        const char* start=p;
+        while(*p&&*p!=';')++p;
+        size_t n=p-start;
+        if(!n)continue;
+        if(n>=8&&!g_ascii_strncasecmp(start,"HttpOnly",8))return 0;
+        if(n>=5&&!g_ascii_strncasecmp(start,"Path=",5)&&
+            !((n==6&&start[5]=='/')||(n==12&&!memcmp(start+5,"/search",7))))return 0;
+        if(n>=7&&!g_ascii_strncasecmp(start,"Domain=",7)){
+            const char* domain=start+7;n-=7;
+            if(n&&*domain=='.'){++domain;--n;}
+            if(!((n==10&&!g_ascii_strncasecmp(domain,"google.com",10))||
+                (n==14&&!g_ascii_strncasecmp(domain,"www.google.com",14))))return 0;
+        }
+    }
+    memcpy(search_pair,assignment,end-assignment);
+    strcpy(search_target,target);
+    return 1;
+}
+
+static unsigned build_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip,int resource,const char* mime,unsigned payload,int send_origin,const char* cors_origin){
     char authority[264];
     int n=port==443?snprintf(authority,sizeof(authority),"%s",host):
         snprintf(authority,sizeof(authority),"%s:%u",host,port);
     if(n<=0||n>=sizeof(authority)||strpbrk(authority,"\r\n")||strpbrk(target,"\r\n"))return capacity;
     int post=!resource&&posting;
-    n=snprintf(buf,capacity,"%s %s HTTP/1.1\r\n",post?"POST":"GET",target);
+    n=snprintf(buf,capacity,"%s %s HTTP/1.1\r\n",(post||resource==4)?"POST":"GET",target);
     if(n<=0||n>=capacity)return capacity;
     SoupMessageHeaders* h=soup_message_headers_new(SOUP_MESSAGE_HEADERS_REQUEST);
     soup_message_headers_append(h,"Host",authority);
@@ -80,18 +121,47 @@ static unsigned build_request(char* buf,unsigned capacity,const char* target,con
         snprintf(length,sizeof(length),"%u",(unsigned)strlen(form_body));
         soup_message_headers_append(h,"Content-Length",length);
         soup_message_headers_append(h,"Content-Type","application/x-www-form-urlencoded");
-        soup_message_headers_append(h,"Origin","null");
+        char origin[280];
+        snprintf(origin,sizeof(origin),"https://%s",authority);
+        soup_message_headers_append(h,"Origin",origin);
     }
-    char cookie[768];
+    if(resource==3&&send_origin){
+        char referrer[280];
+        snprintf(referrer,sizeof(referrer),"https://%s/",authority);
+        soup_message_headers_append(h,"Referer",referrer);
+    }
+    if(resource==4){
+        char length[16],origin[280];
+        snprintf(length,sizeof(length),"%u",payload);
+        snprintf(origin,sizeof(origin),"https://%s",authority);
+        soup_message_headers_append(h,"Content-Length",length);
+        soup_message_headers_append(h,"Content-Type",mime);
+        soup_message_headers_append(h,"Origin",origin);
+    }
+    char cookie[3072]={0};
     PlatformClockInfo clock;
-    if(!resource&&native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID)&&
-       cookies_get(host,port,target,clock.utc_seconds,cookie,sizeof(cookie)))
-        soup_message_headers_append(h,"Cookie",cookie);
+    if(!resource){
+        if(native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID)){
+            unsigned used=cookies_get(host,port,target,clock.utc_seconds,cookie,1536);
+            if(!post&&search_pair[0]&&port==443&&!strcmp(host,"www.google.com")&&!strcmp(target,search_target)){
+                size_t name=strchr(search_pair,'=')-search_pair+1;
+                int clash=0;
+                for(char* p=cookie;p&&*p;){
+                    if(!strncmp(p,search_pair,name))clash=1;
+                    p=strchr(p,';');
+                    if(p)p+=2;
+                }
+                if(!clash)snprintf(cookie+used,sizeof(cookie)-used,"%s%s",used?"; ":"",search_pair);
+            }
+            if(cookie[0])soup_message_headers_append(h,"Cookie",cookie);
+        }
+        browser_search_clear();
+    }
     soup_message_headers_append(h,"Accept-Encoding",gzip?"gzip":"identity");
-    if(resource==2)soup_message_headers_append(h,"Origin","null");
-    soup_message_headers_append(h,"Accept",resource==2?"application/json, text/plain, text/css":resource?"text/css, text/javascript, application/javascript, image/png, image/jpeg, image/webp, image/svg+xml":"text/html, text/plain, image/png, image/jpeg, image/webp");
+    if(resource==2)soup_message_headers_append(h,"Origin",cors_origin?cors_origin:"null");
+    soup_message_headers_append(h,"Accept",resource==4?"*/*":resource==3?"text/html":resource==2?"application/json, text/plain, text/css":resource?"text/css, text/javascript, application/javascript, image/png, image/jpeg, image/webp, image/svg+xml":"text/html, text/plain, image/png, image/jpeg, image/webp");
     const char* agent=outgoing?soup_message_headers_get_one(outgoing,"User-Agent"):NULL;
-    soup_message_headers_append(h,"User-Agent",agent?agent:"WyzarOS-HTTPS/1");
+    soup_message_headers_append(h,"User-Agent",agent?agent:"WyzarOS-Browser/0.13 WPEWebKit/2.54.5");
     SoupMessageHeadersIter iter;
     soup_message_headers_iter_init(&iter,h);
     const char *name,*value;
@@ -113,13 +183,22 @@ static unsigned build_request(char* buf,unsigned capacity,const char* target,con
     }
     return used;
 }
+unsigned browser_post_headers(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip,const char* mime,unsigned payload){
+    return build_request(buf,capacity,target,host,port,gzip,4,mime,payload,0,NULL);
+}
 // The strict incremental parser rejects ambiguous framing first. Require
 // libsoup to agree before following redirects or accepting any payload.
 static unsigned request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
-    return build_request(buf,capacity,target,host,port,gzip,0);
+    return build_request(buf,capacity,target,host,port,gzip,0,NULL,0,0,NULL);
 }
 static unsigned resource_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
-    return build_request(buf,capacity,target,host,port,gzip,1);
+    return build_request(buf,capacity,target,host,port,gzip,1,NULL,0,0,NULL);
+}
+static unsigned origin_frame_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
+    return build_request(buf,capacity,target,host,port,gzip,3,NULL,0,1,NULL);
+}
+static unsigned frame_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
+    return build_request(buf,capacity,target,host,port,gzip,3,NULL,0,0,NULL);
 }
 static int headers(const char* buf,unsigned n,unsigned status,int chunked,int fixed,uint64_t length){
     SoupMessageHeaders* h=soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
@@ -144,8 +223,10 @@ static int check_response(const char* host,uint16_t port,const char* path,const 
         return 0;
     }
     SoupEncoding enc=soup_message_headers_get_encoding(h);
-    int reuse=version==SOUP_HTTP_1_1&&code==200&&
-        (enc==SOUP_ENCODING_CHUNKED||enc==SOUP_ENCODING_CONTENT_LENGTH);
+    int redirect=code==301||code==302||code==303||code==307||code==308;
+    int reuse=version==SOUP_HTTP_1_1&&
+        ((code==200&&(enc==SOUP_ENCODING_CHUNKED||enc==SOUP_ENCODING_CONTENT_LENGTH))||
+         (redirect&&enc==SOUP_ENCODING_CONTENT_LENGTH&&soup_message_headers_get_content_length(h)==0));
     PlatformClockInfo clock;
     int valid=native_clock_info(&clock)==0&&(clock.flags&PLATFORM_CLOCK_UTC_VALID);
     const char *name,*value;
@@ -174,15 +255,28 @@ static int resource_resolved(void* lookup,uint32_t* address){
 }
 // Resource requests from a sandboxed page never read or mutate the session cookie jar.
 static unsigned public_data_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip){
-    return build_request(buf,capacity,target,host,port,gzip,2);
+    return build_request(buf,capacity,target,host,port,gzip,2,NULL,0,0,NULL);
+}
+static unsigned cors_request(char* buf,unsigned capacity,const char* target,const char* host,unsigned port,int gzip,const char* origin){
+    return build_request(buf,capacity,target,host,port,gzip,2,NULL,0,0,origin);
 }
 const HttpsTransport browser_public_data={
     tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,public_data_request,headers,
     browser_lookup,resource_resolved,browser_lookup_close,
-    browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response
+    browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response,cors_request
 };
 const HttpsTransport browser_resources={
     tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,resource_request,headers,
+    browser_lookup,resource_resolved,browser_lookup_close,
+    browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response
+};
+const HttpsTransport browser_frames={
+    tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,frame_request,headers,
+    browser_lookup,resource_resolved,browser_lookup_close,
+    browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response
+};
+const HttpsTransport browser_origin_frames={
+    tcp_connect,tcp_connected,tcp_send,tcp_receive,tcp_detach,origin_frame_request,headers,
     browser_lookup,resource_resolved,browser_lookup_close,
     browser_secure_start,browser_secure_handshake,browser_secure_io,secure_valid,secure_idle,resource_response
 };
@@ -241,7 +335,9 @@ static GInputStream* advance(SoupMessage* message,gboolean first,GError** error)
         g_set_error_literal(error,G_IO_ERROR,G_IO_ERROR_FAILED,"HTTPS response failed");
         return NULL;
     }
-    GBytes* body=g_bytes_new(reply.bytes,reply.size);
+    // The UI keeps its page buffer alive until the one outstanding
+    // session callback has consumed the stream.
+    GBytes* body=g_bytes_new_static(reply.bytes,reply.size);
     GInputStream* input=g_memory_input_stream_new_from_bytes(body);
     g_bytes_unref(body);
     return input;
@@ -263,7 +359,7 @@ static void completed(GObject* source,GAsyncResult* result,gpointer user){
 void browser_session_init(BrowserFetch fetch){
     driver=fetch;
     session=soup_session_new();
-    soup_session_set_user_agent(session,"WyzarOS-Browser/0.7");
+    soup_session_set_user_agent(session,"WyzarOS-Browser/0.13 WPEWebKit/2.54.5");
     soup_wyzar_set_driver(session,(SoupWyzarDriver){advance,fetch.cancel});
 }
 int browser_session_begin(const char* url){

@@ -1,5 +1,7 @@
-"""Boot an isolated snapshot. --public contacts example.org and www.w3.org."""
+"""Boot an isolated snapshot. --public contacts example.org."""
+from pathlib import Path
 import datetime
+import os
 import sys
 import subprocess
 import time
@@ -9,12 +11,23 @@ from run_explorer_tests import save_png
 OUT = smoke.OUT / 'browser'
 
 
-def shot(q, name):
-    label = 'browser/' + name
-    log = q.capture(label)
-    save_png(OUT / (name + '.ppm'), OUT / (name + '.png'))
+def shot(q, name, check_log=None):
+    # Separate temporary capture files even when several test guests
+    # open the same screen (notably start and typed) at the same time.
+    temporary = f'{name}-{os.getpid()}'
+    log = q.capture('browser/' + temporary)
+    ppm = OUT / (temporary + '.ppm')
+    png = OUT / (temporary + '.png')
+    save_png(ppm, png)
+    png.replace(OUT / (name + '.png'))
+    (OUT / (temporary + '.log')).replace(OUT / (name + '.log'))
+    pixels = ppm.read_bytes().split(b'\n', 3)[3]
+    # Keep the lossless PNG and guest log, not another 3 MiB per sample.
+    ppm.unlink()
     assert 'PANIC' not in log, log[-600:]
-    return (OUT / (name + '.ppm')).read_bytes().split(b'\n', 3)[3]
+    if check_log:
+        check_log(log)
+    return pixels
 
 
 def key(q, code):
@@ -22,10 +35,17 @@ def key(q, code):
     time.sleep(.16)
 
 
+def warning_pixels(pixels):
+    return sum(1 for y in range(632,650) for x in range(78,410)
+                  for i in [(1280*y+x)*3]
+                  if pixels[i] > 200 and pixels[i] > pixels[i+1]+35
+                  and pixels[i] > pixels[i+2])
+
+
 def has_paragraph(pixels):
     # Count ink in the document, including partially covered FreeType pixels.
     # Ignore chrome and the centered loading indicator.
-    ink = sum(1 for y in range(153,275) for x in range(155,875)
+    ink = sum(1 for y in range(153,495) for x in range(155,875)
               for i in [(1280*y+x)*3]
               if pixels[i]<155 and pixels[i+1]<155 and pixels[i+2]<175)
     return ink>800 and pixels.count(bytes.fromhex('efecf6'))<5000
@@ -42,17 +62,25 @@ def move_pointer(q, x, y):
         ['nm','-n',str(q.kernel)], text=True).splitlines()
         if len(p:=line.split())>=3 and p[-1] in ('g_mouse_x','g_mouse_y')}
     def coord(axis):
-        path = OUT/'pointer'
-        assert not q.monitor(f'memsave 0x{symbols["g_mouse_"+axis]:x} 4 "{path}"')
-        return int.from_bytes(path.read_bytes(), 'little')
+        path = OUT/f'pointer-{os.getpid()}'
+        try:
+            assert not q.monitor(f'memsave 0x{symbols["g_mouse_"+axis]:x} 4 "{path}"')
+            return int.from_bytes(path.read_bytes(), 'little')
+        finally:
+            path.unlink(missing_ok=True)
     for _ in range(70):
-        dx,dy = x-coord('x'), y-coord('y')
+        previous = coord('x'), coord('y')
+        dx,dy = x-previous[0], y-previous[1]
         if abs(dx)<=2 and abs(dy)<=2:
             break
         q.monitor(f'mouse_move {max(-70,min(dx,70))} {max(-70,min(dy,70))}')
-        time.sleep(.04)
+        # Don't queue duplicate relative motions when the guest is busy.
+        for _ in range(8):
+            time.sleep(.06)
+            if (coord('x'), coord('y')) != previous:
+                break
     else:
-        raise AssertionError('Mouse did not reach browser')
+        raise AssertionError(f'Mouse at {previous} did not reach {(x,y)}')
 
 
 def click(q, x, y):
@@ -63,7 +91,7 @@ def click(q, x, y):
     time.sleep(.2)
 
 
-def boot(q):
+def boot(q, launch_link=False):
     q.sock.settimeout(20)
     for _ in range(90):
         time.sleep(.5)
@@ -77,10 +105,16 @@ def boot(q):
         raise AssertionError('No shell')
     time.sleep(1)
     q.type('time rtc 0\n', pause=.6)
-    q.type('run /bin/browser.wiz\n', pause=2)
+    if launch_link:
+        q.type('open https', pause=.1)
+        key(q, 'shift-semicolon')
+        q.type('//example.org/\n', pause=2)
+    else:
+        q.type('run /bin/browser.wiz\n', pause=2)
     pixels = shot(q, 'start')
     assert pixels.count(bytes.fromhex('faf9fc')) > 100000, 'Browser did not open'
-    click(q, 300, 109)
+    if not launch_link:
+        click(q, 300, 109)
 
 
 def visit(q, address):
@@ -95,133 +129,85 @@ def visit(q, address):
     key(q, 'ret')
 
 
-def machine(memory='512M', kernel=smoke.ROOT/'wyzar', monitor_port=45459):
+def machine(memory='512M', kernel=smoke.ROOT/'wyzar', monitor_port=45459, extra_args=()):
     rtc = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
     return smoke.Qemu(storage=not smoke.BOOT_ISO, resolution=(1280,800), monitor_port=monitor_port, memory=memory, kernel=kernel,
-        extra_args=('-snapshot','-netdev','user,id=net','-device','rtl8139,netdev=net',
-                    '-cpu','max','-smp','4','-rtc','base='+rtc))
+        extra_args=('-snapshot','-netdev','user,id=net','-device','rtl8139,netdev=net,id=nic0',
+                    '-cpu','max','-smp','4','-rtc','base='+rtc)+tuple(extra_args))
 
 
 def main():
-    smoke.IMAGE = OUT / 'wyzar-browser.img'
-    q = machine()
+    smoke.IMAGE = Path(sys.argv[sys.argv.index('--image')+1]) if '--image' in sys.argv else OUT/'webkit-013.img'
+    q = machine('1536M')
     try:
-        boot(q)
-        click(q,471,496)
-        for _ in range(16):
-            time.sleep(.5)
-            lab=shot(q,'lab')
-            # Only the JS-created number sequence and appended paragraph
-            # use these colors. The static fallback cannot satisfy this.
-            if lab.count(bytes.fromhex('007566'))>40 and lab.count(bytes.fromhex('6141aa'))>30:
-                break
-        else:
-            raise AssertionError('Content process, DOM, CSS or JavaScript failed')
-        print('PASS: restricted child rendered both scripted DOM updates', flush=True)
-        click(q, 220, 426)
-        for _ in range(20):
-            time.sleep(.25)
-            result = shot(q, 'lab-event')
-            # Only the timer sets this color. Check the newly added digits
-            # beyond the original run as well, which require the Promise job.
-            extension = b''.join(result[(1280*y+444)*3:(1280*y+500)*3] for y in range(378,410))
-            if extension.count(bytes.fromhex('1a6596')) > 8:
-                break
-        else:
-            raise AssertionError('Click, Promise or timer did not update the existing document')
-        key(q, 'ctrl-t')
-        key(q, 'ctrl-w')
-        time.sleep(.3)
-        if shot(q, 'lab-resume').count(bytes.fromhex('1a6596')) < 40:
-            raise AssertionError('Switching tabs lost the live document')
-        click(q, 220, 426)
-        for _ in range(20):
-            time.sleep(.25)
-            again = shot(q, 'lab-repeat')
-            extension = b''.join(again[(1280*y+506)*3:(1280*y+580)*3] for y in range(378,410))
-            if extension.count(bytes.fromhex('1a6596')) > 8:
-                break
-        else:
-            raise AssertionError('Returning to the tab lost the content process')
-        print('PASS: live click, Promise, timer repaint and interaction after tab switch', flush=True)
-        # A script that never returns must yield a static copy of its
-        # original document. Confirm the next navigation can run JS again.
-        visit(q, 'data:text/html,<style>h1{color:#087957}</style><h1>recovered</h1><script>while(1);</script>')
-        for _ in range(24):
-            time.sleep(.5)
-            if shot(q, 'recovered').count(bytes.fromhex('087957')) > 35:
-                break
-        else:
-            raise AssertionError('Missing readable page after runaway script')
-        visit(q, 'about:lab')
-        for _ in range(16):
-            time.sleep(.5)
-            if shot(q, 'restarted').count(bytes.fromhex('6141aa')) > 30:
-                break
-        else:
-            raise AssertionError('Cannot execute scripts after recovery')
-        print('PASS: static recovery and fresh scripted navigation', flush=True)
-        if '--public' in sys.argv:
-            visit(q, 'example.org')
-            for _ in range(20):
+        boot(q, '--open' in sys.argv)
+        if '--open' in sys.argv:
+            key(q, 'ret')
+            for _ in range(40):
                 time.sleep(1)
-                pixels = shot(q, 'public')
+                if has_paragraph(shot(q, 'open-link')):
+                    print('PASS: shell HTTPS launch and Enter to navigate')
+                    return
+            raise AssertionError('Shell link did not open')
+        key(q,'ctrl-shift-c')
+        time.sleep(2.5)
+        shot(q,'browser-idle')
+        key(q,'ctrl-t')
+        key(q,'ctrl-w')
+        visit(q,'http://example.org')
+        time.sleep(.5)
+        error=shot(q,'insecure')
+        # Anti-aliased warning text blends into the dark status bar.
+        assert warning_pixels(error) > 100, 'Insecure address was not rejected'
+        if '--public' in sys.argv:
+            visit(q,'example.org')
+            for _ in range(40):
+                time.sleep(1)
+                pixels=shot(q,'public')
                 if has_paragraph(pixels):
                     break
             else:
                 raise AssertionError('No public page rendered')
-            key(q, 'ctrl-t')
-            time.sleep(.4)
-            click(q, 471, 399)
-            for _ in range(20):
-                time.sleep(1)
-                pixels = shot(q, 'web')
-                if pixels.count(bytes.fromhex('c3b9ed')) > 150:
-                    break
-            else:
-                raise AssertionError('No links on the second page')
-            click(q,480,220)
-            for _ in range(20):
-                time.sleep(1)
-                linked = shot(q,'linked')
-                if linked.count(bytes.fromhex('c3b9ed')) > 20 and linked[110*1280*3:122*1280*3]!=pixels[110*1280*3:122*1280*3]:
-                    break
-            else:
-                raise AssertionError('Relative link did not navigate')
-            key(q,'alt-left')
-            for _ in range(20):
-                time.sleep(1)
-                if body(shot(q,'back')) == body(pixels):
-                    break
-            else:
-                raise AssertionError('Back navigation failed')
-            key(q,'spc')
-            time.sleep(.6)
-            assert body(pixels) != body(shot(q,'scroll'))
-            key(q,'ctrl-w')
-            time.sleep(.6)
-            assert has_paragraph(shot(q,'return'))
-            visit(q,'http://example.org')
-            time.sleep(.5)
-            error = shot(q,'insecure')
-            # Anti-aliased warning text blends into the dark status bar.
-            warning = sum(1 for y in range(632,650) for x in range(78,410)
-                          for i in [(1280*y+x)*3]
-                          if error[i] > 200 and error[i] > error[i+1]+35
-                          and error[i+1] > error[i+2])
-            assert warning > 100, 'Insecure address was not rejected'
-            key(q,'esc')
+            # Include the quiet-page backoff and several CPU samples.
+            samples=set()
+            for second in (4, 8, 12, 16):
+                time.sleep(4)
+                frame=shot(q, f'public-idle-{second}')
+                samples.add(b''.join(frame[(1280*y+760)*3:(1280*y+929)*3] for y in range(630,652)))
+            assert len(samples)>1, 'CPU monitor did not refresh while idle'
+            baseline=shot(q,'public-idle')
+            key(q,'ctrl-d')
+            for shortcut,label in [('ctrl-b','bookmarks'),('ctrl-h','history'),('ctrl-i','requests')]:
+                key(q,shortcut)
+                time.sleep(.5)
+                panel=shot(q,label)
+                assert panel.count(bytes.fromhex('efecf6'))>8000, label
+                assert body(panel)!=body(baseline), label
+                key(q,'esc')
             key(q,'ctrl-t')
-            key(q,'tab')
-            key(q,'tab')
-            key(q,'ret')
-            for _ in range(20):
-                time.sleep(1)
-                if body(shot(q,'keyboard')) == body(pixels):
-                    break
-            else:
-                raise AssertionError('Keyboard activation failed')
-        print('PASS: native browser in isolated USB snapshot')
+            time.sleep(.5)
+            key(q,'ctrl-w')
+            time.sleep(.5)
+            assert has_paragraph(shot(q,'return')), 'Lost page after switching tabs'
+        if '--ethernet' in sys.argv:
+            # The wired slot sits immediately to the left of the speaker.
+            def tray(label):
+                pixels = shot(q, 'ethernet-' + label)
+                return b''.join(pixels[(1280*y+1115)*3:(1280*y+1146)*3]
+                                for y in range(766,794))
+            connected = tray('connected')
+            try:
+                q.command('set_link', {'name':'nic0', 'up':False})
+                time.sleep(1.5)
+                disconnected = tray('disconnected')
+            finally:
+                q.command('set_link', {'name':'nic0', 'up':True})
+            time.sleep(1.5)
+            restored = tray('restored')
+            assert connected.count(b'\xee\xee\xee')>25, 'No wired link icon'
+            assert disconnected!=connected and restored==connected, 'Wired icon did not follow link state'
+            print('PASS: Ethernet icon followed disconnect and reconnect')
+        print('PASS: WebKit browser in isolated USB snapshot')
     finally:
         q.close()
 

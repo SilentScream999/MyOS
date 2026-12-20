@@ -50,6 +50,11 @@ test-browser-ipc:
 	.storage-test/browser/ipc-test
 	$(CXX) -I. -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_passive_policy_test.cpp -o .storage-test/browser/passive-policy-test
 	.storage-test/browser/passive-policy-test
+	$(CXX) -I. -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_blur_test.cpp -o .storage-test/browser/blur-test
+	.storage-test/browser/blur-test
+	$(CC) -I. -Ithird_party/zlib -O1 -g -fsanitize=address,undefined -c user/browser/document_decode.c -o .storage-test/browser/document-decode-test.o
+	$(CXX) -I. -Ithird_party/zlib -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_document_test.cpp .storage-test/browser/document-decode-test.o -l:libz.so.1 -o .storage-test/browser/document-test
+	.storage-test/browser/document-test
 test-browser-runtime: test-browser-ipc
 
 $(FOUNDATION_OBJ) build/browser/font.o build/browser/page_stream.o build/browser/channel.o \

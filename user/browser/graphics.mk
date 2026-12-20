@@ -3,9 +3,9 @@ PIX_SRC := $(filter-out %/pixman-region.c,$(wildcard third_party/pixman/pixman/*
 PIX_OBJ := $(patsubst third_party/pixman/pixman/%.c,build/browser/pix/%.o,$(PIX_SRC))
 XKB_OBJ := build/browser/xkb/keysym.o build/browser/xkb/keysym-utf.o build/browser/xkb/utf8.o
 GL_OBJ := build/browser/softgl.o build/browser/gl_dispatch.o build/browser/graphics.o
-$(PIX_OBJ): build/browser/pix/%.o: third_party/pixman/pixman/%.c
+$(PIX_OBJ): build/browser/pix/%.o: third_party/pixman/pixman/%.c user/browser/graphics.mk
 	@mkdir -p $(@D)
-	$(CC) $(ENGINE_C) $(GRAPHICS_INC) -DPIXMAN_NO_TLS -DPACKAGE=\"pixman\" -DHAVE_CONFIG_H -Iuser/browser/platform -c $< -o $@
+	$(CC) $(ENGINE_C) $(GRAPHICS_INC) -DUSE_SSE2 -DPIXMAN_NO_TLS -DPACKAGE=\"pixman\" -DHAVE_CONFIG_H -Iuser/browser/platform -c $< -o $@
 $(XKB_OBJ): build/browser/xkb/%.o: third_party/libxkbcommon/src/%.c
 	@mkdir -p $(@D)
 	$(CC) $(ENGINE_C) $(GRAPHICS_INC) -Iuser/browser/platform -DHAVE_STRNDUP=1 -c $< -o $@

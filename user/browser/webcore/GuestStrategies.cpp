@@ -7,6 +7,10 @@
 #include "ResourceError.h"
 #include "SubresourceLoader.h"
 #include <wtf/NeverDestroyed.h>
+#include "MemoryBlobs.h"
+#include <wtf/RunLoop.h>
+#include "Document.h"
+#include "LocalFrame.h"
 
 namespace WebCore {
 // Only the restricted page worker installs a delegate. Offline tests
@@ -23,6 +27,31 @@ class OfflineLoader final : public LoaderStrategy {
     }
     void loadResource(LocalFrame& frame, CachedResource& resource, ResourceRequest&& request, const ResourceLoaderOptions& options,
         CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& done) final {
+        if (request.url().protocolIsBlob()) {
+            auto data=frame.document()?memoryBlobs().data(request.url(),frame.document()->securityOrigin()):nullptr;
+            if(!data){done(nullptr);return;}
+            auto url=request.url();
+            auto type=memoryBlobs().blobType(url);
+            if(type.isEmpty())type="application/octet-stream"_s;
+            SubresourceLoader::create(frame,resource,WTF::move(request),options,
+                [data,url,type,done=WTF::move(done)](RefPtr<SubresourceLoader>&& loader) mutable {
+                    RefPtr retained=loader;
+                    done(WTF::move(loader));
+                    if(!retained||retained->reachedTerminalState())return;
+                    RunLoop::currentSingleton().dispatch([retained,data,url,type] {
+                        if(retained->reachedTerminalState())return;
+                        ResourceResponse response(URL {url},String {type},data->size(),"UTF-8"_s);
+                        response.setHTTPStatusCode(200);
+                        response.setHTTPHeaderField(HTTPHeaderName::ContentType,type);
+                        retained->didReceiveResponse(WTF::move(response),[retained,data] {
+                            if(!retained->reachedTerminalState())
+                                retained->didReceiveBuffer(*data,data->size(),DataPayloadWholeResource);
+                            if(!retained->reachedTerminalState())retained->didFinishLoading(NetworkLoadMetrics {});
+                        });
+                    });
+                });
+            return;
+        }
         if (guestLoad)
             guestLoad(frame, resource, WTF::move(request), options, WTF::move(done));
         else
@@ -85,7 +114,7 @@ class GuestStrategies final : public PlatformStrategies {
     MediaStrategy* createMediaStrategy() final { return &media; }
     // GuestClipboard accesses its private pasteboard directly.
     PasteboardStrategy* createPasteboardStrategy() final { return nullptr; }
-    BlobRegistry* createBlobRegistry() final { return nullptr; }
+    BlobRegistry* createBlobRegistry() final { return &memoryBlobs(); }
 };
 
 extern "C" void wyzarInstallStrategies()

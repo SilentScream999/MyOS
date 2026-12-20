@@ -19,7 +19,7 @@ build/browser/xml/tokens.o: user/browser/tokens.c
 .PHONY: browser-image
 browser-image:
 	@mkdir -p .storage-test/browser
-	$(MAKE) usb-image BROWSER_JS=jsc PERSIST_DISK=.storage-test/browser/wyzar-browser.img ROOT_MIB=128 FRESH=0
+	$(MAKE) usb-image PERSIST_DISK=.storage-test/browser/webkit-013.img ROOT_MIB=192 FRESH=0
 
 XML_HOST := $(addprefix .storage-test/browser/xml/,$(addsuffix .o,$(XML_NAMES)))
 .storage-test/browser/xml/%.o: $(XML_ROOT)/%.c user/browser/build.mk

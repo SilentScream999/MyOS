@@ -48,7 +48,13 @@ static bool draw(Job& j){
     GpuRenderRect rect{(int)f.x,(int)f.y,(int)(f.x+f.w),(int)(f.y+f.h)};
     GpuTextureDraw d{{base+index*step,f.width,f.height,row},
                      {target+index*target_step,f.canvas_w,f.canvas_h,f.canvas_w*4},rect,rect};
-    d.linear=true;d.sample={0,0,(int)f.width,(int)f.height};d.video_matrix=f.matrix;
+    if(!f.matrix){
+        // Native-size BGRA texture. Clip away the browser-owned strip
+        // without stretching the remaining pixels into a narrower rect.
+        d.source.pitch=f.width*4;
+        d.client.x2=f.width;
+    }
+    d.linear=f.matrix!=0;d.sample={0,0,(int)f.width,(int)f.height};d.video_matrix=f.matrix;
     if(j.surface){
         unsigned index=j.surface-video_pool::surfaces;
         d.source.address=video_pool::va+index*video_pool::stride;
@@ -182,15 +188,22 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
     }
     VideoPresentControls request{};
     bool controls=size==sizeof(request);
-    if((!controls&&size!=sizeof(VideoPresentSurface)&&size!=sizeof(VideoPresent))||
+    bool bgra=size==sizeof(BgraPresent);
+    if((!bgra&&!controls&&size!=sizeof(VideoPresentSurface)&&size!=sizeof(VideoPresent))||
        !vcs_user_span(addr,size))return -1;
-    memcpy(&request,(void*)addr,size);
+    if(bgra){
+        BgraPresent page;
+        memcpy(&page,(void*)addr,sizeof(page));
+        if(!page.valid())return -1;
+        request.source.frame={page.pixels,page.width,page.height,0,0,page.top,
+                              page.width-page.right,page.height,page.width,page.canvasHeight};
+    }else memcpy(&request,(void*)addr,size);
     if(controls&&(!GPU_RCS_ALPHA||!request.valid()))return -1;
     auto f=request.source.frame;
     auto token=request.source.token;
     bool direct=token!=0;
     if(size==sizeof(VideoPresentSurface)&&!direct)return -1;
-    if(!f.valid()||f.canvas_w!=win->canvas_width||f.canvas_h!=win->canvas_height||
+    if((!bgra&&!f.valid())||f.canvas_w!=win->canvas_width||f.canvas_h!=win->canvas_height||
        win->buffer_pitch!=f.canvas_w*4)return -1;
     unsigned bytes=f.canvas_w*f.canvas_h*4;
     if(bytes>win->buffer_pages*PAGE_SIZE)return -1;
@@ -217,6 +230,8 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
     if(direct){
         if(video_pool::ready)j.surface=video_pool::acquire(win->owner_pid,token,f.width,f.height);
         if(!j.surface){release(j);return -1;}
+    }else if(bgra){
+        if(!user_memory::user_range(f.pixels,f.width*f.height*4,false)){release(j);return -1;}
     }else if(!vcs_user_span(f.pixels,f.width*f.height*3/2)){release(j);return -1;}
     auto* pixels=(uint32_t*)j.output;
     // Only copy chrome and letterbox bars. The video rectangle is entirely
@@ -244,7 +259,11 @@ static int64_t publish(int id,uint64_t addr,uint64_t size){
     }
     if(used)gpu_clflush_nofence(j.input+input_bytes,used);
     if(direct)gpu_mfence();
-    else{
+    else if(bgra){
+        unsigned count=f.width*f.height*4;
+        copy(j.input,(const void*)f.pixels,count);
+        vcs_runtime::invalidate(j.input,count);
+    }else{
         auto* src=(const uint8_t*)f.pixels;auto* dst=j.input;
         for(unsigned plane=0;plane<3;++plane){
             unsigned w=f.width>>(plane!=0),h=f.height>>(plane!=0),p=pitch(f.width)>>(plane!=0);

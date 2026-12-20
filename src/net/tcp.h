@@ -50,6 +50,13 @@ struct TcpEngine {
     }
     bool mark(const Connection& c,uint32_t seq)const{unsigned at=seq&(capacity-1);return (c.seen[at/8]>>(at%8))&1;}
     void mark(Connection& c,uint32_t seq,bool value){unsigned at=seq&(capacity-1);if(value)c.seen[at/8]|=(uint8_t)(1u<<(at%8));else c.seen[at/8]&=(uint8_t)~(1u<<(at%8));}
+    void clear_read_marks(Connection& c,uint32_t seq,unsigned length){
+        // Preserve partial boundary bytes, then clear eight consumed marks
+        // per store. Sequence and ring wrap use the same mask as mark().
+        while(length&&(seq&7)){mark(c,seq++,false);--length;}
+        while(length>=8){c.seen[(seq&(capacity-1))/8]=0;seq+=8;length-=8;}
+        while(length){mark(c,seq++,false);--length;}
+    }
     bool transmit(Connection& c,uint32_t seq,uint8_t flags,const uint8_t* data=nullptr,unsigned length=0){
         auto& s=c.s;
         bool ok=send&&send(context,s.local,s.remote,s.local_port,s.remote_port,seq,s.rcv_nxt,flags,window(c),flags&2?mss_limit:0,data,length);
@@ -81,17 +88,22 @@ struct TcpEngine {
         if(s.error)return s.error;if(s.write_shut)return WSOCK_PIPE;
         if(s.state!=TcEstablished&&s.state!=TcCloseWait)return (s.state==TcSynSent||s.state==TcSynReceived)?WSOCK_AGAIN:WSOCK_NOT_CONNECTED;
         if(!length)return 0;unsigned n=smaller(length,writable(*c));if(!n)return WSOCK_AGAIN;
-        for(unsigned i=0;i<n;++i)c->tx[(s.tx_end+i)&(capacity-1)]=data[i];s.tx_end+=n;return (int)n;
+        unsigned slot=s.tx_end&(capacity-1),first=smaller(n,capacity-slot);
+        copy(c->tx+slot,data,first);copy(c->tx,data+first,n-first);s.tx_end+=n;return (int)n;
     }
     int receive_bytes(uint32_t id,uint8_t* data,unsigned length){
         auto* c=find(id);if(!c)return WSOCK_BAD_FD;auto& s=c->s;if(s.read_shut)return 0;
         if(!length)return 0;unsigned available=readable(*c),n=smaller(length,available);
-        for(unsigned i=0;i<n;++i){data[i]=c->rx[s.rx_read&(capacity-1)];mark(*c,s.rx_read,false);++s.rx_read;}
+        if(n){
+            unsigned slot=s.rx_read&(capacity-1),first=smaller(n,capacity-slot);
+            copy(data,c->rx+slot,first);copy(data+first,c->rx,n-first);
+            clear_read_marks(*c,s.rx_read,n);s.rx_read+=n;
+        }
         if(n){s.ack_pending=true;return (int)n;}
         if(s.error)return s.error;if(s.fin_received||s.state==TcClosed||s.state==TcTimeWait)return 0;
         return (s.state==TcSynSent||s.state==TcSynReceived||s.state==TcEstablished||s.state==TcFinWait1||s.state==TcFinWait2)?WSOCK_AGAIN:WSOCK_NOT_CONNECTED;
     }
-    void discard_read(Connection& c){unsigned n=readable(c);for(unsigned i=0;i<n;++i){mark(c,c.s.rx_read,false);++c.s.rx_read;}c.s.ack_pending=true;}
+    void discard_read(Connection& c){unsigned n=readable(c);clear_read_marks(c,c.s.rx_read,n);c.s.rx_read+=n;c.s.ack_pending=true;}
     int shutdown(uint32_t id,unsigned how){
         auto* c=find(id);if(!c)return WSOCK_BAD_FD;if(how>2)return WSOCK_INVALID;
         if(c->s.state!=TcEstablished&&c->s.state!=TcCloseWait)return c->s.error?c->s.error:WSOCK_NOT_CONNECTED;

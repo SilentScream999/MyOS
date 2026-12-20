@@ -16,7 +16,7 @@ def main():
     # transaction IDs and log records produced by an older implementation.
     original = OUT / 'ext4-fresh-fixture.img'
     subprocess.run(['python3', 'tools/make_usb_image.py', '--output', str(original),
-                    '--fresh', '--root-mib', '64'], cwd=ROOT, check=True)
+                    '--fresh', '--root-mib', '192'], cwd=ROOT, check=True)
     disk = OUT / 'ext4-test-run.img'
     shutil.copyfile(original, disk)
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0', UBSAN_OPTIONS='halt_on_error=1')

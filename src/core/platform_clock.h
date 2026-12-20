@@ -25,7 +25,23 @@ inline bool clock_profile_parse(const char* input,unsigned size,PlatformClockPro
 struct Clock {
     PlatformClockProfile profile{1,0,0,0};bool saved=false,persistent=false,bad_profile=false,fault=false,have_sample=false;
     uint32_t generation=1;uint64_t last_raw=0,last_progress_ms=0;
-    void apply(const PlatformClockProfile& p,bool stored){profile=p;saved=stored;fault=have_sample=false;last_raw=last_progress_ms=0;++generation;}
+    PlatformClockInfo cached{};
+    uint64_t cached_ms=0;
+    bool cached_valid=false;
+    // Sample hardware at most ten times per second. Profile changes force
+    // a fresh sample immediately, including changes that invalidate UTC.
+    template<class Read> PlatformClockInfo snapshot(uint64_t milliseconds,Read read){
+        if(!cached_valid || milliseconds<cached_ms || milliseconds-cached_ms>=100){
+            PlatformCivil raw{};
+            bool valid=read(raw);
+            cached=sample(milliseconds,raw,valid);
+            cached_ms=milliseconds;cached_valid=true;
+        }
+        auto result=cached;
+        result.monotonic_ms=milliseconds;
+        return result;
+    }
+    void apply(const PlatformClockProfile& p,bool stored){cached_valid=false;profile=p;saved=stored;fault=have_sample=false;last_raw=last_progress_ms=0;++generation;}
     PlatformClockInfo sample(uint64_t milliseconds,PlatformCivil raw,bool readable){
         PlatformClockInfo info{};info.version=1;info.monotonic_ms=milliseconds;info.offset_minutes=profile.offset_minutes;info.generation=generation;
         info.flags=(profile.confirmed?PLATFORM_CLOCK_CONFIRMED:0)|(saved?PLATFORM_CLOCK_SAVED:0)|

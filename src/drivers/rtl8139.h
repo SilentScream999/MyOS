@@ -394,6 +394,11 @@ __attribute__((noinline)) static int64_t socket_control(uint64_t action,uint64_t
         case WSOCK_ACCEPT:{int64_t result=sockets.accept(*d,request);if(result>=0)net::copy((void*)buffer,&request,sizeof(request));return result;}
         case WSOCK_SEND:return sockets.send(*d,request.address,request.port,(const uint8_t*)request.buffer,request.length);
         case WSOCK_RECV:{int result=sockets.receive(*d,(uint8_t*)request.buffer,request.length,request);
+            // A stream read opens receive-window space and queues an ACK.
+            // Send it promptly even if the worker entered its idle sleep
+            // after advertising a full window. Both wired and Wi-Fi sockets
+            // use this worker and otherwise wait for the watchdog timer.
+            if(result>0&&d->type==WSOCK_STREAM)wake_service();
             if(result>=0)net::copy((void*)buffer,&request,sizeof(request));return result;}
         case WSOCK_SHUTDOWN:return sockets.shutdown(*d,request.how);
         case WSOCK_CLOSE:sockets.close(*d);return 0;

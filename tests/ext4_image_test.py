@@ -29,6 +29,8 @@ def main():
         root = work / 'source'; (root / 'build').mkdir(parents=True)
         for name in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf', 'mp3_player.elf', 'fn_diag.elf', 'fn_special_diag.elf', 'power_diag.elf'):
             (root / 'build' / name).write_bytes(b'first-' + name.encode())
+        (root / 'build/browser').mkdir()
+        (root / 'build/browser/webcore-page.elf').write_bytes(b'first worker')
         (root / 'wallpaper.raw').write_bytes(b'original wallpaper')
         packages = root / 'build/packages'
         packages.mkdir(parents=True)
@@ -44,6 +46,8 @@ def main():
         manifest = work / 'manifest'
         lines = []
         for i, (path, content) in enumerate((
+            ('/share/system/webcontent.wiz', b'old browser child'),
+            ('/share/system/webpaint.wiz', b'old browser painter'),
             ('/home/saved.txt', b'personal document'),
             ('/bin/user.elf', b'personal application'),
             ('/etc/desktop.cfg', b'/home/custom.raw\n'),
@@ -95,12 +99,15 @@ def main():
         remove_new.write_text('rm /bin/archive_manager.wiz\nrm /bin/file_search.wiz\nrm /share/system/fn_special_diag.elf\n')
         subprocess.run(['debugfs', '-w', '-f', str(remove_new), str(partition)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         data = partition.read_bytes()
+        (root / 'build/browser/webcore-page.elf').write_bytes(b'updated worker')
         for name in bundled_packages() + helper_packages():
             (packages / name).write_bytes(b'updated-' + name.encode())
         (doom_data / 'freedoom1.wad').write_bytes(b'updated optional IWAD')
 
         partition.write_bytes(install_ext4(data, root))
-        for retired in ('/bin/wifi_check.wiz', '/share/samples/wifi_check.wiz'):
+        assert read('/share/system/webcore-page.elf') == b'updated worker'
+        for retired in ('/bin/wifi_check.wiz', '/share/samples/wifi_check.wiz',
+                        '/share/system/webcontent.wiz', '/share/system/webpaint.wiz'):
             status=subprocess.check_output(['debugfs','-R','stat '+retired,str(partition)],stderr=subprocess.STDOUT,text=True)
             assert 'File not found' in status,('retired system app retained',retired)
         assert timestamps('/home/saved.txt')==personal_times

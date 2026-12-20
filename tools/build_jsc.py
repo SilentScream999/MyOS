@@ -50,7 +50,8 @@ for name, before, after in (
 # indirect dispatch branch across the generated opcode handlers.
 llint = Path('JavaScriptCore/CMakeLists.txt')
 write(tree / 'Source' / llint, (source / llint).read_bytes() +
-      b'\ntarget_compile_options(LowLevelInterpreterLib PRIVATE -O1 "SHELL:-mllvm -disable-early-taildup" "SHELL:-mllvm -disable-tail-duplicate" -Wframe-larger-than=65536 -Werror=frame-larger-than)\n')
+      b'\ntarget_compile_options(LowLevelInterpreterLib PRIVATE -O2 "SHELL:-mllvm -disable-early-taildup" "SHELL:-mllvm -disable-tail-duplicate" -Wframe-larger-than=65536 -Werror=frame-larger-than)\n'
+      b'set_source_files_properties(parser/Parser.cpp parser/Lexer.cpp PROPERTIES COMPILE_OPTIONS "-O3" SKIP_PRECOMPILE_HEADERS ON)\n')
 
 def run(*args):
     subprocess.run(args, check=True)

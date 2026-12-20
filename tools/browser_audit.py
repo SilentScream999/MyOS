@@ -45,7 +45,7 @@ for group, headers in groups.items():
     missing.extend(absent)
     print(f'{group} | available: {", ".join(present) or "-"} | missing or incomplete: {", ".join(absent) or "-"}')
 
-for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/webcontent.elf', root/'build/browser/probe.elf', root/'build/browser/frame.elf'):
+for elf in (root/'build/browser.elf', root/'build/browser/webcore-page.elf', root/'build/browser/probe.elf', root/'build/browser/frame.elf'):
     if not elf.exists():
         print(f'SKIP: {elf.name} has not been built')
         continue
@@ -53,37 +53,16 @@ for elf in (root/'build/browser.elf', root/'build/webpaint.elf', root/'build/web
     headers = subprocess.check_output(['readelf','-lW',elf],text=True,stderr=subprocess.PIPE)
     if undefined or re.search(r'^\s*(INTERP|DYNAMIC)\s',headers,re.M):
         sys.exit(f'Unexpected external dependencies in {elf.name}')
-    if elf.name in ('browser.elf', 'probe.elf', 'webcontent.elf'):
+    if elf.name in ('browser.elf', 'probe.elf'):
         symbols = subprocess.check_output(['nm', '-C', elf], text=True)
-        required = []
         if elf.name == 'browser.elf':
-            required += ['reader::encodeLoad(', 'reader::decodeLayout(', 'IPC::Encoder::Encoder(', 'WebCore::LayoutRect::intersect(',
-                         'WebCore::Layout::BoxGeometry::contentBox(']
-        if elf.name == 'webcontent.elf':
-            required += ['reader::decodeLoad(', 'reader::encodeLayout(',
-                         'WebCore::AtomHTMLToken::initializeAttributes(', 'WebCore::QualifiedNameCache::getOrCreate(',
-                         'IPC::Decoder::create(', 'WebCore::SpaceSplitString::spaceSplitStringContainsValue(',
-                         'WebCore::CSSParserTokenRange::consumeBlock(']
-            if ' JSEvaluateScript' in symbols:
-                if ' JS_Eval' in symbols:
-                    sys.exit('Two script engines in webcontent.elf')
-                required += [' JSGlobalContextCreate', ' JSEvaluateScript', 'browser_pin_stack']
-                print('PASS: native JavaScriptCore in webcontent.elf')
-            else:
-                required += [' JS_Eval', ' JS_ExecutePendingJob']
-                print('QuickJS development profile in webcontent.elf')
-        if elf.name != 'webcontent.elf':
-            required.append('WTF::URLParser::serializeIPv4(')
-        if elf.name != 'browser.elf':
-            required.append('WebCore::HTMLTokenizer::processToken(')
-        if elf.name == 'webcontent.elf':
-            required += ['WebCore::CSSTokenizer::tryCreate(', 'reader::construct(',
-                         'WebCore::findCSSProperty(', 'WebCore::findCSSValueKeyword(']
-        elif ' JSEvaluateScript' in symbols or ' JS_Eval' in symbols or (elf.name == 'browser.elf' and 'WebCore::HTMLTokenizer::processToken(' in symbols):
-            sys.exit(f'Content code linked into {elf.name}')
-        if elf.name == 'probe.elf':
-            required += ['JSC::Yarr::checkSyntax(', 'WebKit::calculateURLCacheDiskCapacity(',
-                         'WebCore::findCSSValueKeyword(', 'JSC::isNonLatin1WhiteSpace(']
+            required = ['WebFrame::Client::pump(', 'WebFrame::Client::start(']
+            if any(token in symbols for token in ('reader::', 'JS_Eval', 'JSEvaluateScript', 'raster_begin')):
+                sys.exit('Legacy content engine or JS linked into Browser UI')
+        else:
+            required = ['WTF::URLParser::serializeIPv4(', 'WebCore::HTMLTokenizer::processToken(',
+                        'JSC::Yarr::checkSyntax(', 'WebKit::calculateURLCacheDiskCapacity(',
+                        'WebCore::findCSSValueKeyword(', 'JSC::isNonLatin1WhiteSpace(']
         for symbol in required:
             if symbol not in symbols:
                 sys.exit(f'Missing WebKit code in {elf.name}: {symbol}')

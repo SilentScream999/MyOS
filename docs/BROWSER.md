@@ -17,57 +17,119 @@ The original C++ thread adapter still uses GNU C++ 11 headers. The guest
 executables are static and use Wyzar's runtime. See [WebKit source and port
 notes](../third_party/webkit/WYZAR.md) for the build profile and limits.
 
-For `browser-image`, first follow [Source-built JavaScriptCore](#source-built-javascriptcore).
-Keep the same JSC_BUILD and WK_SDK exported. The image always selects JSC.
-Other builds select JSC when its support object is available, otherwise
-they use QuickJS. Use `BROWSER_JS=quickjs` for a small comparison build.
+Browser 0.13 uses WebKit with JavaScriptCore. Build [JavaScriptCore](#source-built-javascriptcore)
+and prepare [the WebCore source archives](#upstream-webcore-and-webkit-guest-tests).
+Keep WK_SDK, JSC_BUILD, WEBCORE_BUILD and the Ruby configuration exported.
 
 ```sh
-make -j6 browser-image
-make -j6 test-browser-runtime
-python3 tools/browser_audit.py
-make -j6 test-browser test-browser-content test-https test-user-memory test-physical-pages test-wiz
-python3 tests/qemu_browser_test.py
+make -j4 webcore-page-worker
+make -j4 browser-image OPT=-O2
+python3 tests/qemu_browser_test.py --public --ethernet
+python3 tests/qemu_browser_test.py --open
 python3 tests/qemu_browser_session.py
-python3 tests/qemu_browser_test.py --public
-python3 tests/qemu_tls_test.py
+make -j4 test-browser-webcore-navigation OPT=-O2
+python3 tests/qemu_browser_sites.py "$WEBCORE_BUILD" github --cpu --exercise --settle-seconds 200
 ```
 
-The development image is `.storage-test/browser/wyzar-browser.img`. The first
-command refreshes only that image. The normal `make iso`, `make run` and
-`make usb-image` targets still default to the main disk. Use the dedicated
-target on this branch. The browser tests use a separate monitor on localhost
-port 45459 and disposable disk snapshots. They use a
-UTC virtual clock, confirm it inside the guest and launch `run /bin/browser.wiz`.
-The optional public check visits example.org and the W3C historical website,
-follows a link, exercises Back, scrolls and closes a tab. It depends on live
-content and network access. Captures go in `.storage-test/browser/`.
-The session test requires the OpenSSL CLI and relinks the browser with a
-temporary test root in a disposable ISO. It checks two GETs on one TLS
-connection, cookie scope and deletion, then a third GET on a new connection.
-Run the browser QEMU commands sequentially because they share a monitor.
-The separate TLS suite uses local ephemeral certificates.
+Bookmarks stay in memory unless you unlock a profile first. The request log
+always stays in memory and omits URL paths, queries, bodies and cookies.
+Esc closes each panel.
+
+The isolated USB build uses `.storage-test/browser/webkit-013.img`.
+Use a 192 MiB or larger ext4 root for a new browser image. The older 128 MiB test image is left untouched.
+The standard OS build installs the same Browser package and page worker.
+A staged `build/browser/webcore-page.elf` can be reused for unrelated OS
+builds. Run `make webcore-page-worker` after changing external libraries or
+the SDK. Use 1536 MiB of RAM for interactive QEMU testing. Run guest
+tests sequentially because they share capture paths and monitor ports.
+
+## Loading and download scheduling
+
+The main HTML parser receives decoded bytes during the network download,
+including gzip responses. It receives EOF only after HTTP framing and gzip
+validation succeed. After the first visible frame it consumes larger HTML
+batches. Script and stylesheet queues recycle consumed entries instead of
+stopping after 160 lifetime requests; both the outstanding queue and total
+request count remain bounded.
+
+Up to four binary GET responses can progress across foreground turns, beside
+two ordinary asset lanes and the main document. Each binary lane has a bounded
+512 KiB buffer. XHR progress uses a validated Content-Length when present;
+chunked responses keep an unknown total. Rendering and input continue while
+these transfers wait for bytes. Aborted transfers release their lane.
+This enables download measurements on Fast.com; upload tests still require
+additional POST support. Live-site completion is recorded separately in the
+test image's performance notes.
+
+The UI uses the same 12-second quiet renderer-turn allowance as the kernel,
+so a permitted long script is not killed prematurely by a shorter UI timeout.
+JavaScript stays enabled. Compilation, script execution and software rendering
+can still make large sites slow; this is not a 60 FPS guarantee.
+
+## Browser test artifacts
+
+Run `python3 tools/browser_artifacts.py` to preview disposable artifacts.
+Add `--prune` to remove only Git-ignored numbered test images outside the
+two newest builds and pinned build 013, their matching launchers, and PPM
+captures older than an hour that have a PNG copy. Source files and PNG
+diagnostics are retained. `--keep-images N` keeps additional images.
 
 ## Using the browser
 
-Launch Browser from Start or use the command above. For HTTPS the system
-needs working networking, hardware entropy and [confirmed UTC](SECURE_PLATFORM.md).
-A bare hostname defaults to HTTPS. Click a reader link to follow it.
-
-Open **Browser lab** or enter `about:lab` to try a local document without
-a network connection. The calculated sum, last paragraph and tab title
-come from JavaScript. Click **Add another number** to update the total
-from 50 to 84. The color changes again after a timer fires. For small local experiments the address field also
-accepts literal HTML after `data:text/html,` (2048 bytes total, no percent
-decoding). Only use code you trust. Page links can only navigate to HTTPS.
-
-On HTTPS pages, scripts start disabled. **Run inline JS** reprocesses the
-current tab's cached HTML once in a fresh content process. It sends no new
-request and grants no permission for later pages. This action is available
-for explicit HTML with eligible inline scripts and no detected Content
-Security Policy header or meta directive. The reader skips those pages'
-scripts entirely because it has no CSP evaluator. Reloading or navigating
-discards the previous script state.
+Launch Browser from Start or run `run /bin/browser.wiz`. The shell command
+`open https://example.org/` passes an address to Browser using OPEN_WITH.
+Review it and press Enter to connect. Other apps can pass HTTPS links up
+to 254 bytes through the same interface. Use a working
+Ethernet or Wi-Fi connection, hardware entropy and [confirmed UTC](SECURE_PLATFORM.md).
+After switching interfaces reload the page. A bare host uses HTTPS.
+Same-origin HTTP redirects with an explicit zero Content-Length can reuse
+their verified HTTP/1.1 connection. Redirect bodies that were not consumed
+require a new connection. Each redirected address still passes URL checks.
+An explicit query such as `?linux` sends the search to Google. For the
+first results document the browser can follow one script-requested HTTPS
+GET to www.google.com/search on port 443 with the same query. A
+temporary cookie is optional. If supplied it must pass validation.
+The continuation and HTTP 429 pages cannot take another automatic hop. The
+browser rejects duplicate query keys and changes of query or origin.
+Google can still request verification or return HTTP 429. Browser displays
+HTML rate-limit responses with a warning and does not retry them.
+When a response includes a numeric Retry-After header, the warning shows
+the requested delay in seconds. Browser flags common reCAPTCHA markup on
+HTTP 429 pages and on Google's verification route. In a live USB snapshot
+test under QEMU, Google's checkbox stayed visible for 79 seconds after
+it appeared. In a later QEMU run, build 018 displayed a checkbox and
+then lost the page worker to a frame timeout. Build 020 kept the worker
+alive but received HTTP 400 for a child document after two successful
+frame loads. The control was blank before input. Ctrl+I records hosts
+and status codes, so this trace cannot establish why the server rejected
+the request. In a live QEMU check on build 022 all three frame
+requests returned HTTP 200. The last frame displayed a reCAPTCHA
+unsupported-browser notice. This does not establish why an earlier
+request returned HTTP 400. A build 029 live check again showed the
+unsupported-browser frame and a top-level solveSimpleChallenge
+ReferenceError. The earlier access-control console error did not recur.
+A same-origin data response was refused for its content type. The
+request list records hosts and categories, so it does not identify that
+endpoint. The local fixture deliberately throws a missing-callback
+ReferenceError on load and still completes both widget submissions.
+Challenge completion and the return to
+results remain unverified. See [Google's browser requirements](https://support.google.com/recaptcha/answer/6223828?hl=en). Widgets that require nested frames or credentialed requests
+can still fail. The local `--rate-limit` test checks addressed messages,
+cookie isolation, visibility after a timeout and the widget's CDN
+dependencies under require-corp, including refusal of a no-CORS script
+without explicit resource permission. It also checks a Save button in the
+frame. A request before input must be blocked. One click must send the
+5,008-byte JSON body once without cookies and paint the success colour.
+A second click requests a MessageChannel from the parent. The child
+must receive the transferred port and exchange messages in both directions
+before sending XMLHttpRequest with withCredentials enabled.
+Use public pages without credentials.
+Password entry, file uploads and service workers are unsupported.
+Initial HTML video/audio support covers H.264/AAC MP4, AAC M4A, MP3 and PCM16
+WAV with basic controls. Files download before decoding; streaming-media
+protocols and Web Audio remain unsupported. See [Browser media](BROWSER_MEDIA.md)
+for limits and QEMU verification, and [main integration](BROWSER_MAIN_INTEGRATION.md)
+for the proposed move into the main OS image.
 
 | Control | Action |
 | --- | --- |
@@ -79,29 +141,47 @@ discards the previous script state.
 | Ctrl+click or Ctrl+Enter on a link | Open in a new tab |
 | Toolbar arrows or Alt+Left and Alt+Right | Go back or forward |
 | Backspace outside the field | Go back |
-| Ctrl+J | Run eligible inline scripts once on the current HTTPS response |
+| Ctrl+D, Ctrl+B | Toggle a bookmark, open bookmarks for this window |
+| Ctrl+H | Open the current tab history |
+| Ctrl+I | Show the last 32 requests and input events across tabs. The list follows new entries at the top and pauses when scrolled. Frame identifies embedded HTML. Drop gives the reason no body reached WebKit |
+| Ctrl+Shift+K | Toggle restricted loading and reload. This disables scripts, form submissions and data requests. |
+| Ctrl+Shift+C | Toggle UI and page worker CPU plus load timings for successful HTML navigations |
+| Ctrl+Shift+F | Show per-stage page timings and changed frame rate |
+| Ctrl+Shift+L | Review a pending same-origin GET in the address bar. Enter opens it and Escape cancels editing. |
+| Ctrl+Shift+P | Unlock a profile in a fresh window or save an unlocked profile |
+| Ctrl+Shift+S | Replace the saved list with the current tab addresses in the unlocked profile |
+| Ctrl+Shift+T | Show saved addresses and choose one to reopen in the current tab |
 | Ctrl+R, Esc | Reload or stop loading |
 | Wheel, arrow keys, Space, Home and End | Scroll the page |
 
-Each of five tabs keeps a parsed document and up to 16 navigation entries
-in memory. Back and Forward fetch again. One request can be active across
-the tabs. Starting another cancels the previous request. The reader accepts
-200 HTML, plain text and standalone PNG, JPEG and static WebP responses with identity or gzip
-encoding. Both transferred and decompressed bodies are capped at 512 KiB.
-Each image decoder permits up to 1,048,576 pixels and 4096 per dimension.
-The reader limits displayed text to 192 KiB, link storage to 96 KiB,
-runs to 4096 and layout fragments to 8192. Page text uses UTF-8 and
-the bundled Selawik face. Missing glyphs use the font's replacement
-glyph. Browser controls and tab captions still use the ASCII system atlas.
-Text areas, password entry, external scripts, modules,
-external styles, embedded media, inline images beyond alt text, in-page anchors and
-form submission are outside this version. Use public documents for testing.
-The content child has restricted syscalls. The UI and renderer are ordinary
-applications. Account sign-in is unsupported.
+CPU figures use the same scheduled cycles and elapsed cycles as Task
+Manager. The optional display updates once per second. At widths of 800
+pixels or more, JS on or JS off reports the worker's script setting.
+Individual scripts can still be denied by the page's content policy. At widths of 700
+pixels or more, Desktop GPU or Desktop CPU indicates the OS compositor
+reported by GPU_INFO. This does not measure GPU use by the page.
+A sample alone repaints the counters and publishes the bottom 26 rows.
+The compositor can reuse the rest of the previous snapshot once both
+buffers are current. Resize and stale revisions force a full copy.
+Idle foreground ticks still service timers and check link geometry. When
+metadata is unchanged and WebKit has no scheduled drawing, the worker
+can skip up to five consecutive Cairo paints. Input and pending resources
+bypass this optimization. The next paint verifies the viewport again.
+The foreground page waits up to 1.5 seconds between ticks after eight
+identical frames. Queued resources, input, scrolling and resizing bypass
+this delay. Quiet pages may deliver timers late. Pages sums live
+workers across this window's tabs. A new PID needs two samples. A worker
+that exits between snapshots may be missed. These are guest process
+percentages, separate from host QEMU usage. The public site test with
+`--cpu` saves a baseline and ten-second screenshots during settling.
+
+Each window supports five tabs and 16 history entries per tab. HTML and
+escaped plain text use WebKit. Standalone images use native decoders.
+The old reader and QuickJS remain only in compatibility tests.
 
 ## Runtime and mappings
 
-Browser 0.12 requires package ABI 44. The JSC child requires IPC_RESTRICT_PAGE and the QuickJS child requires IPC_RESTRICT_SELF. Applications using IPC messages
+Browser 0.13 requires ABI 44 and IPC_RESTRICT_WEBCORE for the bundled worker. Applications using IPC messages
 should declare ABI 43 and those using surface handoff need ABI 44. The private mapping syscall reserves
 a 32 MiB range per address space at 1 TiB, separate from ELF data, stacks,
 the existing allocation arena and borrowed GUI surfaces. Mapping sizes
@@ -173,7 +253,7 @@ tokens 3 through 15 for context wakeups. Native sockets start at 16.
 | [libsoup](../third_party/libsoup/WYZAR.md) | Asynchronous SoupSession and SoupMessage for HTTPS GET, HTTP/1.x request headers and response validation. |
 | [SQLite](../third_party/sqlite/WYZAR.md) | Single-threaded, memory-only VFS exercised in the probe. Disk paths, dynamic extensions and WAL are disabled. Browser history is still tab-local. |
 | [GLib](../third_party/glib/WYZAR.md) | Selected core APIs for strings, Unicode, collections, threads, queues, timers and main contexts. The session advances requests on the default main context. |
-| [GObject and GIO](../third_party/glib/WYZAR.md) | GSocket, TCP connections, pollable streams, listeners, datagrams, object lifetime, signals, list models and cancellation. The reader writes HTTPS bodies through a fixed-capacity GMemoryOutputStream. |
+| [GObject and GIO](../third_party/glib/WYZAR.md) | GSocket, TCP connections, pollable streams, listeners, datagrams, object lifetime, signals, list models and cancellation. The browser writes HTTPS bodies through a fixed-capacity GMemoryOutputStream. |
 | [Software graphics and keyboard input](BROWSER_GRAPHICS.md) | Cairo image surfaces, Pixman blits, a small libepoxy dispatch table over PortableGL and libxkbcommon keysym conversion. |
 | [libwpe](../third_party/libwpe/WYZAR.md) | Software view backend for window events and frame notifications. |
 | [libffi](../third_party/libffi/WYZAR.md) | Static x86-64 call marshalling for GObject. No executable allocation. |
@@ -204,7 +284,7 @@ DNS and arbitrary record queries are unavailable.
 GSocketConnection owns the descriptor. The static GTlsBackend creates
 GTlsClientConnection streams over the pollable TCP streams. The client
 uses mbedTLS with the bundled CA roots, hostname checks and confirmed UTC.
-The reader advances the nonblocking handshake from its event loop.
+The browser advances the nonblocking handshake from its event loop.
 The backend also implements GTask handshake completion. Client certificates,
 custom trust databases and TLS servers are outside the port.
 Download polls the descriptor and handles redirects. libsoup builds the
@@ -213,7 +293,11 @@ or redirect is accepted, the existing strict parser and libsoup must agree
 on status, framing and any declared length. The separate download tool
 continues to use its native transport. There is no proxy or HTTP/2 support.
 
-The adapter keeps a single idle TLS connection for up to 15 seconds.
+Each asset lane can retain one verified TLS connection for up to 15
+seconds across successive paint batches of the same WebCore worker.
+The browser releases both on navigation and checks the worker identity
+and public-address policy before reuse. Ctrl+I marks reused requests
+with TLS.
 A complete HTTP/1.1 200 response with explicit length or chunked framing
 can return the connection to the pool. A change of host or port, an
 upgrade, a close directive, pending data, a clock change or a socket event
@@ -221,14 +305,20 @@ prevents reuse. The browser can retry a stale connection before any request
 bytes have been sent. There is no pipelining.
 
 The browser shares a 32-entry in-memory cookie jar across tabs. Cookies
-match the exact HTTPS host and port and the request path. The reader
-handles Max-Age, Expires in IMF-fixdate format and deletion. It rejects
-Domain, Partitioned and SameSite=Strict cookies. The outgoing cookie value
-is limited to 767 bytes. Closing the browser clears the jar. This subset
-only supports top-level GETs. The script context has no access to cookies,
-sockets, storage or subresource loading.
+match the exact HTTPS host and port and the request path. The jar
+handles Max-Age, Expires in IMF-fixdate or DD-Mon-YYYY format and
+deletion. A matching Domain attribute is narrowed to the issuing host.
+The jar rejects Domain on __Host- cookies, single-label or mismatched
+domains, Partitioned and SameSite=Strict cookies. Each pair is limited
+to 767 bytes. Closing the browser clears the jar. Scripts cannot read
+the server cookie jar. The first Google Search document can read back
+its own temporary assignment of up to 1535 ASCII bytes. The UI checks
+the destination and stages one pair only for the exact continuation
+request. It never persists the pair or includes it on asset requests.
 
-## Process messaging
+## Legacy reader messaging and graphics tests
+
+This section describes the compatibility fixtures only.
 
 The [native IPC interface](../APIDocs/Syscalls.md) launches a child with
 two independent queues. Each direction can hold two messages of up to
@@ -325,15 +415,6 @@ fails the page falls back to the system atlas. A private 8 MiB heap supplies
 the parser, font and decoder workspaces. Decoded pixels use separate mappings.
 
 The long-term target is [WPE WebKit](https://wpewebkit.org/about/architecture.html).
-Browser 0.12 builds WPE WebKit 2.54.5 source units in the reader library
-and two more for WebKit IPC. The reader uses WebCore HTML and CSS
-tokenization, attribute and name caches, SpaceSplitString class matching,
-BoxGeometry, LayoutRect, in-flow and inline formatting constraints, and WTF URL parsing.
-Wyzar still supplies the document tree, cascade, wrapping, bindings and
-content process. The separate WebCore test below builds upstream DOM and
-style sources, WebPage and generated IPC receivers. The packaged browser
-still uses the reader.
-
 ### Upstream WebCore and WebKit guest tests
 
 Build the source JSC archives first using the instructions below. Keep the
@@ -462,7 +543,7 @@ The stripped test executable exceeds the normal 32 MiB app limit. The
 disposable ISO omits the ramdisk shell and supplies the trusted test as
 Limine's initial ELF module. The kernel and installed Browser stay unchanged.
 The document allocator uses size-based free lists and grows in 256 KiB
-increments. The interactive test kernel permits a 256 MiB heap per WebCore
+increments. The interactive browser permits a 256 MiB heap per WebCore
 worker. The offline guest still has the ordinary 192 MiB kernel arena.
 Each tab owns its worker. The browser closes the old worker's channel
 before starting a replacement and keeps its last pixels until the next
@@ -492,11 +573,25 @@ behaviors.
   without credentials. A repeating timer changes the visible background
   twice while the mouse and keyboard remain idle. The second update uses
   requestAnimationFrame.
+* A second listener also hosts a child frame. The test checks anonymous
+  HTML requests, isolation from the parent DOM, nonce enforcement,
+  animation callbacks, two-way postMessage, a held mouse press, release,
+  click and typing. Two other
+  documents refuse embedding. To run just this fixture, use
+  `python3 tests/qemu_browser_webcore.py "$WEBCORE_BUILD" --frames`.
 * An anonymous fetch reads JSON with wildcard CORS permission. The same
   content without permission must reject the promise. Clicking a button
-  then fetches plain text from the second listener and changes the page
-  color. The local test requires native surface transfer for frames up
-  to 1,048,576 pixels.
+  then reads text through Fetch and XMLHttpRequest. Both requests must
+  omit cookies and send the document origin. The page changes color only
+  after the second response.
+* An external module imports a 520 KiB dependency. A CSS animation must
+  finish and dispatch its completion event before a click schedules a
+  dynamic import from a timer while CSP blocks an inline script.
+* The local test requires native surface and frame metadata transfers.
+  WebCore paints directly into transferable BGRA pages when available.
+  The kernel accepts up to 1,474,560 pixels from WebCore workers.
+* The gzip fixtures exercise a document spanning two compressed members
+  and a damaged response that requires one uncompressed GET retry.
 * A test-only child faults while loading a second tab. The test checks
   the exception log, the browser error, the surviving tab and a subsequent
   navigation. Public ISO builds omit the fault fixture.
@@ -513,13 +608,42 @@ store screenshots under `.storage-test/browser/webcore-*.png`.
 After building the public test package, run
 `python3 tests/qemu_browser_sites.py "$WEBCORE_BUILD"` to capture a live
 Google query, Wikipedia article and GitHub homepage in fresh guests.
-Optional site names are `google`, `wikipedia` and `github`. Review these
+With `--cpu`, the test reports the first capture with sufficient document
+text as an upper bound on time to visible content. This includes host
+screenshot time and does not imply the page has finished loading.
+The default sites are `google`, `wikipedia` and `github`.
+The reddit and fast cases visit www.reddit.com and fast.com. The fast.com
+capture limits its settled sampling interval to 15 seconds and omits
+scroll testing because it starts a bandwidth test automatically. Network
+throughput in QEMU reflects both the emulated machine and this port.
+Local --binary-stream --auto-form checks cover data progress, abort,
+CORS rejection, Blob size and slices, object URL reads and form navigation. Use `google-home`
+to check the landing page separately, `google-form` to enter a search on
+that page, or `github-repo` to load the Linux repository. Review these
 screenshots manually. A redirect page is not a successful search.
+The test checks for worker exits, error status text and a visible change
+after Page Down. Google query tests also require a populated results area.
+A worker interrupted after the parent closed its channel is logged separately.
+A short page can fail that check. With `--exercise` it also drags the
+window edge, sends Page Down and Home, then opens and closes a tab.
+Use `--settle-seconds 200` for GitHub on slow emulators. Scroll past the
+opening product video area before judging whether content loaded. The
+video can leave a large blank region above otherwise usable content.
+With
+`github-repo --compare-scripts`, the guest samples ordinary loading, then
+toggles restricted loading and samples the reload every ten seconds.
+The second run can reuse connections and site data. Restrictions also
+change which resources are fetched. Compare the captures as observations
+of the two modes. They cannot isolate JavaScript execution time. Inspect the
+captures for missing content even when the worker survives.
 
-The disposable ISOs use 1536 MiB of guest RAM. Only their test kernel
-permits an 80 MiB ELF at `/share/system/webcore-page.elf`. The regular
-kernel retains its 32 MiB limit. The USB image and installed browser
-keep their existing reader.
+The normal and diagnostic kernels allow an 80 MiB executable only at
+`/share/system/webcore-page.elf`. Other executables retain the 32 MiB cap.
+Only the diagnostic kernel logs worker exits. Use the unstripped `page.elf`
+from the exact build that produced the capture. For JSC exhaustion the
+top byte is the resource code (30 for structure IDs, 31 for memory), the
+next 16 bits are committed heap MiB and the low 40 bits identify the call
+site. Resolve the site with `addr2line -Cf -e "$WEBCORE_BUILD/page.elf" ADDRESS`.
 
 The WebCore worker embeds DejaVu Sans and Droid Sans Fallback alongside
 Selawik. WebCore selects a fallback per character cluster. FreeType and
@@ -528,19 +652,169 @@ HarfBuzz use the same font for shaping and drawing. See
 
 #### Process and network boundaries
 
-Each HTML navigation starts a restricted page process. The worker calls
-WebKit::InitializeWebKit2() before constructing its WebCore page. WebCore's
+Each HTML navigation starts a restricted page process. The kernel keeps
+one copy of the worker executable for its launching task (about 65 MiB
+in this build). It checks file identity, revision and size before using
+the copy, discards stale data, and releases the copy when the task is
+reaped. Each launch maps fresh private pages. Loader checkpoints yield
+after two elapsed ticks instead of sleeping after each 64 KiB read.
+
+With Ctrl+Shift+C enabled, HTTPS measures time from navigation through
+document download and decoding. For streamed HTML it ends at the first
+decoded bytes that can start the worker, while the rest continues loading.
+Worker covers retiring the prior worker
+and starting the new process. Render ends when the UI receives the first
+surface. These numbers exclude later asset loads and display scanout.
+Warnings take precedence over the timings.
+
+Ctrl+Shift+F shows the latest and peak durations for a foreground turn,
+work before painting, layout and observers, network work during painting,
+link geometry, raster painting and frame comparison. Counts describe
+published changes, not display refresh or scanout. Sampling is enabled
+with the CPU counter and uses elapsed time rather than scheduled CPU time.
+A quiet page may publish no new frames. The panel also reports the share
+of the viewport rasterized and the count of cached scroll copies; these
+help distinguish expensive painting from layout or network delays.
+
+Navigation keeps the preceding surface visible with a toolbar progress
+indicator. Ordinary HTTP 200 HTML GETs can start WebCore after TLS and
+response-header validation while the body is still downloading. The parent
+decodes identity or gzip data incrementally into a bounded 4 MiB buffer.
+Checked document messages deliver up to 32 KiB, which WebCore parses in
+16 KiB slices. The first body and its input can work before HTTP EOF.
+The loader finishes only after HTTP framing and every gzip member's
+checksum and length validate. Errors stop the worker and retain an
+incomplete-download notice; a partial response never becomes a successful
+document completion. POST responses, HTTP error documents and non-HTML
+formats keep their complete-response path.
+
+A quiet page waiting only for more document bytes can return unchanged
+without scanning the viewport. Its polling backs off to 100 ms; new bytes
+or EOF wake it immediately. Stylesheets retain bounded network slices and
+normal WebCore render-blocking behavior. One document connection and up to
+two resource connections can coexist, with the same certificate and
+hostname checks. Set-Cookie is processed once when headers are accepted.
+
+Images wait until the first visible frame. The parent keeps at most two
+image or stylesheet requests in flight and gives the renderer a pending reply after a
+short network slice. WebCore retains the loader and retries the same
+request on a later turn. Downloads continue between frames, so a slow
+image does not hold scrolling or input until its complete response arrives.
+Page changes release these downloads. Idle authenticated connections stay
+with the current worker between resource batches. The navigation connection
+can serve same-origin resources and return to the next same-origin
+navigation; new request headers and the usual origin, clock and expiry
+checks still apply. Other idle streams are released on worker changes.
+Native lazy-image intersection
+observers defer offscreen images. Anonymous image redirects are bounded
+to three hops and recheck CSP, HTTPS ports and public destination addresses.
+JPEG and WebP feed the native decoder directly without PNG transcoding.
+
+The worker calls WebKit::InitializeWebKit2() before constructing its WebCore page. WebCore's
 DocumentWriter builds the document. The guest loader queues WebCore
 SubresourceLoader objects and delivers responses through their normal
 completion callbacks. JavaScriptCore runs scripts inside that worker.
-The main frame keeps its sandboxed opaque origin. WebCore receives the
+The worker allows up to eight child navigation approvals per page.
+Only direct child frames can fetch HTTPS documents. Requests use an
+anonymous GET and accept HTML with status 200 or 400. Error documents
+retain their HTTP status and pass the same embedding and policy checks.
+On a 429 page, if WebCore supplied a same-origin referrer for a same-origin
+child, the broker sends only the HTTPS origin and trailing slash. It omits
+the path, query and cookies. No referrer is added when WebCore withheld it.
+The broker checks
+frame-src, then child-src and default-src when a parent policy applies.
+It conservatively refuses responses with X-Frame-Options or frame-ancestors.
+Duplicate or unknown embedder policies block the frame. WebCore receives
+the accepted child's CSP. For require-corp and credentialless, the worker
+applies require-corp and requires explicit cross-origin resource permission
+for no-CORS subresources even when a frame has a named origin. A
+restrictive Cross-Origin-Resource-Policy on the frame itself still blocks
+embedding. Ctrl+I shows broker refusals even if HTTP status was 200.
+
+A direct HTTPS frame served from the top document's URL origin can load
+scripts and stylesheets from a public HTTPS CDN. These requests require
+wildcard CORS permission or, for no-CORS requests under require-corp,
+an explicit Cross-Origin-Resource-Policy of cross-origin. Other child
+asset requests stay on the child's URL origin.
+Child frames can receive clicks and text input but cannot submit forms
+through the browser's top-level submission handler.
+
+Frames of a page run in one guest worker. MessageChannel uses WebCore's
+local port registry, so transferring a MessagePort between those frames
+does not wait for an external WebKit NetworkProcess. WebCore still checks
+the target origin for window.postMessage.
+
+Script-enabled HTTPS documents use WebCore's normal origin checks.
+CORS requests carry the originating document's serialized origin. The
+broker accepts a wildcard response or an exact matching allowed origin.
+Mismatches and duplicate permission headers are refused. Site-imposed
+CSP and iframe sandbox restrictions still apply. Frames with the same
+scheme, host and port can access one another unless the site imposes
+further restrictions. A 429 worker receives no profile or tab storage,
+and its writes never return to those stores. Its top document and direct
+HTTPS children with the same nonopaque origin can share temporary local
+and session storage. Their DOM cookie reads are empty and writes are
+ignored. Other sandbox flags and the site's policies still apply.
+
+Within ten seconds of a click, release or Enter, an active 429 document or a
+same-origin frame may send one anonymous HTTPS data POST to the top
+origin on public port 443. The broker accepts up to 64 KiB of in-memory
+JSON, form-encoded, plain text or binary data. It creates the headers,
+omits cookies and rejects redirects. The response must be JSON, text
+or binary and fit within 512 KiB. Same-origin XMLHttpRequest can set
+withCredentials, but the isolated worker has no cookies and the broker
+never imports profile credentials. Ctrl+I shows frame presses, releases,
+POST requests and early loader refusals. A DOM click confirms that a
+trusted click reached a child window. The site's handler may still fail.
+Passive listeners also report script or resource errors, unhandled promise
+rejections, content policy violations and message decoding errors. These
+event rows retain only a category and the top-level host. The observer
+starts on a foreground tick and can miss errors during initial loading.
+Early refusals show the document host to avoid logging rejected URLs.
+The local QEMU rate-limit fixture tests this path with a Save button.
+Ordinary data GETs from a nonopaque document to its own origin accept
+XHR withCredentials and fetch credential modes. The worker sends no
+profile cookies and needs no cross-origin permission for that same-origin
+response. JSON and text responses are bounded to 512 KiB.
+`--redirect-chain` checks two zero-body HTTPS redirects use one
+connection. Add `--slow-click --late-asset` for delayed input and resource
+failure cases. A same-origin data read precedes each widget submission.
+Use `--rate-limit --stalled-asset` with `tests/qemu_browser_webcore.py`
+to include a stalled stylesheet. A subresource with no progress for
+12 seconds fails individually so WebCore can notify the page before
+the 20-second loading turn expires. A resource started from an idle
+frame gets that same loading allowance from the beginning of its fetch,
+subject to the absolute frame deadline. Top-level downloads keep their own
+timeout.
+
+Use `--rate-limit --late-asset --slow-click` to exercise a delayed
+stylesheet request and a click that queues a three-second task. On a
+429 page the worker paints after dispatching mouse input before it
+services queued tasks. A synchronous event handler still has to return
+before WebCore can paint its changes.
+
+Ctrl+Shift+J opens the JavaScript console. Esc closes it and Ctrl+K
+clears the window history while the panel is open. It keeps 48 messages
+across tabs in memory, newest first. WebCore supplies the first console
+argument or exception message, main or child frame, and source host,
+line and column when known. Messages are clipped to 175 ASCII characters.
+Query strings and fragments are suppressed on a best-effort basis. Treat the contents as
+private and untrusted. Scripts can print arbitrary text. The page worker
+queues up to eight messages between paints and 96 per worker. A stalled
+worker may never flush its last messages.
+
+WebCore receives the
 document's Content Security Policy with the main response. For documents
 with a policy, the parent also restricts asset requests to explicit self
-and exact HTTPS hosts. Styles and images follow style-src-elem, style-src,
+and exact HTTPS hosts. Script and frame sources also support literal
+HTTPS paths on port 443. A trailing slash matches a directory prefix.
+Escaped paths and dot segments are rejected for these matches. Styles and images follow style-src-elem, style-src,
 img-src and default-src in fallback order. Anonymous script requests need
 an explicit script-src-elem or script-src match, JavaScript MIME type and
-a wildcard CORS response. Classic no-CORS scripts, data requests, forms
-and storage remain disabled on this path. Combined, repeated, oversized
+a matching or wildcard CORS response. Classic no-CORS scripts, data requests, forms
+and profile or tab storage remain disabled on this path. Scripts allowed
+by the policy get temporary localStorage and sessionStorage within the
+worker. These start empty and disappear with the document. Combined, repeated, oversized
 and non-ASCII policies disable scripting and external assets. Local GLib
 resources are denied.
 
@@ -548,20 +822,50 @@ Browser owns HTTPS, history and the cookie jar. It compares each asset
 with the final document origin. Cross-origin embeds require HTTPS port
 443 and a public IPv4 destination checked after resolution. WebCore
 accepts no-CORS image, stylesheet and classic script loads. For CORS
-requests the opaque page origin is sent as `null`. Data requests use
+requests the anonymous broker sends Origin `null`. Data requests use
 GET and require application/json or text/plain with a single wildcard
 Access-Control-Allow-Origin header. The browser supplies its own headers.
 Preflight, credentialed requests and arbitrary methods are unsupported. Asset
 requests omit cookies, ignore Set-Cookie, reject redirects and require a
-matching media type. Each document can request up to 160 assets.
-Queued stylesheets take precedence over module preloads. Once the heap
+matching media type. If an otherwise eligible script response carries a
+single supported CSP header, the broker forwards it with the script to
+WebCore. The embedding page keeps its own policy. The broker rejects
+ambiguous policies and counts the forwarded header against the script
+size limit. Each document can request up to 160 assets.
+The guest skips speculative preload, modulepreload and prefetch hints
+to leave the bounded request queue available for actual dependencies.
+JavaScript remains enabled subject to site policy. Module tags, static
+imports and dynamic imports fetch on demand. Queued stylesheets take
+precedence over script requests. Once the heap
 has committed 192 MiB of the 256 MiB allowance the worker declines
 additional script resources to leave space for rendering.
-Two adjacent image requests can share a turn using independent TLS
-connections. The broker advances both cooperatively and delivers the
-results in document order. Other requests remain serial.
+Adjacent images, stylesheets or scripts of the same request type can use
+two independent TLS connections. The broker advances both cooperatively
+and delivers the results in document order. Data requests remain serial.
+The first paint shares the initial four-resource budget with navigation.
+An embedded document waits until the parent publishes its first frame.
+The next foreground update resumes the queue.
+The browser parses its bundled roots once per process. Verification of
+the server certificate and hostname still runs on each new connection.
 Completed asset requests can extend the initial 45-second timeout up to
-120 seconds overall. After an interactive page with a policy loses its worker during repaint,
+120 seconds overall. When the network queue empties on an HTTP 429
+page, the UI gives the next foreground turn the kernel's 12-second
+WebCore allowance. Other quiet pages keep the seven-second UI timeout.
+The kernel limit remains in effect for every worker.
+
+Before entering the sandbox the page worker samples UTC and monotonic
+time together. The worker advances the sample with monotonic time for
+JavaScript Date.now(). If UTC is unavailable, elapsed time starts at the
+Unix epoch. The TLS broker still requires a valid system clock.
+On HTTP 429 pages the worker checks elapsed time between tasks after
+first paint. After 50 ms it can publish a frame before processing more
+script tasks or fetching additional assets. It finishes any in-flight
+resource pair first. A single long-running script can still time out.
+Run the local fixture with `--rate-limit --slow-frame` to check UTC,
+a visible paint between consecutive 8.5-second and 5-second tasks,
+and two clicks followed by anonymous requests.
+
+After an interactive page with a policy loses its worker before or after first paint,
 the UI can retry the most recently buffered document once with scripts
 disabled. It reuses the HTML, discards pending input and keeps the history
 position. External assets may be fetched again. Starting a navigation
@@ -569,9 +873,28 @@ invalidates the recovery buffer.
 The software view requests images eagerly, paints
 synchronously and passes SVG image responses to WebCore.
 The WebCore browser accepts up to 4 MiB of HTML after decompression.
-Scripts can use up to 4 MiB. Other assets are capped at 512 KiB.
-The worker yields between batches of
-four resources for progressive painting. The parent offers each resource
+The UI reuses its frame buffer for gzip scratch space while fetching.
+It checks each gzip member and retries a failed top-level GET once with
+identity encoding on a new connection. Oversized responses and POSTs
+do not trigger this retry. The first two 512 KiB chunks of HTML can
+travel in shared mappings. Any remaining bytes use datagrams.
+Scripts can use up to 4 MiB and stylesheets up to 1 MiB. Encoded images can use up to 2 MiB; buffered data responses remain capped at 512 KiB. Native JPEG and WebP decoding is bounded to four megapixels and 4096 pixels per dimension.
+Anonymous binary data GETs can stream up to 64 MiB in bounded chunks.
+The broker coalesces around 16 KiB before handing data to WebCore.
+XHR receives incremental progress, and abort closes the download.
+Binary gzip streaming is currently unsupported. Pending asynchronous
+data requests wait until the page has published its first paint.
+Byte-backed Blobs support type, size, slicing and same-origin object URL
+reads through a process-local registry. File-backed blobs and IndexedDB
+temporary-file export remain unavailable. Blob storage is bounded by the
+worker heap budget and a 64 MiB limit per registered byte buffer. The worker normally checks for visual changes
+after four resources.
+A stationary viewport processes up to four resources between paints.
+The elapsed-time budget remains active while preparing the next paint. A scroll
+during a batch lets the worker finish the current pair and paint before
+fetching more resources. Active frames request another update after
+16 ms. Unchanged frames progressively back off to 1.5 seconds.
+The parent offers each resource
 in tagged transfers of at most 512 KiB. The renderer acknowledges each
 nonfinal chunk by tag before the parent offers another. The child takes each mapping once,
 copies it into its decoder buffer and releases it. If an offer fails, the
@@ -591,9 +914,13 @@ requests an event loop turn. RunLoop cycles service timers and newly
 queued loads. The document also services animation frame callbacks. Unchanged frames skip compression and transmission.
 Background tabs pause until selected again. Resize and scroll requests carry
 the current viewport and vertical offset. WebCore lays out the existing
-DOM and paints only the viewport. Non-link clicks are sent as viewport
-coordinates for elementFromPoint and HTMLElement.click(). This provides
-DOM activation without a full pointer event sequence.
+DOM and paints only the viewport. WebCore routes primary mouse presses
+and releases over an iframe through the main view's event handler. Each
+transition uses its own viewport coordinates. A release can arrive while
+the worker is painting the press. The UI retains it for the next update.
+The top document still uses elementFromPoint and HTMLElement.click()
+for non-link activation. Continuous pointer motion inside pages and drag
+gestures are unsupported.
 
 The worker copies changed frames of up to 1,048,576 pixels to a private
 mapping and transfers the pages to its parent through Wyzar IPC. The UI
@@ -611,9 +938,14 @@ Backspace, left and right arrows, Ctrl+A and short ASCII pastes work
 through the foreground worker. The queue holds 64 bytes. Enter in a
 single-line field and submit buttons can navigate to a same-origin
 HTTPS GET or URL-encoded POST. WebCore runs form validation, the submit event and form data
-serialization. The parent independently checks the gesture and origin.
-Forms are disabled on restricted pages and on documents containing
-password or file inputs or HTTP-equivalent metadata. The encoded POST body
+serialization. The parent independently checks the origin.
+Ordinary script-enabled pages can also request same-origin automatic GET
+navigation and URL-encoded POST forms, with up to three consecutive hops.
+POST bodies remain capped at 495 bytes. Restricted policy pages do not
+gain automatic POST permission.
+The manual submission handler rejects restricted pages and documents
+containing password or file inputs or HTTP-equivalent metadata, except
+for Content-Type encoding declarations. The encoded POST body
 is limited to 495 bytes. The broker rejects POST redirects. File upload,
 password entry and input methods remain unsupported.
 
@@ -634,7 +966,10 @@ Ctrl+Shift+K toggles restricted loading for the current origin and reloads
 the page. This blocks scripts, data requests, forms and external assets
 without a matching policy. The profile stores up to 16 origin restrictions
 along with local storage and the unexpired persistent subset of the
-32-cookie jar. Session cookies
+32-cookie jar. The encrypted profile also stores up to 24 bookmarks and
+five explicitly saved tab addresses. Addresses include query strings.
+Saving an empty window clears the tab list. Opening a saved address sends
+a new GET request only after a click. Form bodies and session cookies
 stay in memory. Ctrl+Shift+P saves an unlocked profile. A clean exit also
 attempts to save. The file is `/home/.browser-profile`, authenticated and
 encrypted using PSA AES-GCM with a fresh nonce per write. Remove it after
@@ -654,7 +989,7 @@ main-frame navigation. The controller checks the navigation URL and the
 response URL, status and MIME type. The restricted loader consumes the
 parent's buffered HTML once and delivers it through SubresourceLoader.
 The worker does not issue a second network request. Service workers are disabled. The worker creates one private WebPage
-with a fresh frame identifier and an opaque origin. It uses WebPage's main
+with a fresh frame identifier and the origin policy described above. It uses WebPage's main
 frame, loader and software drawing area. A foreground tick drives the
 run loop and Cairo paint. The browser receives frame metadata and an
 immutable snapshot over the existing kernel channel.
@@ -674,8 +1009,8 @@ change and finish progress messages. The browser paints the estimate from
 each frame below the toolbar. The renderer runs on a 4 MiB stack and uses
 the WebProcess JavaScript VM. The Wyzar browser still owns HTTPS,
 cookies, navigation, history and input. It supplies top-level HTML over the Wyzar
-channel and serves the restricted loader. Worker cookie writes,
-key import and injected bundles are disabled. A standalone WebKit
+channel and serves the restricted loader. Workers cannot write to the
+profile cookie jar, import keys or inject bundles. A standalone WebKit
 UIProcess and NetworkProcess still require integration.
 
 Run `make webkit-service-link-report` separately to retain WebProcessPool,
@@ -684,10 +1019,12 @@ WebSWServerConnection constructors. It also checks page creation,
 network initialization, job scheduling and registration lookup. Each
 entry point has its own list of missing symbols. Network and service worker
 checks link the Soup storage session and cookie jar separately from the
-renderer, which has no cookie access. The command fails while dependencies
+renderer, which has no access to the server cookie jar. The command fails while dependencies
 remain unresolved. Constructor
 linkage alone does not exercise process launch, registration, worker
 execution or fetch interception.
+
+The structure heap reservation for the interpreter is 8 MiB inside the private mapping budget. The browser polls every 750 ms after four unchanged frames and every 1500 ms after eight. Input and queued resources bypass the quiet delay.
 
 The foreground tick is throttled and does not provide display-rate
 animation. General asynchronous applications, arbitrary DOM input,
@@ -753,10 +1090,9 @@ unavailable. Releasing pages via MADV_DONTNEED clears writable private
 memory without reclaiming physical frames.
 
 The sandbox test uses a second disposable ISO. A native test parent launches
-the packaged webcontent child over ordinary IPC. It checks Intl, forces a
+a test-only webcontent child over ordinary IPC. It checks Intl, forces a
 runaway script to hit the kernel deadline, checks a 64 MiB allocation fails,
-then opens Browser Lab in a fresh process. The desktop test also enters a
-looping data URL, checks the recovered text and opens another scripted page.
+then opens Browser Lab in a fresh process. The desktop browser accepts HTTPS only.
 
 ### Runtime build and upstream comparison
 
@@ -798,7 +1134,7 @@ These optional targets keep the development tools separate from the USB image.
   This compares against the host engine, which may differ in version from
   the pinned WPE sources. No host library is packaged for WyzarOS.
 
-### Content process limits
+### Legacy reader test limits
 
 * The document tree allows 8191 nodes, 48 levels during parsing and
   1 MiB for strings. It handles common implied paragraph and list closures

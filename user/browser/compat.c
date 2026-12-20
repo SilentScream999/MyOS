@@ -55,6 +55,16 @@ static unsigned long integer(const char* start,char** end,int base,int sign){
 }
 long strtol(const char* s,char** e,int b){return (long)integer(s,e,b,1);}
 unsigned long strtoul(const char* s,char** e,int b){return integer(s,e,b,0);}
+_Static_assert(sizeof(long)==sizeof(long long),"Native browser integers are 64-bit");
+long long strtoll(const char* s,char** e,int b){return strtol(s,e,b);}
+unsigned long long strtoull(const char* s,char** e,int b){return strtoul(s,e,b);}
+long long llabs(long long n){return (long long)(n<0?0ull-(unsigned long long)n:(unsigned long long)n);}
+int __xpg_strerror_r(int code,char* out,size_t cap){
+    if(!out||!cap)return ERANGE;
+    const char* text=strerror(code);size_t n=strlen(text);
+    if(n>=cap){memcpy(out,text,cap-1);out[cap-1]=0;return ERANGE;}
+    memcpy(out,text,n+1);return 0;
+}
 int atoi(const char* text){return (int)strtol(text,NULL,10);}
 // The browser runtime uses the C locale.
 static unsigned ascii_lower(unsigned ch){return ch>='A'&&ch<='Z'?ch+32:ch;}

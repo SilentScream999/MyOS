@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 from webcore_platform import build_platform
+from optimize_browser_blur import optimize as optimize_blur
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -34,9 +35,17 @@ def unit(key, body, profile='base'):
     target = '../core/' + key
     deps.append(target + '.d')
     objects.append(core / (key + '.o'))
-    rules.extend([f'all: {target}.o', f'{target}.o: {path} dom.pch ../core/{profile}.flags',
+    # The measured software filter hot path favors speed over code size.
+    hot = 'WyzarGaussianBlur.cpp' in body
+    compiler = command.replace('-Os', '-O3') if hot else command
+    prefix = '-include prefix.h' if hot else '-include-pch dom.pch'
+    stamp = core / (key + '.compile')
+    if hot:
+        write(stamp, compiler + ' ' + prefix + '\n')
+    extra = ' ' + str(stamp) if hot else ''
+    rules.extend([f'all: {target}.o', f'{target}.o: {path} dom.pch ../core/{profile}.flags{extra}',
                   '\t@echo Compiling $@',
-                  f'\t@{command} -include-pch dom.pch {flags} -MD -MP -MF {target}.d -c "$<" -o "$@"'])
+                  f'\t@{compiler} {prefix} {flags} -MD -MP -MF {target}.d -c "$<" -o "$@"'])
 
 
 common = shlex.join(['-I' + str(source / 'platform' / name) for name in ('video-codecs', 'image-decoders')])
@@ -132,6 +141,17 @@ for group in sorted((derived / 'unified-sources').glob('UnifiedSource-*.cpp')):
             if not path.is_file() or path in compiled:
                 raise SystemExit(f'Missing or duplicate WebCore input {path}')
             compiled.add(path)
+            if name == 'platform/graphics/filters/software/FEGaussianBlurSoftwareApplier.cpp':
+                original=path
+                path=core/'WyzarGaussianBlur.cpp'
+                write(path,optimize_blur(original.read_text(),root/'user/browser/webcore/BlurAverage.h'))
+            if name == 'platform/graphics/MediaPlayer.cpp':
+                text=path.read_text()
+                marker='    haveMediaEnginesVector() = true;'
+                if text.count(marker)!=1:raise SystemExit('Unexpected media engine registry')
+                text=text.replace('namespace WebCore {', 'namespace WebCore {\nvoid wyzarRegisterMediaEngine(MediaEngineRegistrar);',1)
+                path=core/'WyzarMediaPlayer.cpp'
+                write(path,text.replace(marker,'    wyzarRegisterMediaEngine(addMediaEngine);\n'+marker))
             if name == 'xml/parser/XMLDocumentParserLibxml2.cpp':
                 includes.append('#define LIBXML_PUSH_ENABLED 1\n')
             includes.append(f'#include "{path}"\n')

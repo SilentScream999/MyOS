@@ -3,6 +3,9 @@
 #include "DrawingAreaProxyMessages.h"
 #include "WebPageCreationParameters.h"
 #include <WebCore/GraphicsContextCairo.h>
+#include <WebCore/Region.h>
+
+bool wyzarScrollBacking(const WebCore::IntRect&,const WebCore::IntSize&,const WebCore::IntSize&);
 
 namespace WebKit {
 // The parent consumes a single full-frame, premultiplied ARGB surface.
@@ -12,13 +15,38 @@ public:
     SoftwareDrawingArea(DrawingAreaIdentifier id, WebPage& page)
         : DrawingArea(id, page) { }
 
-    void setNeedsDisplay() final { triggerRenderingUpdate(); }
+    uint64_t rasterWork() const { return uint64_t(scrollCopies)<<32|rasterPercent; }
+    bool needsPaint() const { return scheduled; }
+    void setNeedsDisplay() final { fullDamage=true;triggerRenderingUpdate(); }
     void setNeedsDisplayInRect(const WebCore::IntRect& rect) final
     {
-        if (!rect.isEmpty())
+        auto clipped=rect;
+        if(haveBacking)clipped.intersect(WebCore::IntRect(WebCore::IntPoint{},backingSize));
+        if (!clipped.isEmpty()) {
+            if(!fullDamage){
+                damage.unite(clipped);
+                if(damage.gridSize()>256){fullDamage=true;damage={};}
+            }
             triggerRenderingUpdate();
+        }
     }
-    void scroll(const WebCore::IntRect& rect, const WebCore::IntSize&) final { setNeedsDisplayInRect(rect); }
+    void scroll(const WebCore::IntRect& rect, const WebCore::IntSize& delta) final
+    {
+        if(fullDamage||!haveBacking||!wyzarScrollBacking(rect,delta,backingSize)) {
+            setNeedsDisplay();return;
+        }
+        auto area=intersection(rect,WebCore::IntRect(WebCore::IntPoint{},backingSize));
+        // Invalid pixels copied by the scroll remain invalid. WebCore also
+        // invalidates the old and new positions of fixed and sticky content.
+        auto moved=damage;
+        moved.intersect(area);moved.translate(delta);moved.intersect(area);damage.unite(moved);
+        ++scrollCopies;
+        if(delta.height()>0)setNeedsDisplayInRect({area.x(),area.y(),area.width(),delta.height()});
+        if(delta.height()<0)setNeedsDisplayInRect({area.x(),area.maxY()+delta.height(),area.width(),-delta.height()});
+        if(delta.width()>0)setNeedsDisplayInRect({area.x(),area.y(),delta.width(),area.height()});
+        if(delta.width()<0)setNeedsDisplayInRect({area.maxX()+delta.width(),area.y(),-delta.width(),area.height()});
+        triggerRenderingUpdate();
+    }
     void setRootCompositingLayer(WebCore::Frame&, WebCore::GraphicsLayer* layer) final
     {
         ASSERT(!layer);
@@ -30,11 +58,11 @@ public:
         // surface ahead of its matching metadata and IPC sequence.
         scheduled = true;
     }
-    void updateRenderingWithForcedRepaint() final { triggerRenderingUpdate(); }
+    void updateRenderingWithForcedRepaint() final { setNeedsDisplay(); }
     void updateRenderingWithForcedRepaintAsync(WebPage&, CompletionHandler<void()>&& reply) final
     {
         completions.append(WTF::move(reply));
-        triggerRenderingUpdate();
+        setNeedsDisplay();
     }
 #if PLATFORM(GTK) || PLATFORM(WPE)
     void dispatchAfterEnsuringDrawing(IPC::AsyncReplyID id) final
@@ -63,12 +91,29 @@ public:
         Ref protectedThis { *this };
         Ref page = m_webPage;
         bool updating = std::exchange(scheduled, false);
-        page->drawRect(context, rect);
+        WebCore::Region repaint=fullDamage||!haveBacking||backingSize!=rect.size()?WebCore::Region(rect):WTF::move(damage);
+        repaint.intersect(rect);
+        fullDamage=false;damage={};
+        rasterPercent=unsigned(repaint.totalArea()*100/(uint64_t(rect.width())*rect.height()));
+        // Scheduling a rendering opportunity alone does not invalidate pixels.
+        // Keep disjoint damage disjoint, including fixed headers and scroll strips.
+        for(const auto& part:repaint.rects()){
+            context.save();
+            context.clip(part);
+            context.clearRect(part);
+            page->drawRect(context,part);
+            context.restore();
+        }
+        backingSize=rect.size();haveBacking=true;
         if (updating)
             complete();
     }
 private:
     bool scheduled { false };
+    bool fullDamage { true },haveBacking { false };
+    WebCore::Region damage;
+    unsigned rasterPercent{},scrollCopies{};
+    WebCore::IntSize backingSize;
     Vector<IPC::AsyncReplyID> callbacks;
     Vector<CompletionHandler<void()>> completions;
 };
@@ -88,6 +133,13 @@ bool wyzarResizePage(const WebCore::IntSize& size)
     return true;
 }
 
+bool wyzarNeedsPaint()
+{
+    RefPtr page = WebKit::WebProcess::singleton().webPage(WebCore::PageIdentifier { 1 });
+    return !page || !page->drawingArea()
+        || static_cast<WebKit::SoftwareDrawingArea*>(page->drawingArea())->needsPaint();
+}
+
 bool wyzarPaintPage(WebCore::GraphicsContext& context, const WebCore::IntRect& rect)
 {
     RefPtr page = WebKit::WebProcess::singleton().webPage(WebCore::PageIdentifier { 1 });
@@ -95,4 +147,19 @@ bool wyzarPaintPage(WebCore::GraphicsContext& context, const WebCore::IntRect& r
         return false;
     static_cast<WebKit::SoftwareDrawingArea*>(page->drawingArea())->paint(context, rect);
     return true;
+}
+
+bool wyzarPaintFullPage(WebCore::GraphicsContext& context,const WebCore::IntRect& rect)
+{
+    RefPtr page=WebKit::WebProcess::singleton().webPage(WebCore::PageIdentifier { 1 });
+    if(!page||!page->corePage())return false;
+    page->drawRect(context,rect);
+    return true;
+}
+
+uint64_t wyzarRasterWork()
+{
+    RefPtr page=WebKit::WebProcess::singleton().webPage(WebCore::PageIdentifier { 1 });
+    if(!page||!page->drawingArea())return 0;
+    return static_cast<WebKit::SoftwareDrawingArea*>(page->drawingArea())->rasterWork();
 }

@@ -42,7 +42,7 @@ def make_iso(browser=None, worker=None):
                 with worker.open('rb') as data:
                     dst.addfile(info, data)
             for item in src:
-                if worker and item.name.lstrip('./').startswith(('share/samples/', 'share/doom/')):
+                if worker and item.name.lstrip('./').startswith(('share/samples/', 'share/doom/', 'share/system/webcore-page.elf')):
                     continue
                 if browser and item.name.lstrip('./') == 'bin/browser.wiz':
                     data = browser.read_bytes()

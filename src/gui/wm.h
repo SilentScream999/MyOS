@@ -1579,15 +1579,18 @@ static inline int32_t wm_fps_width() {
     return wm_text_width("888 FPS",wm_clock_scale())+16;
 }
 static bool wm_wifi_present=false,wm_wifi_address_ready=false;
+static bool wm_ethernet_connected=false;
+static bool (*wm_open_ethernet_settings)()=nullptr;
 static NetworkWifiStatus wm_wifi_status{};
 static void (*wm_disconnect_wifi)()=nullptr;
 static void (*wm_enable_wifi)(bool)=nullptr;
 static inline int32_t wm_tray_w() {
-    return wm_clock_width()+wm_fps_width()+g_taskbar_h*((battery::value.detected?2:1)+(wm_wifi_present?1:0));
+    return wm_clock_width()+wm_fps_width()+g_taskbar_h*((battery::value.detected?2:1)+(wm_wifi_present?1:0)+(wm_ethernet_connected?1:0));
 }
 static int wm_volume_tray_x(){return (int)fb->width-6-wm_clock_width()-g_taskbar_h;}
 static int wm_battery_tray_x(){return wm_volume_tray_x()-g_taskbar_h;}
 static int wm_wifi_tray_x(){return wm_volume_tray_x()-g_taskbar_h*(battery::value.detected?2:1);}
+static int wm_ethernet_tray_x(){return wm_wifi_tray_x()-(wm_wifi_present?g_taskbar_h:0);}
 static bool (*wm_open_wifi_settings)()=nullptr;
 static unsigned wm_wifi_strength(){
     if(!wm_wifi_status.selected)return 0;
@@ -1595,14 +1598,14 @@ static unsigned wm_wifi_strength(){
     return signal>=0?0:signal>=-60?3:signal>=-72?2:1;
 }
 static unsigned wm_wifi_phase=0;
-static void wm_draw_wifi_icon(int x,int y,int size,bool connected,int min_y,int max_y){
+static void wm_draw_network_icon(int x,int y,int size,bool wired,int min_y,int max_y){
     const bool off=wm_wifi_status.state==NET_WIFI_SESSION_DISABLED||!wm_wifi_status.available;
-    const WifiTrayIcon icon(off,connected,wm_wifi_strength(),wm_wifi_phase);
+    const WifiTrayIcon icon(off,wm_wifi_status.selected,wm_wifi_strength(),wm_wifi_phase);
     for(int py=0;py<size;++py){
         int yy=y+py;if(yy<min_y||yy>max_y||yy<g_ui_clip_top||yy>=g_ui_clip_bottom||yy<0||yy>=(int)fb->height)continue;
         for(int px=0;px<size;++px){
             int xx=x+px;if(xx<g_ui_clip_left||xx>=g_ui_clip_right||xx<0||xx>=(int)fb->width)continue;
-            unsigned alpha=icon.coverage(px,py,size);
+            unsigned alpha=wired?EthernetTrayIcon{}.coverage(px,py,size):icon.coverage(px,py,size);
             if(!alpha)continue;
             auto* pixel=(uint32_t*)(g_master_backbuffer+(uint64_t)yy*fb->pitch)+xx;
             uint32_t color=0xff000000;
@@ -3450,6 +3453,7 @@ static bool wm_prepare_retained_animation(Window* animation){
             layer.client.pixels=published.pixels;layer.client.width=published.width;
             layer.client.height=published.height;layer.client.pitch=published.width*4;
             layer.client.revision=published.revision;
+            if(!published.video)layer.client.uploadBand=published.uploadBand;
         }
         layer.shadow=win->shadow_enabled&&!win->maximized;
         if(win->premultiplied){
@@ -3638,9 +3642,11 @@ static void wm_draw_taskbar_tray(VisibleRect clip,bool background=true){
         int size=volume_tray_icon_size((int)g_taskbar_h);
         int icon_x=wm_volume_tray_x()+(g_taskbar_h-size)/2;
         wm_draw_volume_icon(icon_x,tray_y+(tray_h-size)/2,size,g_audio_mixer.value.percent,g_audio_mixer.value.muted,min_y,max_y);
-        if(wm_wifi_present){
-            int wifi_size=size+(size+5)/10;
-            wm_draw_wifi_icon(wm_wifi_tray_x()+(g_taskbar_h-wifi_size)/2,tray_y+(tray_h-wifi_size)/2,wifi_size,wm_wifi_status.selected,min_y,max_y);}
+        int net_size=size+(size+5)/10;
+        if(wm_wifi_present)
+            wm_draw_network_icon(wm_wifi_tray_x()+(g_taskbar_h-net_size)/2,tray_y+(tray_h-net_size)/2,net_size,false,min_y,max_y);
+        if(wm_ethernet_connected)
+            wm_draw_network_icon(wm_ethernet_tray_x()+(g_taskbar_h-net_size)/2,tray_y+(tray_h-net_size)/2,net_size,true,min_y,max_y);
         char fps[16];to_str(g_desktop_fps,fps);
         resources::append(fps,sizeof(fps)," FPS");
         int32_t ch = wm_text_height(clock_scale);
@@ -4393,8 +4399,8 @@ retry_scene:
     // stack; nested visibility, GPU waits and timer interrupts need headroom.
     static WinRect rects[MAX_WINDOWS];static Window* frame_windows[MAX_WINDOWS];
     static int frame_order[MAX_WINDOWS];int frame_count;
-    struct Source { uint32_t* pixels;int w,h;uint32_t pitch;bool alpha;uint64_t revision;bool glass; };
-    static Source sources[MAX_WINDOWS];
+    struct Source { uint32_t* pixels;int w,h;uint32_t pitch;bool alpha;uint64_t revision;bool glass;GpuUploadBand band{}; };
+    static Source sources[MAX_WINDOWS]{};
     bool alpha_scene=false;
     {TtyIrqGuard guard;frame_count=g_window_count;
         for(int i=0;i<frame_count;++i){auto* win=g_window_list[i];frame_windows[i]=win;frame_order[i]=g_window_order[i];
@@ -4402,7 +4408,7 @@ retry_scene:
             if(rects[i].visible&&win->premultiplied)alpha_scene=true;
             if(rects[i].visible)gpu_launch_sample(win->id,g_compositor_frame);
             const auto& slot=wm_frame_publication(win);
-            if(slot.pixels && !g_gpu_quarantine_sources)sources[i]={slot.pixels,slot.width,slot.height,(uint32_t)slot.width*4,win->premultiplied,slot.revision,win->backdrop_blur};
+            if(slot.pixels && !g_gpu_quarantine_sources)sources[i]={slot.pixels,slot.width,slot.height,(uint32_t)slot.width*4,win->premultiplied,slot.revision,win->backdrop_blur,slot.video?GpuUploadBand{}:slot.uploadBand};
             sources[i].glass=wm_glass_needs_backdrop(win);}}
     // Each blur samples its whole client. Expand intersecting damage to a
     // fixed point so stacked glass windows always sample freshly painted layers.
@@ -4495,7 +4501,7 @@ retry_scene:
             const auto& source=sources[index];
             gpu_plan.clients[s]={{r.x1,r.y1,r.x2,r.y2},{r.x1,r.y1+(int)g_title_h,r.x2,r.y2},
                 source.pixels,(uint32_t)source.w,(uint32_t)source.h,source.pitch,
-                win&&r.visible,win&&win->is_system&&win->type==WIN_TYPE_RAIN,win&&!win->maximized,source.alpha,source.revision};
+                win&&r.visible,win&&win->is_system&&win->type==WIN_TYPE_RAIN,win&&!win->maximized,source.alpha,source.revision,source.band};
         }
         if(!g_menu_open && !g_clipboard_open && !g_taskbar_popup)
             fullscreen_fast=gpu_rain_damage_plan(&gpu_plan,{(int)min_x,(int)min_y,(int)max_x+1,(int)max_y+1});
@@ -4837,7 +4843,7 @@ retry_scene:
                 GpuSceneClient client{{r.x1,r.y1,r.x2,r.y2},
                     {r.x1,r.y1+(int)g_title_h,r.x2,r.y2},source_surface.pixels,
                     (uint32_t)source_surface.w,(uint32_t)source_surface.h,source_surface.pitch,
-                    true,win->is_system&&win->type==WIN_TYPE_RAIN,!win->maximized,source_surface.alpha,source_surface.revision};
+                    true,win->is_system&&win->type==WIN_TYPE_RAIN,!win->maximized,source_surface.alpha,source_surface.revision,source_surface.band};
                 ordered_plan.scroll=rain_scroll;ordered_plan.rainbow_colors=g_rainbow_wide;
                 unsigned engine=gpu_ordered_scene_plan(&ordered_plan,client,{(int)min_x,(int)min_y,(int)max_x+1,dr2});
                 VisibleRect opaque[MAX_WINDOWS+1];unsigned opaque_count=0;

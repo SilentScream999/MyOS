@@ -208,7 +208,9 @@ int madvise(void* p,size_t n,int op){
 
 // Fixed options for the cooperative interpreter. No inherited environment.
 char* __wrap_getenv(const char* name){
-    if(!strcmp(name,"JSC_structureHeapSizeInKB"))return "2048";
+    // Script-heavy WebKit pages need more Structure blocks than the small
+    // interpreter fixture. Keep the reservation within the 32 MiB VM budget.
+    if(!strcmp(name,"JSC_structureHeapSizeInKB"))return "8192";
     if(!strcmp(name,"JSC_useConcurrentGC"))return "false";
     if(!strcmp(name,"JSC_usePollingTraps"))return "true";
     if(!strcmp(name,"JSC_numberOfGCMarkers"))return "1";

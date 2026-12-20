@@ -39,6 +39,14 @@ Vector<String> FontCache::systemFontFamilies()
     return { "Selawik"_s };
 }
 
+// A regular zero-size face collides with WebCore's empty font-cache
+// key. Keep the CSS description intact and use the smallest FreeType
+// unit for the backing font and the matching cache entry.
+static float backingSize(const FontDescription& desc)
+{
+    return desc.computedSize() > 0 ? desc.computedSize() : 1.f / 64;
+}
+
 // Only Selawik is selectable by name. Fallback faces are private to
 // character cluster selection and do not expose a system font database.
 std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDescription& desc,
@@ -46,7 +54,7 @@ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDe
 {
     if (options.contains(FontLookupOptions::ExactFamilyNameMatch) && !equalLettersIgnoringASCIICase(family, "selawik"_s))
         return nullptr;
-    auto data = makeUnique<FontPlatformData>(desc.computedSize(), isFontWeightBold(desc.weight()),
+    auto data = makeUnique<FontPlatformData>(backingSize(desc), isFontWeightBold(desc.weight()),
         isItalic(desc.fontStyleSlope()), desc.orientation(), desc.widthVariant(), desc.textRenderingMode());
     if (!data->scaledFont())
         return nullptr;
@@ -55,7 +63,7 @@ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDe
 
 Ref<Font> FontCache::lastResortFallbackFont(const FontDescription& desc)
 {
-    return fontForPlatformData(FontPlatformData(desc.computedSize(), isFontWeightBold(desc.weight()),
+    return fontForPlatformData(FontPlatformData(backingSize(desc), isFontWeightBold(desc.weight()),
         isItalic(desc.fontStyleSlope()), desc.orientation(), desc.widthVariant(), desc.textRenderingMode()));
 }
 
@@ -75,7 +83,7 @@ RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription&
             continue;
         // Only the synchronous platform constructor consults this selector.
         wyzar_select_font(family);
-        FontPlatformData data(desc.computedSize(), isFontWeightBold(desc.weight()),
+        FontPlatformData data(backingSize(desc), isFontWeightBold(desc.weight()),
             isItalic(desc.fontStyleSlope()), desc.orientation(), desc.widthVariant(), desc.textRenderingMode());
         wyzar_select_font(0);
         if (!data.scaledFont())

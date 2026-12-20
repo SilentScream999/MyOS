@@ -4,6 +4,8 @@
 
 Settings -> Network now includes Wi-Fi discovery, masked local password entry,
 connect/disconnect and Use Ethernet; the taskbar has Wi-Fi status and controls.
+When the selected wired interface has link, a monitor icon opens Network
+settings. It disappears on link loss or when Wi-Fi takes over.
 The standalone Wi-Fi Setup entry is retired. The dedicated userspace Wi-Fi service handles
 CCMP, rekey and bounded reconnects independently of Settings. The kernel
 selects the shared IPv4/DHCP/DNS/socket services only after authentication.
@@ -464,3 +466,16 @@ Protocol references: [UDP (RFC 768)](https://www.rfc-editor.org/rfc/rfc768),
 [DHCP (RFC 2131)](https://www.rfc-editor.org/rfc/rfc2131),
 [DHCP options (RFC 2132)](https://www.rfc-editor.org/rfc/rfc2132), and
 [DNS encoding (RFC 1035)](https://www.rfc-editor.org/rfc/rfc1035).
+
+## Browser receive-window progress
+
+A successful stream receive wakes the shared network worker. Reading frees
+TCP receive-window space and queues an ACK, even when no new interrupt
+arrives. Without this wakeup an Ethernet peer can wait for the idle
+watchdog before seeing the reopened 16 KiB window. The same socket path
+serves the selected Wi-Fi adapter. Empty or would-block reads do not wake
+the worker. TLS downloads consume ready 16 KiB records in bounded bursts,
+stopping on would-block or an elapsed two-millisecond budget. The UTC
+service caches hardware samples for at most 100 ms while updating elapsed
+time on each call. Changing the time profile immediately invalidates the
+cache. Certificate validation and clock generation checks remain enabled.

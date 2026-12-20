@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Native Explorer GUI and filesystem smoke test on a disposable USB image.
 
-Build with make iso PERSIST_DISK=.storage-test/explorer-seed.img ROOT_MIB=64.
+Build with make iso PERSIST_DISK=.storage-test/explorer-seed.img ROOT_MIB=192.
 """
 from pathlib import Path
 import re

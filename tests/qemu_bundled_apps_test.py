@@ -40,6 +40,11 @@ def main():
                     assert actual==expected,('persistent root missing/stale',target)
         with tarfile.open(ROOT/'initrd.tar') as archive:
             names={member.name.removeprefix('./'):member for member in archive.getmembers()}
+            target='share/system/webcore-page.elf'
+            expected=(ROOT/'build/browser/webcore-page.elf').read_bytes()
+            assert archive.extractfile(names[target]).read()==expected
+            actual=subprocess.check_output(['debugfs','-R','cat /'+target,str(partition)],stderr=subprocess.DEVNULL)
+            assert actual==expected,'persistent WebKit worker missing or stale'
             for package in helper_packages():
                 target='share/system/'+package;expected=(ROOT/'build/packages'/package).read_bytes()
                 assert archive.extractfile(names[target]).read()==expected

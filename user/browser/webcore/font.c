@@ -77,8 +77,12 @@ hb_face_t* wyzar_reference_hb_face(void* ft)
 
 cairo_scaled_font_t* wyzar_scaled_font(double size, int bold, int oblique)
 {
-    if (!(size > 0 && size <= 4096))
+    // CSS font-size:0 still needs a valid face for WebCore font metrics.
+    // Match the minimum cache size when resizing. Use one FreeType 26.6
+    // unit for the backend so its transform stays invertible.
+    if (!(size >= 0 && size <= 4096))
         return NULL;
+    if (size < 1.0 / 64) size = 1.0 / 64;
     cairo_font_face_t* face = faceForWeight(!!bold);
     if (!face)
         return NULL;

@@ -27,12 +27,12 @@ static int number(const char* s,unsigned n){
     }
     return value;
 }
-// IMF-fixdate in UTC. Reject unrecognized dates instead of retaining
+// IMF-fixdate and the legacy DD-Mon-YYYY variant in UTC. Reject unrecognized dates instead of retaining
 // a cookie past a date we could not understand.
 static int expires(const char* s,uint64_t* out){
     static const char* months[]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
     static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};
-    if(strlen(s)!=29||s[3]!=','||s[4]!=' '||s[7]!=' '||s[11]!=' '||s[16]!=' '||
+    if(strlen(s)!=29||s[3]!=','||s[4]!=' '||(s[7]!=' '&&s[7]!='-')||s[11]!=s[7]||s[16]!=' '||
        s[19]!=':'||s[22]!=':'||strcmp(s+25," GMT"))return 0;
     int y=number(s+12,4),d=number(s+5,2),h=number(s+17,2),m=number(s+20,2),sec=number(s+23,2);
     int month=0;
@@ -67,7 +67,7 @@ void cookies_store(const char* host,uint16_t port,const char* target,const char*
     for(unsigned i=1;target[i]&&target[i]!='?';++i)if(target[i]=='/')dir=i;
     if(dir>=sizeof(c.path))return;
     memcpy(c.path,target,dir);
-    int secure=0,root=0,age=0;
+    int secure=0,root=0,age=0,domain=0;
     c.expiry=UINT64_MAX;
     while(attrs){
         char* field=attrs;
@@ -77,7 +77,18 @@ void cookies_store(const char* host,uint16_t port,const char* target,const char*
         if(arg)*arg++=0;
         arg=arg?trim(arg):"";
         field=trim(field);
-        if(!strcasecmp(field,"Domain")||!strcasecmp(field,"Partitioned"))return;
+        if(!strcasecmp(field,"Partitioned"))return;
+        if(!strcasecmp(field,"Domain")){
+            // Validate label boundaries but never widen the jar key. Even
+            // parent-domain cookies go only to the exact issuing origin.
+            if(domain++)return;
+            if(*arg=='.')++arg;
+            size_t n=strlen(arg),length=strlen(host);
+            if(!n||n>length||*arg=='.'||arg[n-1]=='.'||!strchr(arg,'.')||
+               strstr(arg,"..")||strcasecmp(host+length-n,arg)||
+               (length>n&&host[length-n-1]!='.')||
+               (host[length-1]>='0'&&host[length-1]<='9'))return;
+        }
         if(!strcasecmp(field,"Secure"))secure=1;
         if(!strcasecmp(field,"Path")){
             if(*arg!='/'||strlen(arg)>=sizeof(c.path))return;
@@ -99,7 +110,7 @@ void cookies_store(const char* host,uint16_t port,const char* target,const char*
             age=1;c.expiry=negative?0:now+seconds;
         }
     }
-    if(!strncmp(pair,"__Host-",7)&&(!root||!secure))return;
+    if(!strncmp(pair,"__Host-",7)&&(!root||!secure||domain))return;
     if(!strncmp(pair,"__Secure-",9)&&!secure)return;
     Cookie* slot=jar;
     for(unsigned i=0;i<SLOTS;++i){

@@ -22,9 +22,12 @@ static void load(bool persistent){
     clock.apply(found?p:PlatformClockProfile{1,0,0,0},found);loaded=true;
 }
 static PlatformClockInfo snapshot(){
-    RtcTime raw{};bool valid=rtc_read_unadjusted(&raw);
-    PlatformCivil civil{raw.year,raw.month,raw.day,raw.hour,raw.minute,raw.second};
-    return clock.sample(g_tick_count,civil,valid);
+    return clock.snapshot(g_tick_count,[](PlatformCivil& civil){
+        RtcTime raw{};
+        bool valid=rtc_read_unadjusted(&raw);
+        civil={raw.year,raw.month,raw.day,raw.hour,raw.minute,raw.second};
+        return valid;
+    });
 }
 __attribute__((noinline)) static int64_t clock_control(uint64_t action,uint64_t buffer,uint64_t size){
     if(!g_current_task)return -1;

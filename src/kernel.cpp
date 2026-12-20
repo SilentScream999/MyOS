@@ -1624,6 +1624,16 @@ void compositor_thread_main() {
             last_clock_tick = now_refresh;
             if (rtc_poll()) wm_clock_damage();
             {NetworkWifiStatus state{};state.version=1;wifi::public_status(state,&wm_wifi_address_ready);wm_wifi_status=state;wm_wifi_changed();refresh_tray_scan();}
+            bool wired;
+            {
+                IrqSpinGuard guard(ethernet::lock);
+                wired=ethernet::wired_ready&&!ethernet::wireless_selected&&ethernet::link;
+            }
+            if(wired!=wm_ethernet_connected){
+                TtyIrqGuard guard;
+                wm_ethernet_connected=wired;
+                wm_taskbar_damage();
+            }
             static uint64_t battery_revision=0;
             static bool battery_visible=false;
             if(battery_revision!=battery::revision){
@@ -2302,6 +2312,7 @@ extern "C" void kmain(void) {
     trace_nvidia_power("GPU PCI power snapshot: boot");
 #endif
     wm_wifi_present=wifi::found;wm_disconnect_wifi=[](){wifi::disconnect();};
+    wm_open_ethernet_settings=[](){return desktop_queue_launch("/bin/settings.wiz","network");};
     wm_open_wifi_settings=[](){return desktop_queue_launch("/bin/settings.wiz","wifi");};
     wm_enable_wifi=wifi::set_enabled;
     wm_scan_cancel=cancel_tray_scan;

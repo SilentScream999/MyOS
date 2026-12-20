@@ -35,7 +35,9 @@ def helper_packages():
 
 
 def run(*args):
-    subprocess.run([str(a) for a in args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result = subprocess.run([str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        raise RuntimeError(f'{args[0]} failed ({result.returncode}): {result.stderr.decode(errors="replace").strip()}')
 
 
 def check(data):
@@ -110,13 +112,19 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
 
         def put(target, content, default=False):
             source = work / ('asset-' + str(len(lines)))
-            source.write_bytes(content)
+            if isinstance(content, Path):
+                shutil.copyfile(content, source)
+            else:
+                source.write_bytes(content)
             lines.append(f'{"seed" if default else "put"} /{target} {source}')
 
         for program in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf'):
             put('bin/' + program, (root / 'build' / program).read_bytes())
         if (root / 'build/console.elf').exists():
             put('share/system/console.elf', (root / 'build/console.elf').read_bytes())
+        if 'browser.wiz' in bundled_packages():
+            lines.extend(('retire /share/system/webcontent.wiz', 'retire /share/system/webpaint.wiz'))
+            put('share/system/webcore-page.elf', root / 'build/browser/webcore-page.elf')
         put('share/system/mp3_player.elf', (root / 'build/mp3_player.elf').read_bytes())
         put('share/system/fn_diag.elf', (root / 'build/fn_diag.elf').read_bytes())
         put('share/system/fn_special_diag.elf', (root / 'build/fn_special_diag.elf').read_bytes())

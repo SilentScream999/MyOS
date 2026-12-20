@@ -67,6 +67,8 @@ int main()
         auto* raw = static_cast<uint8_t*>(heap.allocate(8192));
         auto* aligned = reinterpret_cast<DocumentHeap::Block*>(raw + prefix);
         DocumentHeap::split(reinterpret_cast<DocumentHeap::Block*>(raw) - 1, aligned, prefix);
+        heap.trim(aligned, 2049);
+        assert(aligned->size == 2064);
         heap.release(raw);
         memset(aligned + 1, 42, 2048);
         heap.release(aligned + 1);

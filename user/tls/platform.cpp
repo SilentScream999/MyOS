@@ -25,7 +25,8 @@ extern "C" int64_t wyzar_tls_time(int64_t* output){
     if(output)*output=seconds;return seconds;
 }
 extern "C" mbedtls_ms_time_t mbedtls_ms_time(){
-    PlatformClockInfo info{};return wyzar_tls_clock(&info)==0?(int64_t)info.monotonic_ms:0;
+    auto milliseconds=native_monotonic_ms();
+    return milliseconds==UINT64_MAX?0:(int64_t)milliseconds;
 }
 extern "C" struct tm* mbedtls_platform_gmtime_r(const mbedtls_time_t* value,struct tm* output){
     if(!value||!output||*value<0)return nullptr;

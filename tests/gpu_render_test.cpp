@@ -618,6 +618,18 @@ static void window_alpha_test() {
 }
 static void immutable_upload_test() {
     GpuUploadCache cache;
+    {
+        uint32_t pixels[8]{};
+        cache.record(pixels,32,9,2);
+        GpuUploadBand band{9,24,8};
+        auto part=cache.range(pixels,32,11,2,band);
+        assert(part.offset==24&&part.length==8);
+        assert(cache.range(pixels,32,11,3,band).length==32);
+        assert(cache.range(pixels,32,0,2,band).length==32);
+        assert(cache.range(pixels,32,11,2,{8,24,8}).length==32);
+        assert(cache.range(pixels,32,11,2,{9,24,UINT64_MAX}).length==32);
+        cache={};
+    }
     uint32_t source=0xff112233,staged=0;
     unsigned uploads=0;
     auto upload=[&](uint64_t revision,uint64_t epoch){

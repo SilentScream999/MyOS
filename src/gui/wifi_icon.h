@@ -39,3 +39,19 @@ struct WifiTrayIcon {
         return alpha;
     }
 };
+
+// Wired link. Four-by-four coverage matches the Wi-Fi icon at every scale.
+struct EthernetTrayIcon {
+    unsigned coverage(int px,int py,int size) const {
+        unsigned alpha=0;
+        for(int j=0;j<4;++j)for(int i=0;i<4;++i){
+            int x=(px*8+i*2+1)*12/size,y=(py*8+j*2+1)*12/size;
+            bool monitor=x>=5&&x<91&&y>=10&&y<66&&
+                (x<13||x>=83||y<18||y>=58);
+            bool cable=(x>=44&&x<52&&y>=66&&y<83)||
+                (x>=13&&x<83&&y>=77&&y<85);
+            if(monitor||cable)alpha+=4;
+        }
+        return alpha;
+    }
+};

@@ -74,6 +74,12 @@ for kind in ('WebCore', 'WebKit'):
 for name in ('PlatformOS.h', 'URLParser.h'):
     write(source / 'WTF/wtf' / name, (ROOT / 'third_party/webkit/WTF/wtf' / name).read_bytes())
 condition = 'PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)'
+# The guest has a bounded queue and two TLS lanes. Honour the same opt-out
+# for speculative module fetches as for other preload hints. The module
+# loader still resolves all script tags, static imports and dynamic imports.
+patch('WebCore/loader/LinkLoader.cpp', '\n    if (params.relAttribute.isLinkModulePreload) {',
+      '\n    if (params.relAttribute.isLinkModulePreload && !document.settings().linkPreloadEnabled())\n'
+      '        return nullptr;\n    if (params.relAttribute.isLinkModulePreload) {')
 patch('WebCore/accessibility/AXCoreObject.h', condition, condition + ' || OS(WYZAR)', 2)
 # In a non-unity build this TU needs the definition of GlobalPropertyInfo.
 patch('WebCore/bindings/js/JSDOMWindowBase.cpp', '#include "JSDOMWindowBase.h"',
@@ -111,6 +117,26 @@ patch('WebKit/Platform/IPC/unix/UnixMessage.h', '''        auto handle = oolMess
 process = 'WebKit/WebProcess/WebProcess.cpp'
 patch(process, '#include "WebProcess.h"', '#include "WebProcess.h"\nextern "C" void wyzarInstallStrategies();')
 patch(process, '    WebPlatformStrategies::initialize();', '    wyzarInstallStrategies();')
+# Every frame in a guest page lives in this process. Let WebCore install its
+# local port registry lazily. The WebKit provider waits for a NetworkProcess
+# reply even when both ends of a MessageChannel are in the same process.
+patch(process, '    MessagePortChannelProvider::setSharedProvider(WebMessagePortChannelProvider::singleton());',
+      '    // Wyzar uses the default in-process WebCore message port provider.')
+# Forward native exceptions and console API messages to the guest when linked.
+console_client = 'WebCore/page/FrameConsoleClient.cpp'
+patch(console_client, 'static int muteCount = 0;', '''static int muteCount = 0;
+extern "C" void wyzarConsole(bool, unsigned, unsigned, unsigned, const String&, const String&) __attribute__((weak));
+static void guestConsole(LocalFrame& frame, Inspector::ConsoleMessage& entry)
+{
+    if (wyzarConsole)
+        wyzarConsole(frame.isMainFrame(), entry.level() == MessageLevel::Error ? 2u : entry.level() == MessageLevel::Warning ? 1u : 0u,
+            entry.line(), entry.column(), entry.url(), entry.message());
+}''')
+patch(console_client, '    if (!page->usesEphemeralSession()) {',
+      '    guestConsole(frame.get(), *consoleMessage);\n    if (!page->usesEphemeralSession()) {')
+patch(console_client, '    auto columnNumber = message->column();',
+      '    auto columnNumber = message->column();\n    guestConsole(m_frame.get(), *message);')
+
 # No upstream drawing backend is enabled for the software-only guest.
 # Use the Cairo factory from WebPageWyzar. Without this guard
 # Clang emits a zero-byte function for the empty conditional body.
@@ -198,13 +224,22 @@ write(cookies / 'CookiePolicy.c', (PORT / 'CookiePolicy.c').read_bytes())
 
 os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(filter(None, [
     str(sdk / 'lib/x86_64-linux-gnu'), os.getenv('LD_LIBRARY_PATH')]))
+patch('WebCore/platform/graphics/MediaPlayer.h',
+      '    WirelessPlayback,\n    Remote\n};', '    WirelessPlayback,\n    Remote,\n    Wyzar\n};')
+patch('WebCore/platform/graphics/MediaPlayerEnums.h',
+      '    WirelessPlayback,\n};', '    WirelessPlayback,\n    Wyzar,\n};')
+patch('WebKit/Shared/WebCoreArgumentCoders.serialization.in',
+      '    CocoaWebM,\n    WirelessPlayback\n};', '    CocoaWebM,\n    WirelessPlayback,\n    Wyzar\n};')
+patch('WebKit/WebProcess/WebPage/WebPage.cpp',
+      '            Ref<PlatformMediaSessionManager> manager = RemoteMediaSessionManager::create(*protectedThis);',
+      '            RefPtr<PlatformMediaSessionManager> manager = PlatformMediaSessionManager::create(protectedThis->identifier());\n            if (!manager)\n                return nullptr;')
 compiler = sdk / 'bin/clang++-20'
 cache = (jsc / 'build/CMakeCache.txt').read_text()
 flags = shlex.split(re.search(r'^CMAKE_CXX_FLAGS:STRING=(.*)$', cache, re.M)[1])
 flags[flags.index('-include') + 1] = str(inc / 'cxx_config.h')
 if not {'-D__wyzar__', '-femulated-tls', '-mno-red-zone', '-fno-rtti'} <= set(flags):
     raise SystemExit('Unexpected JavaScriptCore target flags')
-run('cmake', '-G', 'Unix Makefiles', '-S', tree, '-B', build, '-DPORT=JSCOnly',
+run('cmake', '-G', 'Unix Makefiles', '-S', tree, '-B', build, '-DPORT=JSCOnly', '-DENABLE_VIDEO=ON',
     '-DENABLE_STATIC_JSC=ON', '-DENABLE_C_LOOP=ON', '-DUSE_SYSTEM_MALLOC=ON',
     '-DUSE_HEADER_MAPS=OFF', '-DCMAKE_BUILD_TYPE=Release',
     '-DWYZAR_PORTS=' + str(ROOT / 'build/browser'),
@@ -212,9 +247,9 @@ run('cmake', '-G', 'Unix Makefiles', '-S', tree, '-B', build, '-DPORT=JSCOnly',
     '-DCMAKE_CXX_FLAGS=' + shlex.join(flags), '-DCMAKE_CXX_FLAGS_RELEASE=-Os -DNDEBUG',
     '-DRUBY_EXECUTABLE=' + (shutil.which(ruby) or ruby), '-DUSE_LCMS=OFF', '-DUSE_WOFF2=OFF',
     *['-DENABLE_' + item + '=OFF' for item in ('JIT', 'WEBASSEMBLY', 'SAMPLING_PROFILER',
-      'VIDEO', 'WEB_AUDIO', 'XSLT', 'WEBGL', 'VIDEO_USES_ELEMENT_FULLSCREEN')])
+      'WEB_AUDIO', 'XSLT', 'WEBGL', 'VIDEO_USES_ELEMENT_FULLSCREEN')])
 config = (build / 'cmakeconfig.h').read_text().splitlines()
-for flag in ('ENABLE_JIT 0', 'ENABLE_C_LOOP 1', 'ENABLE_WEBASSEMBLY 0', 'USE_CAIRO 1'):
+for flag in ('ENABLE_JIT 0', 'ENABLE_C_LOOP 1', 'ENABLE_WEBASSEMBLY 0', 'ENABLE_VIDEO 1', 'USE_CAIRO 1'):
     if '#define ' + flag not in config:
         raise SystemExit('Incorrect WebCore configuration for ' + flag)
 

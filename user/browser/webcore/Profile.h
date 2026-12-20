@@ -17,7 +17,21 @@ struct Profile {
 #endif
     static constexpr unsigned char version[]="Wyzar browser profile 1";
     struct Site { char host[254]; uint16_t port; };
-    struct Plain { Site blocked[16]; unsigned char cookies[COOKIE_SNAPSHOT_BYTES]; Origins local; };
+    struct Links {
+        struct Link { char url[2049]; };
+        unsigned saved, tabs;
+        Link bookmarks[24], session[5];
+        bool valid() const {
+            if(saved>24||tabs>5)return false;
+            native_https::Url target;
+            for(unsigned i=0;i<saved;++i)
+                if(bookmarks[i].url[2048]||!target.parse(bookmarks[i].url))return false;
+            for(unsigned i=0;i<tabs;++i)
+                if(session[i].url[2048]||!target.parse(session[i].url))return false;
+            return true;
+        }
+    };
+    struct Plain { Site blocked[16]; unsigned char cookies[COOKIE_SNAPSHOT_BYTES]; Origins local; Links links; };
     struct Envelope { unsigned char nonce[12],sealed[sizeof(Plain)+16]; };
     Plain plain;
     Envelope disk;
@@ -60,7 +74,7 @@ struct Profile {
                     disk.sealed,bytes+16,data,sizeof(plain),&n)==PSA_SUCCESS&&n==bytes;
             psa_destroy_key(id);
         }
-        mbedtls_psa_crypto_free();
+        native_tls::release_crypto_if_idle();
         return ok;
     }
     bool save(){
@@ -85,8 +99,11 @@ struct Profile {
             sys_unlink(path);
             return false;
         }
-        // The old encrypted prefix contains preferences and cookies only.
-        if(info.type!=1||(info.size!=sizeof(disk)&&info.size!=sizeof(disk)-sizeof(Origins)))return false;
+        // Both older authenticated lengths are exact prefixes. Missing
+        // sections start empty and are written on the next profile save.
+        constexpr unsigned previous=sizeof(disk)-sizeof(Links);
+        if(info.type!=1||(info.size!=sizeof(disk)&&info.size!=previous&&info.size!=previous-sizeof(Origins)))return false;
+        erase(&plain,sizeof(plain));
         unsigned size=info.size;
         int64_t fd=sys_open(path,0);
         if(fd<0)return false;
@@ -98,7 +115,7 @@ struct Profile {
         }
         sys_close(fd);
         PlatformClockInfo clock{};
-        if(used!=size||!crypt(false,size-28)||!plain.local.valid()||native_clock_info(&clock)||!(clock.flags&PLATFORM_CLOCK_UTC_VALID))return false;
+        if(used!=size||!crypt(false,size-28)||!plain.local.valid()||!plain.links.valid()||native_clock_info(&clock)||!(clock.flags&PLATFORM_CLOCK_UTC_VALID))return false;
         for(auto& site:plain.blocked)if(site.host[253])return false;
         unlocked=cookies_import(plain.cookies,clock.utc_seconds);
         erase(plain.cookies,sizeof(plain.cookies));

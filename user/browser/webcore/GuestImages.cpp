@@ -7,6 +7,10 @@
 #include "NativeImage.h"
 #include "PNGImageDecoder.h"
 #include "SharedBuffer.h"
+#include "ScalableImageDecoderFrame.h"
+#include "ImageBackingStore.h"
+#include "../media.h"
+#include <wtf/TZoneMallocInlines.h>
 #include <cairo.h>
 #include <zlib.h>
 
@@ -22,6 +26,59 @@ FontPlatformData FontCustomPlatformData::fontPlatformData(const FontDescription&
         isItalic(desc.fontStyleSlope()), desc.orientation(), desc.widthVariant(), desc.textRenderingMode());
 }
 
+// Use the bounded native codecs directly. Re-encoding JPEG/WebP as PNG
+// previously compressed and decoded every image a second time.
+class GuestBitmapDecoder final : public ScalableImageDecoder {
+    WTF_MAKE_TZONE_ALLOCATED(GuestBitmapDecoder);
+    bool webp;
+    bool decoded=false;
+    void decode(bool final)
+    {
+        if(decoded||!m_data||failed())return;
+        BrowserImage image{};
+        auto decodeImage=webp?browser_webp:browser_jpeg;
+        if(!decodeImage(&image,m_data->span().data(),m_data->size())){
+            if(final)setFailed();
+            return;
+        }
+        IntSize size(int(image.width),int(image.height));
+        if((!isSizeAvailable()&&!setSize(size))||(isSizeAvailable()&&this->size()!=size)){
+            browser_drop_image(&image);setFailed();return;
+        }
+        if(m_frameBufferCache.isEmpty())m_frameBufferCache.grow(1);
+        auto& frame=m_frameBufferCache[0];
+        if(!frame.initialize(size,m_premultiplyAlpha)){
+            browser_drop_image(&image);setFailed();return;
+        }
+        auto pixels=frame.backingStore()->pixelsStartingAt(0,0);
+        bool alpha=false;
+        for(unsigned i=0;i<image.width*image.height;++i){
+            uint32_t p=image.pixels[i],a=p>>24;
+            alpha|=a!=255;
+            if(m_premultiplyAlpha&&a!=255)
+                p=(a<<24)|((((p>>16&255)*a+127)/255)<<16)|((((p>>8&255)*a+127)/255)<<8)|((p&255)*a+127)/255;
+            pixels[i]=p;
+        }
+        browser_drop_image(&image);
+        frame.setHasAlpha(alpha);
+        frame.setDecodingStatus(DecodingStatus::Complete);
+        decoded=true;
+    }
+    void tryDecodeSize(bool final) final {decode(final);}
+    ScalableImageDecoderFrame* frameBufferAtIndex(size_t index) final
+    {
+        if(index||failed())return nullptr;
+        if(m_frameBufferCache.isEmpty()||!m_frameBufferCache[0].hasBackingStore())decoded=false;
+        decode(isAllDataReceived());
+        return decoded?&m_frameBufferCache[0]:nullptr;
+    }
+public:
+    GuestBitmapDecoder(bool isWebp,AlphaOption alpha,GammaAndColorProfileOption gamma)
+        : ScalableImageDecoder(alpha,gamma),webp(isWebp) { }
+    String filenameExtension() const final {return webp?"webp"_s:"jpg"_s;}
+};
+WTF_MAKE_TZONE_ALLOCATED_IMPL(GuestBitmapDecoder);
+
 RefPtr<ScalableImageDecoder> ScalableImageDecoder::create(FragmentedSharedBuffer& data, AlphaOption alpha,
     GammaAndColorProfileOption gamma)
 {
@@ -29,9 +86,13 @@ RefPtr<ScalableImageDecoder> ScalableImageDecoder::create(FragmentedSharedBuffer
         return nullptr;
     std::array<uint8_t, 8> signature;
     data.copyTo(std::span { signature });
-    if (signature != std::array<uint8_t, 8> { 137, 80, 78, 71, 13, 10, 26, 10 })
-        return nullptr;
-    return PNGImageDecoder::create(alpha, gamma);
+    if (signature == std::array<uint8_t, 8> { 137, 80, 78, 71, 13, 10, 26, 10 })
+        return PNGImageDecoder::create(alpha, gamma);
+    if(signature[0]==255&&signature[1]==216)
+        return adoptRef(*new GuestBitmapDecoder(false,alpha,gamma));
+    if(signature[0]=='R'&&signature[1]=='I'&&signature[2]=='F'&&signature[3]=='F')
+        return adoptRef(*new GuestBitmapDecoder(true,alpha,gamma));
+    return nullptr;
 }
 
 // The guest libpng has no writer. Encode bounded Cairo surfaces as RGBA8

@@ -12,6 +12,59 @@ static bool decode(const std::string& wire,std::string& output,size_t step,bool 
     return response.finish(notify);
 }
 int main(){
+    auto blocked=[](const std::string& headers,bool strict=false){
+        std::string wire="HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"+headers+"\r\nContent-Length: 0\r\n\r\n";
+        Response response;
+        assert(response.feed(reinterpret_cast<const unsigned char*>(wire.data()),wire.size(),
+            [](const unsigned char*,size_t){return false;}));
+        if(strict)assert(response.requireCorp);
+        return response.frameRestriction!=nullptr;
+    };
+    std::string allow="Cross-Origin-Resource-Policy: cross-origin\r\nCross-Origin-Embedder-Policy: unsafe-none";
+    assert(!blocked(allow));
+    assert(!blocked("Cross-Origin-Embedder-Policy: require-corp; report-to=\"frame\"",true));
+    assert(!blocked("Cross-Origin-Embedder-Policy: credentialless",true));
+    assert(blocked("Cross-Origin-Embedder-Policy: require-corp\r\nCross-Origin-Embedder-Policy: unsafe-none"));
+    for(const char* deny:{"Cross-Origin-Resource-Policy: same-origin","Cross-Origin-Resource-Policy: same-site",
+                          "Cross-Origin-Embedder-Policy: unknown","Cross-Origin-Embedder-Policy: unsafe-none, require-corp",
+                          "X-Frame-Options: DENY","X-Frame-Options: SAMEORIGIN"}){
+        assert(blocked(deny));
+        assert(blocked(allow+"\r\n"+deny));
+        assert(blocked(std::string(deny)+"\r\n"+allow));
+    }
+    assert(blocked(allow+"\r\n"+allow));
+    for(const char* field:{"120","-1","12foo","9999999999","10\r\nRetry-After: 20",""}){
+        std::string wire=std::string("HTTP/1.1 429 Too Many Requests\r\nRetry-After: ")+field+
+            "\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n";
+        Response limit;
+        limit.allowRateLimitPage=true;
+        assert(limit.feed(reinterpret_cast<const unsigned char*>(wire.data()),wire.size(),
+            [](const unsigned char*,size_t){return false;}));
+        assert(limit.retrySeconds==(!strcmp(field,"120")?120u:0u));
+    }
+    for(bool frame:{false,true})for(bool html:{false,true}){
+        std::string wire=std::string("HTTP/1.1 400 Bad Request\r\nContent-Type: ")+(html?"text/html":"application/json")+
+            "\r\nContent-Length: 4\r\n\r\nOops";
+        Response error;
+        error.allowFrameError=frame;
+        std::string body;
+        bool ok=error.feed(reinterpret_cast<const unsigned char*>(wire.data()),wire.size(),
+            [&](const unsigned char* p,size_t n){body.append(reinterpret_cast<const char*>(p),n);return true;});
+        assert(error.status==400 && ok==(frame&&html));
+        if(ok)assert(error.finish(true)&&body=="Oops");
+        else assert(body.empty());
+    }
+    for(bool document:{false,true}){
+        std::string wire="HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\nContent-Length: 4\r\n\r\nWait";
+        Response limit;
+        limit.allowRateLimitPage=document;
+        std::string body;
+        bool ok=limit.feed(reinterpret_cast<const unsigned char*>(wire.data()),wire.size(),
+            [&](const unsigned char* p,size_t n){body.append(reinterpret_cast<const char*>(p),n);return true;});
+        assert(limit.status==429 && ok==document);
+        if(document)assert(limit.finish(true)&&body=="Wait");
+        else assert(body.empty());
+    }
     static_assert(publicAssetAddress(0x08080808) && publicAssetAddress(0xac200001));
     for(uint32_t ip:{0u,0x0a000202u,0x7f000001u,0xa9fea9feu,0xac100000u,0xac1fffffu,
                      0xc0a80001u,0x64400001u,0x647fffffu,0xc0000201u,0xc6120001u,
@@ -54,6 +107,20 @@ int main(){
     for(auto wire:bad)for(size_t step:{1,4096}){std::string output;assert(!decode(wire,output,step));}
     std::string output;assert(!decode("HTTP/1.1 200 OK\r\n\r\nbody",output,2,false));output.clear();assert(decode("HTTP/1.1 200 OK\r\n\r\nbody",output,2,true)&&output=="body");
     output.clear();assert(!decode("HTTP/1.1 200 OK\r\nX-Fill: "+std::string(33000,'a')+"\r\n\r\n",output,17));
+    for(const char* allowed:{"https://fast.com","https://other.test","null","*","https://fast.com\r\nAccess-Control-Allow-Origin: *"}){
+        Response cors;cors.expectedOrigin="https://fast.com";
+        std::string wire=std::string("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: ")+allowed+"\r\nContent-Length: 2\r\n\r\n{}";
+        assert(cors.feed(reinterpret_cast<const unsigned char*>(wire.data()),wire.size(),[](const unsigned char*,size_t){return true;}));
+        assert(cors.publicRead==(!strcmp(allowed,"https://fast.com")||!strcmp(allowed,"*")));
+    }
+    const char* mediaTypes[]={"video/mp4","audio/mp4","audio/mpeg","audio/wav","audio/x-m4a","audio/x-wav","video/webm"};
+    unsigned mediaKinds[]={1,2,3,4,2,4,0};
+    for(unsigned i=0;i<7;++i){
+        Response media;std::string wire=std::string("HTTP/1.1 200 OK\r\nContent-Type: ")+mediaTypes[i]+"\r\nContent-Length: 4\r\n\r\ndata";
+        for(char byte:wire)assert(media.feed(reinterpret_cast<const unsigned char*>(&byte),1,[](const unsigned char*,size_t){return true;}));
+        assert(media.avType==mediaKinds[i]);
+        assert(media.media==(mediaKinds[i]?Response::Binary:Response::Other));
+    }
     Response response;std::string redirect="HTTP/1.1 302 Found\r\nLocation: https://example.org/new\r\nContent-Length: 0\r\n\r\n";
     assert(response.feed((const unsigned char*)redirect.data(),redirect.size(),[](const unsigned char*,size_t){return false;})&&response.redirect&&!strcmp(response.location,"https://example.org/new"));
     uint32_t seed=1;for(unsigned test=0;test<5000;++test){std::string bytes;for(unsigned i=0;i<(test%256);++i){seed=seed*1664525+1013904223;bytes+=(char)(seed>>24);}std::string result;decode(bytes,result,7);url.parse(bytes.c_str());}

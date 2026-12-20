@@ -35,6 +35,21 @@ int main(){
         "WYZAR_TIME_V1\noffset_minutes=\nconfirmed=1\n","WYZAR_TIME_V1\r\noffset_minutes=0\nconfirmed=1\n",
         "WYZAR_TIME_V1\noffset_minutes=0\nconfirmed=1\nconfirmed=1\n"};
     for(const char* text:invalid_profiles){PlatformClockProfile p{1,123,0,0};assert(!platform::clock_profile_parse(text,(unsigned)strlen(text),p)&&p.offset_minutes==123);}
+    platform::Clock cachedClock;
+    cachedClock.apply({1,0,1,0},true);
+    unsigned reads=0;
+    auto reader=[&](PlatformCivil& civil){++reads;civil={2026,12,14,18,0,0};return true;};
+    assert(cachedClock.snapshot(1000,reader).flags&PLATFORM_CLOCK_UTC_VALID);
+    for(unsigned t=1001;t<1100;++t)
+        assert(cachedClock.snapshot(t,reader).monotonic_ms==t);
+    assert(reads==1);
+    cachedClock.snapshot(1100,reader);assert(reads==2);
+    cachedClock.apply({1,0,0,0},true);
+    assert(!(cachedClock.snapshot(1101,reader).flags&PLATFORM_CLOCK_UTC_VALID)&&reads==3);
+    cachedClock.snapshot(1,reader);assert(reads==4);
+    cachedClock.apply({1,0,1,0},true);
+    auto failed=[](PlatformCivil&){return false;};
+    assert(!(cachedClock.snapshot(2,failed).flags&PLATFORM_CLOCK_UTC_VALID));
     platform::Random random;uint8_t bytes[256];memset(bytes,0xa5,sizeof(bytes));unsigned calls=0;
     assert(random.fill(bytes,32,[&](uint64_t&){++calls;return true;})==-2&&!calls);
     random.sources=PLATFORM_RANDOM_RDSEED;uint64_t next=0x1122334455667788;

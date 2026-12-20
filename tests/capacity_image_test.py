@@ -33,10 +33,10 @@ def main():
         image = work / 'system.img'
         volume = work / 'partition.img'
         offset = (START + BOOT_SECTORS) * 512
-        subprocess.run([sys.executable, 'tools/make_usb_image.py', '--output', str(image), '--fresh', '--root-mib', '64'],
+        subprocess.run([sys.executable, 'tools/make_usb_image.py', '--output', str(image), '--fresh', '--root-mib', '192'],
                        cwd=ROOT, preexec_fn=bounded, check=True)
         with image.open('rb') as source, volume.open('wb') as private:
-            source.seek(offset); copy_sparse(source, private, 64 * 1024 * 1024)
+            source.seek(offset); copy_sparse(source, private, 192 * 1024 * 1024)
         asset = work / 'asset'; asset.write_bytes(b'capacity-survived')
         manifest = work / 'manifest'; manifest.write_text(f'put /home/capacity.txt {asset}\n')
         subprocess.run([str(ROOT / '.storage-test/ext4-image-tool'), str(volume), str(manifest)], check=True)
@@ -91,16 +91,16 @@ def main():
     # Linux sparse images. It must be readable immediately after publication.
     with tempfile.TemporaryDirectory(prefix='dense-capacity-', dir=ROOT / '.storage-test') as directory:
         image = Path(directory) / 'system.img'
-        subprocess.run([sys.executable, 'tools/make_usb_image.py', '--output', str(image), '--fresh', '--root-mib', '64'],
+        subprocess.run([sys.executable, 'tools/make_usb_image.py', '--output', str(image), '--fresh', '--root-mib', '192'],
                        cwd=ROOT, preexec_fn=bounded, check=True)
-        subprocess.run([sys.executable, 'tools/expand_usb_image.py', str(image), '--total-bytes', str((129 + 128) * 1024 * 1024)],
+        subprocess.run([sys.executable, 'tools/expand_usb_image.py', str(image), '--total-bytes', str((129 + 256) * 1024 * 1024)],
                        cwd=ROOT, preexec_fn=bounded, check=True)
         subprocess.run([sys.executable, 'tools/make_usb_image.py', '--output', str(image), '--update-boot'],
                        cwd=ROOT, preexec_fn=bounded, check=True)
         with image.open('rb') as source:
-            assert validate_existing(source) == 128 * 2048
+            assert validate_existing(source) == 256 * 2048
         assert digest(image)
-    print('Capacity: 64 MiB creation, 1 GiB expansion/refresh under 384 MiB RAM, trailing-space growth, preservation and failure atomicity passed')
+    print('Capacity: 192 MiB creation, 1 GiB expansion/refresh under 384 MiB RAM, trailing-space growth, preservation and failure atomicity passed')
 
 
 if __name__ == '__main__':

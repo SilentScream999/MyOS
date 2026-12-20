@@ -61,6 +61,11 @@ namespace vcs_runtime {
     struct Unlock{~Unlock(){lock=0;}};
 }
 #define GPU_RCS_ALPHA 1
+namespace user_memory {
+static bool user_range(uint64_t address,uint64_t size,bool write){
+    return !write && address>4096 && size<=1920*1080*3/2;
+}
+}
 #include "src/drivers/gpu_video_present.h"
 static bool gpu_video_unbind_decode(unsigned index){
     ++decode_unmaps;
@@ -88,6 +93,25 @@ static bool render_texture(const GpuTextureDraw& draw){
     return pass;
 }
 int main(){
+    {
+        PublishedPixels older{},latest{};
+        older.width=latest.width=900;
+        older.height=latest.height=604;
+        older.revision=latest.baseRevision=17;
+        latest.damageTop=578;latest.damageEnd=604;
+        uint32_t first=578,end=604;
+        latest.copyRange(older,900,604,first,end);
+        assert(first==578&&end==604);
+        first=40;end=60;
+        latest.copyRange(older,900,604,first,end);
+        assert(first==40&&end==604);
+        first=578;
+        latest.copyRange(older,920,604,first,end);
+        assert(first==0&&end==604);
+        older.revision=16;first=578;
+        latest.copyRange(older,900,604,first,end);
+        assert(first==0&&end==604);
+    }
     using namespace gpu_video;
     assert(probe()&&!ready); // Deliberately incorrect probe pixels.
     assert(jobs[0].input&&jobs[0].output);
@@ -173,6 +197,19 @@ int main(){
     canvas[4*64+10]=0x55555555;ui.source={f,0};
     ++g_compositor_frame;assert(!overlay());service();assert(blends==2);
     ++g_compositor_frame;assert(!send());service();assert(blends==2);
+    {
+        uint32_t page[64*19]{};
+        BgraPresent layer{(uintptr_t)page,64,19,6,32,12,0};
+        auto present=[&]{return publish(5,(uintptr_t)&layer,sizeof(layer));};
+        layer.top=UINT32_MAX;assert(present()==-1);layer.top=6;
+        layer.right=64;assert(present()==-1);layer.right=12;
+        layer.pixels=1;assert(present()==-1);layer.pixels=(uintptr_t)page;
+        ++g_compositor_frame;
+        assert(!present());service();
+        auto* displayed=win.published[win.published_slot].video;
+        assert(displayed && displayed[6*64]==0x7b7b7b7b);
+        assert(displayed[6*64+52]==canvas[6*64+52] && displayed[0]==canvas[0]);
+    }
     // Closed playback releases runtime backing only after all frame/engine
     // readers retire. Boot-tested backing remains available for the next run.
     closed=true;++g_compositor_frame;service();

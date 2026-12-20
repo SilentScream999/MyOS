@@ -14,7 +14,7 @@ def main():
     OUT.mkdir(exist_ok=True);seed=OUT/'boot-timing-seed.img';image=OUT/'boot-timing-test.img'
     assert seed.resolve().parent==OUT.resolve() and not seed.is_symlink()
     assert image.resolve().parent==OUT.resolve() and not image.is_symlink()
-    subprocess.run(['python3','tools/make_usb_image.py','--output',str(seed),'--root-mib','64','--fresh'],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['python3','tools/make_usb_image.py','--output',str(seed),'--root-mib','192','--fresh'],check=True,stdout=subprocess.DEVNULL)
     symbols={p[-1]:int(p[0],16) for line in subprocess.check_output(['nm','-n','-C','wyzar'],text=True).splitlines() if len(p:=line.split())>=3}
     smoke.IMAGE=image;smoke.ISO_PATH=ROOT/'wyzar.iso'
     for cpu,cores,iso in [('qemu64',1,True),('max',1,True),('max',4,False)]:

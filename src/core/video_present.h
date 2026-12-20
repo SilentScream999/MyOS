@@ -1,5 +1,17 @@
 #pragma once
 #include <stdint.h>
+// Opaque, tightly packed BGRA viewport. The caller owns the chrome and
+// optional right-hand strip (for an overlaid scrollbar). No GPU addresses.
+struct BgraPresent {
+    uint64_t pixels;
+    uint32_t width,height,top,canvasHeight,right,reserved;
+    bool valid()const{
+        return pixels && width && width<=1920 && height && height<=1080 &&
+            canvasHeight<=1080 && height<=canvasHeight && top<=canvasHeight-height &&
+            right<width && !reserved && width*height*4<=1920*1080*3/2;
+    }
+};
+static_assert(sizeof(BgraPresent)==32);
 // Tightly packed 8-bit I420. All coordinates are local to the owned canvas.
 struct VideoPresent {
     uint64_t pixels;

@@ -2,6 +2,7 @@
 #define WYZAR_HTTPS_DOWNLOAD_H
 #include "user/native_ui.h"
 #include "user/native_socket.h"
+#include "user/native_platform.h"
 #include "src/core/network_abi.h"
 #include "user/tls/client.h"
 #include "user/tls/http.h"
@@ -12,13 +13,19 @@ namespace native_https {
 struct Download {
     enum Stage {Idle,Dns,Connecting,Handshake,Request,Body,Complete,Error,Cancelled};
     Stage stage=Idle;Url url;Response response;native_tls::Client tls;
-    char destination[256]{},partial[256]{},request[3072]{},message[192]{};
+    char destination[256]{},partial[256]{},request[6144]{},message[192]{};
     unsigned sent=0,request_bytes=0,redirects=0,sequence=0;uint32_t socket=0;
     int64_t file=-1;bool dns_owned=false;uint64_t started=0,progress=0,now=0;
     const unsigned char* roots=nullptr;size_t root_bytes=0;
-    unsigned char buffer[4096]{};int tls_error=0;uint32_t verify_flags=0;
+    unsigned char buffer[16384]{};int tls_error=0;uint32_t verify_flags=0;
     char* page=nullptr;
     int (*page_write)(char*,size_t,size_t,const unsigned char*,size_t)=nullptr;
+    struct Upload {
+        char* data;
+        unsigned size;
+        const char* mime;
+        unsigned (*headers)(char*,unsigned,const char*,const char*,unsigned,int,const char*,unsigned);
+    } upload{};
     const HttpsTransport* transport=nullptr;
     void* stream=nullptr;
     void* lookup=nullptr;
@@ -31,7 +38,11 @@ struct Download {
         uint16_t port=0;
         uint64_t since=0;
     } pooled;
-    bool reused=false;
+    bool (*assetRedirect)(void*,const Url&)=nullptr;
+    void* assetRedirectContext=nullptr;
+    bool dataFormats=false;
+    char corsOrigin[280]{};
+    bool reused=false,headersReported=false,responseReusable=false;
     void evict(){
         if(pooled.stream)transport->detach(pooled.stream);
         pooled={};
@@ -59,8 +70,11 @@ struct Download {
         return true;
     }
     size_t capacity=0;
-    bool reader_formats=false,subresource=false,publicOnly=false,formPost=false;
+    bool identityOnly=false,reader_formats=false,subresource=false,embedded=false,publicOnly=false,formPost=false;
     bool readable()const{
+        if(upload.data)return response.media==Response::Binary||response.media==Response::Json||response.media==Response::Text;
+        if(dataFormats&&response.media==Response::Binary)return true;
+        if(subresource&&embedded)return response.media==Response::Html&&!response.frameRestriction;
         if(subresource)return response.media==Response::Svg||response.media==Response::Text||response.media==Response::Json||response.media==Response::Css||response.media==Response::Javascript||response.image();
         return response.media==Response::Html||response.media==Response::Text||
                (reader_formats&&response.image());
@@ -85,7 +99,11 @@ struct Download {
     bool fail(const char* reason){tls_error=tls.error;verify_flags=tls.verify_flags;cleanup();stage=Error;note(reason);return false;}
     void cancel(){if(active()){cleanup();stage=Cancelled;note("Download cancelled.");}}
     bool route(){
-        response={};if(transport)response.validate=transport->headers;response.allow_gzip=page&&reader_formats;sent=request_bytes=0;progress=now;
+        headersReported=responseReusable=false;
+        response={};if(transport)response.validate=transport->headers;response.allowRateLimitPage=page&&reader_formats&&!subresource;
+        response.allowFrameError=page&&subresource&&embedded;
+        response.expectedOrigin=corsOrigin[0]?corsOrigin:nullptr;
+        response.allow_gzip=page&&reader_formats&&!identityOnly;sent=request_bytes=0;progress=now;
         reused=false;
         if(take_connection())return true;
         if(url.literal)return connect();
@@ -146,7 +164,7 @@ struct Download {
     }
     bool redirected(){
         if(formPost)return fail("Form redirects are disabled.");
-        if(subresource)return fail("Resource redirects are disabled.");
+        if(subresource&&!assetRedirect)return fail("Resource redirects are disabled.");
         if(++redirects>3)return fail("Too many HTTPS redirects (limit 3).");
         char next[2049];const char* location=response.location;
         if(page){
@@ -157,19 +175,39 @@ struct Download {
             if(n<0||(unsigned)n>=sizeof(next))return fail("Redirect URL is too long.");
         }else if(!copy(next,sizeof(next),location,native_length(location)))return fail("Redirect URL is too long.");
         Url replacement;if(!replacement.parse(next))return fail("Redirect requires an unsupported or insecure URL.");
+        if(subresource){
+            if(!assetRedirect(assetRedirectContext,replacement))return fail("Resource redirect blocked by policy.");
+            // Redirects remain anonymous public resources, including images
+            // that began on the document origin. Drop any private connection.
+            evict();publicOnly=true;
+#ifdef WYZAR_ASSET_TEST_PORT
+            if(replacement.literal&&replacement.address==0x0a000202&&replacement.port==WYZAR_ASSET_TEST_PORT)
+                publicOnly=false;
+#endif
+        }
         disconnect();url=replacement;return route();
+    }
+    bool report_headers(){
+        if(!headersReported){
+            responseReusable=transport&&transport->response(url.host,url.port,url.target,response.header,response.header_used);
+            headersReported=true;
+        }
+        return responseReusable;
+    }
+    void retain_response(){
+        if(stream&&report_headers()
+           &&transport->idle(stream)){
+            pooled.stream=stream;pooled.socket=socket;pooled.port=url.port;pooled.since=now;
+            native_copy(pooled.host,sizeof(pooled.host),url.host);
+            stream=nullptr;socket=0;
+        }
     }
     bool publish(){
         if(!(stream?transport->valid(stream):tls.clock_ok())){tls.fail(native_tls::ClockError);return fail(tls_message(native_tls::ClockError));}
         if(page){
             if(!readable())return fail("Unsupported page format.");
-            page[response.received]=0;
-            if(stream&&transport->response(url.host,url.port,url.target,response.header,response.header_used)
-               &&transport->idle(stream)){
-                pooled.stream=stream;pooled.socket=socket;pooled.port=url.port;pooled.since=now;
-                native_copy(pooled.host,sizeof(pooled.host),url.host);
-                stream=nullptr;socket=0;
-            }
+            if(!dataFormats||!page_write)page[response.received]=0;
+            retain_response();
             disconnect();stage=Complete;note("Page loaded.");return true;
         }
         if((int64_t)native_call(74,(uint64_t)file)!=0)return fail("Could not flush the completed download.");
@@ -211,7 +249,9 @@ struct Download {
             if(result<0){fail(tls_message(result));return;}stage=Handshake;progress=now;note("Verifying the secure connection...");return;
         }
         if(stage==Handshake){int result=stream?transport->handshake(stream):tls.handshake();if(result<0){fail(tls_message(result));return;}if(result)return;
-            request_bytes=transport?transport->request(request,sizeof(request),url.target,url.host,url.port,response.allow_gzip):(unsigned)(url.port==443?
+            request_bytes=upload.data?upload.headers(request,sizeof(request),url.target,url.host,url.port,response.allow_gzip,upload.mime,upload.size):
+                transport&&transport->cors_request?transport->cors_request(request,sizeof(request),url.target,url.host,url.port,response.allow_gzip,corsOrigin[0]?corsOrigin:"null"):
+                transport?transport->request(request,sizeof(request),url.target,url.host,url.port,response.allow_gzip):(unsigned)(url.port==443?
                 wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept-Encoding: %s\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host,response.allow_gzip?"gzip":"identity"):
                 wyzar_tls_snprintf(request,sizeof(request),"GET %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept-Encoding: %s\r\nUser-Agent: WyzarOS-HTTPS/1\r\n\r\n",url.target,url.host,(unsigned)url.port,response.allow_gzip?"gzip":"identity"));
             if(request_bytes>=sizeof(request)){fail("HTTP request is too long.");return;}stage=Request;progress=now;note("Requesting file...");return;
@@ -221,10 +261,19 @@ struct Download {
                 SocketPoll poll{socket,WSOCK_IN,0};
                 if((native_socket_poll(&poll,1)!=0||poll.revents)&&retry_stale())return;
             }
-            int result=stream?transport->secure_io(stream,request+sent,request_bytes-sent,1):tls.write((const unsigned char*)request+sent,request_bytes-sent);
+            bool body=sent>=request_bytes;
+            char* chunk=body?upload.data+(sent-request_bytes):request+sent;
+            unsigned count=body?upload.size-(sent-request_bytes):request_bytes-sent;
+            if(count>4096)count=4096;
+            int result=stream?transport->secure_io(stream,chunk,count,1):tls.write((const unsigned char*)chunk,count);
             if(native_tls::retry(result))return;if(result<=0){fail(tls_message(result));return;}sent+=(unsigned)result;progress=now;
-            if(sent==request_bytes){if(formPost)memset(request,0,sizeof(request));stage=Body;note("Downloading...");}return;
+            if(sent==request_bytes+upload.size){if(formPost)memset(request,0,sizeof(request));stage=Body;note("Downloading...");}return;
         }
+        // Consume ready TLS records together instead of sleeping between
+        // 4 KiB fragments. Stop on would-block and bound work so input and
+        // the other download lane still get an event-loop turn.
+        auto burstStart=native_monotonic_ms();
+        for(unsigned batch=0;batch<4;++batch){
         int result=stream?transport->secure_io(stream,buffer,sizeof(buffer),0):tls.read(buffer,sizeof(buffer));if(native_tls::retry(result))return;
         if(result==0||result==MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY){if(!response.finish(result==MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)){fail(response.error);return;}}
         else if(result<0){fail(tls_message(result));return;}
@@ -247,10 +296,11 @@ struct Download {
             })){fail(issue?issue:response.error);return;}
         }
         if(response.state==Response::Done){if(response.redirect){
-            if(stream&&transport->valid(stream))
-                transport->response(url.host,url.port,url.target,response.header,response.header_used);
+            if(stream&&transport->valid(stream))retain_response();
             redirected();
-        }else publish();}
+        }else publish();return;}
+        if(native_monotonic_ms()-burstStart>=2)return;
+        }
     }
 };
 }

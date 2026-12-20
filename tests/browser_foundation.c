@@ -225,6 +225,14 @@ int foundation_probe(void){
     g_object_unref(local);
     g_object_unref(any);
     char jar[200];
+    cookies_store("www.example.org",443,"/","test=one; Domain=.example.org; Secure; HttpOnly; Expires=Thu, 01-Jan-1970 00:02:00 GMT",100);
+    cookies_store("www.example.org",443,"/","bad=x; Domain=ample.org",100);
+    cookies_store("www.example.org",443,"/","__Host-bad=x; Path=/; Domain=www.example.org; Secure",100);
+    CHECK(cookies_get("www.example.org",443,"/",105,jar,sizeof(jar))&&!strcmp(jar,"test=one"));
+    CHECK(!cookies_get("example.org",443,"/",105,jar,sizeof(jar)));
+    CHECK(!cookies_get("other.example.org",443,"/",105,jar,sizeof(jar)));
+    CHECK(!cookies_get("www.example.org",443,"/",120,jar,sizeof(jar)));
+    cookies_clear();
     cookies_store("example.org",443,"/a/b","id=one; Path=/; Secure; HttpOnly",100);
     cookies_store("example.org",443,"/a/b","id=two; Max-Age=10",100);
     cookies_store("example.org",443,"/a/b","bad=x; Domain=org",100);

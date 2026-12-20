@@ -18,7 +18,7 @@
 #define IPC_PUBLISH 4u
 #define IPC_ACQUIRE 5u
 #define IPC_RESTRICT_SELF 6u
-// One-way worker profiles. Only the WebCore test kernel accepts op 8.
+// One-way worker profiles. Op 8 is reserved for the WebKit page worker.
 #define IPC_RESTRICT_PAGE 7u
 #define IPC_RESTRICT_WEBCORE 8u
 // Two outstanding channel-local descriptors per direction. A successful
@@ -37,6 +37,7 @@ typedef struct {
 #define IPC_PAGE_TURN_MS 3000u
 #define IPC_WEBCORE_TURN_MS 12000u
 #define IPC_MAX_PIXELS (1024u*1024u)
+#define IPC_WEBCORE_MAX_PIXELS (1440u*1024u)
 typedef struct {
     uint64_t address;
     uint32_t width,height;

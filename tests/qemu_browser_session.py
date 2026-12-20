@@ -1,4 +1,4 @@
-"""Exercise authenticated cookie and connection reuse using a disposable guest."""
+"""Exercise authenticated cookies and script policy using a disposable guest."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shlex
@@ -11,7 +11,7 @@ import qemu_browser_test as browser
 from qemu_browser_runtime import make_iso, ROOT
 
 
-def build(directory, worker=None, public=False, asset_port=None):
+def build(directory, worker=None, public=False, asset_port=None, benchmark=False, disable_blur_memo=False):
     # Relink a disposable package with an ephemeral trust anchor. Build
     # commands and link order come from the same rules as the release ELF.
     cert, key = directory/'cert.pem', directory/'key.pem'
@@ -32,7 +32,9 @@ def build(directory, worker=None, public=False, asset_port=None):
             args[args.index('-o')+1]=str(directory/'main.o')
             if not public and asset_port:
                 args.append(f'-DWYZAR_ASSET_TEST_PORT={asset_port}')
-            subprocess.run(args+['-DWYZAR_WEBCORE_BROWSER'],cwd=ROOT,check=True)
+            if benchmark:args.append('-DWYZAR_BROWSER_BENCHMARK=1')
+            if disable_blur_memo:args.append('-DWYZAR_DISABLE_BLUR_MEMO=1')
+            subprocess.run(args,cwd=ROOT,check=True)
         if not public and 'user/browser/secure.cpp' in line and ' -c ' in line:
             args=shlex.split(line)
             args[args.index('-o')+1]=str(obj)
@@ -65,8 +67,8 @@ class Reader(BaseHTTPRequestHandler):
         seen.append((self.client_address,self.headers.get('Cookie')))
         body=b'<h1>Session probe</h1><p>'+b'Wyzar browser transport test. '*10+b'</p>'
         body+=b'<p id="probe" style="color:#097452"></p>'
-        # A timer requires the opted-in child to survive the initial reply.
-        body+=b'<script>setTimeout(()=>{document.querySelector("#probe").textContent="Script finished " + (7*6)},200)</script>'
+        # A timer requires the WebKit child to survive the initial reply.
+        body+=b'<script>setTimeout(()=>{document.body.style.background="#097452"},200)</script>'
         self.send_response(200)
         if len(seen)==2:
             self.send_header('Content-Security-Policy',"script-src 'none'")
@@ -91,7 +93,7 @@ def main():
         server.socket=context.wrap_socket(server.socket,server_side=True)
         server.seen=[]
         threading.Thread(target=server.serve_forever,daemon=True).start()
-        q=browser.machine()
+        q=browser.machine('1536M')
         try:
             browser.boot(q)
             browser.visit(q,f'10.0.2.2:{server.server_port}/')
@@ -101,38 +103,26 @@ def main():
                 for _ in range(20):
                     time.sleep(.5)
                     pixels=browser.shot(q,'session')
-                    if len(server.seen)>=count and browser.has_paragraph(pixels):
+                    if len(server.seen)>=count and (browser.has_paragraph(pixels) or pixels.count(bytes.fromhex('097452'))>10000):
                         break
                 else:
                     raise AssertionError(f'GET {count} did not complete')
-                time.sleep(.6)
                 green=bytes.fromhex('097452')
-                off=browser.shot(q,'script-off')
-                assert off.count(green)<10, 'Script ran automatically'
-                if count==1:
-                    browser.click(q,885,640)
+                for _ in range(12):
+                    time.sleep(.25)
+                    rendered=browser.shot(q,'session-script-'+str(count))
+                    if rendered.count(green)>10000:
+                        assert count!=2, 'CSP must prevent script execution'
+                        break
                 else:
-                    browser.key(q,'ctrl-j')
-                if count==2:
-                    time.sleep(1)
-                    guarded=browser.shot(q,'policy')
-                    assert guarded.count(green)<10, 'CSP must prevent script execution'
-                    assert guarded.count(bytes.fromhex('54437b'))<100, 'CSP page offered script action'
-                else:
-                    for _ in range(16):
-                        time.sleep(.5)
-                        rendered=browser.shot(q,'script-on')
-                        if rendered.count(green)>15:
-                            break
-                    else:
-                        raise AssertionError('Missing scripted text after explicit run')
-                    assert rendered.count(bytes.fromhex('54437b'))<100, 'Run action remained enabled'
+                    assert count==2, 'JavaScript timer did not fire'
                 assert len(server.seen)==count, 'Script run fetched a new page'
-            print('PASS: inline JS opt-in, no refetch, reset on reload and CSP suppression')
+            print('PASS: WebKit JavaScript, no refetch, reset on reload and CSP suppression')
             first,second,third=server.seen
-            assert first[0]==second[0] and second[0]!=third[0],server.seen
+            # The broker evicts the navigation stream before WebKit requests assets.
+            assert second[0]!=third[0],server.seen
             assert [first[1],second[1],third[1]]==[None,'probe=abc',None],server.seen
-            print('PASS: verified HTTPS reuse, path filtering, deletion and Connection close')
+            print('PASS: verified HTTPS, path filtering, deletion and Connection close')
         finally:
             q.close()
             server.shutdown()

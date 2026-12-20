@@ -271,8 +271,20 @@ static Task* task_create_user(void (*entry)(), uint64_t cr3_phys,
 // Release all resources owned by a Task.
 // Only call this AFTER the task has been removed from the scheduler's queue.
 
+// One kernel-owned copy of the page executable. Only its launching task
+// can use it, so another process cannot replace bytes during a preempted load.
+static struct {
+    Task* owner;
+    FileSnapshot snapshot;
+    uint8_t* bytes;
+} pageExecutable{};
+
 static void task_free(Task* t) {
     if (!t) return;
+    if (pageExecutable.owner==t) {
+        kfree(pageExecutable.bytes);
+        pageExecutable={};
+    }
     if (t->parent_channel) {
         ((ipc::Channel*)t->parent_channel)->discard(free_phys_page);
         kfree(t->parent_channel);

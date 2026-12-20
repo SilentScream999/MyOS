@@ -113,6 +113,11 @@ static void wm_taskbar_activate(int id) {
 }
 static void wm_taskbar_click_bar(int x) {
     TtyIrqGuard guard;
+    if(wm_ethernet_connected&&x>=wm_ethernet_tray_x()&&x<wm_ethernet_tray_x()+(int)g_taskbar_h){
+        wm_taskbar_close();
+        if(wm_open_ethernet_settings)wm_open_ethernet_settings();
+        return;
+    }
     if(wm_wifi_present&&x>=wm_wifi_tray_x()&&x<wm_wifi_tray_x()+(int)g_taskbar_h){
         if(g_taskbar_popup==5)wm_taskbar_close();else wm_taskbar_open(5,0,wm_wifi_tray_x());return;
     }

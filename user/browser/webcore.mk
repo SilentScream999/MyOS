@@ -1,5 +1,4 @@
-# Development-only targets. Keep upstream headers, generated sources and
-# executables out of the reader build and the persistent USB image.
+# Standard and diagnostic images use the same restricted WebKit page worker.
 WEBCORE_BUILD ?= $(abspath $(JSC_BUILD))-webcore
 WEBCORE_ARCHIVES ?= .storage-test/browser/src
 .PHONY: test-browser-webcore-reference
@@ -32,7 +31,7 @@ WEBCORE_CAIRO = build/browser/webcore-font.o build/browser/selawik.o build/brows
 WEBCORE_PORT = $(WEBCORE_CAIRO) build/browser/sqlite_os.o build/browser/socket_ops.o
 WEBCORE_LINK = @"$(WEBCORE_BUILD)/objects.rsp" "$(WEBCORE_BUILD)/build/lib/libPAL.a" $(WEBCORE_PORT) build/browser/libports.a build/browser/libwebcore-xml.a $(JSC_NATIVE_LIBS)
 # Select the guest filesystem before the archive's host implementation.
-WEBCORE_ENGINE_LINK = build/browser/webcore-transfer.o build/browser/webcore-window.o build/browser/network.o @"$(WEBCORE_BUILD)/engine.rsp" $(subst build/browser/runtime.o,build/browser/webcore-runtime.o,$(WEBCORE_LINK))
+WEBCORE_ENGINE_LINK = build/browser/webcore-transfer.o build/browser/webcore-window.o build/browser/network.o @"$(WEBCORE_BUILD)/engine.rsp" $(subst build/browser/runtime.o,build/browser/webcore-runtime.o,$(WEBCORE_LINK)) build/browser/libbrowser-av.a
 build/browser/webcore-runtime.o: user/browser/runtime.cpp user/browser/webcore/DocumentHeap.h .storage-test/user-config
 	@mkdir -p $(@D)
 	$(CXX) $(USER_CFLAGS) -DWYZAR_WEBCORE_DOCUMENT -O2 -std=c++20 -fno-exceptions -fno-rtti -nostdlibinc -I. -Iuser/tls/libc $(TLS_INC) $(TLS_CONFIG) -MMD -MP -c $< -o $@
@@ -60,9 +59,25 @@ test-browser-webcore-preview: wyzar initrd.tar build/init.elf webkit-webcore-obj
 	strip -s -o "$(WEBCORE_BUILD)/preview.stripped" "$(WEBCORE_BUILD)/preview.elf"
 	python3 tests/qemu_browser_jsc.py "$(WEBCORE_BUILD)" --preview
 
+# Reuse the pinned native codecs with bounded memory reads; no FFmpeg protocols.
+BROWSER_AV_OBJECTS = build/browser/av-decode.o build/browser/av-platform.o build/browser/av-ffplatform.o
+build/browser/av-decode.o: user/browser/webcore/MediaDecode.c user/browser/webcore/MediaDecode.h user/video/media.h
+	$(CC) $(FFMPEG_FLAGS) -I. -MMD -MP -c $< -o $@
+build/browser/av-platform.o: user/browser/webcore/MediaPlatform.c
+	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -I. -D__wyzar__ -MMD -MP -c $< -o $@
+build/browser/av-ffplatform.o: user/video/ffplatform.c
+	$(CC) $(FFMPEG_FLAGS) -Dlocaltime_r=wyzar_av_localtime_r -Dmktime=wyzar_av_mktime -MMD -MP -c $< -o $@
+build/browser/libbrowser-av.a: $(BROWSER_AV_OBJECTS) build/video/media.o $(VIDEO_CODEC_OBJS) $(VIDEO_MATH_OBJS)
+	$(AR) rcs $@ $^
+-include $(BROWSER_AV_OBJECTS:.o=.d)
+
+.PHONY: test-browser-media
+test-browser-media: build/browser/libbrowser-av.a
+	python3 tests/run_browser_media_tests.py
+
 # The full link also needs the rest of the upstream compilation groups.
 .PHONY: webkit-webcore-engine
-webkit-webcore-engine: build/browser/webcore-transfer.o webkit-webcore-objects build/browser/network.o build/browser/webcore-runtime.o build/browser/webcore-window.o
+webkit-webcore-engine: build/browser/libbrowser-av.a build/browser/webcore-transfer.o webkit-webcore-objects build/browser/network.o build/browser/webcore-runtime.o build/browser/webcore-window.o
 	python3 tools/build_webcore_engine.py "$(WEBCORE_BUILD)" "$(WK_JOBS)"
 
 # Strict offline test. Reuse the JSC worker and report the document test's
@@ -116,7 +131,7 @@ test-browser-webcore-heap:
 	$(CXX) -std=c++20 -O1 -g -no-pie -I. -fsanitize=address,undefined tests/browser_webcore_heap.cpp -o .storage-test/browser/document-heap
 	.storage-test/browser/document-heap
 
-# Separate test kernel. No changes to installed app or production image limits.
+# Separate diagnostic kernel for exception logs and the isolated fault fixture.
 .storage-test/browser/kernel-webcore.o: src/kernel.cpp src/core/exec.h .storage-test/kernel-config
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -DWYZAR_WEBCORE_ISO -MMD -MP -I. -c $< -o $@
@@ -124,16 +139,22 @@ test-browser-webcore-heap:
 .storage-test/browser/wyzar-webcore: .storage-test/browser/kernel-webcore.o .storage-test/s3-wake.o $(filter-out src/kernel.o,$(OBJ)) $(EXT4_OBJ) linker.ld
 	$(LD) $(LDFLAGS) -T linker.ld -o $@ $(filter %.o,$^)
 
+# Reuse a staged worker across unrelated OS builds. Rebuild explicitly
+# with webcore-page-worker after updating external SDK or JSC libraries.
+build/browser/webcore-page.elf: $(filter-out user/browser/webcore/PageClient.h user/browser/webcore/Profile.h user/browser/webcore/PassivePolicy.h,$(wildcard user/browser/webcore/*)) user/browser/webcore.mk user/browser/runtime.cpp $(wildcard user/browser/jsc/*) tools/build_jsc_guest.py tools/build_webcore.py tools/build_webcore_engine.py tools/webcore_platform.py src/core/ipc_abi.h build/browser/libbrowser-av.a
+	$(MAKE) webcore-page-worker
+
 .PHONY: webcore-page-worker
 build/browser/webcore-fallback.o: assets/fonts/webcore/DejaVuSans.ttf assets/fonts/webcore/DroidSansFallbackFull.ttf
 	@mkdir -p $(@D)
 	cd assets/fonts/webcore && $(LD) -r -b binary -m elf_x86_64 $(notdir $^) -o $(abspath $@)
 
-webcore-page-worker: build/browser/webcore-transfer.o build/browser/webcore-fallback.o build/browser/media.o $(WEBPROCESS_PORT) webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
+webcore-page-worker: build/browser/libbrowser-av.a build/browser/webcore-transfer.o build/browser/webcore-fallback.o build/browser/media.o $(WEBPROCESS_PORT) webkit-webcore-engine $(WEBCORE_PORT) $(JSC_PORT) $(JSC_LIBS) $(CONTENT_RUNTIME)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -D__wyzar__ -c user/browser/webcore/worker.c -o "$(WEBCORE_BUILD)/worker.o"
-	$(JSC_GUEST_LINK) "$(WEBCORE_BUILD)/worker.o" build/browser/webcore-fallback.o build/browser/media.o $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
+	$(JSC_GUEST_LINK) --wrap=clock_gettime --wrap=_ZN7WebCore8Document6cookieEv --wrap=_ZN7WebCore8Document9setCookieERKN3WTF6StringE --wrap=abort --wrap=_ZN3JSC24handleResourceExhaustionEPKciS1_S1_NS_22ResourceExhaustionCodeES1_S1_ "$(WEBCORE_BUILD)/worker.o" build/browser/webcore-fallback.o build/browser/media.o $(WEBPROCESS_WRAP) $(WEBPROCESS_PORT) $(filter-out build/browser/webcore-window.o,$(WEBCORE_ENGINE_LINK)) -o "$(WEBCORE_BUILD)/page.elf"
 	strip -s -o "$(WEBCORE_BUILD)/page.stripped" "$(WEBCORE_BUILD)/page.elf"
+	cp "$(WEBCORE_BUILD)/page.stripped" build/browser/webcore-page.elf
 
 .PHONY: test-browser-webcore-navigation test-browser-webcore-public
-test-browser-webcore-navigation test-browser-webcore-public: wyzar initrd.tar build/init.elf build/browser.elf .storage-test/browser/wyzar-webcore webcore-page-worker
+test-browser-webcore-navigation test-browser-webcore-public: wyzar initrd.tar build/init.elf build/browser.elf .storage-test/browser/wyzar-webcore
 	python3 tests/qemu_browser_webcore.py "$(WEBCORE_BUILD)" $(if $(filter test-browser-webcore-public,$@),--public)

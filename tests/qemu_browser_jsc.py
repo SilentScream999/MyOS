@@ -149,6 +149,8 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False, pro
         replaced = False
         with tarfile.open(ROOT / 'initrd.tar') as src, tarfile.open(boot / 'initrd.tar', 'w',
                                                                    format=tarfile.USTAR_FORMAT) as dst:
+            if sandbox:
+                dst.add(ROOT / 'build/browser/jsc/source-content.elf', arcname='share/system/webcontent.wiz')
             if webcore:
                 child = build / 'child.stripped'
                 info = tarfile.TarInfo('./share/system/webcore-test.wiz')
@@ -158,6 +160,8 @@ def main(build, sandbox=False, webcore=False, document=False, preview=False, pro
                 with child.open('rb') as data:
                     dst.addfile(info, data)
             for item in src:
+                if item.name.lstrip('./') == 'share/system/webcore-page.elf':
+                    continue
                 if item.name.lstrip('./') == 'bin/init.elf':
                     assert not replaced and item.isfile()
                     if document or process:
