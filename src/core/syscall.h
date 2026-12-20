@@ -923,6 +923,67 @@ static __attribute__((noinline)) uint64_t sys_user_alloc(uint64_t bytes){
     return address?address:(uint64_t)-1;
 }
 
+static __attribute__((noinline)) uint64_t sys_dispatch_win_publish(uint64_t a1, uint64_t a2) {
+    Window* win=wm_find_window((int)a1);
+    if(!win || !g_current_task || win->is_system || win->owner_pid!=g_current_task->pid)
+        return (uint64_t)-1;
+    // Low word is the source-space height, high word the first row.
+    // A zero argument still publishes the full canvas.
+    uint32_t top=a2>>32,rows=(uint32_t)a2;
+    if(a2&&(!rows||top>=win->canvas_height||rows>win->canvas_height-top))return (uint64_t)-1;
+    if(g_gpu_quarantine_sources)return sys_win_sync(a1);
+    unsigned next=1-win->published_slot;
+    auto& slot=win->published[next];
+    if(slot.retired_frame==g_compositor_frame)return (uint64_t)-1;
+    uint64_t bytes=(uint64_t)win->buffer_pitch*win->canvas_height;
+    if(bytes>win->buffer_pages*PAGE_SIZE)return (uint64_t)-1;
+    if(bytes>slot.capacity){
+        uint64_t pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE,physical=alloc_phys_pages(pages);
+        if(!physical)return (uint64_t)-1;
+        // Page clearing can hand off the kernel gate. A failure or
+        // video publication during that handoff must not release a
+        // snapshot newly pinned by the compositor or quarantined DMA.
+        if(g_gpu_quarantine_sources){free_phys_pages(physical,pages);return sys_win_sync(a1);}
+        if(slot.retired_frame==g_compositor_frame){free_phys_pages(physical,pages);return (uint64_t)-1;}
+        if(slot.allocation){++g_gpu_surface_epoch;wm_release_publication(slot);}
+        slot.allocation=(void*)(HHDM+physical);
+        slot.pixels=(uint32_t*)slot.allocation;
+        slot.capacity=pages*PAGE_SIZE;
+    }
+    auto& prior=win->published[win->published_slot];
+    uint32_t first=top,end=a2?top+rows:win->canvas_height;
+    // Only the new offset-band API promises unchanged outside rows.
+    // Preserve full-copy semantics for legacy height-only callers.
+    slot.baseRevision=prior.revision;
+    slot.damageTop=top;
+    slot.damageEnd=top?end:win->canvas_height;
+    if(top)prior.copyRange(slot,win->canvas_width,win->canvas_height,first,end);
+    else end=win->canvas_height;
+    uint64_t offset=uint64_t(first)*win->buffer_pitch;
+    // Staging follows the reused slot, not the preceding front buffer.
+    slot.uploadBand={slot.revision,offset,uint64_t(end-first)*win->buffer_pitch};
+    memcpy((uint8_t*)slot.pixels+offset,(uint8_t*)win->buffer+offset,
+           uint64_t(end-first)*win->buffer_pitch);
+    slot.video=nullptr;
+    slot.width=win->canvas_width;slot.height=win->canvas_height;
+    {
+        // Retirement stamp and publication must observe the same
+        // compositor frame. Preemption between them could let the
+        // next publish reuse a snapshot still sampled by that frame.
+        TtyIrqGuard guard;
+        if(!++g_surface_publication)++g_surface_publication;
+        slot.revision=g_surface_publication;
+        win->published[win->published_slot].retired_frame=g_compositor_frame;
+        win->published_slot=next;
+        gpu_launch_paint(win->id);
+    }
+    if(a2){
+        wm_surface_damage(win,0,top,win->canvas_width,top+rows);
+        return 0;
+    }
+    return sys_win_sync(a1);
+}
+
 static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     // One-way opt-in by a child before receiving untrusted content.
     // Both profiles retain only the child's own channel endpoint.
@@ -1163,66 +1224,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             }
             return 0;
         }
-        case SYS_WIN_PUBLISH: {
-            Window* win=wm_find_window((int)a1);
-            if(!win || !g_current_task || win->is_system || win->owner_pid!=g_current_task->pid)
-                return (uint64_t)-1;
-            // Low word is the source-space height, high word the first row.
-            // A zero argument still publishes the full canvas.
-            uint32_t top=a2>>32,rows=(uint32_t)a2;
-            if(a2&&(!rows||top>=win->canvas_height||rows>win->canvas_height-top))return (uint64_t)-1;
-            if(g_gpu_quarantine_sources)return sys_win_sync(a1);
-            unsigned next=1-win->published_slot;
-            auto& slot=win->published[next];
-            if(slot.retired_frame==g_compositor_frame)return (uint64_t)-1;
-            uint64_t bytes=(uint64_t)win->buffer_pitch*win->canvas_height;
-            if(bytes>win->buffer_pages*PAGE_SIZE)return (uint64_t)-1;
-            if(bytes>slot.capacity){
-                uint64_t pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE,physical=alloc_phys_pages(pages);
-                if(!physical)return (uint64_t)-1;
-                // Page clearing can hand off the kernel gate. A failure or
-                // video publication during that handoff must not release a
-                // snapshot newly pinned by the compositor or quarantined DMA.
-                if(g_gpu_quarantine_sources){free_phys_pages(physical,pages);return sys_win_sync(a1);}
-                if(slot.retired_frame==g_compositor_frame){free_phys_pages(physical,pages);return (uint64_t)-1;}
-                if(slot.allocation){++g_gpu_surface_epoch;wm_release_publication(slot);}
-                slot.allocation=(void*)(HHDM+physical);
-                slot.pixels=(uint32_t*)slot.allocation;
-                slot.capacity=pages*PAGE_SIZE;
-            }
-            auto& prior=win->published[win->published_slot];
-            uint32_t first=top,end=a2?top+rows:win->canvas_height;
-            // Only the new offset-band API promises unchanged outside rows.
-            // Preserve full-copy semantics for legacy height-only callers.
-            slot.baseRevision=prior.revision;
-            slot.damageTop=top;
-            slot.damageEnd=top?end:win->canvas_height;
-            if(top)prior.copyRange(slot,win->canvas_width,win->canvas_height,first,end);
-            else end=win->canvas_height;
-            uint64_t offset=uint64_t(first)*win->buffer_pitch;
-            // Staging follows the reused slot, not the preceding front buffer.
-            slot.uploadBand={slot.revision,offset,uint64_t(end-first)*win->buffer_pitch};
-            memcpy((uint8_t*)slot.pixels+offset,(uint8_t*)win->buffer+offset,
-                   uint64_t(end-first)*win->buffer_pitch);
-            slot.video=nullptr;
-            slot.width=win->canvas_width;slot.height=win->canvas_height;
-            {
-                // Retirement stamp and publication must observe the same
-                // compositor frame. Preemption between them could let the
-                // next publish reuse a snapshot still sampled by that frame.
-                TtyIrqGuard guard;
-                if(!++g_surface_publication)++g_surface_publication;
-                slot.revision=g_surface_publication;
-                win->published[win->published_slot].retired_frame=g_compositor_frame;
-                win->published_slot=next;
-                gpu_launch_paint(win->id);
-            }
-            if(a2){
-                wm_surface_damage(win,0,top,win->canvas_width,top+rows);
-                return 0;
-            }
-            return sys_win_sync(a1);
-        }
+        case SYS_WIN_PUBLISH: return sys_dispatch_win_publish(a1,a2);
         case SYS_WIN_DESTROY: return sys_win_destroy(a1);
         case SYS_WIN_GET_BUFFER: return sys_win_get_buffer(a1);
         case SYS_WIN_DAMAGE: return sys_win_damage(a1, a2, a3, a4, a5);

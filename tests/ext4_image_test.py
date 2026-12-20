@@ -49,6 +49,7 @@ def main():
             ('/share/system/webcontent.wiz', b'old browser child'),
             ('/share/system/webpaint.wiz', b'old browser painter'),
             ('/home/saved.txt', b'personal document'),
+            ('/home/.browser-profile', b'opaque browser profile fixture\x00\xff'),
             ('/bin/user.elf', b'personal application'),
             ('/etc/desktop.cfg', b'/home/custom.raw\n'),
             ('/home/custom.raw', b'personal wallpaper'),
@@ -81,6 +82,7 @@ def main():
                 result.append((low if low<0x80000000 else low-0x100000000)+(extra&3)*0x100000000)
             return result
         personal_times=timestamps('/home/saved.txt')
+        profile_times=timestamps('/home/.browser-profile')
         assert read('/share/system/fn_special_diag.elf') == b'first-fn_special_diag.elf'
         assert read('/share/doom/freedoom1.wad') == b'first optional IWAD'
         assert read('/share/doom/IWAD-LICENSE.txt') == b'IWAD license'
@@ -111,6 +113,8 @@ def main():
             status=subprocess.check_output(['debugfs','-R','stat '+retired,str(partition)],stderr=subprocess.STDOUT,text=True)
             assert 'File not found' in status,('retired system app retained',retired)
         assert timestamps('/home/saved.txt')==personal_times
+        assert read('/home/.browser-profile')==b'opaque browser profile fixture\x00\xff'
+        assert timestamps('/home/.browser-profile')==profile_times
         assert read('/bin/init.elf') == b'new shell'
         assert read('/share/doom/freedoom1.wad') == b'updated optional IWAD'
         assert read('/share/doom/IWAD-LICENSE.txt') == b'IWAD license'
@@ -162,6 +166,8 @@ def main():
             source.seek((START + BOOT_SECTORS) * 512)
             partition.write_bytes(source.read())
         assert timestamps('/home/saved.txt')==personal_times
+        assert read('/home/.browser-profile')==b'opaque browser profile fixture\x00\xff'
+        assert timestamps('/home/.browser-profile')==profile_times
         assert read('/bin/init.elf') == b'latest shell'
         assert read('/home/saved.txt') == b'personal document'
         assert read('/etc/desktop.cfg') == b'/home/custom.raw\n'

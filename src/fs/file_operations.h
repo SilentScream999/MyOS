@@ -25,7 +25,8 @@ static int vfs_consume_snapshot(file* f,const char* path,const FileSnapshot& exp
     if(!f||f->refcount!=1||(expected.revision&FILE_SNAPSHOT_APPEND_ONLY)||!vfs_snapshot_matches(f,path,expected))return -1;
     vfs_close(f);return vfs_unlink(path)==0?0:-2;
 }
-static int vfs_publish(const char* staged,const char* target){
+// Keep the two leaf-name buffers out of callers that already hold full paths.
+static __attribute__((noinline)) int vfs_publish(const char* staged,const char* target){
     storage_guard guard;char from[256],to[256];
     vnode* dir=vfs_namei_parent(staged,from);vnode* destination=vfs_namei_parent(target,to);
     if(!dir||dir!=destination||!strcmp(from,to)||!dir->ops||!dir->ops->lookup)return -1;

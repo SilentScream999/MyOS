@@ -21,9 +21,9 @@ def main():
         report[name]={'data_bytes':data,'bss_bytes':bss,'eager_mib':round(used/1048576,3)}
     for name in ('settings','image_viewer','screenshot','explorer','notepad','archive_manager','extract','doom'):
         manifest=(ROOT/'assets/apps'/name/'app.manifest').read_text().splitlines()
-        abi=28 if name=='settings' else 26 if name=='screenshot' else 25
+        abi=41 if name=='settings' else 26 if name=='screenshot' else 25
         assert f'abi={abi}' in manifest,(name,'must declare required desktop/allocation ABI')
     out=ROOT/'.storage-test/app-memory-audit.json';out.write_text(json.dumps(report,indent=2)+'\n')
-    print('PASS: eager writable memory budgets for all bundled apps and console; ABI 25/26/28 manifests')
+    print('PASS: eager writable memory budgets for all bundled apps and console; ABI 25/26/41 manifests')
     print(json.dumps({name:value['eager_mib'] for name,value in report.items()},sort_keys=True))
 if __name__=='__main__':main()

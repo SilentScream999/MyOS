@@ -51,6 +51,47 @@ Upgrade checks must preserve user files, saved settings, profiles and
 bookmarks. QEMU does not establish physical Wi-Fi/Ethernet, GPU or laptop
 audio acceptance.
 
+## Validation on main (2026-12-20)
+
+The browser branch was fast-forwarded into local main through source
+checkpoint ff5a149. The normal IMG and ISO were rebuilt with OPT=-O2 and
+FRESH=0. Saved settings and the browser-profile file matched their pre-update
+fingerprints; a synthetic ext4 upgrade also preserved profile bytes and
+timestamps while replacing the worker and removing retired helpers.
+
+Eighteen host targets were exercised: browser IPC/heap/private VM/media,
+HTTPS, platform services, networking, GPU frame publication, CPU accounting,
+kernel memory, package parsing, Explorer, app memory, syscall stacks,
+boot timing and audio. The integration run exposed a stale Settings ABI
+expectation and syscall stack-budget issues. Follow-up fixes retain the
+original 1024-byte limit, handle an inlined dispatcher in optimized builds,
+and keep the large publication buffers out of common dispatcher frames.
+Both optimized and debug stack checks pass.
+
+QEMU checks passed:
+- Start-menu Browser discovery/launch, public HTTPS, tabs, bookmarks,
+  history, request panels, CPU refresh and Ethernet disconnect/reconnect.
+- Terminal HTTPS link handoff and active-page browser close/reopen.
+- Exact package and worker bytes in initrd and persistent storage, plus
+  Archive Manager and File Search launch/closure from the persistent root.
+- Clock/entropy ABI, cold-boot confirmation, missing entropy, malformed
+  profile fallback and diskless recovery.
+- Real Settings static/DHCP apply, cold-boot restoration and no-NIC recovery.
+- GUI file replacement and 32 staged FAT32 publications with intact kernel
+  stack canaries.
+- Moving H.264 video, loop/seek/native controls, combined AAC output,
+  M4A/MP3/WAV clocks and ended events, CSP/CORS and canvas origin rules,
+  with nonzero sound captured through the OS mixer and emulated HDA.
+- Images, iframe input, asynchronous binary transfer/progress/Blob reads,
+  abort/CORS, navigation connection handoff and GET/POST forms.
+
+A settled public-page capture showed UI CPU 0.5% and page CPU 0.0%;
+this is one QEMU observation, not a claim about busy websites. The normal
+backing IMG stayed unchanged during QEMU snapshot/overlay tests.
+The normal ZIP passed CRC validation and its embedded IMG matched the
+refreshed standalone IMG. Pre-integration IMG and ZIP backups and detailed
+logs remain in the ignored .storage-test/main-browser-integration directory.
+
 ## Known limits
 
 Build 067's initial media supports H.264/AAC MP4, AAC M4A, MP3 and PCM16 WAV.

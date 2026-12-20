@@ -91,7 +91,35 @@ def click(q, x, y):
     time.sleep(.2)
 
 
-def boot(q, launch_link=False):
+def start_browser(q):
+    symbols = {parts[-1]:int(parts[0],16) for line in subprocess.check_output(
+        ['nm','-n','-C',str(q.kernel)],text=True).splitlines()
+        if len(parts:=line.split())>=3}
+    state = OUT/f'start-state-{os.getpid()}'
+    def read(address, size):
+        assert not q.monitor(f'memsave 0x{address:x} {size} "{state}"')
+        return int.from_bytes(state.read_bytes(),'little')
+    click(q,30,780)
+    q.type('browser',pause=.4)
+    try:
+        q.command('stop')
+        try:
+            catalog=read(symbols['g_resources_catalog'],8)
+            count=read(catalog,4)
+            taskbar=read(symbols['g_taskbar_h'],4)
+            assert read(symbols['g_menu_matches'],4)==1,'Start search did not find exactly one Browser'
+        finally:q.command('cont')
+    finally:state.unlink(missing_ok=True)
+    shot(q,'main-start-menu')
+    header=max(44,800*56//1080)+max(38,800*48//1080)
+    row=max(26,800*38//1080);pad=max(10,800*14//1080)
+    height=min(header+max(1,count)*row+2*pad+max(52,800*64//1080),800*740//1080)
+    top=max(0,800-taskbar-height-800*4//1080)
+    click(q,80,top+header+pad+row//2)
+    time.sleep(2)
+
+
+def boot(q, launch_link=False, launch_start=False):
     q.sock.settimeout(20)
     for _ in range(90):
         time.sleep(.5)
@@ -109,6 +137,8 @@ def boot(q, launch_link=False):
         q.type('open https', pause=.1)
         key(q, 'shift-semicolon')
         q.type('//example.org/\n', pause=2)
+    elif launch_start:
+        start_browser(q)
     else:
         q.type('run /bin/browser.wiz\n', pause=2)
     pixels = shot(q, 'start')
@@ -137,10 +167,11 @@ def machine(memory='512M', kernel=smoke.ROOT/'wyzar', monitor_port=45459, extra_
 
 
 def main():
-    smoke.IMAGE = Path(sys.argv[sys.argv.index('--image')+1]) if '--image' in sys.argv else OUT/'webkit-013.img'
+    smoke.IMAGE = Path(sys.argv[sys.argv.index('--image')+1]) if '--image' in sys.argv else smoke.ROOT/'wyzar-usb.img'
     q = machine('1536M')
     try:
-        boot(q, '--open' in sys.argv)
+        boot(q, '--open' in sys.argv, '--start' in sys.argv)
+        if '--start' in sys.argv:print('PASS: Browser opened from the normal Start launcher',flush=True)
         if '--open' in sys.argv:
             key(q, 'ret')
             for _ in range(40):
@@ -207,6 +238,15 @@ def main():
             assert connected.count(b'\xee\xee\xee')>25, 'No wired link icon'
             assert disconnected!=connected and restored==connected, 'Wired icon did not follow link state'
             print('PASS: Ethernet icon followed disconnect and reconnect')
+        if '--restart' in sys.argv:
+            click(q,938,35)
+            time.sleep(.7)
+            closed=shot(q,'main-browser-closed')
+            assert closed.count(bytes.fromhex('faf9fc'))<100000,'Browser window did not close'
+            start_browser(q)
+            reopened=shot(q,'main-browser-reopened')
+            assert reopened.count(bytes.fromhex('faf9fc'))>100000,'Browser did not reopen'
+            print('PASS: Browser closed and reopened through the normal desktop',flush=True)
         print('PASS: WebKit browser in isolated USB snapshot')
     finally:
         q.close()

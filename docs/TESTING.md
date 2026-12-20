@@ -1,5 +1,44 @@
 # Verification guide
 
+## Main OS browser checkpoint (2026-12-20)
+
+The native WebKit browser is included in the normal main-branch IMG and ISO.
+The integration, known limits and validation results are recorded in
+[Browser main integration](BROWSER_MAIN_INTEGRATION.md).
+
+With the pinned browser build environment exported, normal image refresh
+preserves saved data and settings:
+
+    make -j4 OPT=-O2 iso
+
+Useful native regression commands (each QEMU run uses a snapshot, overlay or
+disposable fixture image; keep runs sequential when they share monitor ports):
+
+    python3 tests/qemu_browser_test.py --start --public --ethernet --restart
+    python3 tests/qemu_browser_test.py --open
+    python3 tests/qemu_bundled_apps_test.py --image wyzar-usb.img
+    python3 tests/qemu_platform_security_test.py
+    python3 tests/qemu_network_settings_test.py
+    python3 tests/qemu_explorer_safety_test.py --replace-only
+    python3 tests/qemu_browser_media.py "$WEBCORE_BUILD"
+    python3 tests/qemu_browser_webcore.py "$WEBCORE_BUILD" --images --binary-stream --auto-form --connection-handoff
+
+The publication fixture expects .storage-test/explorer-hardening-seed.img;
+make a disposable copy of the built normal IMG for that input.
+The browser CLI now defaults to wyzar-usb.img; --image selects a different
+candidate explicitly. Synthetic origins use temporary packages, while the
+main-image launch tests use production trust roots.
+
+Run syscall stack checks for optimized and debug configurations separately:
+
+    make OPT=-O2 test-syscall-stack
+    make OPT=-O0 test-syscall-stack
+
+The entry, non-inlined body and publication helpers must each stay within
+1024 bytes. QEMU and host checks do not establish physical laptop GPU, Wi-Fi
+or audio acceptance.
+
+
 ## ABI 41 Wi-Fi service
 
 On the E470 connect, close Settings and verify its process exits. Check for

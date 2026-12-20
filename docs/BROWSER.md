@@ -1,9 +1,9 @@
-# Browser on dev/browser
+# Browser in the main OS
 
 ## Build and run
 
 Use the normal x86-64 WSL/Linux environment with Clang and C development
-headers. On this branch the browser is part of the normal OS build. Install
+headers. The browser is part of the normal OS build. Install
 its separate C++23 build tools once in a fresh checkout. On x86-64 Ubuntu
 22.04 WSL with curl and dpkg-deb, run `python3 tools/setup_webkit.py`.
 This verifies five pinned package hashes and extracts Clang 20.1.8 and
@@ -23,8 +23,8 @@ Keep WK_SDK, JSC_BUILD, WEBCORE_BUILD and the Ruby configuration exported.
 
 ```sh
 make -j4 webcore-page-worker
-make -j4 browser-image OPT=-O2
-python3 tests/qemu_browser_test.py --public --ethernet
+make -j4 iso OPT=-O2
+python3 tests/qemu_browser_test.py --start --public --ethernet
 python3 tests/qemu_browser_test.py --open
 python3 tests/qemu_browser_session.py
 make -j4 test-browser-webcore-navigation OPT=-O2

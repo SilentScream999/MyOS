@@ -56,12 +56,13 @@ Image preparation and bounded PNG saving run outside the compositor.
 
 ## Build and run
 
-On `dev/browser`, first run `python3 tools/setup_webkit.py` in x86-64 Ubuntu
+The main OS includes the native WebKit browser. Before a first build, run `python3 tools/setup_webkit.py` in x86-64 Ubuntu
 WSL to install the project-local C++23 compiler. Build the
 [JavaScriptCore interpreter](docs/BROWSER.md#source-built-javascriptcore)
 and [WebCore worker](docs/BROWSER.md#upstream-webcore-and-webkit-guest-tests).
-Keep JSC_BUILD and WEBCORE_BUILD exported. Use `make browser-image` to keep the main
-USB image separate. See [Browser](docs/BROWSER.md) for build options,
+Keep JSC_BUILD and WEBCORE_BUILD exported. The normal `make iso` build
+includes Browser in the USB image and ISO. Use `make browser-image` for a
+separate disposable browser image. See [Browser](docs/BROWSER.md) for build options,
 QEMU tests and the WebKit port status.
 
 Use WSL/Linux with `make`, a native `cc`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,
