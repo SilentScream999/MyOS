@@ -19,7 +19,12 @@ notes](../third_party/webkit/WYZAR.md) for the build profile and limits.
 
 Browser 0.13 uses WebKit with JavaScriptCore. Build [JavaScriptCore](#source-built-javascriptcore)
 and prepare [the WebCore source archives](#upstream-webcore-and-webkit-guest-tests).
-Keep WK_SDK, JSC_BUILD, WEBCORE_BUILD and the Ruby configuration exported.
+Save WK_SDK, JSC_BUILD, WEBCORE_BUILD, Ruby and any private generator tool
+paths in the ignored `config.local.mk`; see `config.local.mk.example`. Make
+exports these settings to its build scripts. Plain `make clean && make iso && make run`
+then reuses the prepared upstream caches while rebuilding project outputs.
+Standalone test scripts still need the cache path passed explicitly or exported
+in their shell. Keep caches outside temporary directories for long-term use.
 
 ```sh
 make -j4 webcore-page-worker

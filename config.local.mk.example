@@ -1,0 +1,15 @@
+# Copy to config.local.mk and select your already prepared WebKit caches.
+# Keep upstream build trees on the WSL/Linux filesystem for build performance.
+# Run the first-time SDK/JSC/WebCore setup in docs/BROWSER.md before building.
+# The local copy is optional, ignored by Git, and retained by make clean.
+OPT ?= -O2
+export WK_SDK := $(abspath .storage-test/browser/toolchain/usr)
+export JSC_BUILD := $(HOME)/.cache/wyzar/jsc
+export WEBCORE_BUILD := $(HOME)/.cache/wyzar/webcore
+export RUBY := ruby
+# If generator tools (bison/gperf/etc.) are installed privately, add their
+# directory here. Their shared libraries may also need LD_LIBRARY_PATH.
+# export PATH := /path/to/generators/usr/bin:$(PATH)
+export LD_LIBRARY_PATH := $(WK_SDK)/lib/x86_64-linux-gnu$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
+# QEMU user networking needs no host Ethernet/Wi-Fi device assignment.
+QEMU_NET ?= -netdev user,id=network -device rtl8139,netdev=network

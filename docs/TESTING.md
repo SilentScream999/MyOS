@@ -6,10 +6,26 @@ The native WebKit browser is included in the normal main-branch IMG and ISO.
 The integration, known limits and validation results are recorded in
 [Browser main integration](BROWSER_MAIN_INTEGRATION.md).
 
-With the pinned browser build environment exported, normal image refresh
+Save the prepared browser toolchain and cache paths in the ignored
+`config.local.mk` (see `config.local.mk.example`). Normal image refresh
 preserves saved data and settings:
 
-    make -j4 OPT=-O2 iso
+    make iso
+
+For a clean rebuild followed by an interactive QEMU boot:
+
+    make clean && make iso && make run
+
+Clean preserves the local configuration, upstream caches and USB image.
+Standalone Python tests need the selected WebCore path passed explicitly
+or exported in their shell.
+
+The local-config workflow was verified on 2026-12-20 with plain `make clean`
+and `make iso`, followed by `make run` with headless display, snapshot and
+QMP capture arguments supplied by a temporary QEMU wrapper. The normal ISO
+booted with networking; Start launch, HTTPS rendering, CPU-sample refresh and
+Browser close/reopen passed. Saved settings/profile fingerprints survived the
+image refresh, and the QEMU snapshot left its backing image unchanged.
 
 Useful native regression commands (each QEMU run uses a snapshot, overlay or
 disposable fixture image; keep runs sequential when they share monitor ports):

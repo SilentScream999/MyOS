@@ -60,7 +60,18 @@ The main OS includes the native WebKit browser. Before a first build, run `pytho
 WSL to install the project-local C++23 compiler. Build the
 [JavaScriptCore interpreter](docs/BROWSER.md#source-built-javascriptcore)
 and [WebCore worker](docs/BROWSER.md#upstream-webcore-and-webkit-guest-tests).
-Keep JSC_BUILD and WEBCORE_BUILD exported. The normal `make iso` build
+Copy `config.local.mk.example` to `config.local.mk` and set the toolchain,
+JSC and WebCore paths to those prepared during setup. The ignored local file
+remembers optimization, tool paths and QEMU networking across terminals;
+command-line options still override it. Then use:
+
+```sh
+make clean && make iso && make run
+```
+
+`clean` removes project build outputs while retaining the local configuration,
+upstream SDK/JSC/WebCore caches and USB user data. A clean build recompiles
+the project and relinks the browser against those caches. The normal `make iso` build
 includes Browser in the USB image and ISO. Use `make browser-image` for a
 separate disposable browser image. See [Browser](docs/BROWSER.md) for build options,
 QEMU tests and the WebKit port status.

@@ -3,6 +3,9 @@ CXX=clang++
 LD=ld.lld
 .DEFAULT_GOAL := all
 
+# Optional workstation settings survive clean; command-line options still win.
+-include config.local.mk
+
 .PHONY: test-wifi
 test-wifi:
 	@mkdir -p .storage-test
