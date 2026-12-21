@@ -194,7 +194,8 @@ soup-session-feature.h
 content-sniffer/soup-content-sniffer.h
 websocket/soup-websocket-extension-manager.h'''.split()
 with tarfile.open(soup) as files:
-    for name in service_headers + ['websocket/soup-websocket.h', 'cookies/soup-cookie.h', 'hsts/soup-hsts-policy.h']:
+    for name in service_headers + ['websocket/soup-websocket.h', 'cookies/soup-cookie.h',
+                                   'cookies/soup-cookie-jar.h', 'hsts/soup-hsts-policy.h']:
         write(out / 'soup/libsoup' / Path(name).name, files.extractfile('libsoup-3.6.6/libsoup/' + name).read())
 
 # Keep the service's private libsoup headers separate from the public

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -84,6 +85,27 @@ class SetupTest(unittest.TestCase):
             setup.extract_release(path, dest, checksum)
         self.assertEqual((dest / 'work').read_text(), 'keep')
 
+    def test_valid_relative_symlink_is_preserved(self):
+        path, checksum = self.archive('wpewebkit-2.54.5/Source/deep/link', '../../other')
+        dest = self.root / 'release'
+        setup.extract_release(path, dest, checksum)
+        self.assertEqual(os.readlink(dest / 'Source/deep/link'), '../../other')
+
+    def test_chained_symlink_cannot_escape_release_root(self):
+        path = self.root / 'input.tar'
+        with tarfile.open(path, 'w') as stream:
+            for name, link in (
+                ('wpewebkit-2.54.5/Source/deep/parent', '../../'),
+                ('wpewebkit-2.54.5/Source/deep/parent/link', '../outside'),
+            ):
+                member = tarfile.TarInfo(name)
+                member.type = tarfile.SYMTYPE
+                member.linkname = link
+                stream.addfile(member)
+        with self.assertRaisesRegex(ValueError, 'Unsafe archive link'):
+            setup.extract_release(path, self.root / 'release', setup.digest(path))
+        self.assertFalse((self.root / 'release').exists())
+
     def test_local_configuration_survives_and_effective_make_values_are_used(self):
         (self.root / 'Makefile').write_text('-include config.local.mk\n')
         cache = self.root / 'cache'
@@ -121,6 +143,34 @@ class SetupTest(unittest.TestCase):
         download.assert_not_called()
         self.assertEqual(path.read_text(), '# keep\n')
 
+    def test_old_python_filter_requires_updates_without_install_permission(self):
+        with patch.object(setup, 'tarfile', SimpleNamespace()), \
+                patch.object(setup, 'missing_packages', return_value=[]), \
+                patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="22.04"\n'), \
+                patch.object(setup.platform, 'machine', return_value='x86_64'), \
+                patch.object(setup, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'python3.10 libpython3.10-stdlib'):
+                setup.ensure_host(False)
+        run.assert_not_called()
+
+    def test_old_python_filter_is_upgraded_and_reloaded_during_setup(self):
+        module = SimpleNamespace()
+        def reload_filter(value):
+            self.assertIs(value, module)
+            value.data_filter = lambda member, destination: member
+        with patch.object(setup, 'tarfile', module), \
+                patch.object(setup, 'missing_packages', return_value=[]), \
+                patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="22.04"\n'), \
+                patch.object(setup.platform, 'machine', return_value='x86_64'), \
+                patch.object(setup.os, 'geteuid', return_value=1000), \
+                patch.object(setup.shutil, 'which', return_value='/usr/bin/tool'), \
+                patch.object(setup.importlib, 'reload', side_effect=reload_filter), \
+                patch.object(setup, 'run') as run:
+            setup.ensure_host(True)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[0], ['sudo', 'apt-get', 'update'])
+        self.assertEqual(commands[1][-2:], ['python3.10', 'libpython3.10-stdlib'])
+
     def test_bootstrap_generates_config_and_orders_engine_stages(self):
         (self.root / 'Makefile').write_text('-include config.local.mk\n')
         args = argparse.Namespace(check=False, install_host_deps=False,
@@ -137,6 +187,20 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(commands[-1][2], 'webcore-page-worker')
         self.assertTrue(all('WK_JOBS=2' in command for command in commands[-2:]))
         self.assertTrue((self.root / 'config.local.mk').is_file())
+
+    def test_legacy_empty_source_setting_gets_an_effective_default(self):
+        (self.root / 'Makefile').write_text('-include config.local.mk\n')
+        base = self.root / 'cache'
+        cache = setup.cache_directory(self.root, base)
+        setup.write_config(self.root, cache, 2)
+        with (self.root / 'config.local.mk').open('a') as stream:
+            stream.write('\nexport WK_SOURCE :=\n')
+        args = argparse.Namespace(check=False, install_host_deps=False, jobs=2, cache_dir=base)
+        with patch.object(setup, 'ensure_host'), patch.object(setup, 'sdk_ready', return_value=True), \
+                patch.object(setup, 'download'), patch.object(setup, 'extract_release'), \
+                patch.object(setup, 'check_ready'), patch.object(setup, 'run'):
+            setup.prepare(self.root, args)
+        self.assertEqual(setup.read_settings(self.root)['WK_SOURCE'], str(cache / 'source/Source'))
 
 
 if __name__ == '__main__':

@@ -86,6 +86,7 @@ class Qemu:
         time.sleep(pause)
 
     def capture(self, label):
+        (OUT / label).parent.mkdir(parents=True, exist_ok=True)
         self.command('screendump', {'filename': str(OUT / f'{label}.ppm')})
         symbols = subprocess.check_output(['nm', '-n', str(self.kernel)], text=True)
         address = re.search(r'^([0-9a-f]+) . g_klog_buffer$', symbols, re.M)[1]

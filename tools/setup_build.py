@@ -1,6 +1,7 @@
 """Prepare a fresh Ubuntu 22.04 x86-64 checkout for normal OS builds."""
 import argparse
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -104,8 +105,23 @@ def extract_release(archive, destination, expected):
                     target = PurePosixPath(os.path.normpath(str(parent / target)))
                     if not target.parts or target.parts[0] != top or '..' in target.parts:
                         raise ValueError('Unsafe archive link: ' + member.name)
-            options = {'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}
-            files.extractall(folder, members=members, **options)
+            def source_filter(member, destination):
+                boundary = Path(destination) / top
+                target = Path(destination) / member.name
+                if not target.resolve().is_relative_to(boundary.resolve()):
+                    raise ValueError('Unsafe archive destination: ' + member.name)
+                if member.issym() or member.islnk():
+                    parent = target.parent if member.issym() else Path(destination)
+                    if not (parent / member.linkname).resolve().is_relative_to(boundary.resolve()):
+                        raise ValueError('Unsafe archive link: ' + member.name)
+                if member.issym():
+                    # Ubuntu's older filter backport checks symbolic link names
+                    # from the archive root. Validate their real relative target
+                    # above, then use its permission/ownership filtering normally.
+                    filtered = tarfile.data_filter(member.replace(linkname='.'), destination)
+                    return filtered.replace(linkname=member.linkname)
+                return tarfile.data_filter(member, destination)
+            files.extractall(folder, members=members, filter=source_filter)
         tree = Path(folder) / top
         (tree / '.wyzar-source-sha256').write_text(expected + '\n')
         tree.rename(destination)
@@ -191,12 +207,17 @@ def ensure_host(install):
             release.get('VERSION_ID', '').strip('"') != '22.04' or platform.machine() != 'x86_64'):
         raise ValueError('Setup currently supports Ubuntu 22.04 x86-64 (native Linux or WSL)')
     missing = missing_packages()
+    if not hasattr(tarfile, 'data_filter'):
+        missing += ['python3.10', 'libpython3.10-stdlib']
     if missing:
         if not install:
             raise ValueError('Missing host packages: ' + ' '.join(missing) + '. Run ./setup.sh to install them.')
         prefix = [] if os.geteuid() == 0 else ['sudo']
         run(prefix + ['apt-get', 'update'])
         run(prefix + ['apt-get', 'install', '-y', '--no-install-recommends', *missing])
+        importlib.reload(tarfile)
+    if not hasattr(tarfile, 'data_filter'):
+        raise ValueError('Ubuntu Python security updates providing tarfile.data_filter are required')
     for command in ('clang', 'clang++', 'ld.lld', 'gcc', 'g++', 'cmake', 'bison',
                     'gperf', 'ruby', 'icupkg', 'nasm', 'qemu-system-x86_64', 'xorriso', 'debugfs'):
         if not shutil.which(command):
@@ -249,13 +270,13 @@ def prepare(root, args):
     if not settings['WK_SOURCE']:
         source = cache / 'source/Source'
         with (root / 'config.local.mk').open('a') as stream:
-            stream.write('\n# Unmodified release input for JSC rebuilds.\nexport WK_SOURCE ?= ' + str(source) + '\n')
+            stream.write('\n# Unmodified release input for JSC rebuilds.\nexport WK_SOURCE := ' + str(source) + '\n')
         settings['WK_SOURCE'] = str(source)
     source = checked_path(settings['WK_SOURCE'])
     if len({source.parent, jsc, webcore, sdk.parent}) != 4:
         raise ValueError('Use separate source, SDK, JSC and WebCore directories')
     print('Build cache: ' + str(cache), flush=True)
-    print('First setup compiles the engine and can take tens of minutes. Re-run to resume.', flush=True)
+    print('First setup compiles the engine; allow an hour or more depending on hardware. Re-run to resume.', flush=True)
     for name, url, expected in SOURCES:
         download(url, expected, icu if name == 'icu77.tgz' else archives / name)
     if not sdk_ready(sdk):
@@ -280,7 +301,7 @@ def main():
     parser.add_argument('--install-host-deps', action='store_true', help='install missing Ubuntu packages using sudo')
     parser.add_argument('--check', action='store_true', help='check prerequisites/caches without installing, downloading or building')
     parser.add_argument('--cache-dir', type=Path, help='Linux cache base; default ~/.cache/wyzar, or XDG_CACHE_HOME/wyzar')
-    parser.add_argument('--jobs', type=int, help='maximum concurrent compiler jobs (default up to 4)')
+    parser.add_argument('--jobs', type=int, help='compiler jobs per build stage (default up to 4)')
     parser.add_argument('--print-config', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.print_config:
@@ -290,7 +311,7 @@ def main():
         parser.error('--jobs must be positive')
     try:
         prepare(ROOT, args)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, 'Setup failed: ' + str(error) + '\nRe-run ./setup.sh after correcting the problem.\n')
 
 

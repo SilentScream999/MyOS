@@ -60,7 +60,8 @@ The main OS includes the native WebKit browser. Automated first-time setup
 supports **Ubuntu 22.04 x86-64**, including Ubuntu 22.04 in WSL:
 
 ```sh
-git clone --recurse-submodules https://github.com/SilentScream999/MyOS.git
+cd ~
+git clone --depth 1 --recurse-submodules https://github.com/SilentScream999/MyOS.git
 cd MyOS
 ./setup.sh
 make clean && make iso && make run
@@ -70,7 +71,7 @@ Setup installs missing Ubuntu development packages using sudo, initializes the
 pinned Limine submodule, downloads and verifies the browser sources/compiler,
 and builds the JavaScriptCore interpreter and WebCore worker. It generates an
 ignored `config.local.mk` with optimized builds and QEMU networking enabled.
-The first engine build can take tens of minutes and several GiB of RAM. Use
+Allow an hour or more for the first engine build and several GiB of RAM. Use
 `./setup.sh --jobs 2` to reduce compiler concurrency. Re-run setup after an
 interruption; verified downloads and completed object files are reused.
 

@@ -62,10 +62,13 @@ test-browser-webcore-preview: wyzar initrd.tar build/init.elf webkit-webcore-obj
 # Reuse the pinned native codecs with bounded memory reads; no FFmpeg protocols.
 BROWSER_AV_OBJECTS = build/browser/av-decode.o build/browser/av-platform.o build/browser/av-ffplatform.o
 build/browser/av-decode.o: user/browser/webcore/MediaDecode.c user/browser/webcore/MediaDecode.h user/video/media.h
+	@mkdir -p $(@D)
 	$(CC) $(FFMPEG_FLAGS) -I. -MMD -MP -c $< -o $@
 build/browser/av-platform.o: user/browser/webcore/MediaPlatform.c
+	@mkdir -p $(@D)
 	$(CC) $(ENGINE_C) $(JSC_INCLUDES) -I. -D__wyzar__ -MMD -MP -c $< -o $@
 build/browser/av-ffplatform.o: user/video/ffplatform.c
+	@mkdir -p $(@D)
 	$(CC) $(FFMPEG_FLAGS) -Dlocaltime_r=wyzar_av_localtime_r -Dmktime=wyzar_av_mktime -MMD -MP -c $< -o $@
 build/browser/libbrowser-av.a: $(BROWSER_AV_OBJECTS) build/video/media.o $(VIDEO_CODEC_OBJS) $(VIDEO_MATH_OBJS)
 	$(AR) rcs $@ $^

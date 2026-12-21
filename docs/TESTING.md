@@ -27,6 +27,21 @@ booted with networking; Start launch, HTTPS rendering, CPU-sample refresh and
 Browser close/reopen passed. Saved settings/profile fingerprints survived the
 image refresh, and the QEMU snapshot left its backing image unchanged.
 
+Fresh-checkout setup was validated on Ubuntu 22.04 x86-64 on 2026-12-20.
+A shallow recursive clone initialized the pinned Limine commit, downloaded and
+verified all five source archives and five SDK packages, and built ICU, JSC and
+WebCore using new Linux caches and standard host tools. Retrying setup reused
+those caches. The readiness check, normal ISO/IMG build and QEMU Start launch,
+HTTPS rendering, CPU-sample refresh and Browser close/reopen passed. All 13
+setup regressions passed against the final scripts. The cold build used four
+jobs initially and eight after measuring memory headroom; it is a substantial
+one-time engine build. Evidence is in `.storage-test/fresh-setup-validation/`.
+
+`make test-setup` checks download integrity, safe archive extraction, local
+configuration preservation, ordered build stages and Python-update handling
+without network access or package installation. `make setup-check` checks the
+actual host packages and configured SDK/JSC/WebCore outputs.
+
 Useful native regression commands (each QEMU run uses a snapshot, overlay or
 disposable fixture image; keep runs sequential when they share monitor ports):
 
