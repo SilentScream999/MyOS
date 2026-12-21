@@ -2,6 +2,18 @@
 
 ## Build and run
 
+For a fresh Ubuntu 22.04 x86-64 checkout, run `./setup.sh` once (or `make setup`).
+It installs missing host packages with sudo, downloads hash-verified source
+archives and SDK packages, initializes the pinned Limine submodule and builds
+JSC before WebCore. The generated `config.local.mk` remembers stable Linux cache
+paths under `~/.cache/wyzar/` and enables optimized builds and QEMU networking.
+Then use `make clean && make iso && make run`. Setup can be interrupted and
+rerun; existing configurations, verified downloads and object caches survive.
+Use `./setup.sh --jobs 2` on machines with less build memory. `make setup-check`
+checks readiness without installing packages or changing the build.
+
+The remaining instructions describe manual setup and individual build stages.
+
 Use the normal x86-64 WSL/Linux environment with Clang and C development
 headers. The browser is part of the normal OS build. Install
 its separate C++23 build tools once in a fresh checkout. On x86-64 Ubuntu

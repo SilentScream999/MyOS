@@ -6,6 +6,16 @@ LD=ld.lld
 # Optional workstation settings survive clean; command-line options still win.
 -include config.local.mk
 
+.PHONY: setup setup-check test-setup
+setup:
+	@sh ./setup.sh $(SETUP_FLAGS)
+
+setup-check:
+	@sh ./setup.sh --check
+
+test-setup:
+	python3 tests/setup_build_test.py
+
 .PHONY: test-wifi
 test-wifi:
 	@mkdir -p .storage-test

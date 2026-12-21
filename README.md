@@ -56,35 +56,37 @@ Image preparation and bounded PNG saving run outside the compositor.
 
 ## Build and run
 
-The main OS includes the native WebKit browser. Before a first build, run `python3 tools/setup_webkit.py` in x86-64 Ubuntu
-WSL to install the project-local C++23 compiler. Build the
-[JavaScriptCore interpreter](docs/BROWSER.md#source-built-javascriptcore)
-and [WebCore worker](docs/BROWSER.md#upstream-webcore-and-webkit-guest-tests).
-Copy `config.local.mk.example` to `config.local.mk` and set the toolchain,
-JSC and WebCore paths to those prepared during setup. The ignored local file
-remembers optimization, tool paths and QEMU networking across terminals;
-command-line options still override it. Then use:
+The main OS includes the native WebKit browser. Automated first-time setup
+supports **Ubuntu 22.04 x86-64**, including Ubuntu 22.04 in WSL:
 
 ```sh
+git clone --recurse-submodules https://github.com/SilentScream999/MyOS.git
+cd MyOS
+./setup.sh
 make clean && make iso && make run
 ```
 
-`clean` removes project build outputs while retaining the local configuration,
-upstream SDK/JSC/WebCore caches and USB user data. A clean build recompiles
-the project and relinks the browser against those caches. The normal `make iso` build
-includes Browser in the USB image and ISO. Use `make browser-image` for a
-separate disposable browser image. See [Browser](docs/BROWSER.md) for build options,
-QEMU tests and the WebKit port status.
+Setup installs missing Ubuntu development packages using sudo, initializes the
+pinned Limine submodule, downloads and verifies the browser sources/compiler,
+and builds the JavaScriptCore interpreter and WebCore worker. It generates an
+ignored `config.local.mk` with optimized builds and QEMU networking enabled.
+The first engine build can take tens of minutes and several GiB of RAM. Use
+`./setup.sh --jobs 2` to reduce compiler concurrency. Re-run setup after an
+interruption; verified downloads and completed object files are reused.
 
-Use WSL/Linux with `make`, a native `cc`, `clang`, `clang++`, `ld.lld`, `nasm`, `xorriso`,
-`qemu-system-x86_64`, OVMF and e2fsprogs (`mke2fs`, `e2fsck`, `debugfs`).
-The `limine/` directory must contain the binary release files and installer;
-if missing, obtain the project's pinned release:
+Build caches live on the Linux filesystem under `~/.cache/wyzar/`
+(or XDG_CACHE_HOME), separately for each checkout. Choose a different Linux
+location with `./setup.sh --cache-dir /path/to/cache` on the first run.
+Existing local configurations are retained. `make setup` also runs setup;
+`make setup-check` checks host packages and configured caches without
+installing, downloading or building. A fresh PC builds its own caches;
+they are not copied from another machine.
 
-```sh
-git clone https://github.com/limine-bootloader/limine.git --branch=v11.1.0-binary --depth=1 limine
-make run
-```
+After setup, use the normal build commands below. `make clean` retains the local
+configuration, upstream SDK/JSC/WebCore caches and saved USB data. A clean
+build recompiles project outputs and relinks the browser against those caches.
+Other host distributions still require manual dependency setup; see
+[Browser](docs/BROWSER.md) for manual builds, QEMU tests and port status.
 
 `make run` builds the kernel, ISO and USB image, then boots the ISO with USB
 storage attached. It selects local `OVMF.fd` or installed
