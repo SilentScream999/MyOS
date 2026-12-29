@@ -3,7 +3,11 @@
 #include "visibility.h"
 #include <stdint.h>
 struct AlphaSurface { const uint32_t* pixels;int width,height,pitch; };
-struct AlphaTarget { uint32_t* pixels;int width,height,pitch; };
+struct AlphaTarget {
+    uint32_t* pixels;
+    int width,height,pitch;
+    bool premultiplied=false; // Foreground awaiting a later backdrop blend.
+};
 // Same nearest-texel-center sampling and premultiplied source-over as RCS.
 // Caller owns both surfaces until the draw returns. No allocation or GPU wait.
 uint64_t alpha_render(AlphaTarget target,AlphaSurface source,VisibleRect client,VisibleRect clip);

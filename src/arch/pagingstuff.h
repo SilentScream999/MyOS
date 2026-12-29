@@ -285,11 +285,11 @@ uint64_t alloc_phys_page() {
 // Allocate `count` contiguous 4 KiB physical pages.
 // Zero-initialized via HHDM before returning.
 
-uint64_t alloc_phys_pages(uint64_t count) {
+static uint64_t try_alloc_phys_pages(uint64_t count) {
     if (count == 0) return 0;
-    if (count == 1) return alloc_phys_page();
+    if (count == 1) return try_alloc_phys_page();
 
-    if(count>UINT64_MAX/PAGE_SIZE){print((char*)"PMM: invalid page count");hcf();return 0;}
+    if(count>UINT64_MAX/PAGE_SIZE) return 0;
     uint64_t size = count * PAGE_SIZE,addr=0;
     {
         PmmGuard guard;
@@ -316,6 +316,12 @@ uint64_t alloc_phys_pages(uint64_t count) {
         return addr;
     }
 
+    return 0;
+}
+
+uint64_t alloc_phys_pages(uint64_t count) {
+    if (!count) return 0;
+    if (uint64_t addr = try_alloc_phys_pages(count)) return addr;
     print((char*)"PMM: OUT OF CONTIGUOUS MEMORY!");
     hcf();
     return 0;

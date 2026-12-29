@@ -5,6 +5,7 @@ struct OverlayTarget {
     uint8_t* destination;
     const uint8_t* source;
     int width,height,pitch;
+    void (*damage)(int,int,int)=nullptr;
 };
 // Caller holds the presentation lock, supplies the next cursor's cached sprite,
 // and fences VRAM writes once after the complete presentation.

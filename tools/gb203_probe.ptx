@@ -1,0 +1,16 @@
+// One SM120 warp, fixed output in the private diagnostic mapping.
+// Each lane writes a distinct value. Both surrounding guards stay intact.
+.version 8.7
+.target sm_120
+.address_size 64
+.visible .entry probe()
+{
+    .reg .u32 lane, value;
+    .reg .u64 offset, address;
+    mov.u32 lane, %tid.x;
+    mul.wide.u32 offset, lane, 4;
+    add.u64 address, offset, 0x200004000;
+    mad.lo.u32 value, lane, 0x10101, 0x50800000;
+    st.global.u32 [address], value;
+    ret;
+}

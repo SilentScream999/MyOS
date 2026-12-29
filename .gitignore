@@ -11,6 +11,9 @@
 /user/screenshot.o
 /doom.elf
 wyzar-usb.img*
+/wyzar-gb203.img*
+/wyzar-gb203-*.img*
+/RTX5080-*-USB.txt
 /wyzar-usb-profiles.img*
 /wyzar-signed*.img
 *.dpapi

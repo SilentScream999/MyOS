@@ -57,8 +57,22 @@ int main() {
     USBDevice dev{&xhci_hc[0], 3};
     assert(usb_storage_begin_wait(&dev, 32, 77, 5));
     assert(!usb_storage_begin_wait(&dev, 32, 88, 5));
+    usb_storage_probe.task=&task;
     background_completion = true;
     assert(usb_storage_wait(&dev, 32, 77, 5, 512) && sleeps == 1);
+    assert(usb_storage_probe.transfers==1 && usb_storage_probe.sleeps==1 && !usb_storage_probe.poll_only);
+    // An already posted completion needs no sleep. A caller without
+    // scheduling support must still poll and never change IRQ policy.
+    for (bool ready:{true,false}) {
+        g_scheduler_ready=ready;
+        assert(usb_storage_begin_wait(&dev,32,78,5));
+        events.push_back({78,1u<<24,control(32,3,5)});
+        assert(usb_storage_wait(&dev,32,78,5,512) && sleeps==1);
+    }
+    g_scheduler_ready=true;
+    assert(usb_storage_probe.transfers==3 && usb_storage_probe.poll_only==1 && usb_storage_probe.sleeps==1);
+    Task other{TaskState::RUNNING,0};
+    usb_storage_probe.task=&other;
     assert(!usb_storage_completions[0][3].active && !usb_storage_waiters[0][3]);
     assert(usb_storage_begin_wait(&dev, 32, 88, 5));
     events.push_back({77, 1u << 24, control(32, 3, 5)}); // Late previous completion.
@@ -80,5 +94,7 @@ int main() {
     events.push_back({500, 1u << 24, control(32, 4, 5)});
     assert(!usb_storage_wait(&dev, 32, 101, 5, 512));
     assert(!usb_storage_completions[0][3].active);
+    assert(usb_storage_probe.transfers==3 && usb_storage_probe.poll_only==1 && usb_storage_probe.sleeps==1);
+    usb_storage_probe.task=nullptr;
     puts("Actual USB wait: background completion, wakeup, exact ownership, late/short events, timeout and queue failure passed");
 }

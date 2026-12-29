@@ -11,6 +11,35 @@ submission, decoded surfaces and recovery are separate from the existing
 BCS/RCS composition paths; begin with a validated 1080p H.264 clip and retain
 software fallback before expanding resolution or codec coverage.
 
+## RTX 5080 integration and display settings
+
+Phase 16A tests the existing firmware mode on head 0. It measures refresh
+and limits animation to 200 Hz. The validated framebuffer remains 2560×1440
+with a 16 KiB stride. This build does not switch modes or drive a second head.
+
+- **16B, 16C and 17A**. The [integration build](RTX_5080.md) starts
+  acceleration during the splash with audio enabled. Task Manager and the
+  HUD read the presenter counters. Startup and F10 restoration passed
+  on the single-head desktop.
+- **17B**. The integrated driver reuses the splash in RAM and samples
+  both private gradients. The display hold fell from 7.37 s to 2.12 s.
+  Entry 5 still does full readback.
+- **17C**. Verify the 385 MiB image, one-time USB expansion and shutdown
+  with acceleration active. Entry 1 saves its trace on driver exit.
+  Entry 7 retains continuous diagnostics and F10 testing.
+- **Display discovery**. Enumerate heads, connectors and connected displays,
+  including hotplug. Record advertised timings and the current mode separately
+  for each output. Keep the Intel panel on its own measured refresh.
+- **Resolution and refresh settings**. Let users select a supported resolution
+  and refresh rate for each display. Derive stride, allocation sizes, damage
+  bounds, cursor coordinates, blur edges and pacing from that mode. Test the
+  new mode before committing it and revert on timeout or lost signal.
+- **Multiple displays**. Start with two independent outputs and an extended
+  desktop. Track per-head scanout buffers, cursor ownership, frame deadlines
+  and completion events. Verify pointer crossings, mixed 60/200 Hz pacing,
+  unplugging either monitor, reconnecting and changing the primary display.
+  Test mirroring separately using compatible timings.
+
 ## Current checkpoint and next options
 
 The E470 boot log from the first probe build confirms device 0x5916.

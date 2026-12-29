@@ -298,6 +298,27 @@ static void refresh_tray_scan(){
     wm_taskbar_damage();
 }
 #include "drivers/intel_gpu.h"
+namespace nvidia {
+// One temporary read-only UC mapping at a time during the serial PCI scan.
+class Bar0Reader {
+    static constexpr uint64_t va = PCI_MMIO_VA_BASE;
+    uint64_t base, page = 0;
+public:
+    explicit Bar0Reader(uint64_t physical) : base(physical) {}
+    Bar0Reader(const Bar0Reader&) = delete;
+    ~Bar0Reader() { if (page) unmap_page(va); }
+    uint32_t operator()(unsigned offset) {
+        const uint64_t next = base + (offset & ~0xfffu);
+        if (next != page) {
+            map_page(va, next, CACHE_DISABLE | WRITE_THROUGH | NX);
+            page = next;
+        }
+        return *reinterpret_cast<volatile const uint32_t*>(va + (offset & 0xfff));
+    }
+};
+}
+#include "drivers/nvidia_pci.h"
+#include "drivers/gb203_stage.h"
 #if GPU_RENDER && GPU_TRACE
 #include "drivers/gpu_pci_power_trace.h"
 #endif
@@ -345,7 +366,8 @@ static bool desktop_capture_pixels(uint8_t* output){
 static uint64_t gpu_monitor_until;
 static GpuInfo gpu_monitor_totals{};
 static RecursiveSpinLock gpu_monitor_lock{};
-static GpuInfo gpu_info_snapshot(){
+static GpuInfo gpu_info_snapshot(GpuDisplay* display){
+    if(nvidia::monitor::owner)return nvidia::monitor::gpu.read(g_tick_count,*display);
     IrqSpinGuard guard(gpu_monitor_lock);
     GpuInfo info=gpu_monitor_totals;
     info.tick_ms=g_tick_count;
@@ -803,7 +825,7 @@ static void desktop_launch_worker() {
         }
         // Filesystem shutdown may sleep; never run it in the pointer handler.
         if(power==MENU_SHUTDOWN){sys_shutdown();continue;}
-        if(power==MENU_RESTART){storage_prepare_poweroff();hardware_reset();continue;}
+        if(power==MENU_RESTART){storage_prepare_poweroff(true);hardware_reset();continue;}
         if(power==MENU_SLEEP){
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
             if(acpi_s3_probe::queue_runtime())continue;
@@ -850,6 +872,8 @@ __attribute__((used, section(".limine_requests")))
 static volatile struct limine_efi_memmap_request efi_map_req = {
     .id = LIMINE_EFI_MEMMAP_REQUEST, .revision = 0
 };
+
+#include "drivers/gb203_dma.h"
 
 static const char* boot_tpm_report(tpm_handoff::Record& record){
     auto* m=efi_map_req.response;
@@ -1004,6 +1028,7 @@ bool     g_klog_bypass_framebuffer = true;
 bool     g_fatal_screen_visible = false;
 uint8_t* g_backbuffer = nullptr;
 uint8_t* g_master_backbuffer = nullptr;
+static uint64_t g_master_buffer_capacity;
 
 // Phase 11: Speed King globals
 volatile uint32_t g_dirty_min_y = 0xFFFFFFFF;
@@ -1111,6 +1136,23 @@ volatile uint32_t g_mouse_btns_prev = 0;
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
 #include "drivers/acpi_s3_probe.h"
 #endif
+#include "drivers/gb203_launch.h"
+
+static void graphics_prepare_poweroff(bool restart) {
+    // Let the owning task restore the firmware surface and park its queues.
+    // Never race it by issuing a second set of display commands here.
+    if (!__atomic_load_n(&nvidia::fsp::running,__ATOMIC_ACQUIRE)) return;
+    const auto begin=g_tick_count;
+    while (__atomic_load_n(&nvidia::fsp::running,__ATOMIC_ACQUIRE)) {
+        if (g_tick_count-begin>=6000) {
+            print((char*)"NVIDIA shutdown deadline reached, continuing power action");
+            return;
+        }
+        nvidia::trace::request_stop(restart ? nvidia::trace::restart : nvidia::trace::shutdown);
+        task_sleep_ms(5);
+    }
+}
+
 
 // Phase 18: High-precision TSC calibration against PIT
 static bool calibrate_tsc_pit() {
@@ -1448,9 +1490,45 @@ void compositor_thread_main() {
     g_desktop_capture_hook=desktop_capture_pixels;
     // Storage/root selection and the first wallpaper attempt precede the first
     // desktop frame. Keep animating the splash while boot makes that progress.
-    while (!g_boot_assets_ready) {
+    while (!__atomic_load_n(&g_boot_assets_ready,__ATOMIC_ACQUIRE)) {
         boot_splash_tick();
         task_sleep_ms(16);
+    }
+    if (nvidia::trace::integrated) {
+        // Only the compositor may acknowledge the baseline request. Never
+        // expose a desktop or write scanout while the firmware owns it.
+        namespace t=nvidia::trace;
+        const auto wait_started=g_tick_count;
+        for (;;) {
+            if (g_tick_count-wait_started>=10000 && t::cancel_unclaimed()) break;
+            bool busy=__atomic_load_n(&nvidia::fsp::running,__ATOMIC_ACQUIRE);
+            const auto state=t::display_state();
+            if (state==t::normal && busy) {
+                // Keep animating during trace setup, firmware and DMA checks.
+                boot_splash_tick();
+                task_sleep_ms(4);
+                continue;
+            }
+            if (state==t::requested) {
+                // Only this task acknowledges the handoff. Build one exact
+                // copy in RAM, including the ring, before freezing scanout.
+                // The shade provides varied samples outside the spinner.
+                g_boot_splash_active=false;
+                for (unsigned y=0;y<fb->height;++y) {
+                    const auto shade=y<fb->height/2 ? (fb->height/2-y)*8/fb->height : 0;
+                    memset_32(reinterpret_cast<uint32_t*>(g_master_backbuffer+y*fb->pitch),
+                              BOOT_SPLASH_BG+shade*0x010101,fb->pitch/4);
+                }
+                boot_splash_render(g_boot_splash_phase,g_master_backbuffer);
+                memcpy_vram_sse_headless(fb->address,g_master_backbuffer,fb->height*fb->pitch);
+                vram_fence();
+            }
+            if (!t::pause_frame((const volatile uint8_t*)fb->address,fb->pitch,fb->width,fb->height)
+                && (!busy || t::display_state()==t::live)) break;
+            task_sleep_ms(2);
+        }
+        print((char*)(t::display_state()==t::live ? "NVIDIA 17C accelerated before desktop" :
+                                                    "NVIDIA 17C software fallback before desktop"));
     }
     boot_splash_stage("[boot] Composing first desktop frame...");
     // Keep the ring on screen throughout the expensive initial composition.
@@ -1484,6 +1562,12 @@ void compositor_thread_main() {
 #endif
     wm_compose_dirty(0, fb->width - 1, 0, fb->height - 1, false, false);
     if (!boot_splash_present_desktop(g_master_backbuffer)) hcf();
+    if (nvidia::trace::integrated && nvidia::damage::active) {
+        nvidia::damage::frame_begin=rdtsc();
+        nvidia::damage::collected.full();
+        nvidia::bar1::present();
+        nvidia::dispatch::notify_frame();
+    }
 #if BOOT_DIAGNOSTICS
     char boot_elapsed[32];
     to_str((rdtsc() - first_frame_started) / (_usb_tsc_hz() / 1000), boot_elapsed);
@@ -1514,8 +1598,15 @@ void compositor_thread_main() {
     static uint64_t last_clock_tick   = 0;
     uint64_t fps_sample_begin=target_tsc;
     uint64_t fps_presentations=0;
+    unsigned last_nv_copies=0;
 
     while (true) {
+        if (fb && fb->address && nvidia::trace::pause_frame((const volatile uint8_t*)fb->address,
+                                        fb->pitch,fb->width,fb->height)) {
+            task_sleep_ms(5);
+            continue;
+        }
+        __atomic_add_fetch(&nvidia::trace::frames,1u,__ATOMIC_RELAXED);
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
         if(acpi_s3_probe::pause_frames){
             if(g_smp_compositor_cpu){
@@ -1582,27 +1673,20 @@ void compositor_thread_main() {
         gpu_video::collect();
         wm_flush_log_updates();
         wm_titlebar_hover_damage();
-        uint64_t frame_interval = (tsc_hz / 60);
+        // Intel's successful page flip still paces the next frame directly.
+        // Only the current display owner can supply the timer budget.
+        uint64_t frame_interval = nvidia::bar1::frame_ticks(tsc_hz,g_gpu_present_hook!=nullptr,
+                                                            g_intel_pipe_clock.period_us);
         target_tsc += frame_interval;
 
         // Run one frame of compositor logic
         uint64_t now_refresh = rdtsc();
+        if (nvidia::damage::active && nvidia::gr::selected) {
+            nvidia::damage::frame_begin=now_refresh;
+            nvidia::damage::work={};
+        }
         g_rain_trace = {};
         
-        // Keep the animation's phase, but spend no frame work on hidden pixels.
-        Window* rain_win = nullptr;
-        VisibleRegion rain_region{};
-        for (int i = 0; i < g_window_count; i++) {
-            if (g_window_list[i] && g_window_list[i]->visible && !g_window_list[i]->minimized && g_window_list[i]->type == WIN_TYPE_RAIN) {
-                rain_win = g_window_list[i];
-                rain_scroll = gpu_rainbow_phase(now_refresh-rainbow_epoch,tsc_hz);
-                wm_visible_client(rain_win, &rain_region);
-                if (GPU_RCS_ALPHA && rain_region.count) g_rain_trace.update = now_refresh;
-                if (rain_region.count) g_needs_refresh = true;
-                break;
-            }
-        }
-
         // Periodic HUD update: ensure Core0 stats refresh every 1 second
         if (now_refresh - last_hud_tick > tsc_hz) {
             last_hud_tick = now_refresh;
@@ -1648,6 +1732,234 @@ void compositor_thread_main() {
             }
         }
 
+        // Keep the animation's phase, but spend no frame work on hidden pixels.
+        Window* rain_win = nullptr;
+        VisibleRegion rain_region{};
+        if (__atomic_load_n(&nvidia::damage::layers.retired,__ATOMIC_ACQUIRE)) {
+            nvidia::damage::layers.release([](uint32_t* pixels){
+                free_phys_pages(uint64_t(pixels)-HHDM,nvidia::damage::LayerStore::pages);
+            });
+            __atomic_store_n(&nvidia::damage::layers.retired,false,__ATOMIC_RELEASE);
+        }
+        using NvFallback=nvidia::damage::Fallback;
+        auto nv_reason=NvFallback::none;
+        const auto prior_rain=nvidia::damage::rain;
+        nvidia::damage::rain={};
+        for (int i = 0; i < g_window_count; i++) {
+            if (g_window_list[i] && g_window_list[i]->visible && !g_window_list[i]->minimized && g_window_list[i]->type == WIN_TYPE_RAIN) {
+                rain_win = g_window_list[i];
+                rain_scroll = gpu_rainbow_phase(now_refresh-rainbow_epoch,tsc_hz);
+                wm_visible_client(rain_win, &rain_region);
+                if (nvidia::gr::selected && nvidia::damage::active && rain_region.count)
+                    nv_reason=rain_win->resize_edges ? NvFallback::resize : NvFallback::geometry;
+                // Keep the full clipped client as the phase-zero backing. Pass
+                // opaque covers in stacking order, including shadow-only hits.
+                if (nvidia::gr::selected && nvidia::damage::active && rain_region.count &&
+                    nvidia::damage::Rainbow::native(rain_win->is_system,rain_win->w,rain_win->h,
+                                                    rain_win->canvas_width,rain_win->canvas_height)) {
+                    const auto r=visibility_clip(rain_win->x,rain_win->y,rain_win->w,rain_win->h,
+                        0,fb->width,fb->height-wm_effective_taskbar_h());
+                    nvidia::damage::Rainbow plan{unsigned(r.x1),unsigned(r.y1),unsigned(r.x2),unsigned(r.y2),
+                        rain_scroll,unsigned((720-rain_win->x%720)%720),g_rainbow_wide};
+                    plan.resizing=rain_win->resize_edges!=0;
+                    bool eligible=true,above=false;
+                    nv_reason=NvFallback::stack;
+                    for (int z=0;z<g_window_count;++z) {
+                        auto* other=g_window_list[g_window_order[z]];
+                        if (other==rain_win) { above=true; continue; }
+                        if (!above || !other || !other->visible || other->minimized || !other->buffer) continue;
+                        const VisibleRect outer{other->x,other->y-(int)g_title_h,
+                            other->x+other->w,other->y+other->h};
+                        const bool shade=other->shadow_enabled && !other->maximized;
+                        const auto bounds=shade?window_shadow_bounds(outer):outer;
+                        if (!visibility_valid(visibility_intersect(r,bounds)) &&
+                            !plan.over_tint(bounds.x1,bounds.y1,bounds.x2,bounds.y2)) continue;
+                        plan.resizing|=other->resize_edges!=0;
+                        const auto body=visibility_clip(other->x,other->y,other->w,other->h,0,
+                            fb->width,fb->height-wm_effective_taskbar_h());
+                        const bool touches=plan.intersects(body.x1,body.y1,body.x2,body.y2) ||
+                            plan.over_tint(body.x1,body.y1,body.x2,body.y2);
+                        // A title bar or shadow alone is an ordinary cover. The
+                        // pane samples only its own client, so no mixed taps.
+                        const bool translucent=other->premultiplied || other->backdrop_blur;
+                        const bool overlay=translucent && touches && plan.count;
+                        if (translucent && !touches) plan.edge_only=true;
+                        if (translucent && touches) {
+                            const auto& src=wm_frame_publication(other);
+                            if (!other->premultiplied) { eligible=false; break; }
+                            if (!src.pixels || !src.width || !src.height || g_gpu_quarantine_sources) {
+                                nv_reason=NvFallback::source; eligible=false; break;
+                            }
+                            if (!overlay)
+                                plan.tint={other->backdrop_blur?2u:1u,unsigned(body.x1),unsigned(body.y1),
+                                           unsigned(body.x2),unsigned(body.y2),other->id};
+                        }
+                        const nvidia::damage::Cover cover{outer.x1,outer.y1,outer.x2,outer.y2,shade};
+                        if (!(overlay ? plan.add_alpha_overlay(cover,other->y,other->backdrop_blur)
+                                      : plan.add_cover(cover))) {
+                            eligible=false; break;
+                        }
+                        if (nvidia::gr::full_requested || overlay) {
+                            const auto revision=other->is_system ? 0 : wm_frame_publication(other).revision;
+                            plan.source[plan.count-1]={unsigned(other->id),unsigned(other->owner_pid),revision};
+                        }
+                    }
+                    // Keep the single-grid path for scenes it handles. Rebuild
+                    // the full stack when a second blur, an earlier opaque
+                    // cover or a protruding alpha client needs more layers.
+                    if (!eligible && nv_reason==NvFallback::stack && nvidia::damage::layers.enabled) {
+                        plan.count=0;
+                        plan.tint={};
+                        for(auto& src:plan.source)src={};
+                        for(auto& rows:plan.alpha_rows)rows=0;
+                        plan.stack.active=true;
+                        above=false;
+                        eligible=true;
+                        for (int z=0;z<g_window_count;++z) {
+                            auto* other=g_window_list[g_window_order[z]];
+                            if (other==rain_win) { above=true; continue; }
+                            if (!above || !other || !other->visible || other->minimized || !other->buffer) continue;
+                            const auto body=visibility_clip(other->x,other->y,other->w,other->h,0,
+                                fb->width,fb->height-wm_effective_taskbar_h());
+                            const bool shade=other->shadow_enabled && !other->maximized;
+                            if (!plan.add_cover({other->x,other->y-(int)g_title_h,
+                                other->x+other->w,other->y+other->h,shade})) { eligible=false; break; }
+                            const unsigned k=plan.count-1;
+                            plan.alpha_rows[k]=0;
+                            plan.resizing|=other->resize_edges!=0;
+                            if (!visibility_valid(body) || (!other->premultiplied && !other->backdrop_blur)) continue;
+                            const auto& src=wm_frame_publication(other);
+                            if (!other->premultiplied || !src.pixels || !src.width || !src.height || g_gpu_quarantine_sources) {
+                                nv_reason=NvFallback::source; eligible=false; break;
+                            }
+                            plan.alpha_rows[k]=other->h;
+                            plan.source[k]={unsigned(other->id),unsigned(other->owner_pid),src.revision};
+                            if (other->backdrop_blur)
+                                plan.stack.panes[plan.stack.count++]={2,unsigned(body.x1),unsigned(body.y1),
+                                    unsigned(body.x2),unsigned(body.y2),other->id};
+                            else ++plan.stack.alpha;
+                        }
+                        if (eligible && (!plan.stack.valid() ||
+                            !nvidia::damage::layers.reserve(plan.stack.count,[]()->uint32_t* {
+                                const auto pa=try_alloc_phys_pages(nvidia::damage::LayerStore::pages);
+                                return pa ? reinterpret_cast<uint32_t*>(pa+HHDM) : nullptr;
+                            }))) eligible=false;
+                    }
+                    if (g_menu_open && eligible) {
+                        int x,y,w,h;
+                        wm_menu_geom(&x,&y,&w,&h);
+                        eligible=plan.add_panel({x,y,x+w,y+h,0},0);
+                        if (!eligible) nv_reason=NvFallback::popup;
+                    }
+                    if (eligible && (g_taskbar_popup || g_clipboard_open)) {
+                        const auto panel=wm_shell_popup_panel();
+                        if (panel.count && !plan.add_panel({panel.x,panel.y,panel.x+panel.w,panel.y+panel.h,0},
+                                                          g_clipboard_open?6u:unsigned(g_taskbar_popup))) {
+                            nv_reason=NvFallback::popup; eligible=false;
+                        }
+                    }
+                    if (above && eligible && plan.valid()) {
+                        nv_reason=NvFallback::none;
+                        nvidia::damage::rain=plan;
+                        if (plan.crossing() && !prior_rain.same_client(plan)) {
+                            wm_dirty_add(plan.tint.left,plan.tint.right-1,plan.tint.top,plan.tint.bottom-1);
+                            g_needs_refresh=true;
+                        }
+                        rain_scroll=0;
+                    }
+                }
+                // Keep the phase-zero backing when only an occluder moved.
+                // Repair its old and new shadow bounds. The shader still
+                // animates the entire client, including newly exposed rows.
+                const auto& current=nvidia::damage::rain;
+                if (current.valid() && prior_rain.same_backing(current) && !prior_rain.same_area(current)) {
+                    // A tint transition only replaces the old and new pane.
+                    // Keep the rest of the phase-zero Rainbow in place.
+                    if (current.tint.mode && !(current.tint==prior_rain.tint)) {
+                        const auto& t=current.tint;
+                        wm_dirty_add(t.left,t.right-1,t.top,t.bottom-1);
+                    }
+                    auto repair=[&](nvidia::damage::Cover cover) {
+                        VisibleRect box{cover.left,cover.top,cover.right,cover.bottom};
+                        if (cover.shadow) box=window_shadow_bounds(box);
+                        // A panel can move or shrink outside Rainbow, including
+                        // across the static half of a crossing Glass pane.
+                        box=visibility_intersect(box,{0,0,int(fb->width),int(fb->height)});
+                        if (visibility_valid(box)) wm_dirty_add(box.x1,box.x2-1,box.y1,box.y2-1);
+                    };
+                    for (unsigned k=0;k<prior_rain.count || k<current.count;++k) {
+                        if (prior_rain.same_cover(k,current)) continue;
+                        if (k<prior_rain.count) repair(prior_rain.covers[k]);
+                        if (k<current.count) repair(current.covers[k]);
+                    }
+                } else if (nvidia::damage::active && rain_region.count &&
+                           (!current.valid() || !prior_rain.same_backing(current))) {
+                    rain_region.rects[0]=visibility_clip(rain_win->x,rain_win->y,rain_win->w,rain_win->h,
+                        0,fb->width,fb->height-wm_effective_taskbar_h());
+                    rain_region.count=visibility_valid(rain_region.rects[0]) ? 1 : 0;
+                }
+                if (GPU_RCS_ALPHA && rain_region.count) g_rain_trace.update = now_refresh;
+                if (rain_region.count && (!nvidia::damage::rain.valid() ||
+                    !prior_rain.same_area(nvidia::damage::rain))) g_needs_refresh = true;
+                break;
+            }
+        }
+
+        // A normal desktop has no procedural base. Split at each published
+        // RGBA client so the GPU sees the real desktop below the first one.
+        // Leave the last private slot unused for this app test.
+        if (!rain_win && nvidia::gr::selected && nvidia::damage::active &&
+            nvidia::damage::layers.enabled && !g_gpu_quarantine_sources) {
+            nvidia::damage::Stack apps{};
+            apps.active=apps.apps=true;
+            bool eligible=true;
+            for (int z=0;z<g_window_count;++z) {
+                auto* win=g_window_list[g_window_order[z]];
+                if (!win || !win->visible || win->minimized ||
+                    (!win->premultiplied && !win->backdrop_blur)) continue;
+                const auto r=visibility_clip(win->x,win->y,win->w,win->h,0,
+                    fb->width,fb->height-wm_effective_taskbar_h());
+                if (!visibility_valid(r)) continue;
+                const auto& src=wm_frame_publication(win);
+                if (apps.count>=apps.limit-1 || !win->premultiplied || !src.pixels ||
+                    !src.width || !src.height) {
+                    eligible=false;
+                    nv_reason=apps.count>=apps.limit-1 ? NvFallback::stack : NvFallback::source;
+                    break;
+                }
+                apps.panes[apps.count++]={win->backdrop_blur?2u:1u,unsigned(r.x1),unsigned(r.y1),
+                                          unsigned(r.x2),unsigned(r.y2),win->id};
+            }
+            if (eligible && apps.count) {
+                if (apps.valid() && nvidia::damage::layers.reserve(apps.count,[]()->uint32_t* {
+                    const auto pa=try_alloc_phys_pages(nvidia::damage::LayerStore::pages);
+                    return pa ? reinterpret_cast<uint32_t*>(pa+HHDM) : nullptr;
+                })) nvidia::damage::rain.stack=apps;
+                else nv_reason=NvFallback::source;
+            }
+        }
+        // The managed tint contains premultiplied source pixels until
+        // scanout. Restore the old region even when Rainbow was hidden.
+        if (prior_rain.stack!=nvidia::damage::rain.stack) {
+            if (prior_rain.stack.apps && nvidia::damage::rain.stack.apps) {
+                // The WM already tracks chrome and shadows. Reconstruct all
+                // old and new splits, including newly exposed lower pixels.
+                auto repair=[](const nvidia::damage::Stack& stack) {
+                    for (unsigned i=0;i<stack.count;++i) {
+                        const auto& p=stack.panes[i];
+                        wm_dirty_add(p.left,p.right-1,p.top,p.bottom-1);
+                    }
+                };
+                repair(prior_rain.stack);
+                repair(nvidia::damage::rain.stack);
+            } else wm_dirty_add(0,fb->width-1,0,fb->height-1);
+            g_needs_refresh=true;
+        }
+        if (prior_rain.tint.mode && !(prior_rain.tint==nvidia::damage::rain.tint)) {
+            const auto& old=prior_rain.tint;
+            wm_dirty_add(old.left,old.right-1,old.top,old.bottom-1);
+            g_needs_refresh=true;
+        }
         Window* cursor_window=wm_find_window(g_focused_win_id);
         term_cursor_tick(now_refresh/(tsc_hz/1000),!g_menu_open&&tty_raw_mode&&g_term_view_offset==0&&
             cursor_window&&cursor_window->visible&&!cursor_window->minimized&&cursor_window->is_system&&cursor_window->type==WIN_TYPE_TERM&&
@@ -1682,7 +1994,8 @@ void compositor_thread_main() {
                 retained_animation=GPU_RCS_ALPHA&&g_gpu_direct_verified&&g_gpu_present_ready&&
                     wm_prepare_retained_animation(rain_win);
             }
-            wm_rain_render(rain_win, rain_region,retained_animation);
+            wm_rain_render(rain_win, rain_region,retained_animation ||
+                           (nvidia::damage::rain.valid() && prior_rain.same_backing(nvidia::damage::rain)));
 
             __asm__ volatile("cli");
 			uint32_t fx1 = g_dirty_min_x, fx2 = g_dirty_max_x;
@@ -1917,8 +2230,32 @@ void compositor_thread_main() {
                 acpi_s3_probe::trace("s3: compositor presented on its secondary CPU\n");
         }
 #endif
-        if(!fps_only_refresh&&(software_presented||g_gpu_present_count!=frame_present_count))
+        if (nvidia::damage::active && nvidia::gr::selected)
+            nvidia::damage::work.painted=rdtsc();
+        if (nvidia::damage::active && nvidia::gr::selected && g_compositor_fine_wait &&
+            __atomic_load_n(&nvidia::trace::timed_hz,__ATOMIC_ACQUIRE)>100 &&
+            nvidia::trace::display_state()==nvidia::trace::frame_ready) {
+            auto& retry=nvidia::damage::retry;
+            const auto attempts=retry.tried;
+            retry.run(now_refresh,tsc_hz/1000000,
+                []{return nvidia::trace::display_state()==nvidia::trace::frame_ready;},
+                []{return rdtsc();},
+                [](unsigned us){return g_compositor_fine_wait(us,nullptr);});
+            if (attempts!=retry.tried && nvidia::trace::display_state()==nvidia::trace::live)
+                ++retry.recovered;
+        }
+        nvidia::bar1::present();
+        if (nvidia::gr::selected && (!nvidia::damage::events.enabled ||
+            nvidia::trace::display_state()==nvidia::trace::frame_ready))
+            nvidia::dispatch::notify_frame();
+        if (software_presented||g_gpu_present_count!=frame_present_count)
+            __atomic_add_fetch(&nvidia::trace::presents,1u,__ATOMIC_RELAXED);
+        const unsigned nv_copies=__atomic_load_n(&nvidia::damage::completed,__ATOMIC_RELAXED);
+        if (nvidia::damage::active)
+            fps_presentations+=nv_copies-last_nv_copies;
+        else if(!fps_only_refresh&&(software_presented||g_gpu_present_count!=frame_present_count))
             ++fps_presentations;
+        last_nv_copies=nv_copies;
         if(GPU_RCS_ALPHA){
             gpu_timeline_finish(rdtsc(),wm_trace_cpu_cycles(),g_gpu_perf);
             if(monitor_gpu){
@@ -1956,17 +2293,29 @@ void compositor_thread_main() {
             log_app_launches(sample_now);
             log_menu_opens(sample_now);
         }
+        if (nvidia::damage::active && nvidia::gr::selected) {
+            if (nv_reason!=NvFallback::none)
+                nvidia::damage::fallbacks.add(nv_reason,(rdtsc()-now_refresh)/(tsc_hz/1000000));
+            const int us=__atomic_exchange_n(&nvidia::damage::phase_adjust_us,0,__ATOMIC_ACQ_REL);
+            target_tsc+=int64_t(us)*int64_t(tsc_hz/1000000);
+        }
         uint64_t final_now = rdtsc();
         if(g_gpu_present_count!=frame_present_count){
             target_tsc=final_now;
         } else if (final_now < target_tsc) {
             uint64_t diff = target_tsc - final_now;
             uint32_t ms_to_sleep = (uint32_t)(diff * 1000 / tsc_hz);
-            if (ms_to_sleep > 0) {
-                task_sleep_ms(ms_to_sleep);
-            } else {
-                yield(); // Too close for ms sleep; just yield the rest of the tick
-            }
+            if (ms_to_sleep > 0) task_sleep_ms(ms_to_sleep);
+            if (nvidia::damage::active && nvidia::gr::selected && g_compositor_fine_wait) {
+                // A millisecond scheduler tick can wake early. Finish the
+                // fractional delay with the pinned AP timer instead of spinning.
+                for (unsigned attempt=0;attempt<2;++attempt) {
+                    const auto now=rdtsc();
+                    if (now>=target_tsc) break;
+                    const auto us=(target_tsc-now)*1000000/tsc_hz;
+                    if (us<20 || !g_compositor_fine_wait(us>1000?1000:us,nullptr)) break;
+                }
+            } else if (!ms_to_sleep) yield();
         } else {
             // Work took longer than 16.6ms (frame miss). 
             // Reset target to catch up and prevent "spiral of death"
@@ -2132,6 +2481,9 @@ extern "C" void kmain(void) {
         {
             uint8_t* mb_raw = (uint8_t*)kmalloc((uint64_t)fb->height * fb->pitch + 4096);
             g_master_backbuffer = mb_raw ? (uint8_t*)(((uint64_t)mb_raw + 4095) & ~4095ULL) : nullptr;
+            if (mb_raw)
+                g_master_buffer_capacity=fb->height*fb->pitch+4096-
+                    (uint64_t(g_master_backbuffer)-uint64_t(mb_raw));
         }
         if (g_master_backbuffer) {
             memset(g_master_backbuffer, 0, fb->height * fb->pitch);
@@ -2157,6 +2509,7 @@ extern "C" void kmain(void) {
     }
     static bool storage_selected = false;
     static bool disk_root_active = false;
+    static block_device* gpu_trace_disk=nullptr;
     limine_file* recovery_archive = nullptr;
 
     // Check for initrd tar archive in Limine modules and unpack into ramfs
@@ -2198,7 +2551,17 @@ extern "C" void kmain(void) {
     // screen refreshes regardless of whether USB enumeration blocks.
     Task* compositor_task=task_create(compositor_thread_main,16,"Compositor");
     scheduler_add_task(compositor_task);
-    scheduler_add_task(task_create(hda::service_task,16,"Audio service"));
+    const auto* gpu_boot_args=acpi_s3_probe::cmdline.response;
+    const char* gpu_mode=gpu_boot_args && gpu_boot_args->cmdline ? gpu_boot_args->cmdline : "";
+    const bool integrated_test=strcmp(gpu_mode,"gb203-auto-trace")==0;
+    const bool shutdown_test=strcmp(gpu_mode,"gb203-shutdown")==0;
+    const bool gpu_prepare=strcmp(gpu_mode,"gb203-phase17c-prepare")==0;
+    nvidia::gr::full_requested=strcmp(gpu_mode,"gb203-native")==0;
+    nvidia::gr::selected=nvidia::gr::full_requested || strcmp(gpu_mode,"gb203-phase17c-launch")==0;
+    const bool gpu_launch=nvidia::gr::selected || strcmp(gpu_mode,"gb203-phase17c-desktop")==0;
+    const bool gpu_diagnostic=gpu_prepare || gpu_launch;
+    if (gpu_diagnostic) print((char*)"NVIDIA 8D audio discovery and service disabled");
+    else scheduler_add_task(task_create(hda::service_task,16,"Audio service"));
     boot_splash_stage("[boot] Loading ACPI battery support...");
     battery_acpi::initialize();
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
@@ -2281,7 +2644,10 @@ extern "C" void kmain(void) {
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
                     if(!acpi_s3_probe::desktop_requested()||acpi_s3_probe::multicore_requested())
 #endif
-                    hda::discover(virt_base, seg, start, bus, dev, fn, id, class_reg);
+                    if (!gpu_diagnostic) hda::discover(virt_base, seg, start, bus, dev, fn, id, class_reg);
+                    nvidia::discover(virt_base, seg, start, bus, dev, fn, id, class_reg,
+                        {(uint64_t)boot_framebuffer->address - HHDM,
+                         boot_framebuffer->pitch * boot_framebuffer->height});
 #if GPU_RENDER && GPU_TRACE
                     trace_pci_discover({virt_base,id,seg,start,(uint8_t)bus,dev,fn},class_reg);
 #endif
@@ -2330,7 +2696,17 @@ extern "C" void kmain(void) {
     g_sleep_renderer=acpi_s3_probe::native_probe&&(acpi_s3_probe::automatic_runtime||acpi_s3_probe::requested("e470-s3")||
                                                    acpi_s3_probe::requested("e470-s3-smp"));
 #endif
-	if (g_igpu.found
+    const bool native_owner=display_pacing::owns_boot_display(
+        nvidia::gb203_count,nvidia::gb203_pci_id,nvidia::gb203_bar1,nvidia::gb203_surface.physical);
+    nvidia::monitor::owner=native_owner;
+    nvidia::monitor::video_mib=nvidia::gb203_video_mib;
+    const bool gpu_auto=GPU_BRINGUP && (!*gpu_mode || integrated_test || shutdown_test) && fb && fb->address && g_master_backbuffer &&
+        g_master_buffer_capacity>=nvidia::bar1::console &&
+        nvidia::monitor::supported(native_owner,nvidia::gb203_fsp_ready,nvidia::gb203_segment,
+            nvidia::gb203_requester,nvidia::gb203_bar1,nvidia::gb203_video_mib,
+            fb->width,fb->height,fb->pitch,fb->bpp);
+    if (native_owner) print((char*)"NVIDIA boot framebuffer belongs to RTX 5080, Intel handoff skipped");
+	if (g_igpu.found && !native_owner
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
         &&!acpi_s3_probe::requested("e470-s3-desktop")
 #endif
@@ -2490,6 +2866,7 @@ extern "C" void kmain(void) {
                 vfs_mount(run_point, runtime_run,"/run") == 0 && vfs_mount(log_point, live_log,"/bootlog.txt") == 0 &&
                 vfs_mount(vfs_namei("/run/boot.log"), live_log,"/run/boot.log") == 0) {
                 disk_root_active = true;
+                if (gpu_diagnostic || (gpu_auto && (integrated_test || shutdown_test))) gpu_trace_disk=ext4_candidate.disk;
                 print((char*)"[storage] WYZARDATA mounted as root /.");
                 print((char*)"[storage] ext4 journal active on USB system root.");
             } else {
@@ -2508,9 +2885,22 @@ extern "C" void kmain(void) {
     }
     }
 	__asm__ volatile("sti" ::: "memory");
+    print((char*)(gpu_prepare ? "NVIDIA Phase 17C preparation only; waiting for disk shell" :
+                  gpu_launch ? "NVIDIA Phase 17C launch selected; waiting for disk shell" :
+                  gpu_auto ? "NVIDIA 17C checking automatic driver prerequisites" :
+                             "NVIDIA firmware launch disabled"));
     static bool wallpaper_loaded = false;
     if (!wallpaper_loaded) {
         wallpaper_loaded = true;
+        if (disk_root_active && (gpu_auto || gpu_diagnostic) && native_owner && nvidia::gb203_fsp_ready) {
+            nvidia::fw::preflight(nvidia::gb203_count==1 ? nvidia::gb203_video_mib : 0,
+                                   find_acpi_table("DMAR")!=nullptr,find_acpi_table("IVRS")!=nullptr);
+            if (gpu_auto && nvidia::fw::retained_valid()) {
+                nvidia::trace::integrated=true;
+                nvidia::trace::deferred=shutdown_test;
+                nvidia::gr::selected=nvidia::gr::full_requested=true;
+            }
+        }
         ethernet::load_profile(disk_root_active);
         platform_service::load(disk_root_active);
         wifi::boot_probe();
@@ -2527,9 +2917,10 @@ extern "C" void kmain(void) {
         boot_splash_stage("[boot] Loading wallpaper and desktop resources...");
         wm_load_start_style();
         g_sleep_block=acpi_s1::detect();
+        if (nvidia::trace::integrated) g_sleep_block=SleepBlock::Graphics;
         g_sleep_available=g_sleep_block==SleepBlock::None;
 #if ACPI_S3_PROBE || WYZAR_S3_RUNTIME
-        acpi_s3_probe::enable_runtime();
+        if (!nvidia::trace::integrated) acpi_s3_probe::enable_runtime();
         if(acpi_s3_probe::runtime_available)print((char*)"[sleep] Desktop S3 enabled.");
         else
 #endif
@@ -2563,8 +2954,28 @@ extern "C" void kmain(void) {
             print((char*)"[wallpaper] Fallback generation milliseconds:"); print(asset_elapsed);
 #endif
         }
-        g_boot_assets_ready = true;
-        boot_loading_screen_until_ready();
+        if (nvidia::trace::integrated) {
+            boot_splash_stage("[boot] Starting NVIDIA GeForce RTX 5080...");
+#if SMP_COMPOSITOR
+            if (!smp_migrate_compositor(compositor_task))
+                print((char*)"[smp] Compositor stays on the BSP.");
+#endif
+            nvidia::fsp::start(mcfg,entries,true,gpu_trace_disk);
+            __atomic_store_n(&g_boot_assets_ready,true,__ATOMIC_RELEASE);
+            while (!g_desktop_ready) {
+                const auto state=nvidia::trace::display_state();
+                if (state==nvidia::trace::changed || state==nvidia::trace::window_error) {
+                    // Keep input and power controls alive. Never resume
+                    // framebuffer writes to an unverified scanout address.
+                    print((char*)"NVIDIA display recovery unconfirmed, presentation suspended");
+                    break;
+                }
+                task_sleep_ms(5);
+            }
+        } else {
+            __atomic_store_n(&g_boot_assets_ready,true,__ATOMIC_RELEASE);
+            boot_loading_screen_until_ready();
+        }
     }
 
 	// Discard enumeration leftovers before arming ANY new input/status pipe.
@@ -2804,7 +3215,7 @@ extern "C" void kmain(void) {
         wm_dirty_add(0,fb->width-1,0,fb->height-1);
         g_needs_refresh=true;
 #if SMP_COMPOSITOR
-        if(!smp_migrate_compositor(compositor_task))
+        if(!nvidia::trace::integrated && !smp_migrate_compositor(compositor_task))
             print((char*)"[smp] Compositor stays on the BSP.");
 #else
         print((char*)"[smp] Compositor stays on the BSP (SMP_COMPOSITOR=0).");
@@ -2995,6 +3406,7 @@ extern "C" void kmain(void) {
 								bool already_held=false;
 								for(uint8_t previous:last_keys[k])already_held|=previous==key;
 								if(already_held)continue;
+								if((gpu_launch || (integrated_test && nvidia::trace::integrated)) && key==0x43 && nvidia::trace::request_stop())continue; // USB F10
 								// Fresh press: record TSC time and emit immediately.
 								key_down_at[k][key] = now;
 								bool shift = (modifiers & 0x22u) != 0;
@@ -3293,8 +3705,11 @@ extern "C" void kmain(void) {
                 to_str(g_recovery_archive_bytes,str); print(str);
                 print((char*)"[recovery] Released fallback module pages in bytes:");
                 to_str(g_recovery_fallback_bytes,str); print(str);
+                if (!nvidia::trace::integrated) nvidia::fw::after_boot_reclaim();
+                if (gpu_diagnostic) nvidia::fsp::start(mcfg,entries,gpu_launch,gpu_trace_disk);
             }
         }
+        if (gpu_diagnostic || nvidia::trace::integrated) nvidia::fsp::watchdog();
         // Standardize input polling to ~125Hz. This reduces scheduler thrashing
         // and gives the high-priority compositor more airtime during input-heavy
         // tasks like scrolling.

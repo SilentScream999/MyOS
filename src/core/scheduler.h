@@ -393,6 +393,7 @@ switch_now:
     next->state    = TaskState::RUNNING;
     next->yielded  = false; // always clear yielded flag when starting a turn
     scheduler_account_cpu(scheduler_cycles());
+    kernel_gate_switch();
     g_current_task = next;
 
     // Update TSS.rsp[0] and g_current_kstack_top so hardware interrupts and syscalls

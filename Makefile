@@ -217,7 +217,7 @@ OBJ=$(SRC:.cpp=.o) src/gui/image.o src/gui/overlay_renderer.o src/gui/window_sha
 UACPI_SRC = $(wildcard third_party/uacpi/source/*.c)
 UACPI_OBJ = $(UACPI_SRC:.c=.o)
 OBJ += $(UACPI_OBJ) src/drivers/acpi_lock.o build/iwl8265-firmware.o build/wifi-service-image.o
-VAULT_OBJ = build/vault/chacha20.o build/vault/poly1305.o build/vault/chachapoly.o build/vault/box.o
+VAULT_OBJ = build/vault/chacha20.o build/vault/poly1305.o build/vault/chachapoly.o build/vault/box.o build/vault/sha256.o
 OBJ += $(VAULT_OBJ)
 
 IWL8265_ASSETS := third_party/iwl8265/iwlwifi-8265-36.ucode third_party/iwl8265/LICENCE.iwlwifi_firmware third_party/iwl8265/UPSTREAM.json third_party/iwl8265/DRIVER-NOTICES.txt
@@ -279,6 +279,8 @@ test-gpu-render:
 	.storage-test/gpu-video-present-test
 	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gpu_pci_power_trace_test.cpp -o .storage-test/gpu-pci-power-test
 	.storage-test/gpu-pci-power-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/nvidia_pci_test.cpp -o .storage-test/nvidia-pci-test
+	.storage-test/nvidia-pci-test
 
 # Generated app executables live under build/. Legacy make targets remain aliases.
 APP_ELFS := $(addprefix build/,archive_manager.elf browser.elf bundle_demo.elf console.elf counter.elf \
@@ -844,6 +846,8 @@ test-network-qemu: all
 	python3 tests/qemu_socket_test.py
 	python3 tests/qemu_network_settings_test.py
 ROOT_MIB ?=
+# Firmware is staged locally. A fresh checkout still builds without it.
+GB203 ?= $(if $(filter 1,$(GPU)),auto,0)
 DEBUG ?= 0
 ifneq ($(filter $(DEBUG),0 1),$(DEBUG))
 $(error DEBUG must be 0 or 1)
@@ -856,6 +860,13 @@ USB_IMAGE_FLAGS = --update-boot
 endif
 ifeq ($(DEBUG),1)
 USB_IMAGE_FLAGS += --debug
+endif
+ifeq ($(GB203),auto)
+USB_IMAGE_FLAGS += --gb203-auto
+else ifeq ($(GB203),1)
+USB_IMAGE_FLAGS += --gb203
+else ifneq ($(GB203),0)
+$(error GB203 must be auto, 0 or 1)
 endif
 
 QEMU_RAM ?= 1536M
@@ -946,7 +957,30 @@ run-usb: usb-image
 		-drive if=none,id=stick,format=raw,file=$(PERSIST_DISK) \
 		-device usb-storage,drive=stick,bootindex=1 -rtc base=localtime
 
-.PHONY: usb-image run-usb
+.PHONY: usb-image run-usb gb203-image test-gb203
+test-gb203: $(VAULT_OBJ)
+	python3 tests/gb203_bundle_test.py
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/gb203_layers_test.cpp src/gui/window_shadow.cpp src/gui/alpha_renderer.cpp -o .storage-test/gb203-layers
+	.storage-test/gb203-layers
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gb203_upload_test.cpp -o .storage-test/gb203-upload
+	.storage-test/gb203-upload
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gb203_bar1_test.cpp -o .storage-test/gb203-bar1
+	.storage-test/gb203-bar1
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gb203_rm_test.cpp src/gui/window_glass.cpp -o .storage-test/gb203-rm-test
+	.storage-test/gb203-rm-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gb203_fsp_test.cpp -o .storage-test/gb203-fsp-test
+	.storage-test/gb203-fsp-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/amd_ivrs_test.cpp -o .storage-test/amd-ivrs-test
+	.storage-test/amd-ivrs-test
+	cd .storage-test/nvref/gb203 && sha256sum -c ../../../tools/gb203-570.144.sha256
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gb203_firmware_test.cpp $(VAULT_OBJ) -o .storage-test/gb203-test
+	.storage-test/gb203-test
+
+GB203_IMAGE ?= wyzar-gb203-17c.img
+gb203-image: all test-gb203
+	python3 tools/make_usb_image.py --output $(GB203_IMAGE) --gb203 --gb203-test --root-mib 256 --update-boot
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/gb203_trace_test.cpp -o .storage-test/gb203-trace-test
+	.storage-test/gb203-trace-test $(GB203_IMAGE)
 
 # Generated atlas is checked in; this target alone requires system libfreetype6.
 font-atlas:

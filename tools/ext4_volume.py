@@ -73,7 +73,7 @@ def install_ext4(data, root):
         return volume.read_bytes()
 
 
-def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
+def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS, gb203=None):
     """Edit only a caller-owned private partition file; never the live image."""
     volume = Path(volume)
     for tool in ('mke2fs', 'e2fsck', 'make'):
@@ -118,6 +118,10 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS):
                 source.write_bytes(content)
             lines.append(f'{"seed" if default else "put"} /{target} {source}')
 
+        if gb203:
+            lines.append('mkdir /share/gb203')
+            for name, data in gb203.items():
+                put('share/gb203/' + name, data)
         for program in ('init.elf', 'counter.elf', 'win_test.elf', 'gpu_test.elf'):
             put('bin/' + program, (root / 'build' / program).read_bytes())
         if (root / 'build/console.elf').exists():

@@ -67,9 +67,20 @@ static TaskbarPopup wm_taskbar_panel(const TaskbarSnapshot& snapshot) {
     panel.y=fb->height-g_taskbar_h-panel.h-4;
     return panel;
 }
+static VisibleRect wm_last_taskbar_panel{};
 static void wm_taskbar_damage(bool full=true) {
     ++g_taskbar_popup_revision;
     if(!fb)return;
+    // Repair the old footprint even if the popup has already closed,
+    // changed modes or shrunk (Wi-Fi). Keep the tray independent.
+    if(full && nvidia::damage::active){
+        auto old=wm_last_taskbar_panel;
+        if(visibility_valid(old))wm_dirty_add(old.x1,old.x2-1,old.y1,old.y2-1);
+        wm_last_taskbar_panel={};
+        wm_dirty_add(0,fb->width-1,fb->height-g_taskbar_h,fb->height-1);
+        if(!g_taskbar_popup){g_needs_refresh=true;return;}
+        full=false;
+    }
     if(full)wm_dirty_add(0,fb->width-1,0,fb->height-1);
     else{
         auto snapshot=wm_taskbar_snapshot();auto panel=wm_taskbar_panel(snapshot);
@@ -423,6 +434,7 @@ static void wm_taskbar_render_popup(int min_y,int max_y) {
     if(!g_taskbar_popup)return;
     auto snapshot=wm_taskbar_snapshot();auto panel=wm_taskbar_panel(snapshot);
     if(!panel.count){wm_taskbar_close();return;}
+    wm_last_taskbar_panel={panel.x,panel.y,panel.x+panel.w,panel.y+panel.h};
     int last=panel.count-panel.rows;
     if(g_taskbar_first>last)g_taskbar_first=last;
     uint64_t key=1469598103934665603ULL;

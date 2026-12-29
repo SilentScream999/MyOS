@@ -177,6 +177,7 @@ static void smp_schedule_pinned(){
     if(task){
         scheduler_account_cpu(scheduler_cycles());
         if(task->state==TaskState::RUNNING)task->state=TaskState::READY;
+        kernel_gate_switch();
         task->yielded=false;g_current_task=nullptr;
         smp_apic_write(0x320,(1u<<16)|LOCAL_TIMER_VECTOR);
         switch_context(&task->saved_rsp,cpu.scheduler_rsp,g_smp_kernel_cr3);
@@ -189,9 +190,12 @@ static void smp_notify_ready(Task* task){
         smp_send_work(g_smp_cpus[task->pinned_cpu].lapic_id);
     }
 }
-static bool smp_compositor_fine_wait(uint32_t us,CompositorSleepTrace* trace){
+// The optional wake word belongs to a pinned-task rendezvous. Its producer
+// publishes a new value before sending the existing CPU work interrupt.
+static bool smp_pinned_wait(uint32_t us,CompositorSleepTrace* trace,
+                            const unsigned* wake_word,unsigned expected){
     unsigned index=cpu_local().index;
-    if(!index||index>=SMP_MAX_CPUS||!us||us>1000||!g_smp_tsc_hz)return false;
+    if(!index||index>=SMP_MAX_CPUS||!us||us>(wake_word?8000u:1000u)||!g_smp_tsc_hz)return false;
     auto& cpu=g_smp_cpus[index];
     uint64_t flags;__asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
     if(!(flags&(1u<<9))||!g_current_task||g_current_task!=cpu.pinned_task||!cpu.timer_count||
@@ -206,10 +210,13 @@ static bool smp_compositor_fine_wait(uint32_t us,CompositorSleepTrace* trace){
     uint64_t busy=0,halts=0;
     for(;;){
         uint64_t now=scheduler_cycles();if(now>=deadline)break;
+        // Interrupts stay masked from this check up to STI/HLT. A wake
+        // arriving in that interval is pending when the core halts.
+        if(wake_word && __atomic_load_n(wake_word,__ATOMIC_ACQUIRE)!=expected)break;
         // Re-arm after early work/TLB IPIs, including an early calibration tick.
         uint64_t remaining_us=((deadline-now)*1000000+g_smp_tsc_hz-1)/g_smp_tsc_hz;
         uint64_t count=(uint64_t)cpu.timer_count*remaining_us/1000;
-        smp_apic_write(0x380,count?count:1);
+        smp_apic_write(0x380,count>UINT32_MAX?UINT32_MAX:count?count:1);
         // Only CPU-local clocks may change without kernel ownership. Publish
         // task CPU time and shared counters after reacquiring the gate.
         busy+=cpu.local.task_clock.charge(scheduler_cycles());cpu_idle_begin(cpu.local,scheduler_cycles());
@@ -233,6 +240,9 @@ static bool smp_compositor_fine_wait(uint32_t us,CompositorSleepTrace* trace){
     }
     ++g_smp_fine_wait_calls;g_smp_fine_wait_halts+=halts;g_smp_fine_wait_elapsed+=ready-started;
     __asm__ volatile("pushq %0; popfq"::"r"(flags):"memory","cc");return true;
+}
+static bool smp_compositor_fine_wait(uint32_t us,CompositorSleepTrace* trace){
+    return smp_pinned_wait(us,trace,nullptr,0);
 }
 // No shared BSP state is touched from AP interrupts, faults, or NMIs.
 static bool smp_dispatch(ExceptionFrame* frame){
@@ -303,6 +313,7 @@ extern "C" [[noreturn]] __attribute__((used)) void smp_ap_main(SmpCpu* processor
             kernel_gate_enter();
             Task* task=cpu.pinned_task;
             if(task->state==TaskState::READY){
+                kernel_gate_switch();
                 g_scheduler_ready=true;g_current_task=task;
                 task->state=TaskState::RUNNING;g_current_kstack_top=(uint64_t)(task->stack_base+task->stack_size);
                 cpu.local.tss->rsp[0]=g_current_kstack_top;

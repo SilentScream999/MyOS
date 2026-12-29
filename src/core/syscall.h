@@ -154,7 +154,7 @@ static inline uint64_t rdmsr(uint32_t msr) {
 static int64_t sys_video_present(int,uint64_t,uint64_t);
 #define SYS_AVC_DECODE 234u
 static int64_t sys_avc_decode(uint64_t,uint64_t,uint64_t);
-static GpuInfo gpu_info_snapshot();
+static GpuInfo gpu_info_snapshot(GpuDisplay* display);
 #define SYS_CHDIR   80u
 #define SYS_MKDIR   83u
 #define SYS_RMDIR   84u
@@ -350,7 +350,9 @@ static inline void outw(uint16_t port, uint16_t val) {
     __asm__ volatile ("outw %0, %1" : : "a"(val), "Nd"(port));
 }
 
-static void storage_prepare_poweroff() {
+static void graphics_prepare_poweroff(bool restart);
+static void storage_prepare_poweroff(bool restart=false) {
+    graphics_prepare_poweroff(restart);
     if (vfs_shutdown_hook && vfs_shutdown_hook() != 0) {
         // A removed/failed root cannot be flushed. It must not prevent the
         // requested power action; leave its journal for next-boot recovery.
@@ -1175,9 +1177,11 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             copy_string_to_user(a2,(const char*)&info,sizeof(info));return 0;
         }
         case SYS_GPU_INFO: {
-            if(!a1||a1>=USERSPACE_END||sizeof(GpuInfo)>USERSPACE_END-a1)return (uint64_t)-1;
-            auto info=gpu_info_snapshot();
-            copy_string_to_user(a1,(const char*)&info,sizeof(info));return 0;
+            const auto bytes=a2==sizeof(GpuSnapshot)?sizeof(GpuSnapshot):sizeof(GpuInfo);
+            if(!a1||a1>=USERSPACE_END||bytes>USERSPACE_END-a1)return (uint64_t)-1;
+            GpuSnapshot sample{};
+            sample.info=gpu_info_snapshot(&sample.display);
+            copy_string_to_user(a1,(const char*)&sample,bytes);return 0;
         }
         case SYS_CPU_INFO: return sys_dispatch_cpu_info(a1);
         case SYS_CPU_TOPOLOGY: return sys_dispatch_cpu_topology(a1);
@@ -1207,7 +1211,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_STORAGE_STATE: return sys_dispatch_storage_state(a1, a2, a3, a4);
         case SYS_SHUTDOWN: return sys_shutdown();
         case SYS_REBOOT:
-            storage_prepare_poweroff();
+            storage_prepare_poweroff(true);
             hardware_reset(); return 0;
         
         case SYS_WIN_CREATE: return sys_win_create(a1, a2, a3, a4, a5, 0); // 6th arg flags omitted for now or added

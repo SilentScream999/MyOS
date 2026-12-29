@@ -1,0 +1,338 @@
+// Phase 13. One warp per tile. Pass 0 resolves the base. Each blur then
+// runs two fenced passes, first into private scratch and then into output.
+.version 8.7
+.target sm_120
+.address_size 64
+.visible .entry probe(.param .u32 left, .param .u32 top, .param .u32 right,
+                     .param .u32 bottom, .param .u32 phase, .param .u32 bias, .param .u32 panes,
+                     .param .u32 pass, .param .u32 x0, .param .u32 y0,
+                     .param .u32 x1, .param .u32 y1, .param .u32 first, .param .u32 origin)
+{
+    .reg .u32 x,y,k,i,t,u,v,a,r,g,b,fg,bg,p,lo,hi,s,j,n,l,d;
+    .reg .u64 addr,offset,ptr;
+    .reg .pred pred,inside,horiz;
+    .reg .u32 tag,timer,cyc;
+    mov.u32 x,%ctaid.x;
+    mov.u32 t,%tid.x;
+    mad.lo.u32 x,x,32,t;
+    mov.u32 y,%ctaid.y;
+    // Only the base grid has a tag. Use the same isolated clock record
+    // and bounded measurement as the single-pane program.
+    ld.param.u32 p,[pass];
+    shr.u32 tag,p,3;
+    and.b32 p,p,7;
+    or.b32 t,x,y;
+    setp.ne.u32 pred,t,0;
+    setp.eq.or.u32 pred,tag,0,pred;
+    @pred bra image;
+    mov.u32 timer,%globaltimer_lo;
+    mov.u32 cyc,%clock;
+    mov.u32 s,4096;
+measure:
+    mov.u32 v,%clock;
+    sub.u32 v,v,cyc;
+    sub.u32 s,s,1;
+    setp.lt.u32 pred,v,16384;
+    setp.ne.and.u32 pred,s,0,pred;
+    @pred bra measure;
+    mov.u32 t,%globaltimer_lo;
+    sub.u32 t,t,timer;
+    mov.u64 addr,0x20000fc00;
+    st.global.u32 [addr],v;
+    st.global.u32 [addr+4],t;
+    st.global.u32 [addr+8],tag;
+image:
+    ld.param.u32 t,[origin];
+    and.b32 u,t,65535;
+    shr.u32 v,t,16;
+    add.u32 x,x,u;
+    add.u32 y,y,v;
+    ld.param.u32 l,[x0];
+    ld.param.u32 d,[x1];
+    setp.lt.u32 pred,x,l;
+    setp.ge.or.u32 pred,x,d,pred;
+    @pred ret;
+    mad.lo.u32 i,y,2560,x;
+    mul.wide.u32 offset,i,4;
+    // An empty procedural rectangle makes the regular base use the
+    // captured desktop everywhere. No resolved backdrop cache access.
+    setp.eq.u32 pred,p,3;
+    @!pred bra regular;
+    // A plain alpha pane blends over its own pixel without blur taps.
+    add.u64 addr,offset,0x206008000;
+    ld.global.u32 bg,[addr];
+    bra find;
+regular:
+    setp.eq.u32 pred,p,0;
+    @pred bra base;
+    // A clipped horizontal grid still clamps taps at the real client.
+    setp.eq.u32 pred,p,5;
+    @pred ld.param.u32 l,[left];
+    @pred ld.param.u32 d,[right];
+    // Outside the dilated foreground the vertical average is just
+    // the clamped horizontal Rainbow filter. Never read stale scratch.
+    setp.ne.u32 pred,p,6;
+    @pred bra filter;
+    ld.param.u32 t,[left];
+    setp.ge.u32 inside,x,t;
+    ld.param.u32 t,[right];
+    setp.lt.and.u32 inside,x,t,inside;
+    ld.param.u32 t,[top];
+    setp.ge.and.u32 inside,y,t,inside;
+    ld.param.u32 t,[bottom];
+    setp.lt.and.u32 inside,y,t,inside;
+    @!inside bra palette;
+filter:
+    and.b32 p,p,3;
+    setp.eq.u32 horiz,p,1;
+    ld.param.u32 u,[y0];
+    ld.param.u32 v,[y1];
+    selp.u32 lo,l,u,horiz;
+    selp.u32 hi,d,v,horiz;
+    sub.u32 hi,hi,1;
+    selp.u32 k,x,y,horiz;
+    sub.s32 k,k,4;
+    // Hoist address selection. The nine loads are independent, with
+    // enough space in each 16-bit half to accumulate red and blue.
+    .reg .u32 pitch,px<9>;
+    mul.lo.u32 t,y,2560;
+    selp.u32 t,t,x,horiz;
+    mul.wide.u32 ptr,t,4;
+    @horiz add.u64 ptr,ptr,0x206008000;
+    @!horiz add.u64 ptr,ptr,0x208000000;
+    selp.u32 pitch,4,16384,horiz;
+    add.s32 t,k,0;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px0,[addr];
+    add.s32 t,k,1;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px1,[addr];
+    add.s32 t,k,2;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px2,[addr];
+    add.s32 t,k,3;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px3,[addr];
+    add.s32 t,k,4;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px4,[addr];
+    add.s32 t,k,5;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px5,[addr];
+    add.s32 t,k,6;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px6,[addr];
+    add.s32 t,k,7;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px7,[addr];
+    add.s32 t,k,8;
+    max.s32 t,t,lo;
+    min.u32 t,t,hi;
+    mad.wide.u32 addr,t,pitch,ptr;
+    ld.global.u32 px8,[addr];
+    mov.u32 b,0;
+    mov.u32 g,0;
+    and.b32 u,px0,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px0,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px1,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px1,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px2,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px2,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px3,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px3,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px4,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px4,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px5,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px5,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px6,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px6,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px7,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px7,8,8;
+    add.u32 g,g,u;
+    and.b32 u,px8,0xff00ff;
+    add.u32 b,b,u;
+    bfe.u32 u,px8,8,8;
+    add.u32 g,g,u;
+    shr.u32 r,b,16;
+    and.b32 b,b,65535;
+    div.u32 r,r,9;
+    div.u32 g,g,9;
+    div.u32 b,b,9;
+    shl.b32 r,r,16;
+    shl.b32 g,g,8;
+    or.b32 bg,r,g;
+    or.b32 bg,bg,b;
+    @!horiz bra find;
+    mad.lo.u32 j,y,4096,x;
+    mul.wide.u32 addr,j,4;
+    add.u64 addr,addr,0x208000000;
+    st.global.u32 [addr],bg;
+    ret;
+base:
+    ld.param.u32 t,[left];
+    setp.ge.u32 inside,x,t;
+    ld.param.u32 t,[right];
+    setp.lt.and.u32 inside,x,t,inside;
+    ld.param.u32 t,[top];
+    setp.ge.and.u32 inside,y,t,inside;
+    ld.param.u32 t,[bottom];
+    setp.lt.and.u32 inside,y,t,inside;
+    // Outside Rainbow the lowest snapshot is already a complete XRGB
+    // image. Use a sentinel outside the 24-bit range of the vertical blur.
+    mov.u32 bg,0x01000000;
+    @!inside bra find;
+palette:
+    ld.param.u32 t,[phase];
+    ld.param.u32 u,[bias];
+    add.u32 k,t,u;
+    add.u32 k,k,x;
+    rem.u32 k,k,720;
+    // first=1 here means the full tap footprint is pure Rainbow.
+    ld.param.u32 j,[first];
+    setp.eq.u32 pred,j,0;
+    @pred bra plain;
+    mov.u64 ptr,0x200149000;
+    ld.global.v4.u32 {l,d,u,v},[ptr];
+    setp.ge.u32 inside,x,l;
+    setp.ge.and.u32 inside,y,d,inside;
+    setp.lt.and.u32 inside,x,u,inside;
+    setp.lt.and.u32 inside,y,v,inside;
+    @!inside bra plain;
+    sub.u32 hi,u,1;
+    sub.u32 t,x,l;
+    sub.u32 u,hi,x;
+    min.u32 t,t,u;
+    setp.lt.u32 pred,t,4;
+    @pred bra edge;
+    mul.wide.u32 addr,k,4;
+    add.u64 addr,addr,0x200148000;
+    ld.global.u32 bg,[addr];
+    bra find;
+edge:
+    // Clamp before wrapping the phase, even for panes narrower than 9.
+    ld.param.u32 u,[phase];
+    ld.param.u32 v,[bias];
+    add.u32 j,u,v;
+    sub.s32 k,x,4;
+    mov.u32 r,0;
+    mov.u32 g,0;
+    mov.u32 b,0;
+    mov.u32 s,9;
+edge_tap:
+    max.s32 t,k,l;
+    min.u32 t,t,hi;
+    add.u32 t,t,j;
+    rem.u32 t,t,720;
+    mul.wide.u32 addr,t,4;
+    add.u64 addr,addr,0x20000f000;
+    ld.global.u32 t,[addr];
+    bfe.u32 u,t,16,8;
+    add.u32 r,r,u;
+    bfe.u32 u,t,8,8;
+    add.u32 g,g,u;
+    and.b32 u,t,255;
+    add.u32 b,b,u;
+    add.u32 k,k,1;
+    sub.u32 s,s,1;
+    setp.ne.u32 pred,s,0;
+    @pred bra edge_tap;
+    div.u32 r,r,9;
+    div.u32 g,g,9;
+    div.u32 b,b,9;
+    shl.b32 r,r,16;
+    shl.b32 g,g,8;
+    or.b32 bg,r,g;
+    or.b32 bg,bg,b;
+    bra find;
+plain:
+    mul.wide.u32 addr,k,4;
+    add.u64 addr,addr,0x20000f000;
+    ld.global.u32 bg,[addr];
+find:
+    // Each capture stores the foreground just below that blur. The
+    // first higher pane covering this pixel ends the current layer.
+    ld.param.u32 j,[first];
+    ld.param.u32 n,[panes];
+next:
+    setp.ge.u32 pred,j,n;
+    @pred bra last;
+    mul.wide.u32 ptr,j,16;
+    add.u64 ptr,ptr,0x200149000;
+    ld.global.v4.u32 {l,d,u,v},[ptr];
+    setp.ge.u32 inside,x,l;
+    setp.ge.and.u32 inside,y,d,inside;
+    setp.lt.and.u32 inside,x,u,inside;
+    setp.lt.and.u32 inside,y,v,inside;
+    @inside bra saved;
+    add.u32 j,j,1;
+    bra next;
+saved:
+    mul.wide.u32 ptr,j,0x1000000;
+    add.u64 ptr,ptr,0x210000000;
+    add.u64 addr,ptr,offset;
+    bra blend;
+last:
+    add.u64 addr,offset,0x200208000;
+blend:
+    ld.global.u32 fg,[addr];
+    setp.eq.u32 pred,bg,0x01000000;
+    @pred or.b32 r,fg,0xff000000;
+    @pred bra output;
+    shr.u32 a,fg,24;
+    setp.eq.u32 pred,a,255;
+    @pred mov.u32 r,fg;
+    @pred bra output;
+    setp.eq.u32 pred,a,0;
+    @pred or.b32 r,bg,0xff000000;
+    @pred bra output;
+    sub.u32 a,255,a;
+    mov.u32 r,0xff000000;
+    mov.u32 k,0;
+channel:
+    bfe.u32 t,bg,k,8;
+    mad.lo.u32 t,t,a,127;
+    div.u32 t,t,255;
+    bfe.u32 u,fg,k,8;
+    add.u32 t,t,u;
+    min.u32 t,t,255;
+    shl.b32 t,t,k;
+    or.b32 r,r,t;
+    add.u32 k,k,8;
+    setp.lt.u32 pred,k,24;
+    @pred bra channel;
+output:
+    add.u64 addr,offset,0x206008000;
+    st.global.u32 [addr],r;
+    ret;
+}

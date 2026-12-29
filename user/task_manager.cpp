@@ -14,6 +14,7 @@ static KernelUsage kernel_usage;
 static bool kernel_details=false;
 static bool gpu_tab=false,gpu_available=false,gpu_sampled=false;
 static GpuInfo gpu{};
+static GpuDisplay display_info{};
 static CpuHistory render_history,blit_history,gpu_peak_history;
 static int scroll=0,cpu_scroll[2]{},cpu_drag_offset=-1;
 static bool dirty=true;
@@ -34,8 +35,10 @@ static void kernel_percent(uint32_t hundredths,char* out) {
 static int row_count(){return kernel_details?KCPU_COUNT+1:usage.row_count;}
 static void clamp_scroll(){int max=row_count()-visible_rows();if(max<0)max=0;if(scroll<0)scroll=0;if(scroll>max)scroll=max;}
 static void sample_gpu(uint64_t tick){
-    GpuInfo next{};
-    bool available=(int64_t)native_call(228,(uint64_t)&next)==0;
+    GpuSnapshot sample{};
+    bool available=(int64_t)native_call(228,(uint64_t)&sample,sizeof(sample))==0;
+    const auto& next=sample.info;
+    display_info=sample.display;
     if(available&&next.tick_ms>now_ms)now_ms=next.tick_ms;
     gpu_sampled=available&&gpu_available&&next.accelerated&&gpu.accelerated&&
         next.timing_valid&&gpu.timing_valid&&next.device==gpu.device&&
@@ -280,7 +283,8 @@ static void render_cpu(){
     }
 }
 static void gpu_name(char* name,unsigned n){
-    if(gpu.device==0x5916||gpu.device==0x5921)native_copy(name,n,"Intel HD Graphics 620");
+    if(gpu.device==GPU_RTX5080)native_copy(name,n,"NVIDIA GeForce RTX 5080");
+    else if(gpu.device==0x5916||gpu.device==0x5921)native_copy(name,n,"Intel HD Graphics 620");
     else if(gpu.device==0x5912||gpu.device==0x591b)native_copy(name,n,"Intel HD Graphics 630");
     else{
         native_copy(name,n,"Intel graphics (PCI ");
@@ -293,7 +297,8 @@ static void render_gpu_view(){
     int x=pane_x(),w=pane_w(),bottom=surface.h;
     surface.text(x,71,"GPU 0",INK,0,24);
     if(gpu_available&&gpu.device){char name[72];gpu_name(name,sizeof(name));surface.text(x+84,77,name,INK,x+w,14);}
-    surface.text(x,103,"Compositor GPU activity",MUTED);
+    const bool rtx=gpu.device==GPU_RTX5080;
+    surface.text(x,103,rtx?"Compositor activity (submit to fence)":"Compositor GPU activity",MUTED);
     if(!gpu_available||!gpu.accelerated||!gpu.timing_valid){
         surface.text(x,142,!gpu_available?"GPU information unavailable":!gpu.accelerated?"Software rendering":"Hardware acceleration active",INK);
         if(gpu_available&&gpu.accelerated)
@@ -303,7 +308,7 @@ static void render_gpu_view(){
         for(int i=0;i<2;++i){
             int sx=x+i*(cw+gap);
             surface.rounded(sx,top,cw,h,6,CARD);
-            surface.text(sx+9,top+9,i?"Copy (Blit)":"Render",INK);
+            surface.text(sx+9,top+9,i?(rtx?"Copy (CE)":"Copy (Blit)"):"Render",INK);
             const auto& history=i?blit_history:render_history;
             char value[24];
             if(gpu_sampled&&history.count)percent(history.at(history.count-1).cpu,value);
@@ -314,6 +319,32 @@ static void render_gpu_view(){
         }
     }
     int y=bottom-121;
+    if(rtx){
+        if(gpu.accelerated){
+            char clock[32],rate[48],hz[24];
+            native_number(display_info.fps_tenths/10,rate);
+            char decimal[]={'.',char('0'+display_info.fps_tenths%10),0};
+            append_text(rate,sizeof(rate),decimal);
+            append_text(rate,sizeof(rate)," FPS / ");
+            native_number((display_info.refresh_millihz+500)/1000,hz);
+            append_text(rate,sizeof(rate),hz);append_text(rate,sizeof(rate)," Hz");
+            surface.text(x,y,"SM clock (sampled)",MUTED,0,12);
+            if(gpu.clock_valid){native_number(gpu.actual_mhz,clock);append_text(clock,sizeof(clock)," MHz");}
+            else native_copy(clock,sizeof(clock),"No recent sample");
+            surface.text(x,y+16,clock,INK,0,16);
+            surface.text(x+w/2,y,display_info.flips?"Confirmed flips":"Desktop copies",MUTED,0,12);
+            surface.text(x+w/2,y+16,rate,INK,0,16);
+        }
+        surface.rounded(x,bottom-61,w,46,5,CARD);
+        surface.text(x+10,bottom-55,"Dedicated GPU memory",INK);
+        char memory[64];
+        if(display_info.video_mib){
+            native_number(display_info.video_mib,memory);
+            append_text(memory,sizeof(memory)," MiB reported by device");
+        }else native_copy(memory,sizeof(memory),"Unavailable");
+        surface.text(x+10,bottom-36,memory,MUTED,0,12);
+        return;
+    }
     if(gpu_available&&gpu.accelerated){
         for(int i=0;i<2;++i){
             int sx=x+i*w/2;

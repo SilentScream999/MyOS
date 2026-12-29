@@ -14,6 +14,7 @@ static inline void overlay_copy(uint32_t* destination,const uint32_t* source,int
 void overlay_render_span(const OverlayTarget& target,int left,int right,int y,const OverlayFrame& frame,const uint32_t* sprite) {
     if(left<0)left=0;if(right>target.width)right=target.width;
     if(left>=right||y<0||y>=target.height)return;
+    if(target.damage)target.damage(left,right,y);
     auto* source=(const uint32_t*)(target.source+(uint64_t)y*target.pitch);
     auto* destination=(uint32_t*)(target.destination+(uint64_t)y*target.pitch);
     overlay_present_row(destination,source,left,right,y,frame,

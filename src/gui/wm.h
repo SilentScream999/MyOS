@@ -1,6 +1,7 @@
 #include "../core/network_abi.h"
 #ifndef WM_H
 #define WM_H
+#include "../drivers/gb203_monitor.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -20,7 +21,9 @@
 #include "window_glass.h"
 #include "alpha_renderer.h"
 #include "smp_compositor.h"
+#include "../drivers/gb203_damage.h"
 #include "window_shadow.h"
+#include "start_menu_repair.h"
 #include "title_bar.h"
 #include "gpu_presentation.h"
 #include "../core/frame_gap_trace.h"
@@ -164,7 +167,7 @@ static uint64_t g_time_lock_ticks = 0;
 static uint64_t g_time_vram_ticks = 0;
 // Capacity (chars) of the top-right HUD line. The compositor thread dirties a region this wide once a second,
 // so EVERY part of the line is flipped to the screen, not just its right-hand end.
-#define HUD_MSG_CAP 200
+#define HUD_MSG_CAP 260
 static bool g_hud_sample_due=true;
 static uint64_t g_client_render_ticks = 0; // time the rainbow CLIENT spent drawing its own surface (outside the compositor)
 // Snapshot of the PREVIOUS frame's complete timings, taken at the end of wm_compose_dirty().
@@ -469,7 +472,12 @@ static uint64_t g_menu_query_revision = 0;
 static CaretBlink<uint64_t> g_menu_caret;
 static bool g_menu_caret_visible = false;
 // Shell popups are mutually exclusive and share one WB surface.
-struct MenuPixelCache { uint8_t* pixels=nullptr;uint64_t capacity=0,key=0,popup_key=0; };
+struct MenuPixelCache {
+    uint8_t* pixels=nullptr;
+    uint64_t capacity=0,key=0,popup_key=0,layout=0;
+    int hover=-1;
+    bool caret=false;
+};
 static MenuPixelCache g_menu_pixel_cache{};
 static void wm_prepare_menu_cache(){
     uint64_t bytes=(uint64_t)fb->pitch*fb->height;
@@ -534,10 +542,7 @@ static VisibleRect wm_settings_button(int x,int y,int w,int h){
     return {left,power.y1,right,power.y2};
 }
 static int wm_power_row_height(){return wm_menu_scale(40,32);}
-static VisibleRect wm_power_panel(VisibleRect button){
-    int bottom=button.y1-5;
-    return {button.x2-wm_menu_scale(242,220),bottom-3*wm_power_row_height()-12,button.x2,bottom};
-}
+static VisibleRect wm_power_panel(VisibleRect button,int menu_width,SleepBlock block);
 static bool wm_power_contains(VisibleRect r,int x,int y){return x>=r.x1&&x<r.x2&&y>=r.y1&&y<r.y2;}
 
 // Panel geometry (scaled like the rest of the UI). The app list starts below the header.
@@ -593,7 +598,7 @@ static inline int wm_menu_hit_test(int32_t mx, int32_t my, bool* in_panel = null
     if(wm_power_contains(power,mx,my))return MENU_POWER;
     if(wm_power_contains(wm_settings_button(px,py,pw,ph),mx,my))return MENU_SETTINGS;
     if(g_menu_power_open){
-        auto panel=wm_power_panel(power);
+        auto panel=wm_power_panel(power,pw,g_sleep_available?SleepBlock::None:g_sleep_block);
         if(!wm_power_contains(panel,mx,my))return MENU_POWER_DISMISS;
         int offset=my-panel.y1-6;
         if(offset>=0&&offset<3*wm_power_row_height())return menu_power_actions[offset/wm_power_row_height()];
@@ -1505,6 +1510,23 @@ static uint32_t wm_text_height(uint32_t scale_100 = 100) { return wm_ui_font(sca
 static int32_t wm_text_width(const char* text, uint32_t scale_100 = 100) {
     return ui_text_width(wm_ui_font(scale_100), text);
 }
+// Both hit testing and painting use the same measured flyout. At 1440p
+// the UI font grows by 50% while the menu scales by only a third.
+static int wm_power_label_offset(){return wm_menu_scale(20,16)+22;}
+static int wm_sleep_reason_offset(){
+    return wm_power_label_offset()+wm_text_width("Sleep",g_font_scale_100)+wm_menu_pad();
+}
+static VisibleRect wm_power_panel(VisibleRect button,int menu_width,SleepBlock block){
+    int bottom=button.y1-5;
+    int width=wm_menu_scale(242,220);
+    if(block!=SleepBlock::None){
+        int needed=wm_sleep_reason_offset()+wm_text_width(wm_sleep_block_label(block),g_font_scale_100)+12;
+        if(width<needed)width=needed;
+    }
+    int available=menu_width-2*wm_menu_pad();
+    if(width>available)width=available;
+    return {button.x2-width,bottom-3*wm_power_row_height()-12,button.x2,bottom};
+}
 struct ClipboardPreview {
     char lines[2][96];
     bool pinned;
@@ -1718,6 +1740,8 @@ static void wm_capture_overlay(OverlayFrame* frame,const OverlayCursor& cursor) 
         if(win->snip_overlay&&win->visible&&!win->minimized&&g_focused_win_id==win->id&&
            !g_clipboard_open&&!g_menu_open&&!wm_taskbar_popup_open())frame->selection=g_snip_outline;
     }
+    if(nvidia::damage::active && nvidia::damage::events.enabled && !nvidia::damage::events.hardware)
+        nvidia::damage::events.latest={cursor.x,cursor.y,cursor.edges,cursor.buttons};
     if(wm_update_hardware_cursor()||wm_cursor_hidden()){
         frame->cursor.x=-999;
         frame->cursor.y=-999;
@@ -1739,13 +1763,14 @@ static void wm_capture_overlay(OverlayFrame* frame,const OverlayCursor& cursor) 
     }
 }
 static inline void vram_present_span(int left,int right,int y,const OverlayFrame& frame) {
-    OverlayTarget target{(uint8_t*)fb->address,g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch};
+    OverlayTarget target{(uint8_t*)fb->address,g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch,nvidia::damage::mark};
     overlay_render_span(target,left,right,y,frame,wm_cursor_sprite(frame.cursor));
 }
 // Draw a 2px ghost outline rectangle directly to VRAM (not master_backbuffer).
 static inline void vram_draw_outline(int32_t x, int32_t y,
                                       int32_t w, int32_t h) {
     if (!fb) return;
+    if(nvidia::damage::active)nvidia::damage::collected.full();
     uint32_t* vram = (uint32_t*)fb->address;
     uint32_t  P    = fb->pitch / 4;
     int32_t   x2   = x + w - 1, y2 = y + h - 1;
@@ -2402,7 +2427,7 @@ static inline void wm_rain_render(Window* win, const VisibleRegion& region,bool 
     uint64_t t0 = rdtsc_val();
     // A native software scene can sample the same row for every visible
     // scanline. Avoid writing and then reading a full intermediate surface.
-    g_rain_row_current=!GPU_COMPOSE&&win->w==win->canvas_width&&win->h==win->canvas_height;
+    g_rain_row_current=(!GPU_COMPOSE||nvidia::damage::active)&&win->w==win->canvas_width&&win->h==win->canvas_height;
     g_rain_surface_current = !g_gpu_compose_hook&&!g_rain_row_current;
     if(g_rain_row_current)
         rainbow_render_surface(win->buffer,win->canvas_width,1,win->buffer_pitch,rain_scroll,g_rainbow_wide);
@@ -2529,7 +2554,7 @@ static inline void wm_overlay_present_unlocked(const OverlayFrame& frame,bool sc
         return;
     }
     wm_desktop_capture_frame();
-    OverlayTarget target{(uint8_t*)fb->address,g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch};
+    OverlayTarget target{(uint8_t*)fb->address,g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch,nvidia::damage::mark};
     overlay_render_transition(target,g_presented_overlay,frame,wm_cursor_sprite(frame.cursor),scene_changed);
     // Remember exactly what these writes presented, never re-read live windows
     // here: input can change them between a scene snapshot and its final blit.
@@ -2919,7 +2944,8 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
             while (i<g_menu_app_count && !resources::menu_matches(g_resources_catalog->apps[i].app,query)) ++i;
             if (i==g_menu_app_count) break;
             int32_t ry=list_top+row*row_h;
-            if(ry+row_h>footer_top-pad)break;
+            if(ry+row_h>footer_top-pad || ry>(int)max_y)break;
+            if(ry+row_h<=(int)min_y)continue;
             const auto& entry=g_resources_catalog->apps[i];
             bool hov=hover==i;
             if(hov)wm_draw_button(min_y,max_y,px+pad,ry,pw-pad*2,row_h-3,
@@ -2941,6 +2967,7 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
         if(!list.count)
             text(px+pad+8,list_top+(row_h-char_h)/2,*query?"No matching apps":"No installed apps",0xFF9FA6CC,pw-pad*2-16);
 
+        if(footer_top>(int)max_y && !(power_state&1))return;
         wm_draw_button(min_y,max_y,px+1,footer_top,pw-2,wm_menu_footer()-1,
                  0xFF252A42,0xFF1A1F35,0xFF303560,false);
         auto power=wm_power_button(px,py,pw,ph);
@@ -2971,7 +2998,8 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
         footer_button(power,MENU_POWER,"Power",hover==MENU_POWER||(power_state&3));
 
         if(power_state&1){
-            auto panel=wm_power_panel(power);
+            auto block=(power_state&4)?SleepBlock::None:static_cast<SleepBlock>(power_state>>6);
+            auto panel=wm_power_panel(power,pw,block);
             int row_h=wm_power_row_height();
             int selected=(int)((power_state>>3)&3)-1;
             const char* labels[]={"Sleep","Shut down","Restart"};
@@ -2985,12 +3013,14 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
                                    0xff3d4d80,0xff28366a,0xff5568b0,false);
                 uint32_t ink=enabled?0xffe6e8ff:0xff919ab6;
                 icon(menu_power_actions[row],panel.x1+12,y+(row_h-icon_size)/2,icon_size,ink);
-                int label_x=panel.x1+icon_size+22;
+                int label_x=panel.x1+wm_power_label_offset();
                 text(label_x,y+(row_h-char_h)/2,labels[row],ink,panel.x2-label_x-10);
                 if(!enabled){
-                    const char* reason=wm_sleep_block_label((SleepBlock)(power_state>>6));
+                    const char* reason=wm_sleep_block_label(block);
+                    int room=panel.x2-12-(panel.x1+wm_sleep_reason_offset());
                     int width=wm_text_width(reason,g_font_scale_100);
-                    text(panel.x2-12-width,y+(row_h-char_h)/2,reason,ink,width);
+                    if(width>room)width=room;
+                    if(width>0)text(panel.x2-12-width,y+(row_h-char_h)/2,reason,ink,width);
                 }
             }
         }
@@ -3018,11 +3048,23 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
             uint32_t saved_min=min_y,saved_max=max_y;
             int left=g_ui_clip_left,right=g_ui_clip_right,top=g_ui_clip_top,bottom=g_ui_clip_bottom;
             g_master_backbuffer=cache.pixels;
-            min_y=py<0?0:py;max_y=py+ph-1;
-            if(max_y>=fb->height)max_y=fb->height-1;
+            const auto layout=wm_menu_pixel_key(px,py,pw,ph,-1,list.clamped(),query_revision,false,power_state);
+            StartMenuRepair repair{};
+            const bool partial=cache.key && cache.layout==layout && !*query && !(power_state&1) &&
+                repair.plan(cache.hover,hover,list.clamped(),list.rows,list_top,row_h,
+                            py+header,wm_menu_search_band(),cache.caret!=caret_visible);
+            if(!partial){repair.count=0;repair.add(py,py+ph);}
             g_ui_clip_left=px;g_ui_clip_right=px+pw;
-            g_ui_clip_top=min_y;g_ui_clip_bottom=max_y+1;
-            render_menu();
+            for(unsigned i=0;i<repair.count;++i){
+                auto band=repair.bands[i];
+                min_y=band.top<0?0:band.top;
+                max_y=band.bottom-1;
+                if(max_y>=fb->height)max_y=fb->height-1;
+                g_ui_clip_top=min_y;g_ui_clip_bottom=max_y+1;
+                render_menu();
+            }
+            cache.layout=layout;cache.hover=hover;cache.caret=caret_visible;
+            if(nvidia::damage::active)nvidia::damage::work.menu=partial?1:2;
             if(menu_trace){
                 menu_trace->cache_done=rdtsc_val();
                 menu_trace->build_ticks+=menu_trace->cache_done-build_started;
@@ -3034,6 +3076,8 @@ static void wm_draw_start_menu(uint32_t min_y,uint32_t max_y,bool cache_only=fal
         if(cache_only)return;
         int left=px<0?0:px,right=px+pw;
         if(right>(int)fb->width)right=fb->width;
+        if(left<g_ui_clip_left)left=g_ui_clip_left;
+        if(right>g_ui_clip_right)right=g_ui_clip_right;
         int top=py>(int)min_y?py:min_y,bottom=py+ph;
         if(bottom>(int)max_y+1)bottom=max_y+1;
         for(int y=top;y<bottom && right>left;++y){
@@ -3371,7 +3415,22 @@ static void wm_sample_desktop_hud(){
             d = hud_put_ms1(d,g_gpu_flip_cadence.last_interval);
             p = "ms | "; while(*p) *d++ = *p++;
         }
-        p = g_gpu_status; while(*p && (d - cpu_msg) < (HUD_MSG_CAP - 2)) *d++ = *p++;
+        auto add_gpu=[&](const char* s) {
+            while(*s && d-g_desktop_hud.cpu_msg<HUD_MSG_CAP-2) *d++=*s++;
+        };
+        if (nvidia::monitor::owner) {
+            GpuDisplay display{};
+            const auto gpu=nvidia::monitor::gpu.read(g_tick_count,display);
+            auto number=[&](unsigned v) {char buf[24];to_str(v,buf);add_gpu(buf);};
+            add_gpu("RTX 5080 ");
+            if (!gpu.accelerated) add_gpu("software");
+            else {
+                add_gpu(display.flips ? "flip " : "copy ");
+                number((display.refresh_millihz+500)/1000);add_gpu("Hz ");
+                number((display.fps_tenths+5)/10);add_gpu("fps");
+                if (gpu.clock_valid) {add_gpu(" ~");number(gpu.actual_mhz);add_gpu("MHz");}
+            }
+        } else add_gpu(g_gpu_status);
         *d = '\0';
 
         cpu_color = g_cpu_usage_pct < 50 ? 0xFF88FF88 :
@@ -4409,10 +4468,34 @@ retry_scene:
             if(rects[i].visible)gpu_launch_sample(win->id,g_compositor_frame);
             const auto& slot=wm_frame_publication(win);
             if(slot.pixels && !g_gpu_quarantine_sources)sources[i]={slot.pixels,slot.width,slot.height,(uint32_t)slot.width*4,win->premultiplied,slot.revision,win->backdrop_blur,slot.video?GpuUploadBand{}:slot.uploadBand};
-            sources[i].glass=wm_glass_needs_backdrop(win);}}
+            sources[i].glass=wm_glass_needs_backdrop(win);
+            const auto& tint=nvidia::damage::rain.tint;
+            if(nvidia::damage::active && ((tint.mode && tint.id==win->id) ||
+               nvidia::damage::rain.stack.find(win->id)>=0))
+                sources[i].glass=false; // the SM120 grid filters the moving backdrop
+        }}
+    const auto& nv_scene=nvidia::damage::rain;
+    const bool stacked=nvidia::damage::active && nv_scene.stack.active;
+    // For a desktop stack keep the actual wallpaper and opaque clients.
+    // There is no Rainbow window to clear from the lower capture.
+    int rain_z=stacked && nv_scene.stack.apps ? -1 : frame_count;
+    if(stacked && !nv_scene.stack.apps)for(int s=0;s<frame_count;++s){
+        auto* w=frame_windows[frame_order[s]];
+        if(w && w->is_system && w->type==WIN_TYPE_RAIN){rain_z=s;break;}
+    }
+    int pane_z=frame_count;
+    VisibleRect pane_bounds{};
+    if(nvidia::damage::active && nv_scene.tint.mode){
+        const auto& p=nv_scene.tint;
+        pane_bounds={int(p.left),int(p.top),int(p.right),int(p.bottom)};
+        for(int s=0;s<frame_count;++s)
+            if(frame_windows[frame_order[s]]->id==p.id){pane_z=s;break;}
+    }
     // Each blur samples its whole client. Expand intersecting damage to a
     // fixed point so stacked glass windows always sample freshly painted layers.
-    int occluders=frame_count;
+    // Keep the underlay complete even behind a popup. A visible blur
+    // tap can sample a hidden neighbor across the edge of that popup.
+    int occluders=stacked?(rain_z<0?0:rain_z):nv_scene.crossing()?pane_z:frame_count;
     bool expanded;
     do {
         expanded=false;
@@ -4531,7 +4614,11 @@ retry_scene:
     }
     bool ordered_scene=direct||alpha_scene||(!fullscreen_fast&&!scaled_fast&&!retained_fast&&
         exposed_shadow({0,(int)min_y,(int)fb->width,(int)max_y+1}));
-    bool bounded_scene=ordered_scene&&(!g_menu_open||wm_retained_menu_ready())&&
+    // A cached Start painter clips even on a cache miss. Rebuilding its
+    // private bitmap need not expand a hover/caret repair to entire rows.
+    const bool cached_start=nvidia::damage::active && g_menu_pixel_cache.pixels &&
+        g_menu_pixel_cache.capacity>=(uint64_t)fb->pitch*fb->height;
+    bool bounded_scene=ordered_scene&&(!g_menu_open||cached_start||wm_retained_menu_ready())&&
         (min_y>=60||(GPU_EXACT_REPAIRS&&direct&&!show_desktop_stats))&&max_y<fb->height-wm_effective_taskbar_h();
     if(ordered_scene){
         // Shell/HUD paths still paint full rows. Ordinary client updates clip
@@ -4552,7 +4639,30 @@ retry_scene:
     uint64_t t0 = rdtsc_val();
     uint64_t t1, t2, t3;
 
-    if(retained_fast){
+    bool panel_only=false;
+    if(nvidia::damage::active && (g_menu_open||g_taskbar_popup||g_clipboard_open) &&
+       cached_start && !repairs && !direct && !g_gpu_present_hook && occluders==frame_count){
+        auto p=menu_cover;
+        if(!g_menu_open){
+            const auto shell=wm_shell_popup_panel();
+            if(shell.count)p={shell.x,shell.y,shell.x+shell.w,shell.y+shell.h};
+        }
+        panel_only=nv_scene.panel_only(g_clipboard_open?6u:unsigned(g_taskbar_popup),g_menu_open,
+            {p.x1,p.y1,p.x2,p.y2,0},min_x,min_y,max_x+1,max_y+1);
+    }
+    if(panel_only){
+        // The common blit below still restores the previous cursor, submits
+        // damage and paints overlays. Dismissal repairs the old footprint.
+        g_ui_clip_left=min_x;g_ui_clip_right=max_x+1;
+        if(g_menu_open)wm_draw_start_menu(min_y,max_y);
+        else wm_render_shell_popup(min_y,max_y);
+        if(nv_scene.tint.mode){
+            vram_fence();
+            nv_scene.seal_opaque(g_master_backbuffer,fb->pitch,min_x,min_y,max_x+1,max_y+1);
+        }
+        nvidia::damage::work.panel=true;
+        t1=t0;t2=rdtsc_val();g_time_win_ticks=t2-t1;
+    }else if(retained_fast){
         // Only uncovered desktop gaps need CPU pixels. Window chrome and
         // unchanged clients remain in the master; GPU copies cover all other
         // damage, including the backgrounds beneath resize-grip decorations.
@@ -4735,7 +4845,9 @@ retry_scene:
                 covers[cover_count++]={cover.x1,cover.y1,cover.x2,
                     sources[higher].alpha?cover.y1+(int)g_title_h:cover.y2};
             }
-            window_shadow_draw({g_master_backbuffer,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h()),(int)fb->pitch},
+            window_shadow_draw({g_master_backbuffer,(int)fb->width,(int)(fb->height-wm_effective_taskbar_h()),(int)fb->pitch,
+                                nullptr,stacked && s>rain_z ? VisibleRect{0,0,(int)fb->width,(int)fb->height} :
+                                    s>pane_z?pane_bounds:VisibleRect{}},
                 {r.x1,r.y1,r.x2,r.y2},{(int)min_x,(int)min_y,(int)max_x+1,(int)max_y+1},covers,cover_count,shadow_repeats[s]);
         }
         if(client_hidden[idx]){++g_scene_occluded_windows;continue;}
@@ -4889,13 +5001,18 @@ retry_scene:
                                        source_surface.pitch,rain_scroll,g_rainbow_wide);
                 procedural_rain=false;g_rain_surface_current=true;
             }
-            if(source_surface.alpha&&!glass_composited){
+            const auto& nv_tint=nvidia::damage::rain.tint;
+            const int pane=stacked ? nv_scene.stack.find(win->id) : -1;
+            const bool gpu_tint=nvidia::damage::active && (pane>=0 || (nv_tint.mode && nv_tint.id==win->id)) &&
+                source_surface.alpha && source_surface.w>0 && source_surface.h>0;
+            if(source_surface.alpha&&!glass_composited&&!gpu_tint){
                 int alpha_top=dr1;
                 if(ordered_accelerated&&alpha_top<r.y2-(win->maximized?0:12))
                     alpha_top=r.y2-(win->maximized?0:12);
                 GpuPerfTimer timer(g_gpu_perf.cpu_alpha_ticks);
                 uint64_t pixels=smp_alpha_render(
-                    {(uint32_t*)g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch},
+                    {(uint32_t*)g_master_backbuffer,(int)fb->width,(int)fb->height,(int)fb->pitch,
+                     (stacked && s>rain_z) || (s>pane_z && nv_scene.has_alpha_overlay(win->id))},
                     {source_surface.pixels,source_surface.w,source_surface.h,(int)source_surface.pitch},
                     {r.x1,r.y1+(int)g_title_h,r.x2,r.y2},
                     {(int)min_x,alpha_top,(int)max_x+1,dr2});
@@ -4907,6 +5024,8 @@ retry_scene:
                     }
                 }
             }
+            static nvidia::damage::ScaledRow scaled_tint;
+            bool tint_mapped=false;
             for (int32_t y = dr1; y < dr2; y++) {
                 if (y < r.y1 + (int32_t)g_title_h) continue;
                 if (accelerated && y < r.y2-(gpu_plan.clients[s].resize_grip?12:0)) continue;
@@ -4923,7 +5042,25 @@ retry_scene:
                 }
                 if (ww > 0) {
                     uint32_t src_off = (uint32_t)(wx-r.x1);
-                    if(source_surface.alpha){
+                    if(stacked && s==rain_z){
+                        // The base shader supplies the moving background.
+                        __builtin_memset(drow+wx,0,ww*4);
+                    }else if(gpu_tint){
+                        if(pane>=0)nvidia::damage::layers.capture(nv_scene.stack,pane,drow,wx,wx+ww,y);
+                        else nvidia::damage::under.capture(nvidia::damage::rain,drow,wx,wx+ww,y);
+                        // Only on damage. Preserve premultiplied RGBA in the
+                        // private desktop input. The shader emits opaque RGB.
+                        const unsigned sy=(2ull*ry+1)*source_surface.h/(2ull*display_h);
+                        const auto* row=(const uint32_t*)((const uint8_t*)source_surface.pixels+
+                                                         uint64_t(sy)*source_surface.pitch);
+                        if(source_surface.w==display_w) memcpy(drow+wx,row+src_off,ww*4);
+                        else {
+                            if(!tint_mapped)tint_mapped=scaled_tint.map(src_off,ww,source_surface.w,display_w);
+                            if(tint_mapped)scaled_tint.copy(drow+wx,row);
+                            else for(int px=0;px<ww;++px)
+                                drow[wx+px]=row[(2ull*(src_off+px)+1)*source_surface.w/(2ull*display_w)];
+                        }
+                    }else if(source_surface.alpha){
                         // Optimized clipped blend above; retain the CPU grip.
                     }else if(procedural_rain&&g_rain_row_current)
                         memcpy(drow+wx,source_surface.pixels+src_off,ww*4);
@@ -4935,6 +5072,10 @@ retry_scene:
                         uint32_t sy=(uint64_t)ry*source_surface.h/display_h;
                         auto* source=(uint32_t*)((uint8_t*)source_surface.pixels+(uint64_t)sy*source_surface.pitch);
                         for(int32_t px=0;px<ww;++px)drow[wx+px]=source[(uint64_t)(src_off+px)*source_surface.w/display_w];
+                    }
+                    if(stacked && s>rain_z && !source_surface.alpha){
+                        // Legacy opaque clients may write XRGB with X=0.
+                        for(int px=wx;px<wx+ww;++px)drow[px]|=0xff000000u;
                     }
                     int from_bottom=r.y2-1-y;
                     if((accelerated?gpu_plan.clients[s].resize_grip:!win->maximized)&&from_bottom>=1&&from_bottom<12)for(int right=1;right<12;++right)
@@ -5104,6 +5245,10 @@ retry_scene:
     wm_taskbar_render_popup(min_y,max_y);
     wm_draw_start_menu(min_y,max_y);
     wm_clipboard_render_popup(min_y,max_y);
+    if(pane_z<frame_count && nv_scene.count>1){
+        vram_fence();
+        nv_scene.seal_opaque(g_master_backbuffer,fb->pitch,g_ui_clip_left,min_y,g_ui_clip_right,max_y+1);
+    }
     t2 = rdtsc_val();
 #if GPU_FRAME_DIAGNOSTICS
     g_gpu_timeline.glass.shell_done=t2;
@@ -5188,9 +5333,14 @@ retry_scene:
     if (g_gpu_flip_hook && !overlays.count&&!overlays.badge.count&&!overlays.selection.active()) gpu_done = g_gpu_flip_hook(min_x_aligned, min_y, max_x_aligned, max_y + 1);
     if (!gpu_done) {
         for (uint32_t y = min_y; y <= max_y; y++) {
+            nvidia::damage::mark(min_x_aligned,max_x_aligned,y);
             uint8_t* dst = (uint8_t*)fb->address + (uint64_t)y * ptch + (uint64_t)min_x_aligned * 4;
             uint8_t* src = g_master_backbuffer   + (uint64_t)y * ptch + (uint64_t)min_x_aligned * 4;
             if(overlays.count||overlays.badge.count||overlays.selection.active())vram_present_span(min_x_aligned,max_x_aligned,y,overlays);
+            // The 5080 shadow is WB RAM read back by publish immediately.
+            // Keep small repairs cached instead of streaming them through WC.
+            else if(nvidia::damage::active && uint64_t(bw_aligned)*(max_y-min_y+1)<=1024*1024)
+                memcpy(dst,src,bw_aligned);
             else memcpy_vram_sse_headless(dst, src, bw_aligned);
         }
     }

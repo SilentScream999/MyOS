@@ -5,6 +5,7 @@ New images have a FAT EFI boot partition and a journaled ext4 WYZARDATA root.
 Creation/update requires WSL/Linux, e2fsprogs and a C compiler. No devices opened.
 """
 import argparse
+import hashlib
 from pathlib import Path
 import struct
 import datetime
@@ -206,7 +207,7 @@ def storage_policy(uuid, sectors, automatic):
     return result
 
 
-def write_image(output, boot, data, mbr, update_boot=False, fresh=False, system_root=None, policy=None):
+def write_image(output, boot, data, mbr, update_boot=False, fresh=False, system_root=None, policy=None, gb203=None):
     # Atomic replacement: a failed refresh leaves the previous complete image.
     # Lock the old image against QEMU's sector writes throughout the copy.
     exists = output.exists() or output.is_symlink()
@@ -239,7 +240,7 @@ def write_image(output, boot, data, mbr, update_boot=False, fresh=False, system_
                                 volume = Path(directory) / 'volume.img'
                                 with volume.open('wb') as private:
                                     copy_sparse(source, private, data_count * SECTOR)
-                                install_ext4_file(volume, system_root)
+                                install_ext4_file(volume, system_root, gb203=gb203)
                                 with volume.open('rb') as private:
                                     copy_sparse(private, dest, data_count * SECTOR, sparse=data_count >= 1048576)
                         else:
@@ -281,9 +282,38 @@ def write_partition(destination, data):
         destination.write(data.data)
 
 
+def gb203_bundle(root, sectors, *, required):
+    """Return the exact verified bytes for the private ext4 installation."""
+    stage = root / '.storage-test/nvref/gb203'
+    # Small regression fixtures cannot accommodate the additional 61 MiB.
+    if not required and (sectors < EXT4_SECTORS or not stage.is_dir()):
+        return None
+    manifest = root / 'tools/gb203-570.144.sha256'
+    entries = [line.split() for line in manifest.read_text().splitlines() if line.strip()]
+    expected = {'bootloader-570.144.bin', 'fmc-570.144.bin', 'gsp-570.144.bin', 'LICENCE.nvidia'}
+    if len(entries) != len(expected) or {name for _, name in entries} != expected:
+        raise ValueError(f'Invalid RTX 5080 firmware manifest {manifest}')
+    if not required and not any((stage / name).exists() for _, name in entries):
+        return None
+    bundle = {}
+    for digest, name in entries:
+        source = stage / name
+        if not source.is_file():
+            raise ValueError(f'Missing RTX 5080 file {source}. See docs/RTX_5080.md or use GB203=0.')
+        data = source.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f'RTX 5080 checksum mismatch for {source}. See docs/RTX_5080.md.')
+        bundle[name] = data
+    return bundle
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path('wyzar-usb.img'))
+    firmware = parser.add_mutually_exclusive_group()
+    firmware.add_argument('--gb203-auto', action='store_true', help='Include staged GB203 files on standard-size roots')
+    firmware.add_argument('--gb203', action='store_true', help='Install the staged GB203 firmware for automatic RTX 5080 graphics')
+    parser.add_argument('--gb203-test', action='store_true', help='Add Phase 17C preparation and launch entries')
     parser.add_argument('--profiles', action='store_true', help='Require TPM profile support (default for standard USB images)')
     parser.add_argument('--sign-key', type=Path, help='External UEFI signing private key')
     parser.add_argument('--sign-cert', type=Path, help='Matching firmware-trusted certificate')
@@ -294,6 +324,8 @@ def main():
     mode.add_argument('--update-boot', action='store_true', help='Refresh an existing image atomically, refreshing bundled system apps and preserving user files/settings; create it if missing')
     mode.add_argument('--fresh', action='store_true', help='Replace the complete image with a fresh one, ERASING saved files (refuses images in use)')
     args = parser.parse_args()
+    if args.gb203_test and (not args.gb203 or args.e470_sleep or args.sign_key or args.debug or args.root_mib not in (None,256)):
+        parser.error('--gb203-test requires the standard pinned --gb203 image with automatic 256 MiB seed')
     if args.debug and args.root_mib not in (None, 256):
         parser.error('--debug uses a fixed 256 MiB root')
     root = Path(__file__).resolve().parent.parent
@@ -316,6 +348,11 @@ def main():
         'boot/init.elf': 'build/init.elf',
     }
     boot = Fat16Image(BOOT_SECTORS, 'WYZARBOOT', START)
+    if args.gb203_test:
+        # Fixed FAT16 clusters 2..17. The diagnostic writer never edits the FAT.
+        marker = b'WyzarOS RTX 5080 Phase 17C trace v1\r\n'
+        boot.add('RTX5080.TXT', marker.ljust(510) + b'\r\n' +
+                 b'No diagnostic recorded yet.\r\n'.ljust(127 * SECTOR))
     if args.sign_key:
         from secure_boot import boot_files, signing_key
         with tempfile.TemporaryDirectory() as tmp, signing_key(args.sign_key) as key:
@@ -323,7 +360,7 @@ def main():
     elif pinned:
         from secure_boot import boot_files
         with tempfile.TemporaryDirectory() as tmp:
-            files = boot_files(Path(tmp))
+            files = boot_files(Path(tmp),gb203_test=args.gb203_test)
     for target, source in files.items():
         data = source if pinned else (root / source).read_bytes()
         if target == 'limine.conf' and args.e470_sleep:
@@ -349,6 +386,14 @@ def main():
         data_count = existing
         if args.debug and existing != EXT4_SECTORS:
             parser.error('DEBUG=1 needs a 256 MiB root; use FRESH=1 to reset a larger image')
+    bundle = None
+    if args.gb203 or args.gb203_auto:
+        try:
+            bundle = gb203_bundle(root, data_count, required=args.gb203)
+        except ValueError as error:
+            parser.error(str(error))
+        print('RTX 5080 firmware: ' + ('verified 570.144 with license' if bundle else
+              'skipping installation (small root or unstaged files)'))
     mbr = bytearray(SECTOR)
     for i, (kind, start, count) in enumerate(((0xef, START, BOOT_SECTORS), (0x83, data_start, data_count))):
         struct.pack_into('<B3sB3sII', mbr, 446 + i * 16, 0, b'\xfe\xff\xff', kind, b'\xfe\xff\xff', start, count)
@@ -358,20 +403,22 @@ def main():
         data = None
         if not updating:
             volume = Path(directory) / 'volume.img'
-            install_ext4_file(volume, root, create=True, sectors=data_count)
+            install_ext4_file(volume, root, create=True, sectors=data_count, gb203=bundle)
             data = SimpleNamespace(path=volume)
             with volume.open('rb') as source:
                 source.seek(1024 + 104); uuid = source.read(16)
         else:
             with locked_image(args.output) as source:
                 source.seek(data_start * SECTOR + 1024 + 104); uuid = source.read(16)
-        policy = storage_policy(uuid, data_count, not args.debug)
-        write_image(args.output, boot, data, mbr, args.update_boot, args.fresh, system_root=root, policy=policy)
+        automatic = not args.debug
+        policy = storage_policy(uuid, data_count, automatic)
+        write_image(args.output, boot, data, mbr, args.update_boot, args.fresh, system_root=root, policy=policy, gb203=bundle)
     preserved = existed and not args.fresh
     print(f'{"Updated boot files in" if preserved else "Created fresh image"} {args.output}; ' +
           ('ext4 bundled apps refreshed; user files/settings/wallpaper preserved' if preserved else
            f'UEFI boot + {data_count // 2048} MiB ext4 seed root'))
-    print('Storage mode: fixed 256 MiB debug' if args.debug else 'Storage mode: automatic first-boot setup on larger USB media')
+    print('Storage mode: automatic first-boot setup on larger USB media' if automatic else
+          f'Storage mode: fixed {data_count // 2048} MiB root')
 
 
 if __name__ == '__main__':

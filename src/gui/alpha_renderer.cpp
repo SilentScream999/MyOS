@@ -11,14 +11,21 @@ uint64_t alpha_render(AlphaTarget target,AlphaSurface source,VisibleRect client,
     int64_t width=(int64_t)client.x2-client.x1,height=(int64_t)client.y2-client.y1;
     if(width>16384||height>16384||source.width>16384||source.height>16384)return 0;
     auto source_y=[&](int y){return ((2*((int64_t)y-client.y1)+1)*source.height)/(2*height);};
-    auto blend_row=[](uint32_t* out,const uint32_t* in,int count){
+    auto blend_row=[premultiplied=target.premultiplied](uint32_t* out,const uint32_t* in,int count){
         int x=0;
         for(;x+4<=count;x+=4){
             auto src=_mm_loadu_si128((const __m128i*)(in+x));
             if(_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_srli_epi32(src,24),_mm_setzero_si128()))==65535)continue;
-            _mm_storeu_si128((__m128i*)(out+x),blend4(src,_mm_loadu_si128((const __m128i*)(out+x))));
+            _mm_storeu_si128((__m128i*)(out+x),blend4(src,_mm_loadu_si128((const __m128i*)(out+x)),premultiplied));
         }
-        for(;x<count;++x)out[x]=window_source_over(in[x],out[x]);
+        for(;x<count;++x){
+            auto pixel=window_source_over(in[x],out[x]);
+            if(premultiplied){
+                const unsigned alpha=in[x]>>24;
+                pixel=(pixel&0xffffffu)|((alpha+((out[x]>>24)*(255-alpha)+127)/255)<<24);
+            }
+            out[x]=pixel;
+        }
     };
     // Reuse horizontally expanded pixels across destination rows sampling
     // the same source row. Scratch is private to each compositor worker.

@@ -79,7 +79,30 @@ void window_shadow_draw(WindowShadowTarget target,VisibleRect outer,VisibleRect 
         const auto& r=exposed.rects[i];
         for(int y=r.y1;y<r.y2;++y){
             auto* row=(uint32_t*)(target.pixels+(uint64_t)y*target.pitch);
-            shadow_span(row,r.x1,r.x2,y,outer,target.background_row,repeated);
+            const auto& pane=target.premultiplied;
+            if(y<pane.y1||y>=pane.y2||r.x2<=pane.x1||r.x1>=pane.x2){
+                shadow_span(row,r.x1,r.x2,y,outer,target.background_row,repeated);
+                continue;
+            }
+            const int l=r.x1>pane.x1?r.x1:pane.x1, end=r.x2<pane.x2?r.x2:pane.x2;
+            shadow_span(row,r.x1,l,y,outer,target.background_row,repeated);
+            // Black source-over scales both foreground RGB and the fraction
+            // of the moving backdrop still visible through the pane.
+            for(int x=l;x<end;++x){
+                unsigned a=window_shadow_alpha(outer,x,y);
+                if(!a)continue;
+                auto pixel=row[x];
+                unsigned remaining=255-(pixel>>24);
+                if(repeated){
+                    const auto* map=repeated->values[a];
+                    row[x]=(uint32_t(255-map[remaining])<<24)|(uint32_t(map[(pixel>>16)&255])<<16)|
+                           (uint32_t(map[(pixel>>8)&255])<<8)|map[pixel&255];
+                }else{
+                    remaining=(remaining*(255-a)+127)/255;
+                    row[x]=((255-remaining)<<24)|(window_source_over(a<<24,pixel)&0xffffff);
+                }
+            }
+            shadow_span(row,end,r.x2,y,outer,target.background_row,repeated);
         }
     }
 }

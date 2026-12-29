@@ -35,6 +35,21 @@ int main(){
         assert(event.serial&&g_kernel_stall_serial-event.serial<128&&event.end>=event.begin);
         assert(event.kind==STALL_GATE_WAIT||event.kind==STALL_GATE_HOLD);
     }
+    unsigned static boundaries=0;
+    static uint64_t previous=0;
+    g_gate_observer=[](bool wait,unsigned cpu,uint64_t a,uint64_t b) {
+        assert(!cpu && a<=b && g_kernel_gate.owner==1);
+        if (!boundaries) assert(wait);
+        else assert(!wait && a==previous);
+        ++boundaries;previous=b;
+    };
+    kernel_gate_enter();
+    kernel_gate_enter(); // nested entry leaves the active slice intact
+    kernel_gate_switch();
+    kernel_gate_switch();
+    kernel_gate_leave();
+    assert(boundaries==4);
+    g_gate_observer=nullptr;
     g_kernel_stall_threshold=1;
     uint64_t before=g_kernel_stall_serial;
     kernel_gate_enter();for(unsigned i=0;i<1000;++i)__asm__ volatile("pause");kernel_gate_release(0x1234);

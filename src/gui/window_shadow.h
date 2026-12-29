@@ -37,6 +37,8 @@ struct WindowShadowTarget {
     // Optional exact background for every affected row. Caller guarantees
     // that it matches the target before this shadow, including prior layers.
     const uint32_t* background_row=nullptr;
+    // Optional deferred source-over region. Its alpha is still live.
+    VisibleRect premultiplied{};
 };
 struct WindowShadowLayer { VisibleRect outer;bool visible,shadow; };
 // Equal-bounds clients never touch the shadow outside their shared rectangle.
@@ -55,7 +57,7 @@ static inline void window_shadow_runs(const WindowShadowLayer* layers,unsigned c
         }
     }
 }
-// Target is the opaque desktop master. Clip and outer bounds are exclusive.
+// Target is the desktop master. Clip and outer bounds are exclusive.
 void window_shadow_draw(WindowShadowTarget target,VisibleRect outer,VisibleRect clip,
                         const VisibleRect* opaque=nullptr,unsigned opaque_count=0,unsigned repetitions=1);
 #endif

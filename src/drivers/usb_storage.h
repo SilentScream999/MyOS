@@ -26,6 +26,13 @@ static int usb_disk_count = 0;
 static constexpr uint32_t USB_STORAGE_DMA_BYTES = 65536;
 static USBStorageCompletion usb_storage_completions[MAX_CONTROLLERS][256];
 static Task* usb_storage_waiters[MAX_CONTROLLERS][256];
+// Optional single-task diagnostic, serialized by the kernel gate. Count
+// actual calls to the blocking wait separately from immediate completions.
+struct USBStorageWaitProbe {
+    Task* task=nullptr;
+    unsigned transfers=0,poll_only=0,sleeps=0;
+};
+static USBStorageWaitProbe usb_storage_probe;
 static bool usb_storage_dispatch_completion(XHCIController* hc, const USB_Response& r) {
     USBControlGuard guard;
     if (!r.gotresponse || (r.type != 32 && r.type != 33)) return false;
@@ -49,7 +56,12 @@ static __attribute__((noinline)) bool usb_storage_wait(USBDevice* dev, uint32_t 
     auto& completion = usb_storage_completions[dev->hc - xhci_hc][dev->slot_id];
     uint64_t flags;
     __asm__ volatile("pushfq; popq %0" : "=r"(flags));
-    bool sleep = g_scheduler_ready && g_current_task && (flags & (1u << 9));
+    const bool sleep = g_scheduler_ready && g_current_task && (flags & (1u << 9));
+    const bool measured = usb_storage_probe.task && usb_storage_probe.task == g_current_task;
+    if (measured) {
+        ++usb_storage_probe.transfers;
+        if (!sleep) ++usb_storage_probe.poll_only;
+    }
     uint64_t end = _usb_rdtsc() + _usb_tsc_hz() * 2;
     while (_usb_rdtsc() < end) {
         boot_splash_tick();
@@ -78,7 +90,10 @@ static __attribute__((noinline)) bool usb_storage_wait(USBDevice* dev, uint32_t 
         // Check and block with IRQs masked so a completion cannot be lost
         // between the test and sleeping. The dispatcher wakes us immediately;
         // a 1 ms wake also covers missed notifications and absent input polling.
-        if (!completion.complete && sleep) task_sleep_ms(1);
+        if (!completion.complete && sleep) {
+            if (measured) ++usb_storage_probe.sleeps;
+            task_sleep_ms(1);
+        }
     }
     { USBControlGuard guard; completion.active = false;
       usb_storage_waiters[dev->hc - xhci_hc][dev->slot_id] = nullptr; }

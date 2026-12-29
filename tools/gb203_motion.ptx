@@ -1,0 +1,32 @@
+// One 32-pixel warp per tile. 80 x 1440 tiles, tightly packed BGRA.
+.version 8.7
+.target sm_120
+.address_size 64
+.visible .entry probe(.param .u32 phase)
+{
+    .reg .u32 x, y, tile, lane, i, r, g, b, pixel;
+    .reg .u64 offset, address;
+    mov.u32 tile, %ctaid.x;
+    mov.u32 lane, %tid.x;
+    mov.u32 y, %ctaid.y;
+    mad.lo.u32 x, tile, 32, lane;
+    mad.lo.u32 i, y, 2560, x;
+    mul.wide.u32 offset, i, 4;
+    add.u64 address, offset, 0x200208000;
+    div.u32 r, x, 10;
+    mul.lo.u32 g, y, 8;
+    div.u32 g, g, 45;
+    ld.param.u32 tile, [phase];
+    add.u32 r, r, tile;
+    and.b32 r, r, 255;
+    sub.u32 g, g, tile;
+    and.b32 g, g, 255;
+    add.u32 b, r, g;
+    shr.u32 b, b, 1;
+    sub.u32 b, 255, b;
+    mad.lo.u32 pixel, r, 65536, 0xff000000;
+    mad.lo.u32 pixel, g, 256, pixel;
+    add.u32 pixel, pixel, b;
+    st.global.u32 [address], pixel;
+    ret;
+}

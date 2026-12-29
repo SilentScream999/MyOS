@@ -16,6 +16,18 @@ static KernelGate g_kernel_gate;
 static void (*g_kernel_wait_poll)()=nullptr;
 static uint32_t (*g_kernel_gate_pid)()=nullptr;
 
+// Optional, gate-serialized diagnostic. Only the current owner may install,
+// call or clear the observer. Split ownership at task switches so a long
+// kernel visit is not charged entirely to the task that releases the gate.
+using GateObserver=void(*)(bool wait,unsigned cpu,uint64_t begin,uint64_t end);
+static GateObserver g_gate_observer=nullptr;
+static uint64_t g_gate_slice=0;
+static inline void kernel_gate_switch(){
+    if(!g_gate_observer)return;
+    const auto now=stall_clock();
+    g_gate_observer(false,cpu_local().index,g_gate_slice,now);
+    g_gate_slice=now;
+}
 static bool kernel_gate_contended(){
     return __atomic_load_n(&g_kernel_gate.next,__ATOMIC_RELAXED)-
            __atomic_load_n(&g_kernel_gate.serving,__ATOMIC_RELAXED)>1;
@@ -37,6 +49,10 @@ extern "C" __attribute__((used)) void kernel_gate_enter(){
     uint64_t acquired=stall_clock();
     g_cpu_stalls[id-1].gate_wait.add(acquired-started);
     g_cpu_stalls[id-1].gate_started=acquired;
+    if(g_gate_observer){
+        g_gate_slice=acquired;
+        g_gate_observer(true,id-1,started,acquired);
+    }
     g_kernel_gate.entry_site=(uint64_t)__builtin_return_address(0);
     kernel_stall_record(STALL_GATE_WAIT,id-1,g_kernel_gate_pid?g_kernel_gate_pid():UINT32_MAX,
         g_kernel_gate.entry_site,started,acquired);
@@ -47,6 +63,7 @@ static void kernel_gate_release(uint64_t interrupted_rip){
     if(__atomic_load_n(&g_kernel_gate.owner,__ATOMIC_RELAXED)!=cpu_local().index+1)return;
     auto& stats=g_cpu_stalls[cpu_local().index];
     uint64_t now=stall_clock();stats.gate_hold.add(now-stats.gate_started);
+    if(g_gate_observer)g_gate_observer(false,cpu_local().index,g_gate_slice,now);
     kernel_stall_record(STALL_GATE_HOLD,cpu_local().index,g_kernel_gate_pid?g_kernel_gate_pid():UINT32_MAX,
         g_kernel_gate.entry_site,stats.gate_started,now,interrupted_rip);
     __atomic_store_n(&g_kernel_gate.owner,0u,__ATOMIC_RELAXED);

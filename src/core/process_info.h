@@ -11,6 +11,17 @@ struct GpuInfo {
     uint64_t draw_tick_ms;
 };
 
+// Optional SYS_GPU_INFO extension. Legacy applications still receive GpuInfo.
+// On GB203 the two timelines measure submit-to-fence time, including waits.
+struct GpuDisplay {
+    uint32_t video_mib, refresh_millihz, fps_tenths, flips;
+};
+struct GpuSnapshot {
+    GpuInfo info;
+    GpuDisplay display;
+};
+constexpr uint32_t GPU_RTX5080=0x2c02;
+
 // SYS_PROCESS_INFO (218): one coherent snapshot, at most capacity records.
 // Returns total record count so callers can indicate truncation. TSC cycles
 // include syscall/interrupt work on the task; halted time is excluded.

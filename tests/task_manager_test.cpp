@@ -152,6 +152,17 @@ int main(int argc,char** argv) {
         handle_event({1,pane_x()+pane_w()-170,83,1,0,0});assert(!logical_grid);
         handle_event({1,30,153,1,0,0});assert(gpu_tab);render();snapshot(w==760?"gpu-760":"gpu-620");
     }
+    gpu.device=GPU_RTX5080;
+    gpu_name(adapter,sizeof(adapter));
+    assert(!strcmp(adapter,"NVIDIA GeForce RTX 5080"));
+    display_info={0x3faf,200000,1999,1};
+    gpu.actual_mhz=2520;
+    for(int w:widths){
+        surface={pixels,w,w==760?600:440};
+        gpu_tab=true;render();snapshot(w==760?"rtx-760":"rtx-620");
+    }
+    gpu.accelerated=gpu.clock_valid=gpu.timing_valid=0;
+    render();snapshot("rtx-fallback");
     // One logical CPU uses a short graph and a single compact tile at both
     // supported window sizes; the logical-processor toggle stays usable.
     logical={};mock_cpu.count=1;mock_topology={1,1,1,0,{}};

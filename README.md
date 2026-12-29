@@ -107,6 +107,12 @@ The standard USB boots quietly with pinned boot files and supports
 key, connections remain temporary. Updating boot files can require saving
 networks again.
 
+For the tested single-display RTX 5080 desktop, [stage the 570.144 firmware](docs/RTX_5080.md#firmware-preparation)
+once, then run `make usb-image`. Standard USB builds include the verified files
+when available and retain the quiet WyzarOS entry. No firmware download is
+required to build for Intel. See [RTX 5080 support and limits](docs/RTX_5080.md#standard-usb-image)
+before using the driver.
+
 Close QEMU before updating its image. `make clean` preserves the USB image;
 `FRESH=1` resets its saved files/settings. Flash the whole `.img` for a writable
 USB installation. Reflashing a physical stick replaces its contents; rebuilding
@@ -140,6 +146,7 @@ options; header dependencies are tracked automatically.
 | `SMP_SELF_TEST=1` | `0` | Test AP compositor pixels, concurrent allocators and CPU-local entry; includes test-only NMI injections, used by `tests/qemu_smp_test.py` |
 | `CLOCK_UTC_OFFSET_MIN=-420` | `0` | Minutes added to RTC for tray display |
 | `CLOCK_SHOW_SECONDS=1` | `0` | Show seconds in the tray |
+| `GB203=1` or `GB203=0` | `auto` with GPU enabled | Require or skip installing the staged RTX 5080 firmware on USB |
 | `PERSIST_DISK=another.img` | `wyzar-usb.img` | Select the host system image |
 
 ## What works

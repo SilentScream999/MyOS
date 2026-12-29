@@ -11,6 +11,7 @@
 #include "gpu_address_space.h"
 #include "gpu_mapping_cache.h"
 #include "gpu_display.h"
+#include "display_pacing.h"
 #include "gpu_cursor.h"
 #include "gpu_presentation.h"
 
@@ -82,6 +83,7 @@ static GpuDisplayPlane g_gpu_display_plane;
 static GpuFlipState g_gpu_display_flip;
 static uint8_t* g_gpu_firmware_scanout=nullptr;
 static bool g_gpu_present_prepared=false,g_gpu_present_ready=false,g_gpu_scanout_uncached=false;
+static display_pacing::PipeClock g_intel_pipe_clock{};
 static bool g_gpu_scanout_streaming_copy=false;
 static bool g_gpu_backdrop_native=false;
 static bool g_gpu_cached_rain_stream=false;
@@ -1470,6 +1472,7 @@ static void gpu_display_arm(uint32_t surface,uint8_t* cpu,GpuDisplayPhase* befor
 static void gpu_present_stop() {
     gpu_direct_end();
     g_gpu_present_hook=nullptr;g_gpu_present_ready=false;
+    g_intel_pipe_clock.reset();
     if(!g_gpu_present_prepared || (g_gpu_display_flip.front<0 && g_gpu_display_flip.pending<0))return;
     // Rebuild the firmware buffer before returning to it. It is hidden while
     // our own surface is live; no old cursor/outline snapshots are carried over.
@@ -1727,6 +1730,7 @@ static bool gpu_present_frame(const OverlayFrame& frame,const uint32_t* sprite) 
     }
     uint32_t now=*(volatile uint32_t*)(g_igpu.mmio_virt+g_gpu_display_plane.frame_count);
     if(!g_gpu_display_flip.observe(g_gpu_display_flip.surfaces[back],now)){gpu_present_stop();return false;}
+    g_intel_pipe_clock.latch(now,gpu_tsc(),tsc_hz);
     g_gpu_scanout_overlay[back]=frame;
     bool direct=g_gpu_direct_back>=0;
     if(!direct)g_master_scanout_damage.presented(back);

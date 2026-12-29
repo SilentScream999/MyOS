@@ -85,7 +85,7 @@ static uint32_t boot_splash_angle(int32_t x, int32_t y) {
     return angle & 255;
 }
 
-static void boot_splash_render(uint32_t phase) {
+static void boot_splash_render(uint32_t phase,uint8_t* surface=nullptr) {
     int32_t radius = (int32_t)(fb->height / 54);
     if (radius < 18) radius = 18;
     if (radius > 28) radius = 28;
@@ -106,8 +106,10 @@ static void boot_splash_render(uint32_t phase) {
                 uint32_t ring = boot_splash_blend(0xFF283248, 0xFFC6D6EE, arc);
                 color = boot_splash_blend(BOOT_SPLASH_BG, ring, coverage);
             }
-            if (cx + x >= 0 && cy + y >= 0)
-                vram_putpx(cx + x, cy + y, color);
+            const auto px=uint32_t(cx+x),py=uint32_t(cy+y);
+            if (px>=fb->width || py>=fb->height) continue;
+            if (surface) reinterpret_cast<uint32_t*>(surface+py*fb->pitch)[px]=color;
+            else vram_putpx(px,py,color);
         }
     }
     vram_fence();
