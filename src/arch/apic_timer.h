@@ -9,7 +9,8 @@
 // routing is needed for the CPU's own timer. Preserve firmware's x2APIC mode.
 static bool g_timer_x2apic = false;
 static volatile uint32_t* g_timer_lapic = nullptr;
-static constexpr uint64_t TIMER_MMIO_BASE = 0xFFFF890000000000ULL;
+// Keep LAPIC and HPET clear of the HDA slots starting at 0xFFFF890000000000.
+static constexpr uint64_t TIMER_MMIO_BASE = 0xFFFF890000100000ULL;
 
 static void timer_cpuid(uint32_t leaf, uint32_t& a, uint32_t& b, uint32_t& c, uint32_t& d) {
     __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(0));
