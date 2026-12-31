@@ -44,14 +44,18 @@ int main(int argc,char** argv){
     begin_capture();assert(job==PREPARING);
     while(job!=IDLE){auto before=native_memory::requested_bytes;work();assert(native_memory::requested_bytes-before<=256*1024);}
     assert(has_picture&&max_read==DESKTOP_CHUNK&&!capture_state);
+    event({7,0,0,0,0,0});assert(confirm_loss&&!exiting&&unsaved());
+    event({5,0,0,27,0,0});assert(!confirm_loss&&!exiting&&unsaved());
+    event({5,0,0,'n',1,0});assert(confirm_loss&&job==IDLE);
+    event({5,0,0,27,0,0});assert(!confirm_loss&&has_picture&&pending==Next::None);
     while(preview_pending)preview_work();auto r=preview();select_point(r.x+r.w,r.y+r.h,true);select_point(r.x-50,r.y-50,false);dragging=false;
     assert(selection.x==0&&selection.y==0&&selection.w==640&&selection.h==400);
     select_point(r.x+20,r.y+20,true);select_point(r.x+100,r.y+70,false);dragging=false;assert(selection.w>0&&selection.h>0);
     native_copy(target,256,"/home/shot.png");files[target]={1,2,3};auto original=files[target];
     begin_save();assert(job==SAVING);work();cancel();assert(files[target]==original&&!files.count("/home/.screenshot-123"));
     write_failure=true;begin_save();while(job!=IDLE)work();assert(files[target]==original);write_failure=false;
-    publish_failure=true;begin_save();while(job!=IDLE)work();assert(files[target]==original);publish_failure=false;
-    begin_save();while(job!=IDLE)work();assert(files[target].size()>40);assert(!files.count("/home/.screenshot-123"));draw();
+    publish_failure=true;pending=Next::Close;begin_save();while(job!=IDLE)work();assert(files[target]==original);publish_failure=false;assert(unsaved()&&!exiting&&pending==Next::None);
+    begin_save();while(job!=IDLE)work();assert(files[target].size()>40&&!unsaved());assert(!files.count("/home/.screenshot-123"));draw();
     FILE* out=fopen(argv[1],"wb");assert(out);fprintf(out,"P6\n760 520\n255\n");for(auto p:canvas){char rgb[]={(char)(p>>16),(char)(p>>8),(char)p};fwrite(rgb,1,3,out);}fclose(out);
     // Maximize fits the viewport, rather than retaining the old 720x400 cap.
     // Resizing during preparation restarts cleanly; allocation stays bounded.

@@ -4,11 +4,19 @@
 #include "native_text.h"
 #include "native_controls.h"
 
+// Colors are copied for each Save As invocation. Open dialogs keep their own palette.
+struct NativeSaveColors {
+    uint32_t primary=0xffbbaaff,primary_ink=0xff201c35;
+    uint32_t panel=0xff1b202f,control=0xff2a3449,field=0xff141a28,selection=0xff384664;
+    uint32_t ink=0xffeef1ff,muted=0xffb1bed9,edge=0xff52617c;
+};
+
 // Explorer-style common file picker. The owning app processes its events while
 // suspending document input; filesystem work happens outside the renderer.
 struct NativeFileDialog {
     struct Entry { char name[256];uint64_t size,type; } entries[512];
     NativeSurface canvas{};
+    NativeSaveColors colors{};
     NativeTextInput name_input,address_input;
     uint64_t window=0;
     char directory[256]="/home",address[256],filename[256],result[256],message[192];
@@ -86,6 +94,7 @@ struct NativeFileDialog {
         tell(failed?"Folder read failed. Try another folder or refresh.":truncated?"Showing the first 512 items.":folder_only?"Select folder chooses this folder or the selected subfolder. Ctrl+Enter also selects.":"Select a file or browse to another folder.");return true;
     }
     bool show(bool save,const char* initial,bool folders=false){
+        colors=NativeSaveColors{};
         hovered_navigation=-1;
         name_input.first=address_input.first=0;
         chosen=primary=alternate=nullptr;folder_only=folders;saving=save&&!folders;focus=folders?LIST:NAME;replace_input=true;text_only=false;filename[0]=0;
@@ -153,12 +162,15 @@ struct NativeFileDialog {
         if(!saving&&(rc!=0||info.type!=1)){tell("That file does not exist. Select a file from the list.");return WAIT;}
         return ACCEPT;
     }
-    void draw_button(int x,int y,int w,const char* label){canvas.rounded(x,y,w,30,5,0xff403451);canvas.centered_text(x,y,w,30,label,0xffeeebf8,12);}
+    void draw_button(int x,int y,int w,const char* label,bool action=false){
+        canvas.rounded(x,y,w,30,saving?7:5,saving?(action?colors.primary:colors.control):0xff403451);
+        canvas.centered_text(x,y,w,30,label,saving?(action?colors.primary_ink:colors.ink):0xffeeebf8,12);
+    }
     void draw_address(){
-        address_input.draw(canvas,address_text_x,21,canvas.w-28,address,replace_input,12,0xffeeebf8,0xff443454);
+        address_input.draw(canvas,address_text_x,21,canvas.w-28,address,replace_input,12,(saving?colors.ink:0xffeeebf8),(saving?colors.selection:0xff443454));
     }
     void draw_name(){
-        name_input.draw(canvas,name_text_x,canvas.h-93,canvas.w-26,filename,replace_input,12,0xffeeebf8,0xff443454);
+        name_input.draw(canvas,name_text_x,canvas.h-93,canvas.w-26,filename,replace_input,12,(saving?colors.ink:0xffeeebf8),(saving?colors.selection:0xff443454));
     }
     void tick(unsigned frame){
         bool name_changed=name_input.cursor.tick(frame,focus==NAME);
@@ -167,36 +179,37 @@ struct NativeFileDialog {
     }
     void render(){
         int w=canvas.w,h=canvas.h;if(!canvas.pixels)return;
-        canvas.rect(0,0,w,h,0xff1a1925);canvas.rect(0,0,w,58,0xff222131);
+        canvas.rect(0,0,w,h,(saving?colors.field:0xff1a1925));canvas.rect(0,0,w,58,(saving?colors.panel:0xff222131));
+        if(saving)canvas.rect(0,0,w,1,colors.edge);
         navigation[0].draw(canvas,!equal(directory,"/"),hovered_navigation==0);
         navigation[1].draw(canvas,true,hovered_navigation==1);
-        canvas.rounded(104,14,w-120,30,4,focus==ADDRESS?0xff443454:0xff14121e);
+        canvas.rounded(104,14,w-120,30,4,focus==ADDRESS?(saving?colors.selection:0xff443454):(saving?colors.field:0xff14121e));
         if(focus==ADDRESS)draw_address();
-        else canvas.text(address_text_x,21,address,0xffeeebf8,w-28,12);
-        canvas.rect(0,58,140,h-58,0xff222131);canvas.text(16,76,"PLACES",0xffa49bb6,132,12);
+        else canvas.text(address_text_x,21,address,(saving?colors.ink:0xffeeebf8),w-28,12);
+        canvas.rect(0,58,140,h-58,(saving?colors.panel:0xff222131));canvas.text(16,76,"PLACES",(saving?colors.muted:0xffa49bb6),132,12);
         const char* places[]={"Home","Applications","System","Devices"};
-        for(int i=0;i<4;++i){canvas.folder(12,104+i*40,24);canvas.text(43,109+i*40,places[i],0xffeeebf8,134,12);}
-        canvas.rect(148,66,w-164,26,0xff222131);canvas.text(184,71,"Name",0xffa49bb6,w-150,12);canvas.text(w-130,71,"Type",0xffa49bb6,w-20,12);
+        for(int i=0;i<4;++i){canvas.folder(12,104+i*40,24);canvas.text(43,109+i*40,places[i],(saving?colors.ink:0xffeeebf8),134,12);}
+        canvas.rect(148,66,w-164,26,(saving?colors.panel:0xff222131));canvas.text(184,71,"Name",(saving?colors.muted:0xffa49bb6),w-150,12);canvas.text(w-130,71,"Type",(saving?colors.muted:0xffa49bb6),w-20,12);
         for(int row=0;row<visible();++row){int index=scroll+row;if(index>=count)break;int y=96+row*30;
-            if(index==selected)canvas.rounded(148,y,w-164,30,4,0xff443454);
+            if(index==selected)canvas.rounded(148,y,w-164,30,4,(saving?colors.selection:0xff443454));
             if(entries[index].type==2)canvas.folder(154,y+2,26);
             else canvas.file_icon(entries[index].name,154,y+1);
-            canvas.text(188,y+7,entries[index].name,0xffeeebf8,w-142,12);
-            canvas.text(w-130,y+7,entries[index].type==2?"Folder":native_file_type(entries[index].name),0xffa49bb6,w-20,12);}
-        if(!count)canvas.text(178,112,folder_only?"No subfolders in this folder.":"No files in this folder.",0xffa49bb6,w-20,12);
+            canvas.text(188,y+7,entries[index].name,(saving?colors.ink:0xffeeebf8),w-142,12);
+            canvas.text(w-130,y+7,entries[index].type==2?"Folder":native_file_type(entries[index].name),(saving?colors.muted:0xffa49bb6),w-20,12);}
+        if(!count)canvas.text(178,112,folder_only?"No subfolders in this folder.":"No files in this folder.",(saving?colors.muted:0xffa49bb6),w-20,12);
         if(count>visible()){int track=visible()*30,thumb=track*visible()/count;if(thumb<16)thumb=16;
-            canvas.rect(w-8,96,3,track,0xff39334b);canvas.rect(w-8,96+(track-thumb)*scroll/(count-visible()),3,thumb,0xffa58bc5);}
-        canvas.rect(140,h-106,w-140,106,0xff222131);canvas.text(154,h-94,folder_only?"Folder:":"File name:",0xffeeebf8,236,12);
-        canvas.rounded(240,h-100,w-256,30,4,focus==NAME?0xff443454:0xff14121e);
+            canvas.rect(w-8,96,3,track,(saving?colors.control:0xff39334b));canvas.rect(w-8,96+(track-thumb)*scroll/(count-visible()),3,thumb,(saving?colors.muted:0xffa58bc5));}
+        canvas.rect(140,h-106,w-140,106,(saving?colors.panel:0xff222131));canvas.text(154,h-94,folder_only?"Folder:":"File name:",(saving?colors.ink:0xffeeebf8),236,12);
+        canvas.rounded(240,h-100,w-256,30,4,focus==NAME?(saving?colors.selection:0xff443454):(saving?colors.field:0xff14121e));
         if(focus==NAME)draw_name();
-        else canvas.text(name_text_x,h-93,filename,0xffeeebf8,w-26,12);
+        else canvas.text(name_text_x,h-93,filename,(saving?colors.ink:0xffeeebf8),w-26,12);
         if(saving&&primary){
             char label[48]="Format   ";native_copy(label+9,39,selected_format());
             native_copy(label+native_length(label),24,"   (switch)");
             draw_button(154,h-58,180,label);
         }else draw_button(154,h-58,180,folder_only?"Folders only":text_only?"Text files (*.txt)":"All files (*.*)");
-        draw_button(w-200,h-58,86,folder_only?"Select folder":saving?"Save":"Open");draw_button(w-102,h-58,86,"Cancel");
-        canvas.text(152,h-20,hovered_navigation>=0?navigation[hovered_navigation].hint:message,0xffb9aecb,w-12,12);
+        draw_button(w-200,h-58,86,folder_only?"Select folder":saving?"Save":"Open",saving);draw_button(w-102,h-58,86,"Cancel");
+        canvas.text(152,h-20,hovered_navigation>=0?navigation[hovered_navigation].hint:message,(saving?colors.muted:0xffb9aecb),w-12,12);
         // The compositor keeps its last complete snapshot until all rows,
         // including the scrollbar and caret, can be published together.
         dirty=(int64_t)native_call(222,window)<0;

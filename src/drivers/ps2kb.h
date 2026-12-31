@@ -108,6 +108,7 @@ void ps2kb_irq_handler() {
     // Arrow Keys (Set 1 scancodes: 0x48=Up, 0x50=Down, 0x4B=Left, 0x4D=Right)
     if (scancode == 0x48 || scancode == 0x50 || scancode == 0x4B || scancode == 0x4D) {
         uint32_t key=scancode==0x48?0x52:scancode==0x50?0x51:scancode==0x4B?0x50:0x4F;
+        if(g_desktop_shortcut_hook&&g_desktop_shortcut_hook(0,mods,repeat,key))return;
         if(wm_clipboard_key(0,key,mods,repeat))return;
         if(g_menu_open){wm_dispatch_key(0,key,true,mods,repeat);return;}
         Window* focused = wm_find_window(g_focused_win_id);

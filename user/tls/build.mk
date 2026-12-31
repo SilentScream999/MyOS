@@ -19,7 +19,7 @@ build/tls/runtime.o: user/tls/runtime.c user/tls/crypto_config.h
 -include build/tls/platform.d build/tls/runtime.d
 build/tls/roots.h: assets/security/cacert.pem assets/security/UPSTREAM.json tools/embed_tls_roots.py
 	python3 tools/embed_tls_roots.py
-build/tls/https.o: user/https.cpp user/tls/client.h user/tls/download.h user/tls/http.h user/tls/build.mk build/tls/roots.h
+build/tls/https.o: user/https.cpp user/native_save_dialog.h user/native_file_dialog.h user/native_dialog.h user/tls/client.h user/tls/download.h user/tls/http.h user/tls/build.mk build/tls/roots.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -nostdlibinc -Iuser/tls/libc $(TLS_INC) $(TLS_CONFIG) -MMD -MP -c $< -o $@
 build/https.elf: build/tls/https.o build/tls/platform.o build/tls/runtime.o build/tls/libmbedtls.a
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 $^ -o $@

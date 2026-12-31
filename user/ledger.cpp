@@ -1,4 +1,4 @@
-#include "native_file_dialog.h"
+#include "native_save_dialog.h"
 #include "native_document.h"
 #include "ledger.h"
 #include "native_memory.h"
@@ -180,11 +180,12 @@ static bool load(const char* name){
     reset_sheet();note("Opened CSV.");
     return true;
 }
+static constexpr NativeSaveColors save_colors{paper::teal,paper::white};
 static void browse(bool saving){
     mode=saving?Saving:Opening;
     const char* initial=path[0]&&!native_archive_copy(path)?path:saving?"/home/Workbook.xlsx":"/home/";
-    if(!picker.show(saving,initial)){mode=Grid;pending=None;note("Cannot open file picker.");}
-    if(saving){picker.primary=".xlsx";picker.alternate=".csv";}
+    bool opened=saving?native_save_as(picker,initial,".xlsx",".csv",save_colors):picker.show(false,initial);
+    if(!opened){mode=Grid;pending=None;note("Cannot open file picker.");}
     dirty=true;
 }
 static void perform(){
@@ -251,10 +252,6 @@ static void number(double v,char* out){
         *out=0;
     }
 }
-static void button(int x,int y,int w,const char* label){
-    canvas.rounded(x,y,w,30,5,accent);
-    canvas.centered_text(x,y,w,30,label,paper::white,12);
-}
 #include "ledger_range.h"
 static fmt::Style cell_style(int i){return excel::styles->formats[sheet.styles[i]].style;}
 static void format_range(fmt::Choice c){
@@ -276,12 +273,7 @@ static void render(){
     grid::formula();grid::table();grid::footer();fmt::picker.draw(canvas,cell_style(selected),true);grid::dropdown();
     if(fmt::open)fmt::panel(canvas,true,cell_style(selected));
     if(mode==Discard||mode==Overwrite){
-        int x=(w-400)/2,y=(h-128)/2;
-        paper::popup(canvas,x,y,400,128);
-        canvas.text(x+18,y+20,mode==Discard?"Save changes?":"Replace existing file?",ink,0,18);
-        button(x+14,y+78,92,"Cancel");
-        if(mode==Discard)button(x+184,y+78,92,"Discard");
-        button(x+292,y+78,92,mode==Discard?"Save":"Replace");
+        NativeSavePrompt(canvas,save_colors,mode==Overwrite).draw(canvas,mode==Discard?path:candidate);
     }
     native_call(201,window);dirty=false;
 }
@@ -386,11 +378,11 @@ static void event(NativeEvent e){
     if(picker.window)return;
     bool click=e.type==1&&e.key==1;
     if(mode!=Grid){
-        int x=e.x-(canvas.w-400)/2,y=e.y-(canvas.h-128)/2;
-        bool button=click&&y>=78&&y<108;
-        if((e.type==5&&e.key==27)||(button&&x>=14&&x<106))cancel();
-        else if(button&&x>=184&&x<276&&mode==Discard)perform();
-        else if((button&&x>=292&&x<384)||(e.type==5&&(e.key=='\n'||e.key=='\r'))){
+        NativeSavePrompt prompt(canvas,save_colors,mode==Overwrite);
+        auto choice=click?prompt.click(e.x,e.y):e.type==5?prompt.key(e.key):NativeSavePrompt::Wait;
+        if(choice==NativeSavePrompt::Cancel)cancel();
+        else if(choice==NativeSavePrompt::Discard)perform();
+        else if(choice==NativeSavePrompt::Save){
             if(mode==Discard)save();else write_file(candidate);
         }
         return;

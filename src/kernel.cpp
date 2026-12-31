@@ -766,17 +766,34 @@ static void desktop_launch_menu_app(int index) {
 }
 
 static bool desktop_shortcut(char key,uint32_t mods,bool repeat,uint32_t usage) {
-    if (g_menu_open && !mods && (key=='\r' || key=='\n')) {
+    if(wm_shell_shortcut(key,mods,repeat,usage))return true;
+    if(mods==WIN_MOD_GUI&&(key=='a'||key=='A'||key=='n'||key=='N'||key=='i'||key=='I')){
+        if(!repeat&&fb&&g_desktop_ready){
+            TtyIrqGuard guard;wm_relative_release();
+            if(key=='i'||key=='I'){wm_taskbar_close();desktop_menu_settings();}
+            else {
+                int mode=(key=='n'||key=='N')?9:6;
+                if(g_taskbar_popup==mode)wm_taskbar_close();else wm_taskbar_open(mode,0,fb->width-6);
+            }
+        }
+        return true;
+    }
+    if(wm_quick_key(key,mods,repeat,usage))return true;
+    if (g_menu_open && !mods && (key=='\r' || key=='\n' || (key==' '&&g_menu_footer_focus!=-1))) {
         if(g_menu_power_open){
             if(!repeat&&g_menu_power_selected>=0)desktop_menu_power(menu_power_actions[g_menu_power_selected]);
             return true;
         }
         if(g_menu_footer_focus==MENU_POWER){if(!repeat)wm_menu_show_power(true,true);return true;}
         if(g_menu_footer_focus==MENU_SETTINGS){if(!repeat)desktop_menu_settings();return true;}
+        if(g_menu_footer_focus==MENU_ALL_APPS){if(!repeat)wm_menu_toggle_view();return true;}
         ResourceRead read;
-        if (!repeat && *g_menu_query) {
-            int index=wm_menu_catalog_index(wm_menu_list().item(0),g_menu_query);
-            if (index>=0) desktop_launch_menu_app(index);
+        if(!repeat){
+            int index=-1;
+            if(g_menu_footer_focus==MENU_RECENT_FOCUS)index=wm_menu_recent_index(g_menu_recent_selected);
+            else if(g_menu_footer_focus==MENU_APPS_FOCUS)index=wm_menu_catalog_index(g_menu_selected,g_menu_query);
+            else if(*g_menu_query)index=wm_menu_catalog_index(wm_menu_list().item(0),g_menu_query);
+            if(index>=0)desktop_launch_menu_app(index);
         }
         return true;
     }
@@ -833,7 +850,9 @@ static void desktop_launch_worker() {
             acpi_s1::sleep();
             continue;
         }
-        bool gui=false;if(launch_program(path,true,&gui,document[0]?document:nullptr)<0)print((char*)"[launcher] App launch failed.");
+        bool gui=false;
+        if(launch_program(path,true,&gui,document[0]?document:nullptr)<0)print((char*)"[launcher] App launch failed.");
+        else wm_menu_note_launch(path);
     }
 }
 
@@ -868,6 +887,10 @@ volatile struct limine_efi_system_table_request efi_st_req = {
     .revision = 0
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_firmware_type_request about_firmware_req = {
+    .id = LIMINE_FIRMWARE_TYPE_REQUEST, .revision = 0
+};
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_efi_memmap_request efi_map_req = {
     .id = LIMINE_EFI_MEMMAP_REQUEST, .revision = 0
@@ -1069,13 +1092,13 @@ static void wm_relative_release(){
 static bool wm_relative_active(){
     if(g_relative_win_id<0)return false;
     Window*w=wm_find_window(g_relative_win_id);
-    if(!w||!w->visible||w->minimized||g_focused_win_id!=w->id||
+    if(!w||!wm_window_shown(w)||g_focused_win_id!=w->id||
        g_menu_open||g_clipboard_open||g_taskbar_popup){wm_relative_release();return false;}
     return true;
 }
 static GameInput game_input_snapshot(Window*win){
     GameInput input{};input.tick_ms=g_tick_count;
-    input.focused=win->visible&&!win->minimized&&g_focused_win_id==win->id&&
+    input.focused=wm_window_shown(win)&&g_focused_win_id==win->id&&
         !g_menu_open&&!g_clipboard_open&&!g_taskbar_popup;
     if(input.focused){
         game_keys_collect(input.keys);
@@ -1094,7 +1117,7 @@ static void wm_file_drag_route(bool released){
     if(!g_file_exchange.drag)return;
     int index=wm_find_top_window(g_mouse_x,g_mouse_y);Window* win=index>=0?g_window_list[index]:nullptr;
     WinEvent point{};int target=-1;
-    if(win&&!win->is_system&&win->visible&&!win->minimized&&g_mouse_y>=win->y&&g_mouse_y<win->y+win->h&&
+    if(win&&!win->is_system&&wm_window_shown(win)&&g_mouse_y>=win->y&&g_mouse_y<win->y+win->h&&
        g_mouse_x>=win->x&&g_mouse_x<win->x+win->w){wm_event_coordinates(win,g_mouse_x,g_mouse_y,&point);target=win->id;}
     g_file_exchange.pointer(target,point.x,point.y,g_kbd_modifiers,released);
 }
@@ -1290,6 +1313,8 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
 
     // 1. Move cursor (clamped to screen)
     bool start_hover=wm_start_button_hit(g_mouse_x,g_mouse_y);
+    auto desk=wm_desktop_button();
+    bool desk_hover=desk.contains(g_mouse_x,g_mouse_y);
     auto clipboard_hover=wm_clipboard_hit(g_mouse_x,g_mouse_y);
     int previous_menu_item=g_menu_open?wm_menu_hit_test(g_mouse_x,g_mouse_y):-1;
     int previous_popup_item=wm_taskbar_popup_hover(g_mouse_x,g_mouse_y);
@@ -1302,6 +1327,10 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
     if (g_mouse_y < 0) g_mouse_y = 0;
     if (g_mouse_y >= (int32_t)fb->height) g_mouse_y = fb->height - 1;
     if (start_hover!=wm_start_button_hit(g_mouse_x,g_mouse_y)) wm_start_button_damage();
+    if(desk_hover!=desk.contains(g_mouse_x,g_mouse_y)&&!wm_fullscreen_active()){
+        wm_dirty_add(desk.x,desk.x+desk.w-1,desk.y,desk.y+desk.h-1);
+        g_needs_refresh=true;
+    }
     if((dx||dy)&&g_clipboard_open&&clipboard_hover!=wm_clipboard_hit(g_mouse_x,g_mouse_y))
         wm_clipboard_damage();
 
@@ -1329,7 +1358,12 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
         } else {
             bool in_menu=false;
             int menu_hit = wm_menu_hit_test(mx, my, &in_menu);
-            if(menu_hit==MENU_PREVIOUS||menu_hit==MENU_NEXT){
+            if(menu_hit==MENU_SEARCH){wm_menu_focus_search();
+            } else if(menu_hit==MENU_ALL_APPS){wm_menu_toggle_view();
+            } else if(menu_hit<=MENU_RECENT_BASE&&menu_hit>MENU_RECENT_BASE-2){
+                int index=wm_menu_recent_index(MENU_RECENT_BASE-menu_hit);
+                if(index>=0)desktop_launch_menu_app(index);
+            } else if(menu_hit==MENU_PREVIOUS||menu_hit==MENU_NEXT){
                 wm_menu_scroll((menu_hit==MENU_NEXT?1:-1)*wm_menu_list().rows);
             } else if(menu_hit==MENU_POWER) {
                 wm_menu_show_power(!g_menu_power_open);
@@ -1358,7 +1392,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
 #endif
                     wm_toggle_maximize(win);
                 } else if(unsigned edges=win->maximized?0:resize_hit({win->x,win->y,win->w,win->h},g_title_h,mx,my)) {
-                    win->resize_edges=edges;win->resize_original={win->x,win->y,win->w,win->h};
+                    win->snap_side=0;win->resize_edges=edges;win->resize_original={win->x,win->y,win->w,win->h};
                     win->resize_mouse_x=mx;win->resize_mouse_y=my;
                     win->ghost_x=win->x;win->ghost_y=win->y;win->ghost_w=win->w;win->ghost_h=win->h;
                 } else if (wm_is_in_title(idx, mx, my)) {
@@ -1371,7 +1405,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
                         wm_toggle_maximize(win);last_title_id=-1;
                     }else {
                         last_title_click=now;last_title_id=win->id;last_title_x=mx;last_title_y=my;
-                        if(win->maximized){win->restore_drag_pending=true;
+                        if(win->maximized||win->snap_side){win->restore_drag_pending=true;
                             win->resize_mouse_x=mx;win->resize_mouse_y=my;
                             win->drag_off_x=mx-win->x;win->drag_off_y=my-(win->y-(int)g_title_h);
                         }else {win->ghost_dragging=true;win->ghost_x=win->x;win->ghost_y=win->y;
@@ -1416,12 +1450,13 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
         if(win&&win->restore_drag_pending&&btn_held){
             int move_x=g_mouse_x-win->resize_mouse_x,move_y=g_mouse_y-win->resize_mouse_y;
             if(move_x<=-4||move_x>=4||move_y<=-4||move_y>=4){
-                ResizeRect target=restore_drag_rect(win->restore_rect,win->w,win->drag_off_x,win->drag_off_y,
+                ResizeRect target=restore_drag_rect(win->maximized?win->restore_rect:win->snap_restore,win->w,win->drag_off_x,win->drag_off_y,
                     g_mouse_x,g_mouse_y,g_title_h,fb->width);
 #if GPU_FRAME_DIAGNOSTICS
                 win->last_size_action=Window::SizeAction::RestoreDrag;
 #endif
-                wm_toggle_maximize(win);
+                if(win->maximized)wm_toggle_maximize(win);
+                else if(win->snap_side)wm_restore_snap(win);
                 win->restore_drag_pending=false;win->ghost_dragging=true;
                 win->drag_off_x=g_mouse_x-target.x;win->drag_off_y=g_mouse_y-target.y;
             }
@@ -1448,8 +1483,16 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
             if(win)win->restore_drag_pending=false;
             if(win&&win->resize_edges){wm_commit_resize(win);dragged=true;}
             if (win && win->ghost_dragging) {
-                win->x = win->ghost_x;
-                win->y = win->ghost_y;
+                const bool moved=win->x!=win->ghost_x||win->y!=win->ghost_y;
+                bool snapped=false;
+                // Preserve the original on-screen restore rect, rather than
+                // the ghost position (which may be off the desktop edge).
+                if(moved&&!win->fullscreen){
+                    if(g_mouse_y<=5&&!win->maximized){wm_toggle_maximize(win);snapped=true;}
+                    else if(g_mouse_x<=5)snapped=wm_snap_window(win,1);
+                    else if(g_mouse_x>=(int)fb->width-6)snapped=wm_snap_window(win,2);
+                }
+                if(!snapped){win->x=win->ghost_x;win->y=win->ghost_y;}
                 if (win->is_system && win->type == WIN_TYPE_TERM) {
                     g_term_ox = win->x;
                     g_term_oy = win->y;
@@ -1716,6 +1759,7 @@ void compositor_thread_main() {
             if(wired!=wm_ethernet_connected){
                 TtyIrqGuard guard;
                 wm_ethernet_connected=wired;
+                wm_quick_notice(wired?"Ethernet connected":"Ethernet disconnected");
                 wm_taskbar_damage();
             }
             static uint64_t battery_revision=0;
@@ -1727,6 +1771,7 @@ void compositor_thread_main() {
                 else {wm_clock_damage();if(g_taskbar_popup==4)wm_taskbar_damage(false);}
                 if(!battery::value.detected&&g_taskbar_popup==4)wm_taskbar_close();
                 else if(battery::alert&&battery::value.detected){
+                    wm_quick_notice(battery::warning==2?"Critical battery":"Low battery");
                     wm_taskbar_open(4,0,wm_battery_tray_x());battery::alert=0;
                 }
             }
@@ -1746,7 +1791,7 @@ void compositor_thread_main() {
         const auto prior_rain=nvidia::damage::rain;
         nvidia::damage::rain={};
         for (int i = 0; i < g_window_count; i++) {
-            if (g_window_list[i] && g_window_list[i]->visible && !g_window_list[i]->minimized && g_window_list[i]->type == WIN_TYPE_RAIN) {
+            if (g_window_list[i] && wm_window_shown(g_window_list[i]) && g_window_list[i]->type == WIN_TYPE_RAIN) {
                 rain_win = g_window_list[i];
                 rain_scroll = gpu_rainbow_phase(now_refresh-rainbow_epoch,tsc_hz);
                 wm_visible_client(rain_win, &rain_region);
@@ -1767,7 +1812,7 @@ void compositor_thread_main() {
                     for (int z=0;z<g_window_count;++z) {
                         auto* other=g_window_list[g_window_order[z]];
                         if (other==rain_win) { above=true; continue; }
-                        if (!above || !other || !other->visible || other->minimized || !other->buffer) continue;
+                        if (!above || !other || !wm_window_shown(other) || !other->buffer) continue;
                         const VisibleRect outer{other->x,other->y-(int)g_title_h,
                             other->x+other->w,other->y+other->h};
                         const bool shade=other->shadow_enabled && !other->maximized;
@@ -1818,7 +1863,7 @@ void compositor_thread_main() {
                         for (int z=0;z<g_window_count;++z) {
                             auto* other=g_window_list[g_window_order[z]];
                             if (other==rain_win) { above=true; continue; }
-                            if (!above || !other || !other->visible || other->minimized || !other->buffer) continue;
+                            if (!above || !other || !wm_window_shown(other) || !other->buffer) continue;
                             const auto body=visibility_clip(other->x,other->y,other->w,other->h,0,
                                 fb->width,fb->height-wm_effective_taskbar_h());
                             const bool shade=other->shadow_enabled && !other->maximized;
@@ -1915,7 +1960,7 @@ void compositor_thread_main() {
             bool eligible=true;
             for (int z=0;z<g_window_count;++z) {
                 auto* win=g_window_list[g_window_order[z]];
-                if (!win || !win->visible || win->minimized ||
+                if (!win || !wm_window_shown(win) ||
                     (!win->premultiplied && !win->backdrop_blur)) continue;
                 const auto r=visibility_clip(win->x,win->y,win->w,win->h,0,
                     fb->width,fb->height-wm_effective_taskbar_h());
@@ -1962,7 +2007,7 @@ void compositor_thread_main() {
         }
         Window* cursor_window=wm_find_window(g_focused_win_id);
         term_cursor_tick(now_refresh/(tsc_hz/1000),!g_menu_open&&tty_raw_mode&&g_term_view_offset==0&&
-            cursor_window&&cursor_window->visible&&!cursor_window->minimized&&cursor_window->is_system&&cursor_window->type==WIN_TYPE_TERM&&
+            cursor_window&&wm_window_shown(cursor_window)&&cursor_window->is_system&&cursor_window->type==WIN_TYPE_TERM&&
             wm_client_rect_exposed(cursor_window,g_term_ox+term_x*8,g_term_oy+term_y*10+8,8,2));
         wm_menu_caret_tick();
         wm_wifi_caret_tick();
@@ -2326,6 +2371,14 @@ void compositor_thread_main() {
 }
 
 extern "C" void kmain(void) {
+    // Cache the firmware identity while Limine's boot responses remain valid.
+    if(about_firmware_req.response){
+        switch(about_firmware_req.response->firmware_type){
+            case LIMINE_FIRMWARE_TYPE_X86BIOS:g_about_firmware=ABOUT_FW_BIOS;break;
+            case LIMINE_FIRMWARE_TYPE_UEFI32:g_about_firmware=ABOUT_FW_UEFI32;break;
+            case LIMINE_FIRMWARE_TYPE_UEFI64:g_about_firmware=ABOUT_FW_UEFI64;break;
+        }
+    }else if(efi_st_req.response)g_about_firmware=ABOUT_FW_UEFI64;
     g_boot_started_tsc = rdtsc();
 	if (!LIMINE_BASE_REVISION_SUPPORTED) hcf();
 	if (!fb_req.response || fb_req.response->framebuffer_count < 1) hcf();
@@ -2916,6 +2969,7 @@ extern "C" void kmain(void) {
 #endif
         boot_splash_stage("[boot] Loading wallpaper and desktop resources...");
         wm_load_start_style();
+        wm_load_taskbar_style();
         g_sleep_block=acpi_s1::detect();
         if (nvidia::trace::integrated) g_sleep_block=SleepBlock::Graphics;
         g_sleep_available=g_sleep_block==SleepBlock::None;
@@ -2939,7 +2993,7 @@ extern "C" void kmain(void) {
             desktop_launcher_tasks[i]=task_create(desktop_launch_worker,16,"Desktop launcher");
             scheduler_add_task(desktop_launcher_tasks[i]);
         }
-        g_desktop_shortcut_hook=desktop_shortcut;
+        g_desktop_shortcut_hook=desktop_shortcut;g_quick_open_settings=desktop_menu_settings;
         battery_acpi::power_button_action=[](){
             if(!g_sleep_available)return false;
             desktop_menu_power(MENU_SLEEP);return true;

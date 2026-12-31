@@ -1,6 +1,6 @@
 // Native text editor. Files stay in memory until an atomic VFS replacement succeeds.
 #include "user/native_ui.h"
-#include "user/native_file_dialog.h"
+#include "user/native_save_dialog.h"
 #include "user/native_text.h"
 #include "office_format.h"
 #include "user/native_document.h"
@@ -272,10 +272,13 @@ static bool load(const char* candidate){
     native_copy(path,sizeof(path),candidate);top_line=0;clear_history();
     note(native_archive_copy(path)?"Archive copy: Save opens Save As; the ZIP stays unchanged.":"File opened.");return true;
 }
+static NativeSaveColors save_colors(){
+    return quill?NativeSaveColors{paper::violet,paper::white}:NativeSaveColors{};
+}
 static void start_picker(bool saving,const char* initial){
     menu=-1;modal=saving?SAVE_PATH:OPEN_PATH;
-    if(!picker.show(saving,initial)){modal=NORMAL;pending=NO_ACTION;note("Could not create the file browser window.");}
-    if(quill&&saving){picker.primary=".docx";picker.alternate=".md";}
+    bool opened=saving?native_save_as(picker,initial,quill?".docx":nullptr,quill?".md":nullptr,save_colors()):picker.show(false,initial);
+    if(!opened){modal=NORMAL;pending=NO_ACTION;note("Could not create the file browser window.");}
     dirty=true;
 }
 static void perform_pending(){
@@ -289,7 +292,7 @@ static void perform_pending(){
     else if(action==OPEN_DOCUMENT)start_picker(false,path[0]?path:"/home/");
     dirty=true;
 }
-static void request(Action action){picker.hide();menu=-1;pending=action;if(modified){modal=UNSAVED;dirty=true;}else perform_pending();}
+static void request(Action action){picker.hide();menu=-1;pending=action;if(modified){modal=UNSAVED;message[0]=0;dirty=true;}else perform_pending();}
 static bool save_to(const char* candidate){
     edit_group=SEPARATE;
     if(native_archive_copy(candidate)){note("Choose a permanent location for this archive copy.");if(picker.window)picker.tell(message);return false;}
@@ -333,7 +336,7 @@ static void save(bool as=false){
 static void submit_path(){
     if(modal==OPEN_PATH){if(load(field)){picker.hide();modal=NORMAL;pending=NO_ACTION;}else if(picker.window)picker.tell(message);}
     else if(modal==SAVE_PATH){file_info existing{};
-        if(sys_stat(field,&existing)==0){if(existing.type!=1){note("That path is a folder.");if(picker.window)picker.tell(message);return;}picker.hide();modal=OVERWRITE;dirty=true;}
+        if(sys_stat(field,&existing)==0){if(existing.type!=1){note("That path is a folder.");if(picker.window)picker.tell(message);return;}picker.hide();modal=OVERWRITE;message[0]=0;dirty=true;}
         else save_to(field);}
 }
 static bool hit(int x,int y,int rx,int ry,int w,int h){return x>=rx&&x<rx+w&&y>=ry&&y<ry+h;}
@@ -420,15 +423,17 @@ static void render_position(int cursor_row){
 }
 #include "quill.h"
 static void render_dialog(){
-    if(modal==UNSAVED||modal==OVERWRITE||modal==ABOUT){int x=(surface.w-440)/2,y=(surface.h-174)/2;
+    if(modal==UNSAVED||modal==OVERWRITE){
+        NativeSavePrompt(surface,save_colors(),modal==OVERWRITE).draw(surface,modal==OVERWRITE?field:path,message);
+        return;
+    }
+    if(modal==ABOUT){int x=(surface.w-440)/2,y=(surface.h-174)/2;
         if(quill)paper::popup(surface,x,y,440,174);else surface.rounded(x,y,440,174,8,0xff393047);
-        const char* title=modal==UNSAVED?"Save changes?":modal==ABOUT?(quill?"About Wyzar Quill":"About Notepad"):"Replace this existing file?";
+        const char* title=quill?"About Wyzar Quill":"About Notepad";
         surface.text(x+18,y+16,title,quill?paper::ink:0xffeeebf8,x+422,18);
-        surface.text(x+18,y+58,modal==UNSAVED?"Your document has unsaved changes.":modal==ABOUT?(quill?"Wyzar Quill | Word and Markdown documents":"Notepad for WyzarOS"):field,quill?paper::violet:0xffc9b5ff,x+422,12);
-        surface.text(x+18,y+92,modal==ABOUT?"ASCII text editor | 64 KiB documents":message,quill?paper::muted:0xffb9aecb,x+422,12);
-        if(modal!=ABOUT)button(x+18,y+126,86,"Cancel");
-        if(modal==UNSAVED){button(x+222,y+126,96,"Discard");button(x+328,y+126,94,"Save");}
-        else button(x+328,y+126,94,modal==ABOUT?"OK":"Replace");
+        surface.text(x+18,y+58,quill?"Wyzar Quill | Word and Markdown documents":"Notepad for WyzarOS",quill?paper::violet:0xffc9b5ff,x+422,12);
+        surface.text(x+18,y+92,"ASCII text editor | 64 KiB documents",quill?paper::muted:0xffb9aecb,x+422,12);
+        button(x+328,y+126,94,"OK");
     }
     if(search_modal()){
         int x=(surface.w-440)/2,y=(surface.h-224)/2;
@@ -450,7 +455,20 @@ static void render_dialog(){
 }
 static void render(){
     if(preview){render_preview();return;}
-    if(quill){draw_page();render_dialog();native_call(201,window_id);dirty=false;return;}
+    if(quill){
+        // Pointer damage can expose the mapped canvas at any point during
+        // layout. Only copy finished pixels, never the intermediate page clear.
+        static NativeBuffer<uint32_t,4096ull*4096> page_pixels;
+        auto* canvas=surface.pixels;
+        uint64_t count=(uint64_t)surface.w*surface.h;
+        if(page_pixels.ensure(count,false))surface.pixels=page_pixels.data;
+        draw_page();render_dialog();
+        if(surface.pixels!=canvas){
+            memcpy(canvas,surface.pixels,count*sizeof(*canvas));
+            surface.pixels=canvas;
+        }
+        native_call(201,window_id);dirty=false;return;
+    }
     bool full=!paint_valid||painted_pixels!=surface.pixels||painted_width!=surface.w||painted_height!=surface.h||
         painted_status!=show_status||painted_numbers!=show_line_numbers||modal!=NORMAL||menu>=0||(unsigned)rows()>PAINT_ROWS;
     bool chrome=full||painted_modified!=modified||!same_text(painted_path,path)||!same_text(painted_message,message);
@@ -522,6 +540,11 @@ static void picker_event(const NativeEvent& event){
     if(result==NativeFileDialog::CANCEL)cancel();
     else if(result==NativeFileDialog::ACCEPT){native_copy(field,sizeof(field),picker.result);submit_path();}
 }
+static void save_choice(NativeSavePrompt::Choice choice){
+    if(choice==NativeSavePrompt::Save){if(modal==OVERWRITE)save_to(field);else save();}
+    else if(choice==NativeSavePrompt::Discard)perform_pending();
+    else if(choice==NativeSavePrompt::Cancel)cancel();
+}
 static void key_event(uint32_t key,uint32_t mods){
     text_cursor.reset(frame);dirty=true;
     bool ctrl=mods&1,shift=mods&2;
@@ -568,9 +591,10 @@ static void key_event(uint32_t key,uint32_t mods){
         else find_input.key(find_text,sizeof(find_text),key,dialog_replace,frame,mods);
         return;
     }
+    if(modal==UNSAVED||modal==OVERWRITE){save_choice(NativeSavePrompt::key(key));return;}
     if(modal!=NORMAL){if(key==27){cancel();return;}
         if(modal==ABOUT){if(key=='\n'||key=='\r')cancel();return;}
-        if(key=='\n'||key=='\r'){if(modal==UNSAVED)save();else if(modal==OVERWRITE)save_to(field);else submit_path();return;}
+        if(key=='\n'||key=='\r'){submit_path();return;}
         return;}
     if(key==0x203d){if(find_text[0])find_next(shift);else open_search(FIND_TEXT);return;}
     if(ctrl&&(key=='f'||key=='F')){open_search(FIND_TEXT);return;}
@@ -720,10 +744,12 @@ static void handle_event(const NativeEvent& e){
             replace_input.click(replace_text,dialog_replace,e.x-x-96,12,frame,focused,e.mods);}
         dirty=true;return;
     }
+    if(modal==UNSAVED||modal==OVERWRITE){
+        save_choice(NativeSavePrompt(surface,save_colors(),modal==OVERWRITE).click(e.x,e.y));return;
+    }
     if(modal!=NORMAL){int x=(surface.w-440)/2,y=(surface.h-174)/2;
-        if(hit(e.x,e.y,x+18,y+126,86,30))cancel();
-        else if(modal==UNSAVED&&hit(e.x,e.y,x+222,y+126,96,30))perform_pending();
-        else if(hit(e.x,e.y,x+328,y+126,94,30)){if(modal==UNSAVED)save();else if(modal==OVERWRITE)save_to(field);else cancel();}return;}
+        if(hit(e.x,e.y,x+328,y+126,94,30))cancel();
+        return;}
     if(menu_at(e.x,e.y)>=0){int next=menu_at(e.x,e.y);menu=menu==next?-1:next;menu_item=0;dirty=true;return;}
     if(menu>=0){int x=menu_x();if(hit(e.x,e.y,x,menu_y(),270,menu_count()*menu_row_height())){menu_item=(e.y-menu_y())/menu_row_height();menu_execute();}
         else {menu=-1;dirty=true;}return;}

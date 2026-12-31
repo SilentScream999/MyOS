@@ -114,8 +114,9 @@ def main():
         # Scan the compact right-hand tray so this also tolerates font changes.
         for x in range(1270,900,-max(8,bar//2)):
             click(x,800-bar//2)
-            if int.from_bytes(read(q,popup_address,4),'little')==4:break
-        else:raise AssertionError('Battery icon did not open its popup')
+            if int.from_bytes(read(q,popup_address,4),'little')==6:break
+        else:raise AssertionError('Status group did not open Quick Settings')
+        click(1280-360-8+100,800-bar-322-8+293)
         assert int.from_bytes(read(q,popup_address,4),'little')==4
         q.command('screendump',{'filename':str(smoke.OUT/'battery-popup.ppm')})
         q.monitor('sendkey esc');time.sleep(.5)

@@ -108,6 +108,9 @@ def main():
             x,y,w,h=windows()['Screenshot'];title=p.number('g_title_h',4)
             move(x+w-max(2,title//10)-(title+8)//2,y-title//2)
             q.monitor('mouse_button 1');time.sleep(.08);q.monitor('mouse_button 0')
+            wait(lambda:app.read(app.symbols['namespace)::confirm_loss'],1),'unsaved capture prompt')
+            q.capture('screenshot-unsaved')
+            click(x+w//2+80,y+h//2+52)  # Discard
             wait(lambda:'Screenshot' not in windows(),'close');time.sleep(2);closed=stats()
             assert not any(closed[key] for key in ('capture_owner','capture_allocation','capture_state','capture_pinned','capture_pages','retired_windows','retired_surfaces'))
             result['cycles'].append({'selected':selected,'maximized':maximized,'closed':closed,

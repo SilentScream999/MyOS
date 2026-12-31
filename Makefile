@@ -682,7 +682,7 @@ build/explorer.elf: user/explorer.o
 user/settings.o: user/settings.cpp user/native_image_heap.h user/native_desktop.h user/native_file_dialog.h user/native_text.h src/gui/image.h src/gui/desktop_protocol.h user/native_audio.h user/native_controls.h user/native_ui.h src/gui/window_alpha.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
-user/settings.o: user/settings_view.h user/native_dialog.h src/gui/wallpaper.h src/gui/wiz_icon.h src/gui/start_button_visuals.h
+user/settings.o: user/settings_about.h user/settings_about_view.h src/core/system_about.h src/core/process_info.h user/settings_view.h user/native_dialog.h src/gui/wallpaper.h src/gui/wiz_icon.h src/gui/start_button_visuals.h
 user/settings.o: user/settings_network.h user/settings_network_view.h src/net/profile.h src/core/network_abi.h
 user/init.o: user/network_devices.h
 user/init.o: user/time_shell.h user/native_platform.h src/core/platform_abi.h src/core/utc_time.h
@@ -693,7 +693,7 @@ user/settings.o: USER_CFLAGS += $(TLS_INC) $(WIFI_CRYPTO_CONFIG) -nostdlibinc -I
 build/settings.elf: user/settings.o user/image_codec.o build/wifi/platform.o build/tls/runtime.o build/wifi/libcrypto.a
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
 
-user/screenshot.o: user/screenshot.cpp user/native_desktop.h src/gui/desktop_protocol.h user/png_stream.h user/zip_deflate.h user/native_ui.h user/native_file_dialog.h user/native_text.h user/native_controls.h user/native_dialog.h src/gui/ui_font.h src/gui/ui_font_data.h .storage-test/user-config
+user/screenshot.o: user/screenshot.cpp user/native_save_dialog.h user/native_desktop.h src/gui/desktop_protocol.h user/png_stream.h user/zip_deflate.h user/native_ui.h user/native_file_dialog.h user/native_text.h user/native_controls.h user/native_dialog.h src/gui/ui_font.h src/gui/ui_font_data.h .storage-test/user-config
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
 user/screenshot.o: user/screenshot_overlay.h user/snip_selection.h src/gui/selection_outline.h
@@ -738,10 +738,10 @@ test-desktop-capture:
 user/explorer.o user/ledger.o user/quill.o user/notepad.o user/file_search.o user/image_viewer.o user/music_player.o user/archive_manager.o user/extract.o: user/office_art.h
 user/quill.o user/ledger.o user/notepad.o: user/office_fonts.h user/office_font_data.h user/office_format.h user/office_xml.h
 user/quill.o user/ledger.o: user/office_toolbar.h user/office_package.h user/zip_archive.h user/zip_deflate.h user/native_tools.h .storage-test/user-config user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_document.h user/native_controls.h user/native_memory.h src/gui/window_input.h src/gui/ui_font.h src/gui/ui_font_data.h
-user/quill.o user/notepad.o: user/quill_rich.h
+user/quill.o user/notepad.o: user/quill_rich.h user/native_save_dialog.h user/native_dialog.h user/native_file_dialog.h
 user/quill.o: user/notepad.cpp user/quill_view.h user/quill.h user/quill_docx.h
 	$(CXX) $(USER_CFLAGS) -O2 -DWYZAR_QUILL -std=c++20 -fno-exceptions -fno-rtti -I. -c user/notepad.cpp -o $@
-user/ledger.o: user/ledger_styles.h user/ledger.cpp user/ledger.h user/ledger_xlsx.h user/ledger_range.h user/ledger_view.h
+user/ledger.o: user/native_save_dialog.h user/native_dialog.h user/native_file_dialog.h user/ledger_styles.h user/ledger.cpp user/ledger.h user/ledger_xlsx.h user/ledger_range.h user/ledger_view.h
 	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c user/ledger.cpp -o $@
 build/quill.elf: user/quill.o user/archive_inflate.o
 build/ledger.elf: user/ledger.o user/archive_inflate.o
@@ -796,7 +796,7 @@ build/console.elf: user/console.o
 build/win_test.elf: user/win_test.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) build/init.elf build/fn_diag.elf build/fn_special_diag.elf build/power_diag.elf build/mp3_player.elf build/counter.elf build/win_test.elf build/gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/webcore/DejaVu-LICENSE assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
+initrd.tar: assets/about-notices.txt assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) build/init.elf build/fn_diag.elf build/fn_special_diag.elf build/power_diag.elf build/mp3_player.elf build/counter.elf build/win_test.elf build/gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/webcore/DejaVu-LICENSE assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
 	rm -rf initrd_root
 	mkdir -p initrd_root/bin
 	cp build/init.elf initrd_root/bin/
@@ -815,6 +815,7 @@ initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) b
 	mkdir -p initrd_root/share/fonts
 	cp assets/fonts/selawik/LICENSE.txt initrd_root/share/fonts/selawik.txt
 	cp assets/fonts/webcore/DejaVu-LICENSE initrd_root/share/fonts/DejaVu.txt
+	cp assets/about-notices.txt initrd_root/share/about-notices.txt
 	cp assets/fonts/selawik/selawk.ttf initrd_root/share/fonts/selawk.ttf
 	mkdir -p initrd_root/share/icons
 	cp -r assets/icons/hicolor initrd_root/share/icons/

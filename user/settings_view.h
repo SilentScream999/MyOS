@@ -11,7 +11,7 @@ struct SettingsLayout {
             {left,112,width,180},{left,308,width,88}};
     }
     NativeDialogRect navigation(SettingsPage page)const{
-        int y=page==WALLPAPER_PAGE?122:page==START_PAGE?168:page==NETWORK_PAGE?310:264;
+        int y=page==WALLPAPER_PAGE?122:page==START_PAGE?168:page==NETWORK_PAGE?310:page==ABOUT_PAGE?356:264;
         return {12,y,side-24,42};
     }
     NativeDialogRect start_choice(unsigned style)const{
@@ -20,6 +20,10 @@ struct SettingsLayout {
         int x=available*(int)style/START_STYLE_COUNT;
         int end=available*((int)style+1)/START_STYLE_COUNT;
         return {left+x+(int)style*gap,150,end-x,133};
+    }
+    NativeDialogRect bar_choice(unsigned style)const{
+        int w=(width-12)/2;
+        return {left+(int)style*(w+12),348,w,120};
     }
     NativeDialogRect mode(unsigned m)const{
         int gap=4,w=(placement.w-36-3*gap)/4;
@@ -47,6 +51,7 @@ static void settings_button(NativeDialogRect r,const char* label,bool enabled=tr
     surface.centered_text(r.x,r.y,r.w,r.h,label,!enabled?0xff837a92:primary?0xff21182f:ink,12);
 }
 #include "settings_network_view.h"
+#include "settings_about_view.h"
 
 static void settings_start_preview(NativeDialogRect r,StartButtonStyle style){
     constexpr int button_h=32;
@@ -92,15 +97,48 @@ static void settings_draw_start(const SettingsLayout& layout){
         surface.text(r.x+35,r.y+81,titles[i],ink,r.x+r.w-8,14);
         surface.text(r.x+12,r.y+107,details[i],muted,r.x+r.w-8,12);
     }
-    const char* status=start_save_failed?"Could not save the Start button style.":
-        start_style<0?"The Start button style is unavailable.":"Changes apply immediately.";
-    surface.text(layout.left,302,status,start_save_failed?0xfff2b9b9:muted,surface.w-28,14);
+    surface.text(layout.left,309,"Taskbar style",ink,surface.w-28,18);
+    for(int i=0;i<TASKBAR_STYLE_COUNT;++i){
+        auto r=layout.bar_choice(i);
+        bool soft=i==TASKBAR_SOFT,on=taskbar_style==i;
+        uint32_t fill=on?0xff332a44:hovered==70+i?0xff30283c:panel;
+        surface.rounded(r.x,r.y,r.w,r.h,8,on?0xffaf98df:hovered==70+i?0xff655a79:0xff41394f);
+        surface.rounded(r.x+1,r.y+1,r.w-2,r.h-2,7,fill);
+        int x=r.x+12,y=r.y+16,w=r.w-24;
+        surface.rect(x,y,w,48,soft?0xff1b202f:0xff1d213a);
+        surface.rect(x,y,w,1,soft?0xff414c63:0xff5a6490);
+        for(int j=0;j<4;++j){
+            int left=x+6+j*(w-8)/4,width=(w-8)/4-4;
+            bool active=j==1;
+            if(soft)surface.rounded(left,y+7,width,34,6,active?0xff394564:0xff272f43);
+            else{
+                surface.rect(left,y+7,width,34,active?0xff5568b0:0xff394165);
+                surface.rect(left+1,y+8,width-2,32,active?0xff354378:0xff21263b);
+                surface.rect(left+1,y+25,width-2,15,active?0xff28366a:0xff181c30);
+            }
+            if(active)surface.rect(left+(soft?width/4:1),y+(soft?39:7),soft?width/2:width-2,2,soft?0xffc2afff:0xff6688ff);
+            int cx=left+width/2;
+            if(!j)surface.wizard(cx-10,y+14,20);
+            else if(j==3)surface.centered_text(left,y+7,width,34,"12:00",ink,12);
+            else native_draw_icon(surface,j==1?NativeIcon::Open:NativeIcon::NewFile,cx-9,y+15,18,ink);
+        }
+        surface.rounded(x,r.y+81,15,15,7,on?0xffc6aff2:0xff7e718f);
+        surface.rounded(x+1,r.y+82,13,13,6,fill);
+        if(on)surface.rounded(x+4,r.y+85,7,7,3,0xffdac7ff);
+        surface.text(x+23,r.y+79,soft?"Soft":"Classic",ink,r.x+r.w-8,14);
+    }
+    bool failed=taskbar_save_failed||start_save_failed;
+    const char* status=taskbar_save_failed?"Could not save the taskbar style.":start_save_failed?"Could not save the Start button style.":
+        taskbar_style<0||start_style<0?"Some styles are unavailable.":
+        taskbar_focus?"Left and Right change the taskbar. Tab selects Start.":"Left and Right change Start. Tab selects the taskbar.";
+    surface.text(layout.left,489,status,failed?0xfff2b9b9:muted,surface.w-28,14);
 }
 
 static void settings_page(SettingsPage next){
     page=next;volume_drag=false;hovered=-1;dirty=true;
     if(page==WALLPAPER_PAGE&&!picture.pixels&&job==IDLE&&native_image_file(candidate.path))begin_load(candidate.path);
-    if(page==START_PAGE||page==NETWORK_PAGE)refresh();
+    if(page==ABOUT_PAGE){about_force=true;about_note[0]=0;about_focus=-1;}
+    if(page==START_PAGE||page==NETWORK_PAGE||page==ABOUT_PAGE)refresh();
 }
 static int settings_hit(int x,int y){
     auto l=SettingsLayout::current();
@@ -108,6 +146,8 @@ static int settings_hit(int x,int y){
     if(l.navigation(SOUND_PAGE).contains(x,y))return 1;
     if(l.navigation(START_PAGE).contains(x,y))return 14;
     if(l.navigation(NETWORK_PAGE).contains(x,y))return 18;
+    if(l.navigation(ABOUT_PAGE).contains(x,y))return 59;
+    if(page==ABOUT_PAGE)return about_hit(l,x,y);
     if(page==NETWORK_PAGE){int id=settings_network_hit(x,y);return id<0?-1:id==13?19:id==14?20:id<5?30+id:id+16;}
     if(page==WALLPAPER_PAGE){
         if(job==IDLE){
@@ -117,6 +157,8 @@ static int settings_hit(int x,int y){
             for(unsigned m=0;m<4;++m)if(l.mode(m).contains(x,y))return 4+m;
         }else if(job!=COMMITTING&&l.cancel().contains(x,y))return 8;
     }else if(page==START_PAGE){
+        for(int i=0;taskbar_style>=0&&i<TASKBAR_STYLE_COUNT;++i)
+            if(l.bar_choice(i).contains(x,y))return 70+i;
         for(unsigned i=0;start_style>=0&&i<START_STYLE_COUNT;++i)
             if(l.start_choice(i).contains(x,y))return 15+i;
     }else if(mixer>=0){
@@ -145,18 +187,18 @@ void draw(){
     surface.text(22,28,"Settings",ink,l.side-12,24);
     surface.text(22,100,"PERSONALIZATION",0xff93879f,l.side-10,10);
     surface.text(22,242,"SYSTEM",0xff93879f,l.side-10,10);
-    const char* page_names[]={"Wallpaper","Sound","Start","Network"};
-    const int page_hits[]={0,1,14,18};
-    for(unsigned i=0;i<4;++i){bool selected=page==(SettingsPage)i;auto r=l.navigation((SettingsPage)i);
+    const char* page_names[]={"Wallpaper","Sound","Taskbar","Network","AboutOS"};
+    const int page_hits[]={0,1,14,18,59};
+    for(unsigned i=0;i<5;++i){bool selected=page==(SettingsPage)i;auto r=l.navigation((SettingsPage)i);
         if(selected||hovered==page_hits[i])surface.rounded(r.x,r.y,r.w,r.h,5,selected?0xff40334f:0xff302a3d);
         if(selected)surface.rounded(r.x,r.y+11,3,r.h-22,1,0xffc8a5ee);
         if(i==START_PAGE)surface.wizard(r.x+13,r.y+12,18);
-        else native_draw_icon(surface,i==WALLPAPER_PAGE?NativeIcon::Fit:i==NETWORK_PAGE?NativeIcon::Network:NativeIcon::Music,r.x+13,r.y+12,18,selected?0xffddc6f6:muted);
+        else native_draw_icon(surface,i==WALLPAPER_PAGE?NativeIcon::Fit:i==NETWORK_PAGE?NativeIcon::Network:i==ABOUT_PAGE?NativeIcon::Properties:NativeIcon::Music,r.x+13,r.y+12,18,selected?0xffddc6f6:muted);
         surface.text(r.x+42,r.y+13,page_names[i],selected?ink:muted,r.x+r.w-8,14);
     }
     surface.text(22,surface.h-44,"WyzarOS",muted,l.side-12,12);
     surface.text(l.left,24,page_names[page],ink,surface.w-28,28);
-    const char* descriptions[]={"Choose the backdrop for your desktop.","Manage your system's audio output.","Choose how Start appears on the taskbar.","Manage Ethernet, Wi-Fi, and connection checks."};
+    const char* descriptions[]={"Choose the backdrop for your desktop.","Manage your system's audio output.","Choose a Start button and a taskbar style.","Manage Ethernet, Wi-Fi, and connection checks.","Get to know your OS and hardware."};
     surface.text(l.left,65,descriptions[page],muted,surface.w-28,14);
     if(page==WALLPAPER_PAGE){
         settings_card(l.preview);
@@ -188,6 +230,8 @@ void draw(){
         settings_draw_start(l);
     }else if(page==NETWORK_PAGE){
         settings_draw_network();
+    }else if(page==ABOUT_PAGE){
+        settings_draw_about(l);
     }else{
         settings_card(l.volume);
         native_draw_icon(surface,NativeIcon::Music,l.volume.x+22,l.volume.y+22,24,0xffc9b0e5);
@@ -223,10 +267,14 @@ bool event(const NativeEvent& e){
         if((e.mods&1)&&e.key=='2')settings_page(SOUND_PAGE);
         if((e.mods&1)&&e.key=='3')settings_page(START_PAGE);
         if((e.mods&1)&&e.key=='4')settings_page(NETWORK_PAGE);
+        if((e.mods&1)&&e.key=='5')settings_page(ABOUT_PAGE);
+        if(page==ABOUT_PAGE&&about_key(e))return true;
         if(page==NETWORK_PAGE&&settings_network_key(e))return true;
-        if(page==START_PAGE&&!e.mods&&start_style>=0&&(e.key==0x1044||e.key==0x1043)){
+        if(page==START_PAGE&&e.key=='\t'){taskbar_focus=!taskbar_focus;dirty=true;}
+        if(page==START_PAGE&&!e.mods&&(e.key==0x1044||e.key==0x1043)){
             int step=e.key==0x1044?-1:1;
-            select_start_style((start_style+step+START_STYLE_COUNT)%START_STYLE_COUNT);
+            if(taskbar_focus&&taskbar_style>=0)select_taskbar_style((taskbar_style+step+TASKBAR_STYLE_COUNT)%TASKBAR_STYLE_COUNT);
+            else if(!taskbar_focus&&start_style>=0)select_start_style((start_style+step+START_STYLE_COUNT)%START_STYLE_COUNT);
         }
         if(e.key==27&&job!=IDLE&&job!=COMMITTING){cancel();note("Cancelled. Current wallpaper was kept.");}
     }
@@ -237,10 +285,13 @@ bool event(const NativeEvent& e){
     }
     if(e.type==1&&e.key==1){
         int hit=settings_hit(e.x,e.y);
-        if(page==NETWORK_PAGE&&hit!=0&&hit!=1&&hit!=14&&hit!=18){settings_network_click(e.x,e.y,e.mods);return true;}
+        if(page==NETWORK_PAGE&&hit!=0&&hit!=1&&hit!=14&&hit!=18&&hit!=59){settings_network_click(e.x,e.y,e.mods);return true;}
         if(hit==0)settings_page(WALLPAPER_PAGE);else if(hit==1)settings_page(SOUND_PAGE);
         else if(hit==14)settings_page(START_PAGE);
         else if(hit==18)settings_page(NETWORK_PAGE);
+        else if(hit==59)settings_page(ABOUT_PAGE);
+        else if(page==ABOUT_PAGE){if(hit>=60&&hit<63)about_action(hit-60);}
+        else if(page==START_PAGE&&hit>=70&&hit<70+TASKBAR_STYLE_COUNT)select_taskbar_style(hit-70);
         else if(hit>=15&&hit<15+START_STYLE_COUNT)select_start_style(hit-15);
         else if(hit==2){if(!picker.show(false,candidate.path[0]?candidate.path:"/home/"))note("Could not open the image browser.");}
         else if(hit==3)apply();

@@ -230,7 +230,7 @@ constexpr unsigned system_icon_count = 6, file_dialog_icon = 5;
 // `apps` is the Start menu. `extra` holds portable packages that are running
 // from somewhere else (USB stick, Downloads): they are not in the menu but
 // their windows still get the package's own name and icons.
-struct Catalog { unsigned count, capacity; Entry* apps; unsigned extra_count; Entry extra[max_extra];
+struct Catalog { unsigned count, capacity; Entry* apps; unsigned* menu_order; unsigned extra_count; Entry extra[max_extra];
                  Icons system[system_icon_count]; char theme[64]; };
 constexpr unsigned menu_query_size = 64;
 
@@ -250,8 +250,75 @@ static bool search_contains(const char* text,const char* query) {
 static bool menu_matches(const App& app,const char* query) {
     return !*query || search_contains(app.name,query) || search_contains(app.id,query);
 }
+// Stable default favorites plus real user-pinned registrations. User pins
+// always precede defaults, and a missing pinned portable app remains visible.
+static bool user_pinned(const App& app){return equal(app.kind,"pinned");}
+static constexpr const char* start_defaults[]={"explorer","settings","browser","notepad","quill","ledger",
+    "task_manager","music_player","image_viewer","video_player","file_search","init"};
+static bool default_matches(const App& app,const char* id){
+    return !user_pinned(app)&&app.available&&(equal(app.id,id)||equal(app.pkgid,id))&&
+        ((app.exec[0]=='/'&&app.exec[1]=='b'&&app.exec[2]=='i'&&app.exec[3]=='n'&&app.exec[4]=='/')||
+         equal(app.exec,"/bin/init.elf"));
+}
+static int start_default_index(const Catalog* c,const char* id){
+    for(unsigned i=0;i<c->count;++i)if(default_matches(c->apps[i].app,id))return (int)i;
+    return -1;
+}
+static int start_home_count(const Catalog* c){
+    int n=0;for(unsigned i=0;i<c->count;++i)if(user_pinned(c->apps[i].app))++n;
+    for(auto* name:start_defaults)if(start_default_index(c,name)>=0)++n;
+    return n;
+}
+static int start_home_index(const Catalog* c,int ordinal){
+    if(ordinal<0)return -1;
+    for(unsigned k=0;k<c->count;++k){
+        unsigned i=c->menu_order?c->menu_order[k]:k;
+        if(user_pinned(c->apps[i].app)&&ordinal--==0)return i;
+    }
+    for(auto* name:start_defaults){int i=start_default_index(c,name);if(i>=0&&ordinal--==0)return i;}
+    return -1;
+}
+static int start_list_index(const Catalog* c,int ordinal,const char* query,bool sorted=true){
+    if(ordinal<0)return -1;
+    for(unsigned k=0;k<c->count;++k){
+        unsigned i=sorted&&c->menu_order?c->menu_order[k]:k;
+        if(menu_matches(c->apps[i].app,query)&&ordinal--==0)return i;
+    }
+    return -1;
+}
+static bool app_name_less(const App& a,const App& b){
+    const char* x=a.name;const char* y=b.name;
+    for(;*x&&*y;++x,++y){char u=search_lower(*x),v=search_lower(*y);if(u!=v)return u<v;}
+    if(*x||*y)return !*x;
+    x=a.id;y=b.id;for(;*x&&*y;++x,++y){char u=search_lower(*x),v=search_lower(*y);if(u!=v)return u<v;}
+    return *x<*y;
+}
+static bool build_menu_order(Catalog* c){
+    if(!c->count)return true;
+    c->menu_order=(unsigned*)image_allocate((uint64_t)c->count*sizeof(unsigned));
+    if(!c->menu_order)return false;
+    auto* a=c->menu_order;
+    for(unsigned i=0;i<c->count;++i)a[i]=i;
+    // In-place heap sort, with catalog identities left in discovery order.
+    auto less=[&](unsigned i,unsigned j){return app_name_less(c->apps[a[i]].app,c->apps[a[j]].app);};
+    auto swap=[&](unsigned i,unsigned j){unsigned t=a[i];a[i]=a[j];a[j]=t;};
+    auto sift=[&](unsigned root,unsigned end){
+        while(root*2+1<end){
+            unsigned child=root*2+1;
+            if(child+1<end&&less(child,child+1))++child;
+            if(!less(root,child))break;
+            swap(root,child);root=child;
+        }
+    };
+    for(unsigned i=c->count/2;i>0;--i)sift(i-1,c->count);
+    for(unsigned end=c->count;end>1;){swap(0,--end);sift(0,end);}
+    return true;
+}
 struct Demand {
     unsigned menu_rows, window_count;
+    bool menu_home,menu_sorted;
+    unsigned recent_count;
+    char recent_exec[2][256];
     char executables[32][256];
     bool system[system_icon_count];
     unsigned menu_first, menu_ahead;
@@ -266,7 +333,7 @@ static void release_icons(Icons& icons) { image_free(&icons.menu); image_free(&i
 static void release(Catalog* catalog) {
     if (!catalog) return;
     for (unsigned i=0;i<catalog->count;++i) release_icons(catalog->apps[i].icons);
-    image_deallocate(catalog->apps);
+    image_deallocate(catalog->apps);image_deallocate(catalog->menu_order);
     for (auto& entry:catalog->extra) release_icons(entry.icons);
     for (auto& icons:catalog->system) release_icons(icons);
     image_deallocate(catalog);
@@ -404,10 +471,27 @@ static Catalog* build(Store& store, uint32_t menu, uint32_t title, uint32_t task
             }
         }
     }
+    if(!build_menu_order(catalog)){release(catalog);return nullptr;}
+    // Only visible + next page icons and current recent entries are decoded
+    // on the worker. Catalog identity and cached icon ownership are unchanged.
+    int visible_indices[64];unsigned visible_count=0;
+    if(demand.menu_home||demand.menu_sorted){
+        unsigned span=demand.menu_rows+demand.menu_ahead;
+        if(span>64)span=64;
+        for(unsigned j=0;j<span;++j){
+            int index=demand.menu_home?start_home_index(catalog,demand.menu_first+j):
+                start_list_index(catalog,demand.menu_first+j,demand.menu_query,true);
+            if(index<0)break;visible_indices[visible_count++]=index;
+        }
+    }
     unsigned result=0;
     for (unsigned i=0;i<catalog->count;++i) {
         bool visible=false;
-        if (demand.menu_rows && menu_matches(catalog->apps[i].app,demand.menu_query)) {
+        if(demand.menu_home||demand.menu_sorted){
+            for(unsigned j=0;j<visible_count;++j)if(visible_indices[j]==(int)i){visible=true;break;}
+            for(unsigned j=0;j<demand.recent_count&&j<2;++j)
+                if(equal(catalog->apps[i].app.exec,demand.recent_exec[j]))visible=true;
+        }else if (demand.menu_rows && menu_matches(catalog->apps[i].app,demand.menu_query)) {
             visible=result>=demand.menu_first && result-demand.menu_first<demand.menu_rows+demand.menu_ahead;
             ++result;
         }

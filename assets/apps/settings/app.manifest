@@ -1,7 +1,7 @@
 id=settings
 name=Settings
 version=1.0.0
-abi=41
+abi=45
 type=gui
 icon=settings
-description=Personalize the desktop, adjust sound, and manage Ethernet and Wi-Fi connections.
+description=Personalize the desktop, manage sound and networks, and view OS and device information.

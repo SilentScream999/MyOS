@@ -23,6 +23,9 @@ static uint64_t native_call(uint64_t n,uint64_t a,uint64_t b,uint64_t c,uint64_t
     case 3:case 222:return 0;
     case 138:if(save_failure)return -1;files[(char*)a]={(uint8_t*)b,(uint8_t*)b+c};return 0;
     case DESKTOP_SYSCALL:
+        static int bar=TASKBAR_CLASSIC;
+        if(b==TASKBAR_STYLE_GET)return bar;
+        if(b==TASKBAR_STYLE_SET){if(save_failure||d>=TASKBAR_STYLE_COUNT)return -1;bar=d;return 0;}
         if(b==START_STYLE_GET)return saved_start_style;
         if(b==START_STYLE_SET){if(save_failure||d>=START_STYLE_COUNT)return -1;saved_start_style=(StartButtonStyle)d;return 0;}
         if(b==DESKTOP_INFO){*(DesktopInfo*)c={8,4,upload_busy,0,0,{"/share/wall.raw",WALL_STRETCH}};return 0;}
@@ -70,6 +73,12 @@ int main(int argc,char** argv){
     auto icon_choice=SettingsLayout::current().start_choice(START_ICON_ONLY);
     assert(blue_choice.w>=130&&icon_choice.x+icon_choice.w<=surface.w-28);
     assert(canvas[(blue_choice.y+35)*surface.w+blue_choice.x+16]==start_button_colors(START_BLUE).edge);
+    assert(taskbar_style==TASKBAR_CLASSIC&&taskbar_style_parse("1\n",2)==TASKBAR_SOFT&&taskbar_style_parse("2",1)==TASKBAR_SOFT&&taskbar_style_parse(nullptr,0)==TASKBAR_SOFT&&taskbar_style_parse("0",1)==TASKBAR_CLASSIC);
+    auto soft=SettingsLayout::current().bar_choice(1);
+    event({1,soft.x+5,soft.y+5,1,0,0});assert(taskbar_style==TASKBAR_SOFT&&start_style==START_BLUE);
+    save_failure=true;event({5,0,0,0x1044,0,0});assert(taskbar_save_failed&&taskbar_style==TASKBAR_SOFT);
+    save_failure=false;event({5,0,0,0x1044,0,0});assert(!taskbar_save_failed&&taskbar_style==TASKBAR_CLASSIC);
+    event({5,0,0,'\t',0,0});
     event({5,0,0,0x1043,0,0});assert(start_style==START_MUTED);
     for(unsigned style:{START_MUTED,START_ICON_ONLY,START_BLUE}){
         auto choice=SettingsLayout::current().start_choice(style);

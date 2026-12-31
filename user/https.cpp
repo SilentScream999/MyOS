@@ -1,5 +1,5 @@
 #include "native_tools.h"
-#include "native_file_dialog.h"
+#include "native_save_dialog.h"
 #include "tls/download.h"
 #ifndef HTTPS_ROOTS_HEADER
 #define HTTPS_ROOTS_HEADER "build/tls/roots.h"
@@ -16,7 +16,7 @@ static int focus=0;
 static bool dirty=true,exiting=false,replace_field=true,keyboard_focus=false;
 
 static void start_download(){if(!download.active()){if(download.begin(url_field,path_field,tls_roots,sizeof(tls_roots)))focus=4;dirty=true;}}
-static void browse(){if(!download.active()&&!picker.show(true,path_field)){download.note("Could not open the file picker.");dirty=true;}}
+static void browse(){if(!download.active()&&!native_save_as(picker,path_field)){download.note("Could not open the file picker.");dirty=true;}}
 static void action_button(int x,int y,int width,const char* label,bool enabled,int index){
     // Follow the control's corners; focus cues belong to keyboard navigation.
     // Keep a one-pixel gap around the button rather than drawing detached bars.

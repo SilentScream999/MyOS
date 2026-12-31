@@ -71,15 +71,10 @@ def main():
         data=blob(p.read(catalog+apps_at,8),count*entry_size)
         paths=[data[i*entry_size+exec_at:i*entry_size+exec_at+256].split(b'\0')[0].decode() for i in range(count)]
         index=paths.index('/bin/doom.wiz')
-        # Same scaled Start-menu geometry as wm_menu_geom, at the default 768 px.
         height=768;taskbar=p.number('g_taskbar_h',4)
-        scale=lambda v,m:max(m,height*v//1080)
-        header,row,pad,footer=scale(56,44)+scale(48,38),scale(38,26),scale(14,10),scale(64,52)
-        menu_h=min(header+count*row+2*pad+footer,height*740//1080,height-taskbar-12)
-        menu_y=height-taskbar-menu_h-height*4//1080
-        assert header+pad+(index+1)*row<menu_h-footer,'Doom is outside visible menu rows'
         click(25,height-taskbar//2);assert p.number('g_menu_open',1)
-        click(120,menu_y+header+pad+index*row+row//2,pause=.05)
+        q.type('doom',pause=.15);assert p.number('g_menu_matches',4)==1
+        q.monitor('sendkey ret 60');time.sleep(.05)
         q.monitor('sendkey ctrl-shift-esc 120');time.sleep(.2)
         q.monitor('sendkey ctrl-alt-t 120')
         deadline=time.monotonic()+90

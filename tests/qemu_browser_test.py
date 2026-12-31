@@ -111,11 +111,8 @@ def start_browser(q):
         finally:q.command('cont')
     finally:state.unlink(missing_ok=True)
     shot(q,'main-start-menu')
-    header=max(44,800*56//1080)+max(38,800*48//1080)
-    row=max(26,800*38//1080);pad=max(10,800*14//1080)
-    height=min(header+max(1,count)*row+2*pad+max(52,800*64//1080),800*740//1080)
-    top=max(0,800-taskbar-height-800*4//1080)
-    click(q,80,top+header+pad+row//2)
+    top=800-taskbar-486-8
+    click(q,80,top+106+21)
     time.sleep(2)
 
 

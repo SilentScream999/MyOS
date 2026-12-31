@@ -17,4 +17,16 @@ static unsigned start_menu_chevron_coverage(bool next,int x,int y,int size) {
     return coverage;
 }
 
+static unsigned start_search_coverage(int x,int y,int size){
+    if(size<=0)return 0;
+    unsigned coverage=0;
+    for(int sy=1;sy<8;sy+=2)for(int sx=1;sx<8;sx+=2){
+        int u=((8*x+sx)*24+size/2)/size-80;
+        int v=((8*y+sy)*24+size/2)/size-80;
+        int d=u*u+v*v;
+        if((d>=51*51&&d<=66*66)||power_icon_stroke(u,v,45,45,93,93))++coverage;
+    }
+    return coverage;
+}
+
 #endif

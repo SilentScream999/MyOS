@@ -79,26 +79,26 @@ def main():
             visible = screenshot(name)
             if name == 'Start':
 
-                # Check app labels and icons away from the pointer and blinking caret.
-                def span(buf, y, x=16, width=165):
-                    i = 3 * ((y - 100) * 1280 + x)
-                    return buf[i:i + width * 3]
-                top = next((y for y in range(100, 600) if sum((a != b for a, b in zip(span(before, y), span(visible, y)))) > 300))
-                row = top + 44 + 38 + 10
-
-                def rows(buf):
-                    return [b''.join((span(buf, y) for y in range(t, t + 28))) for t in range(row, row + 8 * 28, 28)]
-                base = rows(visible)
-                for idx in (0, 1, 5, 0):
-                    move(223, row + idx * 28 + 12)
-                    time.sleep(0.34)
-                    current = rows(screenshot('hover-' + str(idx)))
-                    changed = [j for j in range(8) if current[j] != base[j]]
-                    print('Start top', top, 'hover', idx, 'changed rows', changed, flush=True)
-                    assert changed == [idx]
-                move(42, 800 - tb // 2)
-                time.sleep(0.65)
-                assert rows(screenshot('hover-restored')) == base
+                # Check the actual pinned-grid card pixels; cache repair
+                # must alter only the hovered card, away from search caret.
+                top=800-tb-486-8;left=8+18;card_w=(560-36-21)//4;gap=7
+                def cards(buf):
+                    out=[]
+                    for idx in range(12):
+                        x=left+idx%4*(card_w+gap);y=top+106+idx//4*76
+                        out.append(b''.join(buf[3*((row-100)*1280+x):3*((row-100)*1280+x+card_w)]
+                                            for row in range(y,y+70)))
+                    return out
+                base=cards(visible)
+                for idx in (0,1,5,0):
+                    x=left+idx%4*(card_w+gap)+card_w//2
+                    move(x,top+106+idx//4*76+34);time.sleep(.34)
+                    current=cards(screenshot('hover-'+str(idx)))
+                    changed=[j for j in range(12) if current[j]!=base[j]]
+                    print('Start hover',idx,'changed cards',changed,flush=True)
+                    assert changed==[idx]
+                move(42,800-tb//2);time.sleep(.65)
+                assert cards(screenshot('hover-restored'))==base
             key('esc')
             time.sleep(0.4)
             assert not scalar(field, size), name
@@ -124,11 +124,11 @@ def main():
             move(x, 800 - tb // 2)
             before = screenshot('volume-before')
             click(x, 800 - tb // 2)
-            if scalar('g_taskbar_popup') == 3:
+            if scalar('g_taskbar_popup') == 6:
                 break
         else:
             raise AssertionError('Volume')
-        check('Volume', 'g_taskbar_popup', 4, before)
+        check('Quick Settings', 'g_taskbar_popup', 4, before)
     finally:
         q.close()
 if __name__ == '__main__':

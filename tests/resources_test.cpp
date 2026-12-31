@@ -199,5 +199,27 @@ int main(int argc,char** argv) {
     assert(resources::menu_matches(catalog->apps[152].app,"PERSONAL"));
     assert(!resources::menu_matches(catalog->apps[149].app,"App 149x"));
     resources::release(catalog);
+    // Home is real user pins first, then curated system favorites, while
+    // All Apps and search use alphabetical indices without changing identities.
+    resources::Entry example[5]{};
+    const char* ids[]={"settings","pin-z","explorer","pin-a","custom"};
+    const char* names[]={"Settings","Zebra","File Explorer","Alpha","Custom"};
+    const char* paths[]={"/bin/settings.wiz","/home/z.wiz","/bin/explorer.wiz","/home/a.wiz","/home/custom.elf"};
+    for(int i=0;i<5;++i){
+        resources::copy(example[i].app.id,sizeof(example[i].app.id),ids[i]);
+        resources::copy(example[i].app.name,sizeof(example[i].app.name),names[i]);
+        resources::copy(example[i].app.exec,sizeof(example[i].app.exec),paths[i]);
+        if(i==1||i==3)resources::copy(example[i].app.kind,sizeof(example[i].app.kind),"pinned");
+    }
+    example[1].app.available=false; // unavailable real pin must remain visible
+    resources::Catalog home{};home.apps=example;home.count=5;
+    assert(resources::build_menu_order(&home));
+    assert(resources::start_home_count(&home)==4);
+    assert(resources::start_home_index(&home,0)==3&&resources::start_home_index(&home,1)==1);
+    assert(resources::start_home_index(&home,2)==2&&resources::start_home_index(&home,3)==0);
+    assert(resources::start_home_index(&home,4)==-1);
+    assert(resources::start_list_index(&home,0,"")==3&&resources::start_list_index(&home,1,"")==4);
+    assert(resources::start_list_index(&home,0,"sEtTiNgS")==0&&resources::start_list_index(&home,1,"sEtTiNgS")==-1);
+    image_deallocate(home.menu_order);
     store.clear(); assert(live==0 && checkpoints>0);
 }

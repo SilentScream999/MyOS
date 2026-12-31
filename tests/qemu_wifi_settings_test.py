@@ -49,9 +49,26 @@ def main():
         taskbar=number(k['g_taskbar_h'],4)
         for x in range(width-20,max(0,width-400),-16):
             click(x,height-taskbar//2)
-            if number(k['g_taskbar_popup'],4)==5:break
-        else:raise AssertionError('Wi-Fi tray icon did not open its popup')
+            if number(k['g_taskbar_popup'],4)==6:break
+        else:raise AssertionError('Status group did not open Quick Settings')
         tray_x=x
+        def quick_network():
+            scale=max(50,min(number(k['g_font_scale_100'],4),(width-16)*100//360,(height-taskbar-16)*100//322))
+            px=lambda n:(n*scale+50)//100
+            left=width-px(360)-8;top=height-taskbar-px(322)-8
+            click(left+px(72),top+px(80))
+            assert number(k['g_taskbar_popup'],4)==5
+        quick_network()
+        def toggle_wifi():
+            if number(k['g_taskbar_popup'],4)==5:
+                click(tray_x,height-taskbar//2)
+                if number(k['g_taskbar_popup'],4)==6:
+                    q.monitor('sendkey esc 80');time.sleep(.25)
+                assert number(k['g_taskbar_popup'],4)==0
+            else:
+                click(tray_x,height-taskbar//2)
+                assert number(k['g_taskbar_popup'],4)==6
+                quick_network()
         q.capture('wifi-tray-popup')
         anchor=number(k['g_taskbar_anchor'],4);left=min(anchor,width-326);top=height-taskbar-152
         # Present synthetic samples through the normal status refresh path.
@@ -88,7 +105,7 @@ def main():
         # parsed firmware capabilities, then let the popup queue a real job.
         def put(at,value):write(at,struct.pack('<I',value))
         cache=k['wifi::scan_cache'];session=k['wifi::session'];picker=k['wm_picker']
-        click(tray_x,height-taskbar//2)
+        toggle_wifi()
         owner=123456
         stub=k['wifi::data_transfer'] # unused until there is a data session
         put(stub+o['task_pid'],owner)
@@ -96,7 +113,7 @@ def main():
         put(k['wifi::firmware_error'],0)
         write(k['wifi::runtime_valid'],bytes([1]))
         write(k['wifi::runtime_metadata']+12*4,struct.pack('<III',36,7,2))
-        click(tray_x,height-taskbar//2)
+        toggle_wifi()
         time.sleep(.8)
         assert number(picker+o['picker_owner'],4)==owner
         epoch=number(picker+o['picker_epoch'],4)
@@ -155,11 +172,11 @@ def main():
         assert number(picker+o['picker_selected'],4)==0
         q.type('unsubmitted',pause=.2)
         assert number(picker+o['picker_length'],4)==11
-        click(tray_x,height-taskbar//2)
+        toggle_wifi()
         assert not number(k['g_taskbar_popup'],4)
         assert read(picker+o['picker_secret'],64)==bytes(64)
         assert number(picker+o['picker_count'],4)==1
-        click(tray_x,height-taskbar//2)
+        toggle_wifi()
         assert number(picker+o['picker_owner'],4)==owner
         assert number(picker+o['picker_epoch'],4)==epoch
         assert number(picker+o['picker_count'],4)==1
@@ -227,10 +244,10 @@ def main():
                 assert number(picker+o['picker_length'],4)==11
                 assert number(session+o['Session_generation'],4)==epoch
                 assert number(k['wifi::selected_wireless'],1)
-                click(tray_x,height-taskbar//2)
+                toggle_wifi()
                 assert read(picker+o['picker_secret'],64)==bytes(64)
                 assert number(picker+o['picker_count'],4)==2
-                click(tray_x,height-taskbar//2)
+                toggle_wifi()
         print('PASS: connected mesh row, retained nearby network and safe reopen',flush=True)
         if '--switch' in sys.argv:
             # No device exists in this VM. Emulate only radio shutdown and a
@@ -288,8 +305,8 @@ def main():
         write(k['wifi::busy'],bytes(1))
         put(cache+o['ScanCache_owner'],0)
         put(cache+o['ScanCache_state'],0)
-        click(tray_x,height-taskbar//2)
-        click(tray_x,height-taskbar//2)
+        toggle_wifi()
+        toggle_wifi()
         time.sleep(.6)
         write(k['wifi::sleeping'],bytes(1))
         for _ in range(50):

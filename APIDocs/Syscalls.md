@@ -43,6 +43,7 @@ for `rcx`/`r11` and memory effects. User-pointer validation remains incomplete.
 | 242 | `SECURE_RANDOM` | ABI 31. `(buffer, size, action)`. GET=0 returns 1–256 hardware random bytes; INFO=1 reads a versioned 48-byte source/health snapshot. Missing sources, bounded retry exhaustion and health failures return errors without modifying byte output. See [UTC and randomness](../docs/SECURE_PLATFORM.md). |
 | 243 | `PRIVATE_VM` | ABI 42. `(address, bytes, operation)`. Zero address allocates private anonymous pages. At an existing aligned address use 0 for no user access, 1 for read, 3 for read/write, 4 to release, or 8 to query first-page permissions after checking the interval. Returns a new address, zero for changes, permissions for a query, or negative errno. See [browser runtime](../docs/BROWSER.md#runtime-and-mappings). |
 | 244 | `IPC` | ABI 43. Packed operation and peer, user pointer, byte count. Creates a child with two message queues, sends, receives or closes the local endpoint. ABI 44 adds surface transfer. |
+| 245 | System About | ABI 45. Arguments: writable SystemAbout pointer, exact buffer size. Returns 0 for a versioned, read-only hardware/kernel snapshot. No machine identifiers or credentials. |
 | 222 | `WIN_PUBLISH` | Owner-only immutable surface snapshot; optional source-space damage band with first row in the upper 32 bits and height in the lower 32 bits. Zero requests a full image. With a nonzero first row, callers must leave all rows outside the band unchanged since the previous successful publication. Returns 0 on publication or -1 on invalid arguments/deferred publication. See the window API |
 | 223 | `WIN_ALPHA` | ABI 11. Owned window ID and mode: 0=opaque (default), 1=premultiplied source-over. Returns 0 or -1; changing modes damages the full window. See the window API |
 | 224 | `AUDIO` | `(action, arg, bytes)`. Actions 0–5 retain HDA diagnostics/firmware mute controls; actions 6–17 add master/stream volume and per-PID mixed PCM streams, described below. Errors: -1 failed/unavailable hardware or DMA failure; -2 busy/stream slots full/wrong stream owner; -3 unsupported route; -4 invalid arguments/user buffer; -5 no alternate DAC; -6 unavailable firmware backend. Operations may sleep and check interruption. See [audio](../docs/AUDIO.md) |
@@ -409,3 +410,12 @@ Start-menu requests interrupt shell stdin with `-2`; the shell then consumes the
 path through syscall 20 and uses the same foreground launch/wait path as `run`.
 Ctrl+C cancellation and descriptor/window cleanup are described in
 [applications](../docs/APP_LOADING.md).
+
+## Taskbar appearance
+
+Desktop call 237 accepts TASKBAR_STYLE_GET (15) and TASKBAR_STYLE_SET (16)
+with a caller-owned window. Pass zero for the data and length arguments.
+GET takes offset zero and returns Classic (0) or Soft (1). SET takes the
+style in the offset argument, saves /etc/taskbar.cfg and returns zero on
+success. Both operations return -1 on failure. Start button preferences
+remain independent.

@@ -8,6 +8,8 @@ The long-term target is a Windows-like, GPU-composited desktop.
 The [Start menu](docs/START_MENU.md) supports a growing app catalog, scrolling
 and page navigation. Its Power flyout groups Sleep, Shut down and Restart.
 
+Settings [AboutOS](docs/ABOUT_OS.md) shows runtime processor, memory, graphics, boot and storage information.
+
 Start includes **Wyzar Quill** for Word (.docx) and Markdown documents
 and **Wyzar Ledger** for Excel (.xlsx) and CSV spreadsheets. See [writing and spreadsheets](docs/OFFICE.md) for
 shortcuts, formulas and file limits.
@@ -318,3 +320,8 @@ into `build/`. Guest paths such as `/bin/init.elf` stay the same.
 
 Executables, object/dependency files, `initrd_root/`, `iso_root/`, and generated
 boot images are ignored by Git. A fresh checkout needs a build before booting.
+
+## Desktop usability and quick kernel iteration
+
+- [Desktop shortcuts, virtual desktops and Quick Settings](docs/DESKTOP_USABILITY.md)
+- [Incremental pinned boot-set updates without Rufus](docs/BOOT_UPDATE.md)

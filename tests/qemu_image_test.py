@@ -145,8 +145,9 @@ int main(){ printf("%zu %zu %zu %zu %zu %zu %zu %zu %zu %zu %zu",sizeof(resource
                 assert heap_bytes>0 and archive_bytes>0 and fallback_bytes>0,(heap_bytes,archive_bytes,fallback_bytes)
                 assert memory(address('ramfs_root_node'),8)==bytes(8)
                 print(f'{label}: reclaimed {heap_bytes} heap, {archive_bytes} archive and {fallback_bytes} fallback module bytes.',flush=True)
-                # First actual demand for app PNGs: opening Start.
+                # First actual demand for this fixture PNG: search in Start.
                 start()
+                q.type('gallery',pause=.3)
                 for _ in range(100):
                     time.sleep(.05); data=catalog(); gallery=gallery_index(data)
                     if pointer(data,gallery): break

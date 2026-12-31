@@ -1,6 +1,5 @@
 #include "native_desktop.h"
-#include "native_file_dialog.h"
-#include "native_dialog.h"
+#include "native_save_dialog.h"
 #include "png_stream.h"
 #include "native_memory.h"
 
@@ -15,7 +14,15 @@ char target[256]="/home/screenshot.png",staged[256];
 uint8_t output[65536];unsigned output_used=0;
 PngStream encoder;
 NativeBuffer<uint32_t,DESKTOP_MAX_PIXELS> preview_pixels;int preview_row;bool preview_pending=false;
-struct Region {int x,y,w,h;};Region selection{};int drag_x,drag_y;
+struct Region {int x,y,w,h;};Region selection{},saved_crop{};
+enum class Next {None,Close,Capture,Snip};
+Next pending=Next::None;
+bool saved=false,confirm_loss=false;
+bool unsaved(){
+    return has_picture&&(!saved||selection.x!=saved_crop.x||selection.y!=saved_crop.y||
+                         selection.w!=saved_crop.w||selection.h!=saved_crop.h);
+}
+int drag_x,drag_y;
 void note(const char* text){native_copy(message,sizeof(message),text);dirty=true;}
 #include "screenshot_overlay.h"
 Region preview(){
@@ -47,6 +54,7 @@ void cleanup_save(){
     if(staged[0])sys_unlink(staged);staged[0]=0;
 }
 void cancel(){
+    pending=Next::None;confirm_loss=false;
     native_desktop(0,SNIP_TAKE_REQUEST);
     if(job==PREPARING||job==CAPTURING||job==READING)native_desktop(window,CAPTURE_RELEASE);
     if(job==SAVING)cleanup_save();if(snip_mode)finish_snip(false);
@@ -70,9 +78,22 @@ void begin_capture(bool snip=false){
     // is prepared in bounded steps while the existing capture service runs.
     if(native_desktop(window,CAPTURE_BEGIN,nullptr,snip?1:0)!=0){native_desktop(window,SNIP_SHOW_WINDOW);note("Capture is busy or there is not enough memory. Try again.");return;}
     snip_mode=snip;
-    has_picture=false;preview_pending=false;job=PREPARING;note("Preparing capture...");
+    saved=false;has_picture=false;preview_pending=false;job=PREPARING;note("Preparing capture...");
 }
-void begin_save(){
+void resume_action(){
+    auto action=pending;pending=Next::None;confirm_loss=false;dirty=true;
+    if(action==Next::Close)exiting=true;
+    else if(action!=Next::None)begin_capture(action==Next::Snip);
+}
+void request_action(Next action){
+    if(job==SAVING){if(action==Next::Close)pending=action;return;}
+    if(job!=IDLE&&action!=Next::Close)return;
+    pending=action;dragging=false;
+    if(!unsaved()||snip_mode){resume_action();return;}
+    if(action==Next::Snip)native_desktop(window,SNIP_SHOW_WINDOW);
+    confirm_loss=true;dirty=true;
+}
+void start_png(){
     confirm_replace=false;if(job!=IDLE||!has_picture)return;
     // A per-process staging name in the destination directory enables atomic
     // publication without damaging an existing screenshot on cancel/failure.
@@ -87,7 +108,15 @@ void begin_save(){
     if(!encoder.begin(pixels,desktop.width,desktop.height,r.x,r.y,r.w,r.h,sink,nullptr)){cleanup_save();note("Cannot start PNG encoding.");return;}
     job=SAVING;note("Saving PNG... You can cancel while this runs.");
 }
-void save_picker(){if(job==IDLE&&has_picture&&!picker.show(true,target))note("Could not open the save dialog.");}
+void begin_save(){
+    start_png();
+    if(job!=SAVING)pending=Next::None;
+}
+void save_picker(){
+    if(job==IDLE&&has_picture&&!native_save_as(picker,target)){
+        pending=Next::None;note("Could not open the save dialog.");
+    }
+}
 void work(){
     if(job==PREPARING){
         uint64_t count=(uint64_t)desktop.width*desktop.height;
@@ -110,11 +139,14 @@ void work(){
         if(read_offset==total){native_desktop(window,CAPTURE_RELEASE,nullptr,snip_mode?1:0);job=IDLE;has_picture=true;preview_pending=!snip_mode;preview_row=0;selection={};note("Captured. Drag on the preview for a region, or save the full desktop.");}
     }else if(job==SAVING){
         int rc=encoder.step();
-        if(rc<0){cleanup_save();job=IDLE;note("PNG write failed. The destination file was kept.");}
+        if(rc<0){pending=Next::None;cleanup_save();job=IDLE;note("PNG write failed. The destination file was kept.");}
         else if(!rc){
             bool ok=flush()&&(int64_t)native_call(74,save_fd)==0;sys_close(save_fd);save_fd=-1;
             if(ok)ok=sys_publish(staged,target)==0;
-            cleanup_save();job=IDLE;note(ok?"Screenshot saved.":"Could not publish the PNG. The destination file was kept.");
+            cleanup_save();job=IDLE;
+            if(ok){saved=true;saved_crop=selection;resume_action();}
+            else pending=Next::None;
+            if(job==IDLE)note(ok?"Screenshot saved.":"Could not publish the PNG. The destination file was kept.");
         }
     }
     if(job!=IDLE&&frames%30==0)dirty=true;
@@ -142,8 +174,8 @@ void draw(){
     if(has_picture){char w[24],h[24];Region crop=selection.w&&selection.h?selection:Region{0,0,(int)desktop.width,(int)desktop.height};native_number(crop.w,w);native_number(crop.h,h);
         surface.text(20,surface.h-23,w,0xffa49bb6,0,12);surface.text(76,surface.h-23,"x",0xffa49bb6,0,12);surface.text(96,surface.h-23,h,0xffa49bb6,0,12);
         surface.text(172,surface.h-23,"Cursor omitted | Ctrl+N capture | Ctrl+S save",0xffa49bb6,surface.w-20,12);}
-    if(confirm_replace){auto d=NativeDialogLayout::fit(surface.w,surface.h,2);d.draw(surface,"Replace screenshot?");surface.text(d.content_x(),d.content_y(),"A file already exists at this destination.",NativeDialogStyle::ink,d.x+d.w-20,12);
-        native_dialog_button(surface,d.button(),"Replace");native_dialog_button(surface,d.button(90,100),"Cancel");}
+    if(confirm_loss)NativeSavePrompt(surface).draw(surface,"Screenshot");
+    else if(confirm_replace)NativeSavePrompt(surface,{},true).draw(surface,target);
     dirty=(int64_t)native_call(222,window)<0;
 }
 void select_point(int mx,int my,bool start){
@@ -154,24 +186,28 @@ void select_point(int mx,int my,bool start){
     dirty=true;
 }
 void event(const NativeEvent& e){
-    if(e.type==7){exiting=true;return;}
+    if(e.type==7){if(!picker.window&&!confirm_replace&&!confirm_loss)request_action(Next::Close);return;}
     if(e.type==8){if(native_accept_resize(window,surface)){dirty=true;if(has_picture){preview_pending=true;preview_row=0;}}return;}
     if(snip_mode){if(e.type==5&&e.key==27)cancel();return;}
     if(picker.window)return;
-    if(confirm_replace){
-        if(e.type==5&&e.key==27){confirm_replace=false;dirty=true;}
-        if(e.type==1&&e.key==1){auto d=NativeDialogLayout::fit(surface.w,surface.h,2);
-            if(d.button().contains(e.x,e.y))begin_save();else if(d.button(90,100).contains(e.x,e.y)){confirm_replace=false;dirty=true;}}
+    if(confirm_replace||confirm_loss){
+        NativeSavePrompt prompt(surface,{},confirm_replace);
+        auto choice=e.type==5?prompt.key(e.key):e.type==1&&e.key==1?prompt.click(e.x,e.y):NativeSavePrompt::Wait;
+        if(choice==NativeSavePrompt::Save){
+            if(confirm_replace)begin_save();
+            else {confirm_loss=false;dirty=true;save_picker();}
+        }else if(choice==NativeSavePrompt::Discard)resume_action();
+        else if(choice==NativeSavePrompt::Cancel){pending=Next::None;confirm_loss=confirm_replace=false;dirty=true;}
         return;
     }
     if(e.type==5){
         if(e.key==27){if(job!=IDLE)cancel();else{selection={};dragging=false;dirty=true;}}
-        else if((e.mods&1)&&(e.key=='n'||e.key=='N'))begin_capture();
+        else if((e.mods&1)&&(e.key=='n'||e.key=='N'))request_action(Next::Capture);
         else if((e.mods&1)&&(e.key=='s'||e.key=='S'))save_picker();return;
     }
     if(e.type==1&&e.key==1){
         for(int i=0;i<4;++i)if(control(i).hit(e.x,e.y)){
-            if(i==0)begin_capture();else if(i==1)save_picker();else if(i==2&&job==IDLE){selection={};dirty=true;}else if(i==3&&job!=IDLE)cancel();return;}
+            if(i==0)request_action(Next::Capture);else if(i==1)save_picker();else if(i==2&&job==IDLE){selection={};dirty=true;}else if(i==3&&job!=IDLE)cancel();return;}
         auto r=preview();if(has_picture&&job==IDLE&&e.x>=r.x&&e.x<r.x+r.w&&e.y>=r.y&&e.y<r.y+r.h)select_point(e.x,e.y,true);
     }else if(e.type==3&&dragging)select_point(e.x,e.y,false);
     else if(e.type==2&&dragging){select_point(e.x,e.y,false);dragging=false;}
@@ -194,10 +230,10 @@ extern "C" void _start(){
                 if(!png){if(n+4>=sizeof(target)){picker.tell("The PNG filename is too long.");continue;}memcpy(picker.result+n,".png",5);}
                 native_copy(target,256,picker.result);picker.hide();file_info info{};
                 if(sys_stat(target,&info)==0){confirm_replace=true;dirty=true;}else begin_save();}
-            else if(r==NativeFileDialog::CANCEL)picker.hide();}
+            else if(r==NativeFileDialog::CANCEL){picker.hide();pending=Next::None;dirty=true;}}
         if(exiting)break;
         if(snip_mode)native_desktop(0,SNIP_TAKE_REQUEST);
-        else if(job==IDLE&&!picker.window&&!confirm_replace&&native_desktop(0,SNIP_TAKE_REQUEST)==1)begin_capture(true);
+        else if(job==IDLE&&!picker.window&&!confirm_replace&&!confirm_loss&&native_desktop(0,SNIP_TAKE_REQUEST)==1)request_action(Next::Snip);
         work();overlay_work();if(!snip_mode){preview_work();if(dirty)draw();}if(picker.window){picker.tick(frames);if(picker.dirty)picker.render();}
         ++frames;native_call(35,job==IDLE&&!preview_pending&&(!snip_mode||overlay_visible&&!snip_outline_pending())?16:2);
     }

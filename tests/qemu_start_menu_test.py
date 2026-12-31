@@ -126,26 +126,28 @@ def main():
                         text_columns.append(x)
             shift=max(5,height*10//1080)
             assert text_columns and abs(min(text_columns)+max(text_columns)+1-(6+button_right+2*shift))<=6
-            header, row, pad, footer = max(44,height*56//1080), max(26,height*38//1080), max(10,height*14//1080), max(52,height*64//1080)
-            search = max(38,height*48//1080)
-            panel_height = min(height*740//1080, height-bar-12)
-            top = height-bar-panel_height-height*4//1080
-            rows = (panel_height-header-search-footer-2*pad)//row
-            panel_width = max(290, height*380//1080)
+            scale=max(48,min(100,(width-16)*100//560,(height-bar-16)*100//486))
+            px=lambda n:(n*scale+50)//100
+            panel_width,panel_height=px(560),px(486)
+            top=height-bar-panel_height-8;left=8;row=px(44)
+            rows=(panel_height-px(106)-px(59)-px(12))//row
             assert scalar('g_menu_first') == 0
-            power_right=6+panel_width-pad
-            power_y=top+panel_height-footer//2
+            power_right=left+panel_width-px(18)
+            power_y=top+panel_height-px(30)
             q.capture(f'start-footer-{height}')
             click(power_right-40,power_y)
             assert scalar('g_menu_power_open',1) and not scalar('g_sleep_available',1)
             power_row=max(32,height*40//1080)
-            flyout_top=top+panel_height-footer+pad-5-3*power_row-12
+            flyout_top=top+panel_height-px(59)+px(10)-5-3*power_row-12
             q.capture(f'start-power-{height}')
             click(power_right-55,flyout_top+6+power_row//2)  # Unavailable Sleep row
             assert scalar('g_menu_power_open',1) and scalar('g_menu_open',1)
             key('esc'); assert not scalar('g_menu_power_open',1) and scalar('g_menu_open',1)
             key('esc')  # Return keyboard focus to search.
-            key('tab'); key('tab'); key('ret')
+            for _ in range(6):
+                if scalar('g_menu_footer_focus',signed=True)==-7:break
+                key('tab')
+            assert scalar('g_menu_footer_focus',signed=True)==-7;key('ret')
             assert scalar('g_menu_power_open',1) and scalar('g_menu_power_selected')==1
             key('down'); assert scalar('g_menu_power_selected')==2
             key('down'); assert scalar('g_menu_power_selected')==1  # Skip Sleep
@@ -153,8 +155,8 @@ def main():
             assert scalar('g_menu_open',1)
             # Verify actual display pixels while the empty field idles.
             screenshot=OUT/f'start-menu-caret-{height}.ppm'
-            caret_x=6+pad+8
-            caret_y=top+header+5+(search-7)//2
+            caret_x=left+px(18)+px(40)
+            caret_y=top+px(16)+px(42)//2
             start=(caret_y*width+caret_x)*3
             def caret_pixels():
                 q.command('screendump', {'filename': str(screenshot)})
@@ -171,9 +173,11 @@ def main():
                 raise AssertionError(f'Caret did not render phase {color}')
 
             wait_for_caret((0xb9,0xc5,0xee))
-            wait_for_caret((0x17,0x1c,0x30))
+            wait_for_caret((0x22,0x2b,0x3d))
             wait_for_caret((0xb9,0xc5,0xee))
-            click(6+panel_width-pad-16, top+header//2)
+            click(left+panel_width-px(72),top+px(85))
+            assert scalar('g_menu_all_apps',1)
+            click(left+panel_width-px(148),top+px(85))
             assert scalar('g_menu_first') == rows
             q.monitor('mouse_move 0 0 1'); time.sleep(.4)
             assert scalar('g_menu_first') != rows
@@ -182,10 +186,12 @@ def main():
             key('pgup'); assert scalar('g_menu_first') == 0
             # First catalog page contains 40 fixture registrations. The second
             # page must launch the actual corresponding app, beyond index 16.
+            q.type('menu test',pause=.2)
+            assert scalar('g_menu_matches')==40
             key('pgdn'); key('pgdn')
             assert scalar('g_menu_first') == rows*2
             before = scalar('g_window_count')
-            click(80, top+header+search+pad+row//2)
+            click(left+px(80),top+px(106)+row//2)
             for _ in range(30):
                 if scalar('g_window_count') >= before+1:
                     break
@@ -195,6 +201,7 @@ def main():
             assert scalar('g_window_count') >= before+1, log[-6000:]
             assert not scalar('g_menu_open', 1)
             click(45, height-bar//2); assert scalar('g_menu_first') == 0
+            click(left+panel_width-px(72),top+px(85))
             key('end'); assert scalar('g_menu_first') >= 40-rows
             q.capture(f'start-menu-end-{height}')
             q.type('menu test', pause=.2)
@@ -247,7 +254,10 @@ def main():
                 assert pixel(start_pixels('blue-restored'),14,button_top)==bytes((0x1a,0x3a,0x90))
                 before=scalar('g_window_count')
                 click(45,height-bar//2)
-                key('tab'); key('ret')
+                for _ in range(6):
+                    if scalar('g_menu_footer_focus',signed=True)==-9:break
+                    key('tab')
+                assert scalar('g_menu_footer_focus',signed=True)==-9;key('ret')
                 assert not scalar('g_menu_open',1) and scalar('g_window_count')==before
                 assert scalar('g_focused_win_id')==settings_window
                 print('Settings > Start switched all three styles live, including the compact hit area',flush=True)

@@ -14,7 +14,8 @@ The filename and unsaved indicator share the menu row. The status bar shows
 messages and the caret's logical line/column. The document starts directly below
 the menus. Line numbers are off initially; View > Line Numbers enables them.
 
-Open and Save As open a separate Explorer-style file browser. Use the Home,
+Open, first save and Save As use the shared Explorer-style file browser.
+Ctrl+S saves an existing writable document directly. Use the Home,
 Applications, System and Devices sidebar, double-click folders or select one
 and press Enter, and select files from the list. Up and Alt+Up navigate to the
 parent folder; Ctrl+L edits the folder address. Paste a full file path there and
@@ -23,7 +24,7 @@ Click File name to type a new save name, including spaces. All files and Text
 files filters control the listing, and Tab moves between filename, list and
 address fields. Lists are bounded to 512 visible entries and report truncation.
 Cancel or closing the browser leaves the document intact.
-Save As asks before replacing an existing file. New, Open and closing the
+The file browser asks before replacing an existing file. New, Open and closing the
 window ask to Save, Discard or Cancel if there are unsaved edits. A failed
 read retains the current document; a failed save retains edits in memory.
 Saves use VFS replacement. ext4 uses atomic replacement. External FAT32/exFAT

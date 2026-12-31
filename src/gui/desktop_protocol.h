@@ -7,7 +7,13 @@ constexpr uint64_t DESKTOP_MAX_PIXELS=8ull*1024*1024,DESKTOP_CHUNK=65536;
 enum DesktopOperation { DESKTOP_INFO, WALLPAPER_BEGIN, WALLPAPER_WRITE, WALLPAPER_COMMIT,
     WALLPAPER_CANCEL, CAPTURE_BEGIN, CAPTURE_READ, CAPTURE_RELEASE,
     SNIP_TAKE_REQUEST, SNIP_CREATE_TOOL, SNIP_CREATE_OVERLAY, SNIP_SHOW_WINDOW, SNIP_SET_SELECTION,
-    START_STYLE_GET, START_STYLE_SET };
+    START_STYLE_GET, START_STYLE_SET, TASKBAR_STYLE_GET, TASKBAR_STYLE_SET };
+enum TaskbarStyle : uint8_t { TASKBAR_CLASSIC, TASKBAR_SOFT, TASKBAR_STYLE_COUNT };
+constexpr char taskbar_style_path[]="/etc/taskbar.cfg";
+static TaskbarStyle taskbar_style_parse(const char* bytes,unsigned size){
+    if(!bytes||(size!=1&&(size!=2||bytes[1]!='\n')))return TASKBAR_SOFT;
+    return bytes[0]=='0'?TASKBAR_CLASSIC:TASKBAR_SOFT;
+}
 enum StartButtonStyle : uint8_t { START_BLUE, START_MUTED, START_ICON_ONLY, START_STYLE_COUNT };
 constexpr char start_style_path[]="/etc/start.cfg";
 static StartButtonStyle start_style_parse(const char* bytes,unsigned size) {

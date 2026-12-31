@@ -161,6 +161,8 @@ def install_ext4_file(volume, root, create=False, sectors=EXT4_SECTORS, gb203=No
             if (root / source).exists():
                 put(target, (root / source).read_bytes(), default)
         # Ship the dependency license alongside installed OS files.
+        put('share/about-notices.txt', (ROOT / 'assets/about-notices.txt').read_bytes())
+        put('share/fonts/DejaVu.txt', (ROOT / 'assets/fonts/webcore/DejaVu-LICENSE').read_bytes())
         put('share/lwext4-license.txt', (ROOT / 'third_party/lwext4/LICENSE').read_bytes())
         put('share/stb-image-license.txt', (ROOT / 'third_party/stb/LICENSE').read_bytes())
         put('share/miniz-license.txt', (ROOT / 'third_party/miniz/LICENSE').read_bytes())

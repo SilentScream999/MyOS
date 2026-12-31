@@ -31,6 +31,7 @@ def main():
         ('png-stream',['tests/png_stream_test.cpp'],[str(OUT)]),
         ('settings-wallpaper',['tests/settings_wallpaper_test.cpp','src/gui/image.cpp'],[str(IMAGES/'blue.png'),str(OUT/'settings-wallpaper.ppm')]),
         ('settings-network',['tests/settings_network_test.cpp','src/gui/image.cpp'],[str(OUT/'settings-network.ppm')]),
+        ('settings-about',['tests/settings_about_test.cpp','src/gui/image.cpp'],[str(OUT/'settings-about.ppm')]),
         ('screenshot',['tests/screenshot_test.cpp'],[str(OUT/'screenshot-host.ppm')])]:
         binary=OUT/(name+'-test');subprocess.run(flags+sources+['-o',str(binary)],cwd=ROOT,check=True);subprocess.run([str(binary)]+args,cwd=ROOT,check=True)
     check_png(OUT/'desktop.png',0,0,1920,1080);check_png(OUT/'region.png',17,19,303,209)

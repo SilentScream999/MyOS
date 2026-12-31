@@ -13,6 +13,12 @@ static ResizeRect restore_drag_rect(ResizeRect restored,int maximized_width,int 
     if(restored.y<title)restored.y=title;
     return restored;
 }
+static bool snap_rect(int width,int height,int title,int taskbar,int minw,int minh,unsigned side,ResizeRect& out){
+    if(side!=1&&side!=2)return false;
+    int usable=height-title-taskbar,left=width/2,w=side==1?left:width-left;
+    if(w<minw||usable<minh||w>3840||usable>2160)return false;
+    out={side==1?0:left,title,w,usable};return true;
+}
 static unsigned resize_hit(const ResizeRect& r,int title,int x,int y,int grip=6) {
     if(x<r.x||x>=r.x+r.w||y<r.y-title||y>=r.y+r.h)return 0;
     unsigned edges=0;

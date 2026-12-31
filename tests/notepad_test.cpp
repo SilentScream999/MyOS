@@ -160,7 +160,13 @@ int main(int argc,char** argv){
     request(NEW_DOCUMENT);assert(modal==UNSAVED);key_event(27,0);assert(modal==NORMAL&&modified);
     request(NEW_DOCUMENT);save();assert(length==0&&!modified&&path[0]==0);
     insert("new notes",9);request(CLOSE_DOCUMENT);assert(modal==UNSAVED&&!exiting);
-    save();assert(modal==SAVE_PATH);native_copy(field,sizeof(field),"/home/notes.txt");submit_path();assert(modal==OVERWRITE);
+    for(auto choice:{NativeSavePrompt::Cancel,NativeSavePrompt::Discard,NativeSavePrompt::Save}){
+        NativeSavePrompt dialog(surface);auto button=dialog.button(choice);
+        assert(dialog.click(button.x+button.w/2,button.y+15)==choice);
+    }
+    assert(NativeSavePrompt::key('d')==NativeSavePrompt::Wait);
+    assert(!native_save_as(picker,"/home/test.txt",".txt")&&!picker.window);
+    key_event(13,0);assert(modal==SAVE_PATH);native_copy(field,sizeof(field),"/home/notes.txt");submit_path();assert(modal==OVERWRITE);
     fail_save=true;key_event('\n',0);assert(!exiting&&modified&&modal==OVERWRITE);fail_save=false;
     key_event(27,0);assert(!exiting&&modified);request(CLOSE_DOCUMENT);save();native_copy(field,sizeof(field),"/home/new.txt");submit_path();
     assert(exiting&&!modified&&files["/home/new.txt"]=="new notes");exiting=false;
@@ -312,7 +318,12 @@ int main(int argc,char** argv){
     modified=false;request(OPEN_DOCUMENT);assert(picker.window&&modal==OPEN_PATH);
     assert(picker.navigate("/home/projects"));picker.focus=NativeFileDialog::NAME;native_copy(picker.filename,256,"draft.txt");
     picker_event({5,0,0,'\n',0,0});assert(modal==NORMAL&&!picker.window&&!strcmp(text,"draft"));
-    insert("!",1);save(true);assert(picker.window&&modal==SAVE_PATH);picker_event({7,0,0,0,0,0});assert(modified&&modal==NORMAL&&!picker.window);
+    insert("!",1);key_event('s',1);
+    assert(!picker.window&&modal==NORMAL&&!modified&&files["/home/projects/draft.txt"]==text);
+    insert("!",1);
+    handle_event({7,0,0,0,0,0});assert(modal==UNSAVED&&!exiting&&!picker.window);
+    key_event(27,0);assert(modified&&modal==NORMAL&&!exiting);
+    save(true);assert(picker.window&&modal==SAVE_PATH);picker_event({7,0,0,0,0,0});assert(modified&&modal==NORMAL&&!picker.window);
     save(true);picker.focus=NativeFileDialog::NAME;native_copy(picker.filename,256,"new draft.txt");fail_save=true;
     picker_event({5,0,0,'\n',0,0});assert(modified&&picker.window&&modal==SAVE_PATH&&!files.count("/home/projects/new draft.txt"));
     fail_save=false;picker_event({5,0,0,'\n',0,0});assert(!modified&&!picker.window&&files["/home/projects/new draft.txt"]==text);

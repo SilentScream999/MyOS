@@ -40,10 +40,10 @@ def main():
         tb=scalar('g_taskbar_h')
         for x in range(1260,940,-10):
             click(x,800-tb//2)
-            if scalar('g_taskbar_popup')==3:break
+            if scalar('g_taskbar_popup')==6:break
         else:raise AssertionError('Volume tray icon did not open popup')
-        anchor=scalar('g_taskbar_anchor');x=min(anchor,1280-326);y=800-tb-124-4
-        left=x+64;right=x+320-24;cy=y+124-34
+        tray_x=x;x=1280-360-8;y=800-tb-322-8
+        left=x+16+38;right=x+360-16-48;cy=y+220+21
         click(left,cy);assert state()==(0,False)
         click(right,cy);assert state()==(100,False)
         click((left+right)//2,cy);assert state()==(50,False)
@@ -61,7 +61,7 @@ def main():
             unmuted=(smoke.OUT/'volume-popup-unmuted.ppm').read_bytes().split(b'\n',3)[3]
             # No pointer movement: the shared-state notification must repaint
             # the popup's mute icon/label after a keyboard-only change.
-            if any(muted_pixels[(row*1280+x)*3:(row*1280+x+320)*3]!=unmuted[(row*1280+x)*3:(row*1280+x+320)*3] for row in range(y,y+124)):break
+            if any(muted_pixels[(row*1280+x)*3:(row*1280+x+360)*3]!=unmuted[(row*1280+x)*3:(row*1280+x+360)*3] for row in range(y,y+322)):break
             time.sleep(.1)
         else:raise AssertionError('Keyboard change left stale popup pixels')
         key('volumedown',1000);assert state()[0]<=30,state() # Several repeats, allowing emulator scheduling jitter.
@@ -72,8 +72,8 @@ def main():
             if scalar('g_taskbar_popup')==0:break
             time.sleep(.1)
         assert scalar('g_taskbar_popup')==0,('Escape did not close popup',scalar('g_kbd_modifiers'))
-        click(anchor+tb//2,800-tb//2);assert scalar('g_taskbar_popup')==3
-        click(950,600);assert scalar('g_taskbar_popup')==0
+        click(tray_x,800-tb//2);assert scalar('g_taskbar_popup')==6
+        click(600,600);assert scalar('g_taskbar_popup')==0
         service.assert_idle()
         assert q.command('query-status')['running']
         print('PASS: CPU tray/popup, 0/50/100 slider, drag capture/clamping, mute/shared keys, hold repeat/release, Escape and outside dismissal')

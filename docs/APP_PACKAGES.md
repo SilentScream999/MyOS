@@ -1,5 +1,48 @@
 # App packages (`.wiz`)
 
+## Optional native save dialogs
+
+Use a separate `NativeSaveColors` value for each app or dialog. The first two
+fields are the primary button fill and its text color. Other fields control
+the panel, secondary buttons, input fields, selection, text and edge. The
+picker copies the palette on each invocation. Opening a file resets the palette.
+
+```cpp
+#include "user/native_save_dialog.h"
+static NativeFileDialog picker;
+static constexpr NativeSaveColors theme{0xff197d6c, 0xffffffff};
+
+bool choose_destination() {
+    return native_save_as(picker, "/home/Workbook.xlsx", ".xlsx", ".csv", theme);
+}
+```
+
+Pass `nullptr, nullptr` for both extensions to omit the format switch.
+Use `NativeSavePrompt prompt(surface, theme)` for unsaved changes or
+`NativeSavePrompt prompt(surface, theme, true)` to confirm replacing a file.
+The replacement prompt returns Save for Replace and ignores Discard clicks.
+Use the same mode when drawing the prompt and handling input.
+
+Include `user/native_save_dialog.h` to use either of the following components.
+Both run inside the calling application. Apps can keep their own interfaces.
+
+* For **Save As**, keep a static `NativeFileDialog picker` and call
+  `native_save_as(picker, "/home/Untitled.txt")`. Check its return value.
+  To show a format switch, pass two additional extension strings such as
+  `".docx", ".md"` that remain valid until the picker closes.
+  Forward the picker window's events to `picker.event(event, frame)` while
+  suspending input to the parent. Call `picker.tick(frame)` and render when
+  dirty. On `CANCEL`, hide the picker. On `ACCEPT`, copy `picker.result`,
+  validate the destination and confirm any overwrite. The picker never
+  writes the file. Keep edits until your own save succeeds. Report errors
+  with `picker.tell(message)` and call `picker.hide()` when finished.
+* For **Save changes?**, construct `NativeSavePrompt prompt(surface)` on
+  the current canvas for each draw or hit test. Call `prompt.draw(surface,
+  path)`, then handle `prompt.key(key)` or `prompt.click(x,y)` on a left
+  press. Wait keeps the prompt open. Cancel abandons the pending action,
+  Discard proceeds without writing, and Save requests your normal save flow.
+  See `user/notepad.cpp` for integration with Notepad and Quill.
+
 Settings now requires ABI 41 and includes Wi-Fi controls and its isolated
 userspace security runtime, with TF-PSA/Mbed TLS/protocol notices in package data.
 The Wi-Fi Setup catalog entry is retired; its code/package serves private
@@ -111,6 +154,7 @@ it also uses ABI 25 private allocation.
 Applications using syscall 240 native UDP/TCP sockets should declare `abi=27`.
 This adds concurrent streams, listening/accept, nonblocking I/O and readiness
 polling; existing applications retain their current minimum ABI requirements.
+Applications using the read-only AboutOS system summary (syscall 245) should declare ABI 45.
 Applications using the UTC clock or secure random-byte service declare
 `abi=31`; see [UTC and randomness](SECURE_PLATFORM.md). This does not change
 older apps' minimum ABI or add TLS automatically.

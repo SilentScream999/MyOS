@@ -34,6 +34,31 @@ static int put(const char *path, const char *source, int seed) {
     if (seed && exists == EOK) return EOK;
     if (exists != EOK && exists != ENOENT) return exists;
     FILE *in = fopen(source, "rb"); if (!in) return EIO;
+    // Compare unchanged bundled assets before opening a file for overwrite.
+    // This retains their inode/time and prevents unnecessary USB writes.
+    if (exists == EOK) {
+        ext4_file current = {0};
+        int rc = ext4_fopen(&current, path, "rb");
+        if (rc) { fclose(in); return rc; }
+        unsigned char host[65536], disk[65536];
+        int same = 1;
+        size_t n, got;
+        while ((n = fread(host, 1, sizeof(host), in)) != 0) {
+            got = 0;
+            rc = ext4_fread(&current, disk, n, &got);
+            if (rc || got != n || memcmp(host, disk, n)) { same = 0; break; }
+        }
+        if (ferror(in)) rc = EIO;
+        if (same && !rc) {
+            got = 0;
+            rc = ext4_fread(&current, disk, 1, &got);
+            if (got) same = 0;
+        }
+        int closed = ext4_fclose(&current);
+        if (rc || closed) { fclose(in); return rc ? rc : closed; }
+        if (same) { fclose(in); return EOK; }
+        if (fseek(in, 0, SEEK_SET)) { fclose(in); return EIO; }
+    }
     ext4_file f = {0}; int rc = ext4_fopen(&f, path, "wb");
     if (rc) { fclose(in); return rc; }
     unsigned char buf[65536]; size_t n;

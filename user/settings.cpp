@@ -9,18 +9,22 @@
 #include "src/gui/start_button_visuals.h"
 #include "settings_network.h"
 #include "settings_wifi.h"
+#include "src/core/system_about.h"
+#include "src/core/process_info.h"
 
 namespace {
 constexpr uint32_t background=0xff1a1925,panel=0xff2b273b,ink=0xffeeebf8,muted=0xffb9aecb;
 NativeSurface surface{};uint64_t window;NativeFileDialog picker;
 DesktopInfo desktop{};WallpaperConfig candidate{};Image picture{};
-enum SettingsPage { WALLPAPER_PAGE, SOUND_PAGE, START_PAGE, NETWORK_PAGE };
+enum SettingsPage { WALLPAPER_PAGE, SOUND_PAGE, START_PAGE, NETWORK_PAGE, ABOUT_PAGE };
 SettingsPage page=WALLPAPER_PAGE;
 constinit NetworkSettings network_settings{};
 bool dirty=true,exiting=false;int64_t mixer=-1;
-int start_style=-1;
+int start_style=-1,taskbar_style=-1;
+bool taskbar_save_failed=false,taskbar_focus=false;
 bool start_save_failed=false;
 char message[192]="Choose a PNG or JPEG, then apply your preferred placement.";
+#include "settings_about.h"
 enum Job {IDLE,READING,DECODING,RAW_DECODING,UPLOADING,COMMITTING};Job job=IDLE;
 bool reset_request=false;Image preparing{};uint64_t raw_done;
 uint8_t* input;uint64_t input_size,input_done,fd=(uint64_t)-1;
@@ -31,13 +35,23 @@ void note(const char* text){native_copy(message,sizeof(message),text);dirty=true
 void refresh(){
     int64_t next=NativeAudio::control(NativeAudio::Mixer);if(next!=mixer)dirty=true;mixer=next;
     if(page==START_PAGE){
+        int64_t bar=native_desktop(window,TASKBAR_STYLE_GET);
+        int value=bar>=0&&bar<TASKBAR_STYLE_COUNT?(int)bar:-1;
+        if(value!=taskbar_style){taskbar_style=value;dirty=true;}
         int64_t style=native_desktop(window,START_STYLE_GET);
         int current=style>=0&&style<START_STYLE_COUNT?(int)style:-1;
         if(current!=start_style){start_style=current;dirty=true;}
     }
     if(page==NETWORK_PAGE&&network_settings.refresh())dirty=true;
+    if(page==ABOUT_PAGE&&about_refresh())dirty=true;
+}
+void select_taskbar_style(unsigned style){
+    taskbar_focus=true;
+    taskbar_save_failed=native_desktop(window,TASKBAR_STYLE_SET,nullptr,style)!=0;
+    refresh();dirty=true;
 }
 void select_start_style(unsigned style){
+    taskbar_focus=false;
     start_save_failed=native_desktop(window,START_STYLE_SET,nullptr,style)!=0;
     refresh();
     dirty=true;
@@ -124,6 +138,7 @@ extern "C" void _start(){
     char document[256]{};
     if((int64_t)native_call(215,(uint64_t)document,sizeof(document))>0){
         if(NetworkSettings::text_equal(document,"network")||NetworkSettings::text_equal(document,"wifi")){settings_page(NETWORK_PAGE);network_settings.wireless=NetworkSettings::text_equal(document,"wifi");}
+        else if(NetworkSettings::text_equal(document,"about"))settings_page(ABOUT_PAGE);
         else begin_load(document);
     }
     unsigned frame=0;

@@ -1,0 +1,20 @@
+WyzarOS
+Independent operating system project
+Source and project information: https://github.com/SilentScream999/MyOS
+
+Third-party component notices
+The following license and attribution files are shipped in the system image.
+Open the listed paths in Explorer or Notepad:
+ /share/fonts/selawik.txt
+ /share/fonts/DejaVu.txt
+ /share/miniz-license.txt
+ /share/stb-image-license.txt
+ /share/minimp3-license.txt
+ /share/doomgeneric-license.txt
+ /share/opal-license.txt
+ /share/uacpi-license.txt
+ /share/iwl8265-firmware-license.txt
+ /share/tinysoundfont-license.txt
+Additional components, firmware, and optional packages have their own notices
+in the source tree and their distribution directories. This index does not
+replace those licenses or imply a single license for the entire OS.

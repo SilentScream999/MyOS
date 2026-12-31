@@ -61,6 +61,8 @@
 #include "helpers.h"
 #include "scheduler.h"
 #include "process_info.h"
+#include "system_about.h"
+static uint32_t g_about_firmware=ABOUT_FW_UNKNOWN;
 #include "vfs.h"
 #include "app.h"
 #include "tty.h"
@@ -478,7 +480,7 @@ static uint64_t sys_console_wait(uint64_t win_id) {
         self->waiting_console=false;
     }
     console->child_exited=false;
-    bool cursor=!g_menu_open&&win->visible&&!win->minimized&&win->id==g_focused_win_id&&console->raw;
+    bool cursor=!g_menu_open&&wm_window_shown(win)&&win->id==g_focused_win_id&&console->raw;
     return (g_tick_count<<1)|(cursor?1:0);
 }
 // Called from the naked entry stub.  Returns the value to place in RAX.
@@ -1015,7 +1017,7 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_PRIVATE_VM:return sys_private_vm(a1,a2,a3);
         case SYS_IPC:return sys_ipc(a1,a2,a3);
         case SYS_DESKTOP: {
-            if(a2>START_STYLE_SET)return (uint64_t)-1;
+            if(a2>TASKBAR_STYLE_SET)return (uint64_t)-1;
             bool screenshot=g_current_task&&strcmp(g_current_task->executable,"/bin/screenshot.wiz")==0;
             if(a2==SNIP_SET_SELECTION&&!screenshot)return (uint64_t)-1;
             if(a2==SNIP_TAKE_REQUEST&&screenshot&&!a1&&!a5){
@@ -1026,6 +1028,20 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             Window* win=wm_find_window((int)a1);
             if(a1>0x7fffffffu||!win||win->is_system||!g_current_task||win->owner_pid!=g_current_task->pid)return (uint64_t)-1;
             if(a2==START_STYLE_GET)return !a3&&!a4&&!a5 ? (uint64_t)g_start_style : (uint64_t)-1;
+            if(a2==TASKBAR_STYLE_GET)return !a3&&!a4&&!a5?(uint64_t)g_taskbar_style:(uint64_t)-1;
+            if(a2==TASKBAR_STYLE_SET){
+                if(a3||a5||a4>=TASKBAR_STYLE_COUNT||!fb||!g_desktop_ready)return (uint64_t)-1;
+                storage_guard storage;
+                auto style=(TaskbarStyle)a4;
+                if(style==g_taskbar_style)return 0;
+                const char config[]={(char)('0'+style),'\n'};
+                if(vfs_mkdir_p("/etc")!=0||vfs_replace(taskbar_style_path,config,sizeof(config))!=0)return (uint64_t)-1;
+                TtyIrqGuard guard;
+                g_taskbar_style=style;
+                wm_dirty_add(0,fb->width-1,fb->height-g_taskbar_h,fb->height-1);
+                g_needs_refresh=true;
+                return 0;
+            }
             if(a2==START_STYLE_SET){
                 if(a3||a5||a4>=START_STYLE_COUNT||!fb||!g_desktop_ready)return (uint64_t)-1;
                 storage_guard storage;
@@ -1175,6 +1191,27 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
             RelativeInput info{};
             if(active&&g_relative_win_id==win->id)info={g_relative_x,g_relative_y,1,g_mouse_buttons};
             copy_string_to_user(a2,(const char*)&info,sizeof(info));return 0;
+        }
+        case SYS_SYSTEM_ABOUT: {
+            if(a2!=sizeof(SystemAbout)||!user_memory::user_range(a1,a2,true))return (uint64_t)-1;
+            SystemAbout info{};
+            info.version=SYSTEM_ABOUT_VERSION;info.abi=WIZ_ABI;info.firmware=g_about_firmware;
+            info.usable_ram_bytes=get_total_ram_count();info.uptime_ms=g_tick_count;
+            uint32_t a,b,c,d;
+            __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u),"c"(0));
+            if(a>=0x80000004u){
+                char raw[48];
+                for(unsigned i=0;i<3;++i){
+                    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000002u+i),"c"(0));
+                    uint32_t regs[]={a,b,c,d};memcpy(raw+16*i,regs,16);
+                }
+                unsigned start=0,end=0;while(end<48&&raw[end])++end;
+                while(start<end&&raw[start]==' ')++start;while(end>start&&raw[end-1]==' ')--end;
+                for(unsigned i=start;i<end;++i){unsigned ch=(unsigned char)raw[i];info.cpu[i-start]=ch>=32&&ch<=126?ch:'?';}
+            }
+            static constexpr char built[]=__DATE__ " " __TIME__;
+            memcpy(info.build,built,sizeof(built));
+            copy_string_to_user(a1,(const char*)&info,sizeof(info));return 0;
         }
         case SYS_GPU_INFO: {
             const auto bytes=a2==sizeof(GpuSnapshot)?sizeof(GpuSnapshot):sizeof(GpuInfo);

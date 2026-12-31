@@ -5,6 +5,14 @@
 #include "../src/gui/window_decorations.h"
 int main(){
     ResizeRect start{200,150,500,300};
+    ResizeRect a{},b{};
+    assert(snap_rect(1281,800,30,44,320,100,1,a));
+    assert(snap_rect(1281,800,30,44,320,100,2,b));
+    assert(a.x==0&&a.y==30&&a.w==640&&a.h==726);
+    assert(b.x==640&&b.w==641&&b.y==30&&b.h==726);
+    assert(!snap_rect(1280,800,30,44,720,100,1,a));
+    assert(!snap_rect(1280,800,30,44,320,800,1,a));
+    assert(!snap_rect(1280,800,30,44,320,100,3,a));
     assert(resize_hit(start,30,201,121)==(RESIZE_LEFT|RESIZE_TOP));
     assert(resize_hit(start,30,698,448)==(RESIZE_RIGHT|RESIZE_BOTTOM));
     assert(resize_hit(start,30,202,250)==RESIZE_LEFT);
