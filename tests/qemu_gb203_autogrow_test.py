@@ -53,7 +53,7 @@ def boot(number):
 
 
 def main(image):
-    assert image.stat().st_size == 385 * 1024**2
+    assert image.stat().st_size == 513 * 1024**2
     with tempfile.TemporaryDirectory() as tmp:
         disk = Path(tmp) / 'stick.img'
         shutil.copyfile(image, disk)
@@ -62,7 +62,7 @@ def main(image):
             original = f.read(1024)
             policy = original[512:]
             assert policy[:16] == b'WYZAR-AUTOGROW1\0'
-            assert struct.unpack_from('<IIQQ', policy, 16) == (1, 1, 264192, 524288)
+            assert struct.unpack_from('<IIQQ', policy, 16) == (1, 1, 526336, 524288)
             assert zlib.crc32(policy[:508]) == int.from_bytes(policy[508:], 'little')
             f.truncate(1024**3)
         for number in (1, 2):
@@ -72,7 +72,7 @@ def main(image):
                 header = f.read(1024)
                 assert header[:470] == original[:470] and header[478:] == original[478:]
                 start, length = struct.unpack_from('<II', header, 470)
-                assert (start, length) == (385 * 2048, 639 * 2048)
+                assert (start, length) == (513 * 2048, 511 * 2048)
                 f.seek((2048+289)*512)
                 trace = f.read(65536)
                 assert trace.startswith(b'WyzarOS RTX 5080 Phase 17C trace v1')
@@ -89,7 +89,7 @@ def main(image):
                 subprocess.run(['debugfs','-R',f'dump /share/gb203/{name} {actual}',volume],
                                capture_output=True, check=True)
                 assert actual.read_bytes() == (smoke.ROOT/'.storage-test/nvref/gb203'/name).read_bytes()
-            print(f'Boot {number} passed, 639 MiB expanded filesystem clean, firmware and trace verified', flush=True)
+            print(f'Boot {number} passed, 511 MiB expanded filesystem clean, firmware and trace verified', flush=True)
 
 
 if __name__ == '__main__':

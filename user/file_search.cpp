@@ -88,7 +88,10 @@ extern "C" void _start(){
     if((int64_t)native_call(215,(uint64_t)initial,sizeof(initial))>0&&sys_stat(initial,&info)==0&&info.type==2)native_copy(root_field,256,initial);
     while(!exiting){NativeEvent event{};unsigned budget=0;
         while(budget++<64&&native_call(205,window_id,(uint64_t)&event))handle_event(event);
-        if(search.active)progress();if(dirty)render();++frame;native_call(35,search.active?1:16);}
+        if(search.active)progress();
+        dirty|=root_input.cursor.animate(surface,window_id,frame,focus==0,dirty);
+        dirty|=query_input.cursor.animate(surface,window_id,frame,focus==1,dirty);
+        if(dirty)render();++frame;native_call(35,search.active?1:16);}
     native_call(202,window_id);native_call(60,0);for(;;){}
 }
 #endif

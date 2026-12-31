@@ -2,18 +2,20 @@
 #include "user/native_ui.h"
 #include "user/native_file_dialog.h"
 #include "user/native_text.h"
+#include "office_format.h"
 #include "user/native_document.h"
 #include "src/gui/window_input.h"
 #include "user/native_memory.h"
 constexpr unsigned CAP=native_text_document_limit;
 static char text[CAP+1], staging[CAP+1], clip[CAP+1];
 static unsigned length=0,caret=0,anchor=0;
+#include "quill_rich.h"
 static bool modified=false,dirty=true,exiting=false;
-// One shared ring holds undo and redo states, with a fixed ~2 MiB budget.
+// One shared ring holds undo and redo states, including Quill run IDs.
 // Traversal swaps states in the same slots; storage grows only when a snapshot
 // needs more room. Oldest states are evicted only on new edits.
 static constexpr unsigned HISTORY_LIMIT=32;
-struct EditState {NativeBuffer<char,CAP+1> text;unsigned length,caret,anchor;uint64_t revision;};
+struct EditState {NativeBuffer<char,CAP+1> text;NativeBuffer<uint16_t,CAP+1> formats;unsigned length,caret,anchor;uint64_t revision;};
 static EditState history[HISTORY_LIMIT];
 static unsigned history_start=0,history_count=0,history_at=0;
 static uint64_t revision=0,next_revision=0,saved_revision=0;
@@ -37,18 +39,26 @@ static bool dialog_replace=true,match_case=false;
 static int search_focus=0;
 static unsigned frame=0;
 static NativeTextCursor text_cursor;
-constexpr int EDIT_TOP=44;
-constexpr int EDIT_LEFT=20, EDIT_SIZE=16, LINE_HEIGHT=24;
+#ifdef WYZAR_QUILL
+constexpr bool quill=true;
+#else
+constexpr bool quill=false;
+#endif
+static int edit_top(){return quill?paper::bottom(surface.w)+72:44;}
+static bool preview=false;
+constexpr int EDIT_LEFT=20, EDIT_SIZE=16, LINE_HEIGHT=quill?30:24;
 static void note(const char* s){native_copy(message,sizeof(message),s);dirty=true;}
 static unsigned low(){return caret<anchor?caret:anchor;}
 static unsigned high(){return caret>anchor?caret:anchor;}
 static unsigned line_start(unsigned at){while(at&&text[at-1]!='\n')--at;return at;}
 static unsigned line_end(unsigned at){while(at<length&&text[at]!='\n')++at;return at;}
-static int rows(){int n=(surface.h-EDIT_TOP-(show_status?28:0))/LINE_HEIGHT;return n>0?n:1;}
-static int edit_left(){return show_line_numbers?76:EDIT_LEFT;}
-static int text_width(){int n=surface.w-EDIT_LEFT-edit_left()-2;return n>0?n:1;}
+#include "quill_view.h"
+static int rows(){int n=(surface.h-edit_top()-(show_status?28:0))/LINE_HEIGHT;return n>0?n:1;}
+static int edit_left(){return quill?page::side()+page::inset():show_line_numbers?76:EDIT_LEFT;}
+static int text_width(){int n=surface.w-(quill?edit_left():EDIT_LEFT)-edit_left()-2;return n>0?n:1;}
 static int advance(unsigned at,int x){
-    const UiFont* font=ui_font_for_pixels(EDIT_SIZE);
+    if(quill&&(page::style[at]&page::Hidden))return 0;
+    const UiFont* font=quill?page::font_at(at):ui_font_for_pixels(EDIT_SIZE);
     if(text[at]=='\t'){int tab=4*ui_font_glyph(font,' ')->advance;return tab-x%tab;}
     if(text[at]=='\r')return 0;
     return ui_font_glyph(font,(uint8_t)text[at])->advance;
@@ -56,9 +66,11 @@ static int advance(unsigned at,int x){
 // Visual rows only affect layout. Wrapping never inserts or removes file bytes.
 struct TextRow {unsigned start,end,next,number;};
 static TextRow text_row(unsigned start){
-    unsigned end=start;int x=0;
+    unsigned end=start,space=start;int x=0;
     while(end<length&&text[end]!='\n'){
-        int width=advance(end,x);if(end>start&&x+width>text_width())break;
+        int width=advance(end,x);
+        if(end>start&&x+width>text_width()){if(quill&&space>start)end=space;break;}
+        if(text[end]==' ')space=end+1;
         x+=width;++end;
     }
     return {start,end,end<length&&text[end]=='\n'?end+1:end};
@@ -68,6 +80,7 @@ static unsigned layout_count=0;
 static int layout_width=0;
 static bool layout_complete=false;
 static void invalidate_layout(unsigned at=0){
+    if(quill)at=0;
     // Keep rows strictly before the edit, including the preceding soft boundary.
     unsigned first=0,last=layout_count;
     while(first<last){unsigned mid=(first+last)/2;if(layout[mid].end<at)first=mid+1;else last=mid;}
@@ -76,6 +89,7 @@ static void invalidate_layout(unsigned at=0){
 static void ensure_layout(){
     if(layout_width!=text_width()){layout_count=0;layout_complete=false;layout_width=text_width();}
     if(layout_complete)return;
+    if(quill)page::parse();
     unsigned start=layout_count?layout[layout_count-1].next:0;
     do{
         if(layout_count==layout.capacity){
@@ -96,29 +110,40 @@ static int caret_row(){
     while(first+1<last){unsigned mid=(first+last)/2;if(layout[mid].start<=caret)first=mid;else last=mid;}
     return (int)first;
 }
-static int row_x(TextRow line,unsigned at){int x=0;for(unsigned i=line.start;i<at;++i)x+=advance(i,x);return x;}
+static int row_indent(TextRow line){
+    if(!quill||page::source)return 0;
+    int align=rich::pool->runs[rich::ids[line.start]].style.align;
+    if(align<2)return 0;
+    int used=0;
+    for(unsigned i=line.start;i<line.end;++i)used+=advance(i,used);
+    int space=text_width()-used;
+    return space<0?0:align==2?space/2:space;
+}
+static int row_x(TextRow line,unsigned at){int x=0;for(unsigned i=line.start;i<at;++i)x+=advance(i,x);return x+row_indent(line);}
 static unsigned row_position(TextRow line,int x){
+    x-=row_indent(line);
     int offset=0;unsigned at=line.start;
-    while(at<line.end){int width=advance(at,offset);if(x<offset+(width+1)/2)break;offset+=width;++at;}
+    while(at<line.end){int width=advance(at,offset);if(width&&x<offset+(width+1)/2)break;offset+=width;++at;}
     // A soft boundary belongs to the following row; keep clicks on this row here.
     if(at==line.end&&line.next==line.end&&line.end<length&&at>line.start)--at;
-    return at;
+    return quill?page::skip_close(at):at;
 }
 static void reveal(){
     int row=caret_row();
     if(row<top_line)top_line=row;if(row>=top_line+rows())top_line=row-rows()+1;
     dirty=true;
 }
-static void clear_history(){history_start=history_count=history_at=0;edit_group=SEPARATE;revision=saved_revision=++next_revision;modified=false;}
+static void clear_history(){fmt::picker.close();fmt::open=false;history_start=history_count=history_at=0;edit_group=SEPARATE;revision=saved_revision=++next_revision;modified=false;}
 static bool snapshot(EditKind kind=SEPARATE){
     bool join=kind!=SEPARATE&&kind==edit_group&&history_at==history_count&&history_at&&
         caret==anchor&&caret==group_caret&&anchor==group_anchor&&frame-group_frame<=45;
     if(!join){
         auto& next=history[(history_start+history_at)%HISTORY_LIMIT];
-        if(!next.text.ensure(length+1)){note("Not enough undo memory. Document kept.");return false;}
+        if(!next.text.ensure(length+1)||(quill&&!next.formats.ensure(length+1))){note("Not enough undo memory. Document kept.");return false;}
         history_count=history_at;
         if(history_count==HISTORY_LIMIT){history_start=(history_start+1)%HISTORY_LIMIT;--history_count;--history_at;}
         auto& state=history[(history_start+history_at)%HISTORY_LIMIT];
+        if(quill)memcpy(state.formats,rich::ids,2*(length+1));
         memcpy(state.text,text,length+1);state.length=length;state.caret=caret;state.anchor=anchor;state.revision=revision;
         ++history_at;history_count=history_at;
     }
@@ -130,7 +155,13 @@ static void restore_history(bool redo){
     edit_group=SEPARATE;
     if(redo?history_at==history_count:!history_at)return;
     auto& state=history[(history_start+(redo?history_at:history_at-1))%HISTORY_LIMIT];
-    if(!state.text.ensure(length+1)){note("Not enough undo memory. Document kept.");return;}
+    if(!state.text.ensure(length+1)||(quill&&!state.formats.ensure(length+1))){note("Not enough undo memory. Document kept.");return;}
+    if(quill){
+        rich::pending=CAP+1;
+        memcpy(rich::temp,rich::ids,2*(length+1));
+        memcpy(rich::ids,state.formats,2*(state.length+1));
+        memcpy(state.formats,rich::temp,2*(length+1));
+    }
     memcpy(staging,text,length+1);unsigned old_length=length,old_caret=caret,old_anchor=anchor;uint64_t old_revision=revision;
     invalidate_layout();memcpy(text,state.text,state.length+1);length=state.length;caret=state.caret;anchor=state.anchor;revision=state.revision;
     memcpy(state.text,staging,old_length+1);state.length=old_length;state.caret=old_caret;state.anchor=old_anchor;state.revision=old_revision;
@@ -142,6 +173,7 @@ static void replace_range(unsigned first,unsigned last,const char* value,unsigne
     if(count==last-first&&same_bytes(text+first,value,count))return;
     if(!snapshot(kind))return;
     invalidate_layout(first);
+    if(quill)rich::shift(first,last,count);
     if(count>last-first){for(unsigned i=length+1;i>last;--i)text[i-1-(last-first)+count]=text[i-1];}
     else {for(unsigned i=last;i<=length;++i)text[first+count+i-last]=text[i];}
     for(unsigned i=0;i<count;++i)text[first+i]=value[i];
@@ -177,12 +209,14 @@ static void replace_all(){
     if(!n){note("Enter text to find.");return;}
     for(unsigned at=0;at<length;){bool matches=match_at(at);unsigned bytes=matches?replacement:1;
         if(bytes>CAP-out){note("Replacement exceeds the 64 KiB limit. Document kept.");return;}
+        if(quill)for(unsigned j=0;j<bytes;++j)rich::temp[out+j]=rich::ids[at];
         if(matches){memcpy(staging+out,replace_text,bytes);at+=n;++count;}
         else staging[out]=text[at++];out+=bytes;
     }
     if(!count){note("Text not found.");return;}
     staging[out]=0;if(out==length&&same_bytes(staging,text,out)){note("Replacement made no changes.");return;}
     if(!snapshot())return;invalidate_layout();memcpy(text,staging,out+1);length=out;
+    if(quill){rich::temp[out]=0;memcpy(rich::ids,rich::temp,2*(out+1));rich::pending=CAP+1;}
     caret=anchor=0;finish_edit();char number[24],summary[80]="Replaced ";native_number(count,number);
     unsigned at=native_length(summary);native_copy(summary+at,sizeof(summary)-at,number);
     at=native_length(summary);native_copy(summary+at,sizeof(summary)-at," occurrence(s).");note(summary);
@@ -204,7 +238,22 @@ static void open_search(Modal kind){
     }
     find_input={};replace_input={};dirty=true;
 }
+#ifdef WYZAR_QUILL
+#include "quill_docx.h"
+#endif
 static bool load(const char* candidate){
+#ifdef WYZAR_QUILL
+    if(tool_extension(candidate,".docx")){
+        unsigned size=0;
+        if(!word::open(candidate,staging,size)){
+            note("Cannot read DOCX. Check file, ASCII text and size limits.");return false;
+        }
+        invalidate_layout();memcpy(text,staging,size+1);length=size;caret=anchor=0;
+        native_copy(path,sizeof(path),candidate);top_line=0;clear_history();
+        note(word::protected_path[0]?"Complex DOCX. Save As exports text and basic styles only.":"Word document opened.");
+        return true;
+    }
+#endif
     if(candidate[0]!='/'){note("Enter an absolute file path, such as /home/notes.txt.");return false;}
     file_info info{};
     if(sys_stat(candidate,&info)!=0||info.type!=1){note("Cannot open that file.");return false;}
@@ -216,18 +265,27 @@ static bool load(const char* candidate){
     if(!ok){note("Read failed. Current document was kept.");return false;}
     for(unsigned i=0;i<done;++i){unsigned char c=staging[i];
         if((c<32&&c!='\n'&&c!='\r'&&c!='\t')||c>126){note("Only ASCII text is supported; this file was left unchanged.");return false;}}
+#ifdef WYZAR_QUILL
+    word::reset();
+#endif
     invalidate_layout();staging[done]=0;memcpy(text,staging,done+1);length=done;caret=anchor=0;
     native_copy(path,sizeof(path),candidate);top_line=0;clear_history();
     note(native_archive_copy(path)?"Archive copy: Save opens Save As; the ZIP stays unchanged.":"File opened.");return true;
 }
 static void start_picker(bool saving,const char* initial){
     menu=-1;modal=saving?SAVE_PATH:OPEN_PATH;
-    if(!picker.show(saving,initial)){modal=NORMAL;pending=NO_ACTION;note("Could not create the file browser window.");}dirty=true;
+    if(!picker.show(saving,initial)){modal=NORMAL;pending=NO_ACTION;note("Could not create the file browser window.");}
+    if(quill&&saving){picker.primary=".docx";picker.alternate=".md";}
+    dirty=true;
 }
 static void perform_pending(){
     Action action=pending;pending=NO_ACTION;modal=NORMAL;
     if(action==CLOSE_DOCUMENT)exiting=true;
-    else if(action==NEW_DOCUMENT){invalidate_layout();length=caret=anchor=0;text[0]=path[0]=0;clear_history();top_line=0;note("New document.");}
+    else if(action==NEW_DOCUMENT){
+#ifdef WYZAR_QUILL
+        word::reset();
+#endif
+        invalidate_layout();length=caret=anchor=0;text[0]=path[0]=0;clear_history();top_line=0;note("New document.");}
     else if(action==OPEN_DOCUMENT)start_picker(false,path[0]?path:"/home/");
     dirty=true;
 }
@@ -236,17 +294,41 @@ static bool save_to(const char* candidate){
     edit_group=SEPARATE;
     if(native_archive_copy(candidate)){note("Choose a permanent location for this archive copy.");if(picker.window)picker.tell(message);return false;}
     if(candidate[0]!='/'){note("Enter an absolute file path, such as /home/notes.txt.");return false;}
-    if(sys_replace(candidate,text,length)!=0){note("Save failed. Your edits are still in memory.");if(picker.window)picker.tell(message);return false;}
+#ifdef WYZAR_QUILL
+    if(!tool_extension(candidate,".docx")&&!tool_extension(candidate,".md")&&!tool_extension(candidate,".txt")){
+        note("Choose .docx, .md or .txt.");if(picker.window)picker.tell(message);else {modal=NORMAL;pending=NO_ACTION;}
+        return false;
+    }
+    if(word::protected_path[0]&&tool_equal(candidate,word::protected_path)){
+        modal=NORMAL;pending=NO_ACTION;note("Choose another name to protect the original Word file.");return false;
+    }
+    bool written=tool_extension(candidate,".docx")?word::save(candidate,text,length):sys_replace(candidate,text,length)==0;
+#else
+    bool written=sys_replace(candidate,text,length)==0;
+#endif
+    if(!written){
+        note("Save failed. Your edits are still in memory.");
+        if(picker.window)picker.tell(message);
+        else if(quill){modal=NORMAL;pending=NO_ACTION;}
+        return false;
+    }
     native_copy(path,sizeof(path),candidate);saved_revision=revision;modified=false;picker.hide();modal=NORMAL;note("Saved.");
     if(pending!=NO_ACTION)perform_pending();return true;
 }
 static void save(bool as=false){
+#ifdef WYZAR_QUILL
+    if(word::protected_path[0]&&tool_equal(path,word::protected_path)){
+        start_picker(true,"/home/Export.docx");
+        if(picker.window)picker.tell("Basic text and styles only. Choose another file.");
+        return;
+    }
+#endif
     if(native_archive_copy(path)){
         const char* leaf=path;for(const char* p=path;*p;++p)if(*p=='/')leaf=p+1;
         native_copy(field,sizeof(field),"/home/");native_copy(field+6,sizeof(field)-6,leaf);start_picker(true,field);return;
     }
     if(!as&&path[0]){save_to(path);return;}
-    native_copy(field,sizeof(field),path[0]?path:"/home/Untitled.txt");start_picker(true,field);
+    native_copy(field,sizeof(field),path[0]?path:(quill?"/home/Untitled.docx":"/home/Untitled.txt"));start_picker(true,field);
 }
 static void submit_path(){
     if(modal==OPEN_PATH){if(load(field)){picker.hide();modal=NORMAL;pending=NO_ACTION;}else if(picker.window)picker.tell(message);}
@@ -255,17 +337,17 @@ static void submit_path(){
         else save_to(field);}
 }
 static bool hit(int x,int y,int rx,int ry,int w,int h){return x>=rx&&x<rx+w&&y>=ry&&y<ry+h;}
-static void button(int x,int y,int w,const char* label){surface.rounded(x,y,w,30,5,0xff403451);surface.centered_text(x,y,w,30,label,0xffeeebf8,12);}
+static void button(int x,int y,int w,const char* label){surface.rounded(x,y,w,30,5,quill?paper::violet:0xff403451);surface.centered_text(x,y,w,30,label,0xffeeebf8,12);}
 struct MenuItem {const char* label;const char* shortcut;uint32_t key;};
 static const MenuItem file_menu[]={{"New","Ctrl+N",'n'},{"Open...","Ctrl+O",'o'},{"Save","Ctrl+S",'s'},
     {"Save As...","Ctrl+Shift+S",'S'},{"Exit","",0}};
 static const MenuItem edit_menu[]={{"Undo","Ctrl+Z",'z'},{"Redo","Ctrl+Y",'y'},{"Cut","Ctrl+X",'x'},{"Copy","Ctrl+C",'c'},
     {"Paste","Ctrl+V",'v'},{"Delete","Del",0x1102},{"Select All","Ctrl+A",'a'},
     {"Find...","Ctrl+F",'f'},{"Find Next","F3",0x203d},{"Replace...","Ctrl+H",'h'},{"Go to Line...","Ctrl+G",'g'}};
-static const MenuItem view_menu[]={{"Status Bar","",0},{"Line Numbers","",1}};
-static const MenuItem help_menu[]={{"About Notepad","",0}};
-static int menu_count(){return menu==0?5:menu==1?11:menu==2?2:1;}
-static int menu_row_height(){int h=(surface.h-48)/menu_count();return h<18?18:h>30?30:h;}
+static const MenuItem view_menu[]={{"Status Bar","",0},{"Line Numbers","",1},{"Show markup","",2},{"Format text...","",3}};
+static const MenuItem help_menu[]={{(quill?"About Wyzar Quill":"About Notepad"),"",0}};
+static int menu_count(){return menu==0?5:menu==1?11:menu==2?(quill?4:2):1;}
+static int menu_row_height(){int h=(surface.h-(quill?paper::drop_y()+10:48))/menu_count();return h<18?18:h>30?30:h;}
 static const MenuItem* menu_entries(){return menu==0?file_menu:menu==1?edit_menu:menu==2?view_menu:help_menu;}
 static bool menu_enabled(int item){
     if(menu!=1)return true;if(item==0)return history_at>0;if(item==1)return history_at<history_count;
@@ -277,25 +359,32 @@ static void menu_execute(){
     if(menu<0||!menu_enabled(menu_item))return;
     int current=menu;MenuItem command=menu_entries()[menu_item];menu=-1;dirty=true;
     if(current==0&&command.key==0)request(CLOSE_DOCUMENT);
-    else if(current==2){if(command.key==1)show_line_numbers=!show_line_numbers;else show_status=!show_status;reveal();}
+    else if(current==2){if(command.key==3){fmt::open=true;return;}if(command.key==2){page::source=!page::source;invalidate_layout();}else if(command.key==1)show_line_numbers=!show_line_numbers;else show_status=!show_status;reveal();}
     else if(current==3){modal=ABOUT;dirty=true;}
     else if(command.key==0x1102)key_event(command.key,0);
     else key_event(command.key,command.key=='S'?3:1);
 }
+static int menu_x(){return quill?paper::menu_x+menu*paper::menu_w:4+menu*56;}
+static int menu_y(){return quill?paper::drop_y():38;}
+static int menu_at(int x,int y){
+    if(quill)return paper::menu_at(x,y);
+    return y>=2&&y<30&&x>=4&&x<228?(x-4)/56:-1;
+}
 static void render_menu(){
     const char* labels[]={"File","Edit","View","Help"};
-    for(int i=0;i<4;++i){if(menu==i)surface.rect(4+i*56,2,56,28,0xff443454);surface.centered_text(4+i*56,2,56,28,labels[i],0xffeeebf8,14);}
+    if(!quill)for(int i=0;i<4;++i){if(menu==i)surface.rect(4+i*56,2,56,28,0xff443454);surface.centered_text(4+i*56,2,56,28,labels[i],0xffeeebf8,14);}
     if(menu<0)return;
-    int step=menu_row_height(),x=4+menu*56,h=menu_count()*step+12;
-    surface.rounded(x+3,35,270,h,5,0xff0d0b14);surface.rounded(x,32,270,h,5,0xff332a42);
+    int step=menu_row_height(),x=menu_x(),y=menu_y(),h=menu_count()*step+12;
+    if(quill)paper::popup(surface,x,y-6,270,h);
+    else {surface.rounded(x+3,35,270,h,5,0xff0d0b14);surface.rounded(x,32,270,h,5,0xff332a42);}
     for(int i=0;i<menu_count();++i){bool enabled=menu_enabled(i);
-        if(i==menu_item&&enabled)surface.rounded(x+4,38+i*step,262,step,4,0xff514063);
-        uint32_t ink=enabled?0xffeeebf8:0xff82788f;
+        if(i==menu_item&&enabled)surface.rounded(x+4,y+i*step,262,step,4,quill?paper::wash:0xff514063);
+        uint32_t ink=enabled?(quill?paper::ink:0xffeeebf8):0xff82788f;
         const auto& item=menu_entries()[i];
-        surface.text(x+24,38+i*step+(step-12)/2,item.label,ink,x+164,12);
+        surface.text(x+24,y+i*step+(step-12)/2,item.label,ink,x+164,12);
         int shortcut=ui_text_width(ui_font_for_pixels(12),item.shortcut);
-        surface.text(x+256-shortcut,38+i*step+(step-12)/2,item.shortcut,ink,x+262,12);
-        if(menu==2&&(i==0?show_status:show_line_numbers))surface.text(x+8,38+i*step+(step-12)/2,"*",0xffc9b5ff,x+23,12);
+        surface.text(x+256-shortcut,y+i*step+(step-12)/2,item.shortcut,ink,x+262,12);
+        if(menu==2&&i<3&&(i==0?show_status:i==1?show_line_numbers:page::source))surface.text(x+8,y+i*step+(step-12)/2,"*",quill?paper::violet:0xffc9b5ff,x+23,12);
     }
 }
 static void fit_tail(const char* value,char* output,int width){
@@ -329,7 +418,39 @@ static void render_position(int cursor_row){
         surface.rect(surface.w-180,surface.h-28,180,28,0xff222131);
         surface.text(surface.w-width-12,surface.h-22,position,0xffc9b5ff,surface.w-12,12);
 }
+#include "quill.h"
+static void render_dialog(){
+    if(modal==UNSAVED||modal==OVERWRITE||modal==ABOUT){int x=(surface.w-440)/2,y=(surface.h-174)/2;
+        if(quill)paper::popup(surface,x,y,440,174);else surface.rounded(x,y,440,174,8,0xff393047);
+        const char* title=modal==UNSAVED?"Save changes?":modal==ABOUT?(quill?"About Wyzar Quill":"About Notepad"):"Replace this existing file?";
+        surface.text(x+18,y+16,title,quill?paper::ink:0xffeeebf8,x+422,18);
+        surface.text(x+18,y+58,modal==UNSAVED?"Your document has unsaved changes.":modal==ABOUT?(quill?"Wyzar Quill | Word and Markdown documents":"Notepad for WyzarOS"):field,quill?paper::violet:0xffc9b5ff,x+422,12);
+        surface.text(x+18,y+92,modal==ABOUT?"ASCII text editor | 64 KiB documents":message,quill?paper::muted:0xffb9aecb,x+422,12);
+        if(modal!=ABOUT)button(x+18,y+126,86,"Cancel");
+        if(modal==UNSAVED){button(x+222,y+126,96,"Discard");button(x+328,y+126,94,"Save");}
+        else button(x+328,y+126,94,modal==ABOUT?"OK":"Replace");
+    }
+    if(search_modal()){
+        int x=(surface.w-440)/2,y=(surface.h-224)/2;
+        if(quill)paper::popup(surface,x,y,440,224);else surface.rounded(x,y,440,224,8,0xff393047);
+        surface.text(x+18,y+14,modal==GOTO_LINE?"Go to line":modal==REPLACE_TEXT?"Find and replace":"Find",quill?paper::ink:0xffeeebf8,x+420,18);
+        surface.text(x+18,y+52,modal==GOTO_LINE?"Line":"Find",quill?paper::muted:0xffb9aecb,x+85,12);
+        surface.rect(x+90,y+48,332,26,quill?paper::wash:0xff14121e);
+        if(modal==GOTO_LINE)line_input.draw(surface,x+96,y+52,x+416,line_field,dialog_replace,12,quill?paper::ink:0xffeeebf8,quill?paper::wash:0xff14121e,0,quill);
+        else {find_input.draw(surface,x+96,y+52,x+416,find_text,dialog_replace&&search_focus==0,12,quill?paper::ink:0xffeeebf8,quill?paper::wash:0xff14121e,0,quill);}
+        if(modal==REPLACE_TEXT){surface.text(x+18,y+92,"Replace",quill?paper::muted:0xffb9aecb,x+85,12);
+            surface.rect(x+90,y+88,332,26,quill?paper::wash:0xff14121e);
+            replace_input.draw(surface,x+96,y+92,x+416,replace_text,dialog_replace&&search_focus==1,12,quill?paper::ink:0xffeeebf8,quill?paper::wash:0xff14121e,0,quill);}
+        if(modal!=GOTO_LINE)surface.text(x+18,y+128,match_case?"[x] Match case (Alt+C)":"[ ] Match case (Alt+C)",quill?paper::violet:0xffc9b5ff,x+420,12);
+        surface.text(x+18,y+153,message,quill?paper::muted:0xffb9aecb,x+420,12);
+        button(x+18,y+182,76,"Close");
+        if(modal==REPLACE_TEXT){button(x+104,y+182,96,"Replace");button(x+210,y+182,100,"Replace all");}
+        button(x+320,y+182,102,modal==GOTO_LINE?"Go":"Find next");
+    }
+}
 static void render(){
+    if(preview){render_preview();return;}
+    if(quill){draw_page();render_dialog();native_call(201,window_id);dirty=false;return;}
     bool full=!paint_valid||painted_pixels!=surface.pixels||painted_width!=surface.w||painted_height!=surface.h||
         painted_status!=show_status||painted_numbers!=show_line_numbers||modal!=NORMAL||menu>=0||(unsigned)rows()>PAINT_ROWS;
     bool chrome=full||painted_modified!=modified||!same_text(painted_path,path)||!same_text(painted_message,message);
@@ -343,7 +464,7 @@ static void render(){
     }
     TextRow line=row_at(top_line);unsigned visible_start=line.start,visible_end=visible_start;
     int cursor_row=caret_row();unsigned new_count=0;
-    for(int r=0;r<rows();++r){int x=0,y=EDIT_TOP+r*LINE_HEIGHT;
+    for(int r=0;r<rows();++r){int x=0,y=edit_top()+r*LINE_HEIGHT;
         bool exists=(unsigned)(top_line+r)<layout_count;
         PaintedRow next={line.start-visible_start,exists?line.next-line.start:0,
             row_selection(low(),line),row_selection(high(),line),
@@ -369,7 +490,7 @@ static void render(){
                     x+=width;
                 }
                 if(cursor_row==top_line+r&&modal==NORMAL&&menu<0)
-                    text_cursor.draw(surface,edit_left()+row_x(line,caret),y,LINE_HEIGHT-1);
+                    text_cursor.draw(surface,edit_left()+row_x(line,caret),y+2,ui_font_for_pixels(EDIT_SIZE)->height);
             }
             if(!full)native_call(204,window_id,0,y,surface.w,LINE_HEIGHT);
         }
@@ -384,33 +505,7 @@ static void render(){
     }
     if(!chrome&&show_status&&(painted_line!=row_at(cursor_row).number||painted_column!=caret-line_start(caret)+1)){render_position(cursor_row);
         native_call(204,window_id,surface.w-180,surface.h-28,180,28);}
-    if(modal==UNSAVED||modal==OVERWRITE||modal==ABOUT){int x=(surface.w-440)/2,y=(surface.h-174)/2;
-        surface.rounded(x,y,440,174,8,0xff393047);
-        const char* title=modal==UNSAVED?"Save changes?":modal==ABOUT?"About Notepad":"Replace this existing file?";
-        surface.text(x+18,y+16,title,0xffeeebf8,x+422,18);
-        surface.text(x+18,y+58,modal==UNSAVED?"Your document has unsaved changes.":modal==ABOUT?"Notepad for WyzarOS":field,0xffc9b5ff,x+422,12);
-        surface.text(x+18,y+92,modal==ABOUT?"ASCII text editor | 64 KiB documents":message,0xffb9aecb,x+422,12);
-        if(modal!=ABOUT)button(x+18,y+126,86,"Cancel");
-        if(modal==UNSAVED){button(x+222,y+126,96,"Discard");button(x+328,y+126,94,"Save");}
-        else button(x+328,y+126,94,modal==ABOUT?"OK":"Replace");
-    }
-    if(search_modal()){
-        int x=(surface.w-440)/2,y=(surface.h-224)/2;
-        surface.rounded(x,y,440,224,8,0xff393047);
-        surface.text(x+18,y+14,modal==GOTO_LINE?"Go to line":modal==REPLACE_TEXT?"Find and replace":"Find",0xffeeebf8,x+420,18);
-        surface.text(x+18,y+52,modal==GOTO_LINE?"Line":"Find",0xffb9aecb,x+85,12);
-        surface.rect(x+90,y+48,332,26,0xff14121e);
-        if(modal==GOTO_LINE)line_input.draw(surface,x+96,y+52,x+416,line_field,dialog_replace,12);
-        else {find_input.cursor.visible=search_focus==0;replace_input.cursor.visible=search_focus==1;find_input.draw(surface,x+96,y+52,x+416,find_text,dialog_replace&&search_focus==0,12);}
-        if(modal==REPLACE_TEXT){surface.text(x+18,y+92,"Replace",0xffb9aecb,x+85,12);
-            surface.rect(x+90,y+88,332,26,0xff14121e);
-            replace_input.draw(surface,x+96,y+92,x+416,replace_text,dialog_replace&&search_focus==1,12);}
-        if(modal!=GOTO_LINE)surface.text(x+18,y+128,match_case?"[x] Match case (Alt+C)":"[ ] Match case (Alt+C)",0xffc9b5ff,x+420,12);
-        surface.text(x+18,y+153,message,0xffb9aecb,x+420,12);
-        button(x+18,y+182,76,"Close");
-        if(modal==REPLACE_TEXT){button(x+104,y+182,96,"Replace");button(x+210,y+182,100,"Replace all");}
-        button(x+320,y+182,102,modal==GOTO_LINE?"Go":"Find next");
-    }
+    render_dialog();
     if(full)native_call(201,window_id);
     painted_count=new_count;memcpy(painted_text,text+visible_start,visible_end-visible_start);
     native_copy(painted_path,sizeof(painted_path),path);native_copy(painted_message,sizeof(painted_message),message);
@@ -430,6 +525,19 @@ static void picker_event(const NativeEvent& event){
 static void key_event(uint32_t key,uint32_t mods){
     text_cursor.reset(frame);dirty=true;
     bool ctrl=mods&1,shift=mods&2;
+    if(preview){
+        if(key==0x1041||key==WIN_KEY_PAGE_UP)scroll_preview(key==0x1041?-1:-rows());
+        else if(key==0x1042||key==WIN_KEY_PAGE_DOWN)scroll_preview(key==0x1042?1:rows());
+        else if(key==27||(ctrl&&(key=='p'||key=='P')))toggle_preview();
+        else if(ctrl&&(key=='s'||key=='S')){toggle_preview();save(shift);}
+        return;
+    }
+    if(quill&&ctrl&&modal==NORMAL&&menu<0){
+        if(key=='b'||key=='B'){format_text(2);return;}
+        if(key=='i'||key=='I'){format_text(5);return;}
+        if(key=='u'||key=='U'){format_text(6);return;}
+        if(key=='p'||key=='P'){toggle_preview();return;}
+    }
     bool grouped_key=!ctrl&&modal==NORMAL&&menu<0&&(key==8||key==127||key==0x1102||(key>=32&&key<=126));
     if(!grouped_key)edit_group=SEPARATE;
     if(modal==NORMAL&&(mods&4)){
@@ -500,7 +608,51 @@ static void key_event(uint32_t key,uint32_t mods){
     else if(key==0x1100)target=line_start(caret);
     else if(key==0x1101)target=line_end(caret);
     else move=false;
+    if(move&&quill&&!page::source){
+        // Travel one visible glyph at a time without stopping inside markup.
+        ensure_layout();
+        if(key==0x1043&&!shift&&caret!=anchor){
+            while(target<length&&(page::style[target]&page::Closing))++target;
+        }else if(key==0x1044&&!shift&&caret!=anchor){
+            target=page::skip_open(target);
+        }else if(key==0x1043&&target==caret+1){
+            target=caret;
+            while(target<length&&(page::style[target]&page::Hidden))++target;
+            if(target<length)++target;
+            target=page::skip_open(target);
+        }else if(key==0x1044&&caret&&target==caret-1){
+            target=caret;
+            while(target&&(page::style[target-1]&page::Hidden))--target;
+            if(target)--target;
+            target=page::skip_close(target);
+        }else if(key==0x1100)target=page::skip_open(target);
+    }
     if(move){caret=target;if(!shift)anchor=caret;reveal();return;}
+    if(quill&&!page::source&&caret==anchor&&(key=='\r'||key=='\n')){
+        ensure_layout();
+        while(caret<length&&(page::style[caret]&page::Closing))++caret;
+        anchor=caret;
+    }
+    if(quill&&!page::source&&caret==anchor&&(key==8||key==127||key==0x1102)){
+        ensure_layout();
+        bool forward=key==0x1102;
+        unsigned i=caret;
+        if(!forward&&i&&page::style[i-1]&page::Hidden){
+            unsigned start=line_start(i);
+            if(i==page::skip_open(start)&&start<i&&(page::style[start]&(page::Title|page::Heading|page::Quote))){
+                unsigned n=text[start+1]=='#'?3:2;
+                replace_range(start,start+n,"",0);return;
+            }
+        }
+        while(forward?i<length:i>0){
+            unsigned at=forward?i:i-1;
+            if(!(page::style[at]&page::Hidden)){
+                replace_range(at,at+1,"",0,forward?DELETE_EDIT:BACKSPACE_EDIT);return;
+            }
+            if(forward)++i;else --i;
+        }
+        return;
+    }
     if(key==8||key==127){if(caret!=anchor)insert("",0);else if(caret)replace_range(caret-1,caret,"",0,BACKSPACE_EDIT);}
     else if(key==0x1102){if(caret!=anchor)insert("",0);else if(caret<length)replace_range(caret,caret+1,"",0,DELETE_EDIT);}
     else if(key=='\r'||key=='\n')insert("\n",1);
@@ -508,12 +660,47 @@ static void key_event(uint32_t key,uint32_t mods){
 }
 static void handle_event(const NativeEvent& e){
     if(e.type==1||e.type==4||e.type==8)edit_group=SEPARATE;
-    if(e.type==7){request(CLOSE_DOCUMENT);return;}
+    if(e.type==7){preview=false;request(CLOSE_DOCUMENT);return;}
     if(e.type==8){if(native_accept_resize(window_id,surface)){paint_valid=false;reveal();}return;}
+    if(quill&&modal==NORMAL&&menu<0&&!preview){
+        if(fmt::picker.field>=0||e.type==1){
+            fmt::Choice choice;
+            if(fmt::picker.event(surface,e,rich_style(),false,choice)){
+                if(choice.field>=0)apply_rich(choice);
+                dirty=true;return;
+            }
+        }
+        if(e.type==1&&e.key==1&&fmt::button(surface.w,e.x,e.y)){fmt::open=!fmt::open;dirty=true;return;}
+        if(fmt::open){
+            if(e.type==1&&e.key==1){
+                auto c=fmt::panel(surface,false,rich_style(),e.x,e.y);
+                if(c.field>=0)apply_rich(c);
+                dirty=true;return;
+            }
+            if(e.type==5||e.type==7){fmt::open=false;dirty=true;if(e.key==27)return;}
+        }
+    }
     if(e.type==5){key_event(e.key,e.mods);return;}
+    if(preview){
+        if(e.type==4)scroll_preview(-3*e.delta);
+        if(e.type==1&&e.key==1&&hit(e.x,e.y,12,6,110,30))toggle_preview();
+        return;
+    }
+    if(e.type==2)selecting=false;
+    if(quill&&e.type==3&&modal==NORMAL&&menu<0){
+        if(selecting){
+            int r=(e.y-edit_top())/LINE_HEIGHT;
+            if(r<0)r=0;if(r>=rows())r=rows()-1;
+            caret=row_position(row_at(top_line+r),e.x-edit_left());text_cursor.reset(frame);reveal();
+        }else{
+            int next=quill_bar.hit(surface,surface.w,e.x,e.y);
+            if(next!=quill_bar.hover){quill_bar.hover=next;paint_valid=false;dirty=true;}
+        }
+        return;
+    }
     if(e.type==3&&modal==NORMAL&&menu>=0){
-        if(e.y>=2&&e.y<30&&e.x>=4&&e.x<228){int next=(e.x-4)/56;if(menu!=next){menu=next;menu_item=0;dirty=true;}}
-        else if(hit(e.x,e.y,4+menu*56,38,270,menu_count()*menu_row_height())){int next=(e.y-38)/menu_row_height();if(next!=menu_item){menu_item=next;dirty=true;}}return;}
+        if(menu_at(e.x,e.y)>=0){int next=menu_at(e.x,e.y);if(menu!=next){menu=next;menu_item=0;dirty=true;}}
+        else if(hit(e.x,e.y,menu_x(),menu_y(),270,menu_count()*menu_row_height())){int next=(e.y-menu_y())/menu_row_height();if(next!=menu_item){menu_item=next;dirty=true;}}return;}
     if(e.type==4&&modal==NORMAL){top_line-=e.delta*3;if(top_line<0)top_line=0;
         ensure_layout();int lines=(int)layout_count-1;
         if(top_line>lines)top_line=lines;dirty=true;return;}
@@ -537,23 +724,45 @@ static void handle_event(const NativeEvent& e){
         if(hit(e.x,e.y,x+18,y+126,86,30))cancel();
         else if(modal==UNSAVED&&hit(e.x,e.y,x+222,y+126,96,30))perform_pending();
         else if(hit(e.x,e.y,x+328,y+126,94,30)){if(modal==UNSAVED)save();else if(modal==OVERWRITE)save_to(field);else cancel();}return;}
-    if(e.y>=2&&e.y<30&&e.x>=4&&e.x<228){int next=(e.x-4)/56;menu=menu==next?-1:next;menu_item=0;dirty=true;return;}
-    if(menu>=0){int x=4+menu*56;if(hit(e.x,e.y,x,38,270,menu_count()*menu_row_height())){menu_item=(e.y-38)/menu_row_height();menu_execute();}
+    if(menu_at(e.x,e.y)>=0){int next=menu_at(e.x,e.y);menu=menu==next?-1:next;menu_item=0;dirty=true;return;}
+    if(menu>=0){int x=menu_x();if(hit(e.x,e.y,x,menu_y(),270,menu_count()*menu_row_height())){menu_item=(e.y-menu_y())/menu_row_height();menu_execute();}
         else {menu=-1;dirty=true;}return;}
-    if(e.y>=EDIT_TOP&&e.y<EDIT_TOP+rows()*LINE_HEIGHT){int row=top_line+(e.y-EDIT_TOP)/LINE_HEIGHT;
-        caret=row_position(row_at(row),e.x-edit_left());if(!(e.mods&2))anchor=caret;text_cursor.reset(frame);reveal();}
+    if(quill&&show_status&&e.y>=surface.h-28&&e.x>=surface.w-152){
+        int d=e.x-surface.w;
+        page::zoom=d<-105?(page::zoom?page::zoom-1:0):d>=-45?(page::zoom<2?page::zoom+1:2):1;
+        invalidate_layout();reveal();return;
+    }
+    if(quill&&e.y<edit_top()){
+        int item=quill_bar.hit(surface,surface.w,e.x,e.y);
+        if(item==OfficeBar::toggle){
+            paper::compact=!paper::compact;quill_bar.hover=-1;
+            paint_valid=false;dirty=true;reveal();return;
+        }
+        if(item>=0){
+            unsigned key=writing[item].key;
+            if(key<7)format_text(key);else key_event(key,key=='S'?3:1);
+        }
+        return;
+    }
+    if(e.y>=edit_top()&&e.y<edit_top()+rows()*LINE_HEIGHT){int row=top_line+(e.y-edit_top())/LINE_HEIGHT;
+        selecting=quill;caret=row_position(row_at(row),e.x-edit_left());if(!(e.mods&2))anchor=caret;text_cursor.reset(frame);reveal();}
 }
 #ifndef NATIVE_HOST_TEST
 extern "C" void _start(){
-    window_id=native_call(200,(uint64_t)"Notepad",170,120,760,520);
+    window_id=native_call(200,(uint64_t)(quill?"Wyzar Quill":"Notepad"),170,120,760,520);
     if(!window_id){native_call(60,1);for(;;){}}
     surface={(uint32_t*)native_call(203,window_id),760,520};
     if(!surface.pixels){native_call(60,1);for(;;){}}
-    native_enable_resize(window_id,480,300,surface);
+    native_enable_resize(window_id,480,300,surface,quill);
     char document[256]{};if((int64_t)native_call(215,(uint64_t)document,sizeof(document))>0)load(document);
     while(!exiting){NativeEvent e{};unsigned n=0;while(n++<64&&native_call(205,window_id,(uint64_t)&e))handle_event(e);
         if(picker.window){n=0;while(n++<64&&picker.window&&native_call(205,picker.window,(uint64_t)&e))picker_event(e);}
-        if(text_cursor.animate(surface,window_id,frame,modal==NORMAL&&menu<0,dirty))dirty=true;
+        if(text_cursor.animate(surface,window_id,frame,!preview&&modal==NORMAL&&menu<0,dirty))dirty=true;
+        if(search_modal()){
+            dirty|=find_input.cursor.animate(surface,window_id,frame,modal!=GOTO_LINE&&!search_focus,dirty);
+            dirty|=replace_input.cursor.animate(surface,window_id,frame,modal==REPLACE_TEXT&&search_focus,dirty);
+            dirty|=line_input.cursor.animate(surface,window_id,frame,modal==GOTO_LINE,dirty);
+        }
         if(picker.window)picker.tick(frame);
         if(dirty)render();if(picker.window&&picker.dirty)picker.render();++frame;native_call(35,16);}
     native_call(60,0);for(;;){}

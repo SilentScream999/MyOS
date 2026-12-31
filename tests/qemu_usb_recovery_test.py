@@ -13,7 +13,7 @@ OUT = ROOT / '.storage-test'
 def main():
     image = OUT / 'usb-recovery-report.img'
     partition = OUT / 'usb-recovery-partition.img'
-    offset = (2048 + 262144) * 512
+    offset = (1 + 256) * 1024**2
     shutil.copyfile(ROOT / 'wyzar-usb.img', image)
     with image.open('rb') as source:
         source.seek(offset)

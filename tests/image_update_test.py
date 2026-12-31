@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,23 @@ def main():
         builder.write_image(output, boot, SimpleNamespace(path=seed), original_mbr, fresh=True)
         assert digest(output, data_start) == digest(seed)
         assert digest(output, data_start) != expected_data
+        # Model an older 128 MiB boot volume using the same ext4 seed.
+        old = builder.LEGACY_BOOT_SECTORS
+        legacy = bytearray(original_mbr)
+        struct.pack_into('<I', legacy, 458, old)
+        struct.pack_into('<I', legacy, 470, builder.START + old)
+        old_boot = builder.Fat16Image(old, 'WYZARBOOT', builder.START, defer_files=True)
+        builder.write_image(output, old_boot, SimpleNamespace(path=seed), legacy, fresh=True)
+        with seed.open('rb') as source:
+            source.seek(1128)
+            uuid = source.read(16)
+        policy = builder.storage_policy(uuid, seed.stat().st_size // 512, True)
+        builder.write_image(output, boot, None, original_mbr, update_boot=True, policy=policy)
+        with output.open('rb') as source:
+            assert builder.validate_existing(source) == seed.stat().st_size // 512
+            source.seek(512)
+            assert source.read(512) == policy
+        assert digest(output, data_start) == digest(seed)
         assert not list(output.parent.glob('*.tmp'))
     print('Image update tests passed: preservation, fresh reset, exclusive creation, lock/layout/failure protection')
 

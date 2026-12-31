@@ -194,7 +194,7 @@ int main(int argc,char** argv){
     if(argc>1)image(std::string(argv[1])+"-wrapped.ppm",surface);
     TextRow wrapped=row_at(1);assert(wrapped.end<line_end(wrapped.start));
     for(int r=0;r<6;++r){TextRow line=row_at(r);unsigned at=line.start+1;
-        int x=row_x(line,at);handle_event({1,EDIT_LEFT+x,EDIT_TOP+r*LINE_HEIGHT+5,1,0,0});assert(caret==at);}
+        int x=row_x(line,at);handle_event({1,EDIT_LEFT+x,edit_top()+r*LINE_HEIGHT+5,1,0,0});assert(caret==at);}
     key_event(0x1101,1);unsigned saved_caret=caret;
     for(auto size: {std::pair{480,300},std::pair{1200,720},std::pair{760,520}}){
         pixels.assign(size.first*size.second,0);surface={pixels.data(),size.first,size.second};reveal();render();
@@ -322,7 +322,7 @@ int main(int argc,char** argv){
     // A path copied by another app replaces the current selection as text.
     assert(native_clipboard_set("/home/name with spaces.txt",native_length("/home/name with spaces.txt")));caret=anchor=length;
     key_event('v',1);assert(std::string(text,length).ends_with("/home/name with spaces.txt"));
-    handle_event({1,20,EDIT_TOP+5,1,0,0});assert(caret==0&&anchor==0);
+    handle_event({1,20,edit_top()+5,1,0,0});assert(caret==0&&anchor==0);
     for(auto size: {std::pair{480,300},std::pair{760,520},std::pair{1200,720}}){
         pixels.assign(size.first*size.second,0);surface={pixels.data(),size.first,size.second};
         for(int i=NORMAL;i<=ABOUT;++i){modal=(Modal)i;render();}modal=NORMAL;

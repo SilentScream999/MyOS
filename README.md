@@ -8,6 +8,10 @@ The long-term target is a Windows-like, GPU-composited desktop.
 The [Start menu](docs/START_MENU.md) supports a growing app catalog, scrolling
 and page navigation. Its Power flyout groups Sleep, Shut down and Restart.
 
+Start includes **Wyzar Quill** for Word (.docx) and Markdown documents
+and **Wyzar Ledger** for Excel (.xlsx) and CSV spreadsheets. See [writing and spreadsheets](docs/OFFICE.md) for
+shortcuts, formulas and file limits.
+
 Normal boot automatically selects the validated S3 sleep backend on the
 ThinkPad E470 firmware profile. Sleep preserves multicore operation, Intel
 graphics/cursor/video, audio, PS/2 input and verified USB storage. A short
@@ -118,7 +122,7 @@ Close QEMU before updating its image. `make clean` preserves the USB image;
 USB installation. Reflashing a physical stick replaces its contents; rebuilding
 the host image does not update that stick in place.
 
-Normal fresh images occupy 385 MiB, including a 256 MiB ext4 seed. On larger
+Normal fresh images occupy 513 MiB, including a 256 MiB FAT16 boot partition and a 256 MiB ext4 seed. On larger
 sticks, first boot can prepare a larger root while retaining that seed.
 See [storage](docs/PERSISTENT_STORAGE.md) and [copy/paste build configurations](BUILD_CONFIGS.txt).
 

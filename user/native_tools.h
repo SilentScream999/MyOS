@@ -18,7 +18,8 @@ static bool tool_extension(const char* path,const char* extension){
 }
 static int64_t tool_open(const char* path,bool directory=false){
     const char* app=directory?"/bin/explorer.wiz":native_image_file(path)?"/bin/image_viewer.wiz":
-        native_music_file(path)?"/bin/music_player.wiz":tool_extension(path,".mp4")?"/bin/video_player.wiz":tool_extension(path,".zip")?"/bin/archive_manager.wiz":"/bin/notepad.wiz";
+        native_music_file(path)?"/bin/music_player.wiz":tool_extension(path,".mp4")?"/bin/video_player.wiz":(tool_extension(path,".md")||tool_extension(path,".docx"))?"/bin/quill.wiz":
+        (tool_extension(path,".csv")||tool_extension(path,".xlsx"))?"/bin/ledger.wiz":tool_extension(path,".zip")?"/bin/archive_manager.wiz":"/bin/notepad.wiz";
     return (int64_t)native_call(216,(uint64_t)app,(uint64_t)path,0);
 }
 static bool tool_hit(int x,int y,int a,int b,int w,int h){return x>=a&&x<a+w&&y>=b&&y<b+h;}
@@ -34,7 +35,6 @@ static void tool_button(NativeSurface& s,int x,int y,int w,const char* label,boo
 static void tool_field(NativeSurface& s,NativeTextInput& input,const char* value,int y,bool focused,bool replace,int reserve=0){
     const uint32_t edge=focused?0xff9971cb:0xff494151,fill=0xff15131e;
     s.rect(16,y,s.w-32-reserve,30,edge);s.rect(17,y+1,s.w-34-reserve,28,fill);
-    input.cursor.visible=focused;
     input.draw(s,24,y+7,s.w-24-reserve,value,focused&&replace,12,0xffeeebf8,fill);
 }
 // NativeTextInput owns insertion/selection; add bounded plain-text clipboard paste.

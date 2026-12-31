@@ -779,7 +779,6 @@ void renderToolbar(){
     }
     view.rounded(112,43,view.w-126,34,10,editing?accent:0xff49405b);
     view.rounded(113,44,view.w-128,32,9,field);
-    input.cursor.visible=editing;
     input.draw(view,126,52,view.w-56,address,editing&&replace,14,ink,field);
     if(!address[0]&&!editing)view.text(126,52,"Enter an HTTPS address",muted);
     arrow(view.w-34,60,1,accent);

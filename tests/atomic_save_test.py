@@ -23,7 +23,7 @@ def main():
             subprocess.run([str(OUT / 'ext4-test'), str(disk), 'atomic-fault', str(budget)],
                            cwd=ROOT, env=env, check=True)
             with disk.open('rb') as source:
-                source.seek((2048 + 262144) * 512)
+                source.seek((1 + 256) * 1024**2)
                 partition.write_bytes(source.read())
             result = subprocess.run(['e2fsck', '-p', str(partition)], capture_output=True)
             assert result.returncode in (0, 1), (budget, result.stdout, result.stderr)

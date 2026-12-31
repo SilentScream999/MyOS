@@ -93,7 +93,7 @@ def main():
         image = Path(directory) / 'system.img'
         subprocess.run([sys.executable, 'tools/make_usb_image.py', '--output', str(image), '--fresh', '--root-mib', '192'],
                        cwd=ROOT, preexec_fn=bounded, check=True)
-        subprocess.run([sys.executable, 'tools/expand_usb_image.py', str(image), '--total-bytes', str((129 + 256) * 1024 * 1024)],
+        subprocess.run([sys.executable, 'tools/expand_usb_image.py', str(image), '--total-bytes', str(offset + 256 * 1024 * 1024)],
                        cwd=ROOT, preexec_fn=bounded, check=True)
         subprocess.run([sys.executable, 'tools/make_usb_image.py', '--output', str(image), '--update-boot'],
                        cwd=ROOT, preexec_fn=bounded, check=True)

@@ -47,14 +47,14 @@ def main():
             if debug:
                 command.append('DEBUG=1')
             subprocess.run(command, cwd=ROOT, check=True)
-            assert disk.stat().st_size == 385 * 1024 * 1024
+            assert disk.stat().st_size == 513 * 1024 * 1024
             with disk.open('r+b') as image:
                 image.truncate(1024 * 1024 * 1024)
             for count in (1, 2):
                 boot(f'autogrow-{"debug" if debug else "normal"}-{count}', not debug and count == 1)
                 with disk.open('rb') as image:
                     image.seek(470); start, sectors = struct.unpack('<II', image.read(8))
-                assert sectors == (524288 if debug else 639 * 2048)
+                assert sectors == (524288 if debug else 511 * 2048)
                 volume = Path(directory) / 'root.img'
                 with disk.open('rb') as image, volume.open('wb') as output:
                     image.seek(start * 512)

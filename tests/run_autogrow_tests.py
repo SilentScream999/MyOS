@@ -64,7 +64,7 @@ def main():
         check_partition(start, 524288)  # The recovery seed is still intact/clean.
         run('skip')  # A separate process models the next cold boot.
         reset(fixed=True); run('skip'); check_partition(start, 524288)
-        reset(capacity=512); run('skip')
+        reset(capacity=640); run('skip')
         for budget in (-3, -4):
             reset(); run('uncertain', budget); check_partition(start, 524288)
             run('grow' if budget == -3 else 'skip')

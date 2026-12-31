@@ -14,24 +14,28 @@ import tempfile
 import stat
 import zlib
 from contextlib import contextmanager
-from ext4_volume import install_ext4_file, EXT4_SECTORS, MIN_SECTORS, MAX_SECTORS, check_header
+from ext4_volume import START, BOOT_SECTORS, install_ext4_file, EXT4_SECTORS, MIN_SECTORS, MAX_SECTORS, check_header
 from image_io import copy_sparse
 from types import SimpleNamespace
 
 SECTOR = 512
-START = 2048
-BOOT_SECTORS = 262144
+LEGACY_BOOT_SECTORS = 128 * 2048
 
 
 class Fat16Image:
     """Build the firmware boot partition; never used as a system root."""
-    def __init__(self, sectors, label, hidden):
-        self.data = bytearray(sectors * SECTOR)
-        self.spc, self.fatsecs, self.roots = 8, 128, 512
+    def __init__(self, sectors, label, hidden, *, defer_files=False):
+        self.size = sectors * SECTOR
+        self.files = [] if defer_files else None
+        # Keep the FAT and root directory offsets stable for diagnostic writers.
+        self.spc = 16 if sectors > LEGACY_BOOT_SECTORS else 8
+        self.cluster_bytes = self.spc * SECTOR
+        self.fatsecs, self.roots = 128, 512
         self.root_sector = 1 + 2 * self.fatsecs
         self.data_sector = self.root_sector + 32
+        self.data = bytearray(self.data_sector * SECTOR if defer_files else self.size)
         self.clusters = (sectors - self.data_sector) // self.spc
-        assert 4085 <= self.clusters < 65525
+        assert 4085 <= self.clusters < 65525 and self.clusters + 2 <= self.fatsecs * SECTOR // 2
         self.next_cluster = 2
         now = datetime.datetime.now()
         self.date = ((max(1980, min(2107, now.year)) - 1980) << 9) | (now.month << 5) | now.day
@@ -59,8 +63,8 @@ class Fat16Image:
         for copy in range(2):
             struct.pack_into('<H', self.data, (1 + copy * self.fatsecs) * SECTOR + cluster * 2, value)
 
-    def allocate(self, contents):
-        count = max(1, (len(contents) + 4095) // 4096)
+    def allocate(self, contents, *, directory=False):
+        count = max(1, (len(contents) + self.cluster_bytes - 1) // self.cluster_bytes)
         first = self.next_cluster
         if first + count > self.clusters + 2:
             raise ValueError('Boot files exceed image capacity')
@@ -68,7 +72,13 @@ class Fat16Image:
         for i in range(count):
             self.set_fat(first + i, first + i + 1 if i + 1 < count else 0xffff)
         pos = (self.data_sector + (first - 2) * self.spc) * SECTOR
-        self.data[pos:pos + len(contents)] = contents
+        if self.files is not None and not directory:
+            # Reuse the pinned bytes instead of holding another 256 MiB buffer.
+            self.files.append((pos, contents))
+        else:
+            if pos > len(self.data):
+                self.data.extend(bytes(pos - len(self.data)))
+            self.data[pos:pos + len(contents)] = contents
         return first
 
     @staticmethod
@@ -102,7 +112,7 @@ class Fat16Image:
                     struct.pack_into('<H', e, offset, unit)
                 long_entries.append(e)
         c, index = self.dirs[parent]
-        limit = 128 if c else self.roots
+        limit = self.cluster_bytes // 32 if c else self.roots
         if index + len(long_entries) >= limit:
             raise ValueError('Image directory full')
         sector = self.data_sector + (c - 2) * self.spc if c else self.root_sector
@@ -123,13 +133,13 @@ class Fat16Image:
             return
         parent, _, name = path.rpartition('/')
         self.mkdir(parent)
-        dots = bytearray(4096)
+        dots = bytearray(self.cluster_bytes)
         dots[:11] = b'.          '
         dots[32:43] = b'..         '
         dots[11] = dots[43] = 0x10
         struct.pack_into('<H', dots, 26, self.next_cluster)
         struct.pack_into('<H', dots, 58, self.dirs[parent][0])
-        cluster = self.allocate(dots)
+        cluster = self.allocate(dots, directory=True)
         self.entry(parent, name, cluster, 0, 0x10)
         self.dirs[path] = cluster, 2
 
@@ -167,7 +177,7 @@ def locked_image(path):
                 fcntl.lockf(source, fcntl.LOCK_UN)
 
 
-def validate_existing(source, allow_trailing=False):
+def validate_existing(source, allow_trailing=False, *, boot_sectors=BOOT_SECTORS):
     source.seek(0)
     mbr = source.read(SECTOR)
     if mbr[510:512] != b'\x55\xaa':
@@ -176,12 +186,12 @@ def validate_existing(source, allow_trailing=False):
     if data_count % 8 or not MIN_SECTORS <= data_count <= MAX_SECTORS:
         raise ValueError('Unrecognized system partition size')
     actual = os.fstat(source.fileno()).st_size
-    expected = (START + BOOT_SECTORS + data_count) * SECTOR
+    expected = (START + boot_sectors + data_count) * SECTOR
     if actual < expected or (actual != expected and not allow_trailing):
         raise ValueError('Unrecognized image size; refusing boot update')
     for i, (kind, start, count, label) in enumerate((
-        (0xef, START, BOOT_SECTORS, b'WYZARBOOT  '),
-        (0x83, START + BOOT_SECTORS, data_count, b'WYZARDATA  '),
+        (0xef, START, boot_sectors, b'WYZARBOOT  '),
+        (0x83, START + boot_sectors, data_count, b'WYZARDATA  '),
     )):
         offset = 446 + 16 * i
         if mbr[offset + 4] != kind or struct.unpack_from('<II', mbr, offset + 8) != (start, count):
@@ -200,11 +210,31 @@ def validate_existing(source, allow_trailing=False):
     return data_count
 
 
+def update_layout(source):
+    # Only an atomic boot refresh can relocate an old seed. Repair and
+    # expansion tools continue to require the current partition offsets.
+    source.seek(458)
+    size = int.from_bytes(source.read(4), 'little')
+    if size not in (LEGACY_BOOT_SECTORS, BOOT_SECTORS):
+        raise ValueError('Unrecognized EFI partition size')
+    return START + size, validate_existing(source, boot_sectors=size)
+
+
 def storage_policy(uuid, sectors, automatic):
     result = bytearray(512)
     struct.pack_into('<16sIIQQ16s', result, 0, b'WYZAR-AUTOGROW1', 1, int(automatic), START + BOOT_SECTORS, sectors, uuid)
     struct.pack_into('<I', result, 508, zlib.crc32(result[:508]))
     return result
+
+
+def write_boot(dest, boot):
+    start = dest.tell()
+    dest.write(boot.data)
+    if getattr(boot, 'files', None) is not None:
+        for pos, contents in boot.files:
+            dest.seek(start + pos)
+            dest.write(contents)
+        dest.seek(start + boot.size)
 
 
 def write_image(output, boot, data, mbr, update_boot=False, fresh=False, system_root=None, policy=None, gb203=None):
@@ -224,17 +254,23 @@ def write_image(output, boot, data, mbr, update_boot=False, fresh=False, system_
                         if policy is not None:
                             dest.seek(512); dest.write(policy)
                         dest.seek(START * SECTOR)
-                        dest.write(boot.data)
+                        write_boot(dest, boot)
                         write_partition(dest, data)
                     else:
-                        data_count = validate_existing(source)
+                        old_start, data_count = update_layout(source)
                         source.seek(0)
-                        dest.write(source.read(START * SECTOR))
+                        prefix = bytearray(source.read(START * SECTOR))
+                        if old_start != START + BOOT_SECTORS:
+                            if policy is None or boot.size != BOOT_SECTORS * SECTOR:
+                                raise ValueError('Legacy migration requires a full boot refresh')
+                            struct.pack_into('<I', prefix, 458, BOOT_SECTORS)
+                            struct.pack_into('<I', prefix, 470, START + BOOT_SECTORS)
+                        dest.write(prefix)
                         if policy is not None:
                             dest.seek(512); dest.write(policy)
                             dest.seek(START * SECTOR)
-                        dest.write(boot.data)
-                        source.seek((START + BOOT_SECTORS) * SECTOR)
+                        write_boot(dest, boot)
+                        source.seek(old_start * SECTOR)
                         if system_root:
                             with tempfile.TemporaryDirectory(prefix='wyzar-update-') as directory:
                                 volume = Path(directory) / 'volume.img'
@@ -256,7 +292,7 @@ def write_image(output, boot, data, mbr, update_boot=False, fresh=False, system_
                 if policy is not None:
                     dest.seek(512); dest.write(policy)
                 dest.seek(START * SECTOR)
-                dest.write(boot.data)
+                write_boot(dest, boot)
                 write_partition(dest, data)
                 dest.flush()
                 os.fsync(dest.fileno())
@@ -347,9 +383,9 @@ def main():
         'boot/initrd.tar': 'initrd.tar',
         'boot/init.elf': 'build/init.elf',
     }
-    boot = Fat16Image(BOOT_SECTORS, 'WYZARBOOT', START)
+    boot = Fat16Image(BOOT_SECTORS, 'WYZARBOOT', START, defer_files=True)
     if args.gb203_test:
-        # Fixed FAT16 clusters 2..17. The diagnostic writer never edits the FAT.
+        # Fixed FAT16 clusters 2..9. The diagnostic writer never edits the FAT.
         marker = b'WyzarOS RTX 5080 Phase 17C trace v1\r\n'
         boot.add('RTX5080.TXT', marker.ljust(510) + b'\r\n' +
                  b'No diagnostic recorded yet.\r\n'.ljust(127 * SECTOR))
@@ -380,7 +416,7 @@ def main():
         parser.error('Root capacity must be at least 64 MiB and fit the MBR/READ(10) layout')
     if updating:
         with locked_image(args.output) as source:
-            existing = validate_existing(source)
+            old_start, existing = update_layout(source)
         if args.root_mib is not None and data_count != existing:
             parser.error('Updates preserve root capacity; use expand_usb_image.py to grow an existing image')
         data_count = existing
@@ -409,7 +445,7 @@ def main():
                 source.seek(1024 + 104); uuid = source.read(16)
         else:
             with locked_image(args.output) as source:
-                source.seek(data_start * SECTOR + 1024 + 104); uuid = source.read(16)
+                source.seek(old_start * SECTOR + 1024 + 104); uuid = source.read(16)
         automatic = not args.debug
         policy = storage_policy(uuid, data_count, automatic)
         write_image(args.output, boot, data, mbr, args.update_boot, args.fresh, system_root=root, policy=policy, gb203=bundle)

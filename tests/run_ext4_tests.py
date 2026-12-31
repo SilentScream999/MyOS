@@ -34,7 +34,7 @@ def main():
         if mode in ('normal', 'recover'):
             partition = OUT / 'ext4-test-partition.img'
             with disk.open('rb') as source:
-                source.seek((2048 + 262144) * 512)
+                source.seek((1 + 256) * 1024**2)
                 partition.write_bytes(source.read())
             subprocess.run(['e2fsck', '-fn', str(partition)], check=True, capture_output=True)
             details=subprocess.check_output(['debugfs','-R','stat /time-b/future',str(partition)],stderr=subprocess.DEVNULL,text=True)
@@ -57,7 +57,7 @@ def main():
         subprocess.run([str(OUT / 'ext4-test'), str(disk), 'exchange-recover'],
                        cwd=ROOT, env=env, check=True)
         with disk.open('rb') as source:
-            source.seek((2048 + 262144) * 512)
+            source.seek((1 + 256) * 1024**2)
             partition.write_bytes(source.read())
         subprocess.run(['e2fsck', '-fn', str(partition)], check=True, capture_output=True)
     print('ext4 sanitizer, cold recovery, failure containment and Linux checker tests passed')

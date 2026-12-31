@@ -590,6 +590,7 @@ extern "C" void _start(){
             uint64_t browser_window=window_id;NativeSurface browser_surface=surface;
             window_id=extraction_window;surface=extraction_surface;popup_dispatch=true;budget=0;
             while(budget++<64&&native_call(205,window_id,(uint64_t)&event))handle_event(event);
+            dirty|=destination_input.cursor.animate(surface,window_id,frame,destination_focus&&!extraction.active()&&!picker.window,dirty);
             if(dirty)render_extract_dialog();
             popup_dispatch=false;window_id=browser_window;surface=browser_surface;
             if(close_extract_prompt){native_call(202,extraction_window);extraction_window=0;prompt_selection=false;dirty=true;}
@@ -597,6 +598,7 @@ extern "C" void _start(){
         if(picker.window){budget=0;while(budget++<64&&picker.window&&native_call(205,picker.window,(uint64_t)&event))picker_event(event);picker.tick(frame);if(picker.window&&picker.dirty)picker.render();}
         if(archive.indexing){archive.step();note(archive.error);if(archive.ready&&!compact_mode)rebuild_rows();}
         advance_extraction();poll_previews();
+        if(!extraction_window)dirty|=destination_input.cursor.animate(surface,window_id,frame,destination_focus&&!extraction.active()&&!picker.window,dirty);
         if(dirty){render();if(extraction_window){NativeSurface saved=surface;uint64_t id=window_id;surface=extraction_surface;window_id=extraction_window;render_extract_dialog();surface=saved;window_id=id;}}++frame;native_call(35,archive.indexing||extraction.active()?1:16);
     }
     picker.hide();cancel_work();poll_previews(true);if(extraction_window)native_call(202,extraction_window);archive.close();native_call(202,window_id);native_call(60,0);for(;;){}

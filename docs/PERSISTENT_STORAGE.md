@@ -73,14 +73,21 @@ updater for a running/physical installation; no internal-drive installer exists.
 
 | Area | Purpose |
 |---|---|
-| MBR/reserved sectors | Partition table and checksummed first-boot policy |
-| `WYZARBOOT`, 128 MiB | FAT firmware boot, Limine, kernel and recovery files |
+| MBR/reserved sectors, 1 MiB | Partition table and checksummed first-boot policy |
+| `WYZARBOOT`, 256 MiB | FAT firmware boot, Limine, kernel and recovery files |
 | `WYZARDATA`, initial 256 MiB | Journaled ext4 root `/` |
 
-Normal fresh images occupy 385 MiB. On a larger stick, first boot can create a
+The standard boot partition uses FAT16 with 8 KiB clusters and stores the
+full kernel, including its debug symbols. A normal `make usb-image` refresh
+of an older image file with a 128 MiB boot partition moves its ext4 seed
+to the new offset in the replacement file. This adds 128 MiB while keeping
+the root capacity and UUID. Refresh older files before using the repair or
+expansion tools.
+
+Normal fresh images occupy 513 MiB. On a larger stick, first boot can create a
 larger root in unused tail space, copy/verify the seed and publish the replacement
 partition. The original seed remains reserved, leaving roughly stick capacity
-minus 385 MiB for the larger root. Small media retains the seed when expansion
+minus 513 MiB for the larger root. Small media retains the seed when expansion
 would not help. `DEBUG=1` suppresses setup. [EXT4](EXT4.md) covers failure/retry
 semantics and developer-only capacity tools.
 

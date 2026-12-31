@@ -177,10 +177,11 @@ int main(int argc,char** argv) {
     assert(catalog&&catalog->count==153);
     assert(!catalog->apps[147].icons.menu.pixels&&catalog->apps[148].icons.menu.pixels);
     assert(resources::equal(catalog->apps[152].app.exec,"/home/Applications/personal.elf"));
-    demand.menu_first=0;demand.menu_rows=3;
+    demand.menu_first=0;demand.menu_rows=3;demand.menu_ahead=3;
     auto* first_page=resources::build(store,24,16,24,demand,catalog);
     assert(first_page&&first_page->count==153&&first_page->apps[0].icons.menu.pixels);
     assert(first_page->apps[148].icons.menu.pixels==catalog->apps[148].icons.menu.pixels);
+    assert(first_page->apps[5].icons.menu.pixels&&!first_page->apps[6].icons.menu.pixels);
     resources::release(first_page);
     int before=live;
     // Fail initial metadata allocation and each subsequent growth allocation.

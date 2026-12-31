@@ -10,7 +10,9 @@ import tempfile
 
 EXT4_SECTORS = 524288  # 256 MiB, independently expandable in future layouts.
 MIN_SECTORS = 131072
-MAX_SECTORS = ((1 << 32) - 1 - 264192) & ~7
+START = 2048
+BOOT_SECTORS = 256 * 2048
+MAX_SECTORS = ((1 << 32) - 1 - START - BOOT_SECTORS) & ~7
 FEATURES = 'none,has_journal,extent,filetype,dir_index,sparse_super,large_file,extra_isize'
 ROOT = Path(__file__).resolve().parent.parent
 

@@ -132,8 +132,8 @@ int main(int argc,char** argv) {
                      &media[1][32], &media[1][508], &media[0][450], &media[esp][43], &media[esp+257][32],
                      &media[esp+257][58], &media[esp+257][61], &media[esp+1][4],
                      &media[esp+129][10], &media[esp+1][18], &media[esp+129][19],
-                     &media[esp+1][20], &media[esp+129][30], &media[esp+1][34],
-                     &media[esp+129][35], &media[esp+257][62], &media[first][0]}) {
+                     &media[esp+1][8], &media[esp+129][12], &media[esp+1][16],
+                     &media[esp+129][17], &media[esp+257][62], &media[first][0]}) {
         *loc^=1;
         assert(!begin(&disk,true) && !writes);
         *loc^=1;

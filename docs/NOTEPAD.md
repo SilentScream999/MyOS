@@ -95,13 +95,14 @@ and cleanup.
   behind them. The status indicator reports logical lines and byte columns;
   columns count a tab as one byte rather than its expanded display width.
 
-Explorer opens common text extensions (`.txt`, `.md`, `.log`, `.cfg`, `.ini`,
-`.json`, `.csv`, `.c`, `.cpp`, `.h`) in Notepad on double-click. Right-click any
+Explorer opens common text extensions (`.txt`, `.log`, `.cfg`, `.ini`,
+`.json`, `.c`, `.cpp`, `.h`) in Notepad by default. Word/Markdown and Excel/CSV files open
+in [Quill and Ledger](OFFICE.md) respectively. Right-click any
 file and select **Open with...**, then **Notepad** to explicitly edit it.
 The same menu offers Open, Copy, Cut, Rename and Delete. Directories have no
 Open with handler. Other file types retain Explorer's read-only preview.
 Image Viewer, Music Player and Archive Manager handle their own file types.
-There is not yet a persisted association registry or arbitrary application picker.
+Explorer respects saved file associations.
 
 ABI 5 adds `OPEN_WITH` (216), taking an app path and document path, and
 `DOCUMENT_PATH` (215), which copies that task's launch document into a caller

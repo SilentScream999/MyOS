@@ -13,12 +13,12 @@ constexpr char marker[]="WyzarOS RTX 5080 Phase 17C trace v1\r\n";
 // a best-effort writer, independent of the display lifetime.
 static bool integrated,deferred;
 static uint8_t seed_uuid[16];
-constexpr unsigned root_start=esp+262144,seed_sectors=256*2048;
+constexpr unsigned boot_sectors=256*2048,root_start=esp+boot_sectors,seed_sectors=256*2048;
 static bool valid(block_device* d,uint8_t* uuid=nullptr) {
     uint8_t b[512];
     if (!d || !d->read || !d->write || !d->flush || d->sectors<root_start+seed_sectors ||
         !block_read(d,0,b) || b[510]!=85 || b[511]!=170 || b[450]!=0xef ||
-        wy_storage_u32(b+454)!=esp || wy_storage_u32(b+458)!=262144 ||
+        wy_storage_u32(b+454)!=esp || wy_storage_u32(b+458)!=boot_sectors ||
         b[466]!=0x83) return false;
     for (unsigned i=478;i<510;++i) if (b[i]) return false;
     // Autogrow publishes the new root after the seed. The ESP never moves.
@@ -31,15 +31,15 @@ static bool valid(block_device* d,uint8_t* uuid=nullptr) {
         wy_storage_u64(b+24)!=root_start || wy_storage_u64(b+32)!=seed_sectors) return false;
     if (uuid) for (unsigned i=0;i<16;++i) uuid[i]=b[40+i];
     if (!block_read(d,esp,b) || !wy_storage_same(b+43,"WYZARBOOT  FAT16   ",19) ||
-        !wy_storage_same(b+11,"\x00\x02\x08\x01\x00\x02\x00\x02",8) ||
-        b[22]!=128 || b[23] || wy_storage_u32(b+32)!=262144) return false;
+        !wy_storage_same(b+11,"\x00\x02\x10\x01\x00\x02\x00\x02",8) ||
+        b[22]!=128 || b[23] || wy_storage_u32(b+32)!=boot_sectors) return false;
     if (!block_read(d,esp+257,b) || !wy_storage_same(b+32,"RTX5080 TXT",11) ||
         b[43]!=0x20 || b[52] || b[53] || b[58]!=2 || b[59] ||
         wy_storage_u32(b+60)!=sectors*512) return false;
     for (unsigned copy=0;copy<2;++copy) {
         if (!block_read(d,esp+1+128*copy,b)) return false;
-        constexpr unsigned last=1+sectors/8;
-        static_assert(sectors%8==0 && last<256);
+        constexpr unsigned last=1+sectors/16;
+        static_assert(sectors%16==0 && last<256);
         for (unsigned i=2;i<=last;++i) {
             const unsigned link=b[2*i] | (unsigned(b[2*i+1])<<8);
             if (link!=(i==last ? 0xffffu : i+1)) return false;

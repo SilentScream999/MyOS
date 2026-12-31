@@ -1,6 +1,7 @@
 #ifndef WYZAR_NATIVE_UI_H
 #define WYZAR_NATIVE_UI_H
 #include <stdint.h>
+#include "office_art.h"
 #include "src/fs/fileinfo.h"
 #include "src/gui/ui_font.h"
 #include "src/gui/window_alpha.h"
@@ -62,7 +63,7 @@ static bool native_image_file(const char* name) {
     }
     return false;
 }
-enum class NativeFileKind { File, Text, Code, Image, Audio, Video, Archive, Application };
+enum class NativeFileKind { File, Text, Code, Image, Audio, Video, Archive, Application, Word, Workbook };
 static NativeFileKind native_file_kind(const char* name) {
     const char* leaf=name,*dot=nullptr;
     for(const char* p=name;*p;++p){if(*p=='/'){leaf=p+1;dot=nullptr;}else if(*p=='.')dot=p;}
@@ -75,6 +76,8 @@ static NativeFileKind native_file_kind(const char* name) {
         {NativeFileKind::Archive,"zip tar gz bz2 xz 7z rar tgz zst"},
         {NativeFileKind::Application,"wiz elf"},
         {NativeFileKind::Code,"c cpp cc h hpp py js ts html css sh ps1 rs asm s"},
+        {NativeFileKind::Word,"docx"},
+        {NativeFileKind::Workbook,"xlsx"},
         {NativeFileKind::Text,"txt md log cfg ini json csv xml yaml yml toml pdf rtf"}};
     for(const auto& group:groups)for(const char* p=group.extensions;*p;) {
         const char* ext=dot+1;bool matches=true;
@@ -86,6 +89,7 @@ static NativeFileKind native_file_kind(const char* name) {
 }
 static const char* native_file_type(const char* name) {
     switch(native_file_kind(name)){
+        case NativeFileKind::Word:return "Word document";case NativeFileKind::Workbook:return "Excel workbook";
         case NativeFileKind::Text:return "Document";case NativeFileKind::Code:return "Source code";
         case NativeFileKind::Image:return "Image";case NativeFileKind::Audio:return "Audio";
         case NativeFileKind::Video:return "Video";case NativeFileKind::Archive:return "Archive";
@@ -236,10 +240,23 @@ struct NativeSurface {
         scaled_rect(4,2,19,25,0xffd9e1ed);scaled_rect(17,2,6,6,0xff9eacc1);
         scaled_rect(7,12,12,2,accent);scaled_rect(7,17,12,2,accent);scaled_rect(7,22,8,2,accent);
     }
+    void office_icon(bool ledger,int x,int y,int size){
+        const auto pixels=ledger?office_art::ledger:office_art::quill;
+        const auto palette=ledger?office_art::ledger_colors:office_art::quill_colors;
+        for(int py=0;py<size;++py)for(int px=0;px<size;++px){
+            if(x+px<0||y+py<0||x+px>=w||y+py>=h)continue;
+            uint32_t c=palette[pixels[(2*py+1)*16/size][(2*px+1)*16/size]];
+            uint32_t& dest=this->pixels[(y+py)*w+x+px];
+            if(c>>24)dest=ui_font_blend(dest,c,c>>24);
+        }
+    }
     void file_icon(const char* name,int x,int y,int size=28) {
         auto kind=native_file_kind(name);
         if(kind==NativeFileKind::Image){image_file(x,y,size);return;}
         if(kind==NativeFileKind::Application){wizard(x,y,size);return;}
+        if(kind==NativeFileKind::Word||kind==NativeFileKind::Workbook){
+            office_icon(kind==NativeFileKind::Workbook,x,y,size);return;
+        }
         if(kind==NativeFileKind::Text){document(x,y,0xff8598b5,size);return;}
         uint32_t accent=kind==NativeFileKind::Audio?0xffb99aea:kind==NativeFileKind::Video?0xffed9caa:
             kind==NativeFileKind::Archive?0xffe7b96e:kind==NativeFileKind::Code?0xff80c9b5:0xffa3afc3;
@@ -274,8 +291,8 @@ struct NativeSurface {
     }
 };
 struct NativeWindowInfo { uint32_t width,height,pitch,reserved;uint64_t buffer; };
-static bool native_enable_resize(uint64_t win,int min_width,int min_height,NativeSurface& surface) {
-    uint64_t pixels=native_call(206,win,min_width,min_height);
+static bool native_enable_resize(uint64_t win,int min_width,int min_height,NativeSurface& surface,bool start_maximized=false) {
+    uint64_t pixels=native_call(206,win,min_width,min_height,start_maximized);
     if(!pixels||pixels==(uint64_t)-1)return false;
     surface.pixels=(uint32_t*)pixels;return true;
 }

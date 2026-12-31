@@ -1237,7 +1237,7 @@ SSDT export). It uses SYS_FIRMWARE_DIAG 225 and does not execute AML or consume
 EC queries. `tools/read_fn_capture.py` validates/extracts the bundle. Normal
 audio initialization, including SAUM setup, precedes recording.
 
-Normal new images contain a 256 MiB ext4 seed and occupy 385 MiB overall.
+Normal new images contain a 256 MiB ext4 seed and occupy 513 MiB overall.
 First boot can provision a larger root on a larger stick. This disk seed reserve
 is separate from the recovery archive in RAM.
 

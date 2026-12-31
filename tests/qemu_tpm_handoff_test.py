@@ -28,7 +28,7 @@ def check(device, profiles=False):
         smoke.IMAGE = smoke.ROOT / ('wyzar-usb-profiles.img' if profiles else 'wyzar-usb.img')
         with smoke.IMAGE.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as disk:
             config = b'timeout: 0\neditor_enabled: no\nhash_mismatch_panic: yes\nquiet: yes\n/WyzarOS\n'
-            assert disk.find(config, 0, 129 * 1024 * 1024) >= 0, 'Missing quiet pinned USB configuration'
+            assert disk.find(config, 0, 257 * 1024 * 1024) >= 0, 'Missing quiet pinned USB configuration'
         vm = smoke.Qemu(extra_args=args)
         cleanup.callback(vm.close)
         log = ''

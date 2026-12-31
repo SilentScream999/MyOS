@@ -63,7 +63,7 @@ def main():
     parser.add_argument('image', type=Path)
     size = parser.add_mutually_exclusive_group(required=True)
     size.add_argument('--root-mib', type=int, help='New system-root size in MiB')
-    size.add_argument('--total-mib', type=int, help='Total image size, including the 129 MiB boot/prefix area')
+    size.add_argument('--total-mib', type=int, help='Total image size, including the 257 MiB boot/prefix area')
     size.add_argument('--total-bytes', type=int, help='Exact target-stick capacity in bytes; rounds down to a filesystem block')
     size.add_argument('--use-file-space', action='store_true', help='Use trailing space already present in the image file')
     args = parser.parse_args()

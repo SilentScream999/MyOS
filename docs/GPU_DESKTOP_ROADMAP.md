@@ -24,7 +24,7 @@ with a 16 KiB stride. This build does not switch modes or drive a second head.
 - **17B**. The integrated driver reuses the splash in RAM and samples
   both private gradients. The display hold fell from 7.37 s to 2.12 s.
   Entry 5 still does full readback.
-- **17C**. Verify the 385 MiB image, one-time USB expansion and shutdown
+- **17C**. Verify the 513 MiB image, one-time USB expansion and shutdown
   with acceleration active. Entry 1 saves its trace on driver exit.
   Entry 7 retains continuous diagnostics and F10 testing.
 - **Display discovery**. Enumerate heads, connectors and connected displays,

@@ -650,7 +650,13 @@ static void wm_menu_scroll(int delta) {
     int next=list.scrolled(delta);
     if(next==list.clamped())return;
     g_menu_first=next;
-    ++g_resource_demand_generation;g_resources_requested=true;
+    // Scrolling does not invalidate a catalog in flight. Let it publish its
+    // icons and catch up to the new viewport, even during repeated wheel input.
+    // With no filter we can cheaply check the visible rows and the next page.
+    if(*g_menu_query)g_resources_requested=true;
+    else for(int i=next;i<list.count&&i<next+2*list.rows;++i){
+        if(!g_resources_catalog->apps[i].icons.menu.pixels){g_resources_requested=true;break;}
+    }
     wm_menu_dirty_rect();
 }
 
@@ -940,6 +946,8 @@ static void wm_resources_reload() {
     {
         auto list=wm_menu_list();
         demand.menu_rows=list.rows;
+        // Warm the next page on the worker, including before the first scroll.
+        demand.menu_ahead=list.rows;
         demand.menu_first=list.clamped();
         resources::copy(demand.menu_query,sizeof(demand.menu_query),g_menu_query);
     }
@@ -1025,8 +1033,9 @@ static void wm_resource_worker() {
             g_resource_cooperative=true;g_resource_slice_started=rdtsc_val();
             wm_resources_reload();
             g_resource_cooperative=false;
+            if(g_resources_requested)continue;
         }
-        task_sleep_ms(50);
+        task_sleep_ms(g_menu_open?10:50);
     }
 }
 static const resources::Icons& wm_window_icons(const Window* window,const resources::Catalog* catalog=g_resources_catalog) {

@@ -104,7 +104,7 @@ def main():
                     q.close()
             partition = OUT / (label + '-partition.img')
             with image.open('rb') as disk:
-                disk.seek((2048 + 262144) * 512)
+                disk.seek((1 + 256) * 1024**2)
                 partition.write_bytes(disk.read())
             if not unplugged:
                 state = int.from_bytes(partition.read_bytes()[1082:1084], 'little')

@@ -254,7 +254,7 @@ struct Demand {
     unsigned menu_rows, window_count;
     char executables[32][256];
     bool system[system_icon_count];
-    unsigned menu_first;
+    unsigned menu_first, menu_ahead;
     char menu_query[menu_query_size];
     bool has_window(const char* executable) const {
         for (unsigned i=0;i<window_count && i<32;++i)
@@ -301,7 +301,7 @@ static void load_icons(Store& store, const char* theme, const char* name, Icons&
         if(store.io.checkpoint)store.io.checkpoint();
     };
     // Keep previously demanded Start icons warm while the menu is closed.
-    // Only visited menu rows acquire images; window icons stay lazy.
+    // Only requested menu rows acquire images; window icons stay lazy.
     if (menu_visible || (cached && cached->menu.pixels)) variant(menu,out.menu,cached ? &cached->menu : nullptr);
     if (window_visible) {
         variant(title,out.title,cached ? &cached->title : nullptr);
@@ -408,7 +408,7 @@ static Catalog* build(Store& store, uint32_t menu, uint32_t title, uint32_t task
     for (unsigned i=0;i<catalog->count;++i) {
         bool visible=false;
         if (demand.menu_rows && menu_matches(catalog->apps[i].app,demand.menu_query)) {
-            visible=result>=demand.menu_first && result-demand.menu_first<demand.menu_rows;
+            visible=result>=demand.menu_first && result-demand.menu_first<demand.menu_rows+demand.menu_ahead;
             ++result;
         }
         load_icons(store,theme,catalog->apps[i].app.icon,catalog->apps[i].icons,menu,title,task,

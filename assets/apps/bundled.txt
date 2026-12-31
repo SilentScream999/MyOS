@@ -3,6 +3,8 @@ explorer
 settings
 screenshot
 notepad
+quill
+ledger
 task_manager
 image_viewer
 music_player

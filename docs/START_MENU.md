@@ -29,8 +29,9 @@ Icon only. All three use Explorer's `.wiz` icon. A selection takes effect
 immediately and is saved in `/etc/start.cfg` on a persistent system disk.
 Recovery sessions use a RAM filesystem, so their choices last until reboot.
 
-Icons for visible rows load in the resource worker; rendering and scrolling
-do not read the filesystem. Already loaded menu icons are shared between
+The resource worker loads icons for the visible rows and one page ahead.
+Scrolling lets pending icon loads finish. Rendering and scrolling do not
+read the filesystem. Already loaded menu icons are shared between
 snapshots. A catalog refresh or resolution change clamps the viewport to the
 current row count. Painting, hit testing and retained menu caches use the same
 viewport offset.

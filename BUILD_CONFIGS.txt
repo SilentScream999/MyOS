@@ -78,7 +78,7 @@ Kernel compiler/GPU option changes now trigger automatic object rebuilding.
 Flags and outputs
 -----------------
 - FRESH=1 resets the selected host image; make clean leaves saved images alone.
-- Normal fresh images contain a 256 MiB seed and occupy 385 MiB. First boot on
+- Normal fresh images contain a 256 MiB boot partition and 256 MiB seed and occupy 513 MiB. First boot on
   larger media can prepare a larger root while keeping the original seed.
 - DEBUG=1 fixes root at 256 MiB. It controls storage policy, not optimization
   or logging. Switching an enlarged image to debug size requires FRESH=1.

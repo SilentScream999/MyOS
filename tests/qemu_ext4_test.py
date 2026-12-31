@@ -58,7 +58,7 @@ def main():
             else:
                 q.close()  # Intentional unclean poweroff; next boot must recover.
         with IMAGE.open('rb') as source:
-            source.seek((2048 + 262144) * 512)
+            source.seek((1 + 256) * 1024**2)
             partition = ROOT / '.storage-test/ext4-qemu-partition.img'
             partition.write_bytes(source.read())
         # Replay journal only on a COPY, then verify metadata and file contents.

@@ -126,9 +126,9 @@ static int wy_usb_autogrow(wy_ext4_volume* seed, void (*progress)(const char*) =
     if (!wy_storage_policy_valid(policy) || wy_storage_u32(policy + 20) == 0) return 0;
     if (seed->start != wy_storage_u64(policy + 24) || seed->sectors != wy_storage_u64(policy + 32)) return 0;
     if (!block_read(disk, 0, mbr) || mbr[510] != 0x55 || mbr[511] != 0xaa ||
-        mbr[450] != 0xef || wy_storage_u32(mbr + 454) != 2048 || wy_storage_u32(mbr + 458) != 262144 ||
+        mbr[450] != 0xef || wy_storage_u32(mbr + 454) != 2048 || wy_storage_u32(mbr + 458) != 256 * 2048 ||
         mbr[466] != 0x83 || wy_storage_u32(mbr + 470) != seed->start ||
-        wy_storage_u32(mbr + 474) != seed->sectors || seed->start != 264192) return -1;
+        wy_storage_u32(mbr + 474) != seed->sectors || seed->start != 257 * 2048) return -1;
     for (unsigned i = 478; i < 510; ++i) if (mbr[i]) return -1;
     if (disk->sectors > 0xffffffffULL || seed->sectors % 8 || !disk->flush) return -1;
     uint64_t start = seed->start + seed->sectors;

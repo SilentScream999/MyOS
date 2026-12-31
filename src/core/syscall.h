@@ -1236,6 +1236,11 @@ static uint64_t syscall_dispatch_body(uint64_t nr, uint64_t a1, uint64_t a2, uin
         case SYS_WIN_RESIZABLE: {
             Window* win=wm_find_window((int)a1);
             if(a2>3840||a3>2160||!wm_enable_native_resize(win,(int)a2,(int)a3))return 0;
+            // Use the creation bounds for Restore when launching maximized.
+            if(a4==1){
+                TtyIrqGuard guard;
+                if(!win->maximized)wm_toggle_maximize(win);
+            }
             return win->user_va;
         }
         case SYS_WIN_FULLSCREEN: {

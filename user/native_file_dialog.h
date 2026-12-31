@@ -21,6 +21,27 @@ struct NativeFileDialog {
         {56,14,36,30,NativeIcon::Refresh,nullptr,"Refresh folder (Ctrl+R)"}};
     static constexpr int address_text_x=114,name_text_x=250;
     enum Focus { LIST, NAME, ADDRESS } focus=NAME;
+    // Optional format switch for editors. The filename remains authoritative
+    // when a user types an explicit extension.
+    const char* chosen=nullptr;
+    const char* primary=nullptr;
+    const char* alternate=nullptr;
+    const char* selected_format()const{
+        const char* ext=nullptr;
+        for(auto p=filename;*p;++p)if(*p=='.')ext=p;
+        if(ext&&alternate&&!compare(ext,alternate))return alternate;
+        return !ext&&chosen?chosen:primary;
+    }
+    void change_format(){
+        const char* ext=selected_format()==primary?alternate:primary;
+        unsigned n=native_length(filename),at=n;
+        for(unsigned i=1;i<n;++i){
+            if(filename[i]=='/')at=n;
+            if(filename[i]=='.')at=i;
+        }
+        if(!native_copy(filename+at,sizeof(filename)-at,ext)){tell("File name too long.");return;}
+        chosen=ext;focus=NAME;replace_input=true;name_input.first=0;dirty=true;
+    }
     bool saving=false,folder_only=false,replace_input=true,dirty=true,text_only=false,truncated=false;
     enum Result { WAIT, ACCEPT, CANCEL };
     static bool equal(const char* a,const char* b){while(*a&&*a==*b){++a;++b;}return *a==*b;}
@@ -67,7 +88,7 @@ struct NativeFileDialog {
     bool show(bool save,const char* initial,bool folders=false){
         hovered_navigation=-1;
         name_input.first=address_input.first=0;
-        folder_only=folders;saving=save&&!folders;focus=folders?LIST:NAME;replace_input=true;text_only=false;filename[0]=0;
+        chosen=primary=alternate=nullptr;folder_only=folders;saving=save&&!folders;focus=folders?LIST:NAME;replace_input=true;text_only=false;filename[0]=0;
         char initial_dir[256];native_copy(initial_dir,256,initial&&initial[0]?initial:"/home/");
         unsigned end=native_length(initial_dir);if(!folders)while(end&&initial_dir[end-1]!='/')--end;
         if(!folders){if(end){native_copy(filename,256,initial_dir+end);initial_dir[end]=0;}else native_copy(initial_dir,256,"/home");}
@@ -120,6 +141,14 @@ struct NativeFileDialog {
         if(!absolute(directory,filename,result)){tell("The file path is too long or invalid.");return WAIT;}
         file_info info{};int64_t rc=sys_stat(result,&info);
         if(rc==0&&info.type==2){navigate(result);return WAIT;}
+        if(saving&&primary){
+            const char* ext=nullptr;
+            for(const char* p=result;*p;++p){if(*p=='/')ext=nullptr;else if(*p=='.')ext=p;}
+            if(!ext){
+                unsigned n=native_length(result);
+                if(!native_copy(result+n,sizeof(result)-n,selected_format())){tell("Path too long.");return WAIT;}
+            }
+        }
         if(folder_only){tell("Choose an existing folder.");return WAIT;}
         if(!saving&&(rc!=0||info.type!=1)){tell("That file does not exist. Select a file from the list.");return WAIT;}
         return ACCEPT;
@@ -161,7 +190,11 @@ struct NativeFileDialog {
         canvas.rounded(240,h-100,w-256,30,4,focus==NAME?0xff443454:0xff14121e);
         if(focus==NAME)draw_name();
         else canvas.text(name_text_x,h-93,filename,0xffeeebf8,w-26,12);
-        draw_button(154,h-58,180,folder_only?"Folders only":text_only?"Text files (*.txt)":"All files (*.*)");
+        if(saving&&primary){
+            char label[48]="Format   ";native_copy(label+9,39,selected_format());
+            native_copy(label+native_length(label),24,"   (switch)");
+            draw_button(154,h-58,180,label);
+        }else draw_button(154,h-58,180,folder_only?"Folders only":text_only?"Text files (*.txt)":"All files (*.*)");
         draw_button(w-200,h-58,86,folder_only?"Select folder":saving?"Save":"Open");draw_button(w-102,h-58,86,"Cancel");
         canvas.text(152,h-20,hovered_navigation>=0?navigation[hovered_navigation].hint:message,0xffb9aecb,w-12,12);
         // The compositor keeps its last complete snapshot until all rows,
@@ -213,7 +246,7 @@ struct NativeFileDialog {
         int x=e.x,y=e.y,w=canvas.w,h=canvas.h;
         if(hit(x,y,w-102,h-58,86,30))return CANCEL;
         if(hit(x,y,w-200,h-58,86,30))return submit(folder_only);
-        if(hit(x,y,154,h-58,180,30)){if(!folder_only){text_only=!text_only;navigate(directory);}return WAIT;}
+        if(hit(x,y,154,h-58,180,30)){if(saving&&primary){change_format();return WAIT;}if(!folder_only){text_only=!text_only;navigate(directory);}return WAIT;}
         if(navigation[0].hit(x,y)){if(!equal(directory,"/"))navigate("..");return WAIT;}
         if(navigation[1].hit(x,y)){navigate(directory);return WAIT;}
         if(hit(x,y,104,14,w-120,30)){

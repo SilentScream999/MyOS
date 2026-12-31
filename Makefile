@@ -286,7 +286,7 @@ test-gpu-render:
 APP_ELFS := $(addprefix build/,archive_manager.elf browser.elf bundle_demo.elf console.elf counter.elf \
              doom.elf explorer.elf extract.elf file_search.elf fn_diag.elf fn_special_diag.elf \
              glass_test.elf gpu_test.elf https.elf image_viewer.elf init.elf mp3_player.elf music_player.elf \
-             notepad.elf power_diag.elf screenshot.elf settings.elf task_manager.elf \
+             notepad.elf quill.elf ledger.elf power_diag.elf screenshot.elf settings.elf task_manager.elf \
              video_player.elf wifi_check.elf win_test.elf)
 $(APP_ELFS): | build
 build:
@@ -575,6 +575,20 @@ test-explorer:
 	python3 tests/run_explorer_tests.py
 .PHONY: test-explorer
 
+.PHONY: test-office test-office-interop
+test-office-interop: test-office
+	python3 tests/office_interop.py fixtures
+	.storage-test/quill-test external
+	.storage-test/ledger-test external
+	python3 tests/office_interop.py verify
+
+test-office:
+	mkdir -p .storage-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -I. tests/office_test.cpp user/archive_inflate.cpp -o .storage-test/ledger-test
+	.storage-test/ledger-test
+	$(CXX) -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -DWYZAR_QUILL -I. tests/office_test.cpp user/archive_inflate.cpp -o .storage-test/quill-test
+	.storage-test/quill-test
+
 test-notepad:
 	python3 tests/run_notepad_tests.py
 .PHONY: test-notepad
@@ -721,7 +735,20 @@ test-desktop-capture:
 	python3 tests/run_desktop_capture_tests.py
 .PHONY: test-desktop-capture
 
-user/notepad.o: user/notepad.cpp user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_controls.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
+user/explorer.o user/ledger.o user/quill.o user/notepad.o user/file_search.o user/image_viewer.o user/music_player.o user/archive_manager.o user/extract.o: user/office_art.h
+user/quill.o user/ledger.o user/notepad.o: user/office_fonts.h user/office_font_data.h user/office_format.h user/office_xml.h
+user/quill.o user/ledger.o: user/office_toolbar.h user/office_package.h user/zip_archive.h user/zip_deflate.h user/native_tools.h .storage-test/user-config user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_document.h user/native_controls.h user/native_memory.h src/gui/window_input.h src/gui/ui_font.h src/gui/ui_font_data.h
+user/quill.o user/notepad.o: user/quill_rich.h
+user/quill.o: user/notepad.cpp user/quill_view.h user/quill.h user/quill_docx.h
+	$(CXX) $(USER_CFLAGS) -O2 -DWYZAR_QUILL -std=c++20 -fno-exceptions -fno-rtti -I. -c user/notepad.cpp -o $@
+user/ledger.o: user/ledger_styles.h user/ledger.cpp user/ledger.h user/ledger_xlsx.h user/ledger_range.h user/ledger_view.h
+	$(CXX) $(USER_CFLAGS) -O2 -std=c++20 -fno-exceptions -fno-rtti -I. -c user/ledger.cpp -o $@
+build/quill.elf: user/quill.o user/archive_inflate.o
+build/ledger.elf: user/ledger.o user/archive_inflate.o
+build/quill.elf build/ledger.elf:
+	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $^
+
+user/notepad.o: user/notepad.cpp user/quill_view.h user/quill.h user/office_toolbar.h user/native_ui.h user/native_text.h user/native_file_dialog.h user/native_controls.h src/gui/power_icons.h src/fs/fileinfo.h src/gui/ui_font.h src/gui/ui_font_data.h
 	$(CXX) $(USER_CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -I. -c $< -o $@
 
 user/task_manager.o: user/task_manager.cpp user/task_usage.h user/native_ui.h src/core/process_info.h src/gui/ui_font.h src/gui/ui_font_data.h
@@ -769,7 +796,7 @@ build/console.elf: user/console.o
 build/win_test.elf: user/win_test.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -Ttext=0x400000 -o $@ $<
 
-initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) build/init.elf build/fn_diag.elf build/fn_special_diag.elf build/power_diag.elf build/mp3_player.elf build/counter.elf build/win_test.elf build/gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
+initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) build/init.elf build/fn_diag.elf build/fn_special_diag.elf build/power_diag.elf build/mp3_player.elf build/counter.elf build/win_test.elf build/gpu_test.elf build/console.elf $(PACKAGES) assets/fonts/webcore/DejaVu-LICENSE assets/fonts/selawik/LICENSE.txt assets/fonts/selawik/selawk.ttf $(wildcard assets/icons/hicolor/*/apps/*.png) third_party/stb/LICENSE third_party/minimp3/LICENSE third_party/miniz/LICENSE third_party/doomgeneric/LICENSE third_party/opal/LICENSE.txt third_party/uacpi/LICENSE third_party/tinysoundfont/LICENSE third_party/timgm6mb/TimGM6mb.sf2 third_party/timgm6mb/COPYRIGHT.txt third_party/timgm6mb/COPYING .storage-test/doom-data-config $(DOOM_WAD) $(DOOM_WAD_LICENSE) Makefile
 	rm -rf initrd_root
 	mkdir -p initrd_root/bin
 	cp build/init.elf initrd_root/bin/
@@ -787,6 +814,7 @@ initrd.tar: assets/apps/bundled.txt assets/apps/helpers.txt $(HELPER_PACKAGES) b
 	cp build/console.elf initrd_root/share/system/
 	mkdir -p initrd_root/share/fonts
 	cp assets/fonts/selawik/LICENSE.txt initrd_root/share/fonts/selawik.txt
+	cp assets/fonts/webcore/DejaVu-LICENSE initrd_root/share/fonts/DejaVu.txt
 	cp assets/fonts/selawik/selawk.ttf initrd_root/share/fonts/selawk.ttf
 	mkdir -p initrd_root/share/icons
 	cp -r assets/icons/hicolor initrd_root/share/icons/
@@ -943,7 +971,7 @@ clean:
 	rm -f user/music_player.o build/music_player.elf music_player.wiz
 	rm -f user/gpu_test.o build/gpu_test.elf user/glass_test.o build/glass_test.elf
 	rm -f user/image_viewer.o user/image_codec.o build/image_viewer.elf image_viewer.wiz
-	rm -rf iso_root initrd_root $(PACKAGE_DIR) build/console.elf $(OBJ) $(OBJ:.o=.d) $(EXT4_OBJ) $(EXT4_OBJ:.o=.d) user/init.o user/counter.o user/win_test.o user/bundle_demo.o user/explorer.o user/settings.o user/notepad.o user/task_manager.o user/console.o wyzar wyzar.iso myos myos.iso build/init.elf build/counter.elf build/win_test.elf build/bundle_demo.elf build/explorer.elf build/settings.elf build/notepad.elf build/task_manager.elf counter.wiz win_test.wiz bundle_demo.wiz initrd.tar
+	rm -rf iso_root initrd_root $(PACKAGE_DIR) build/console.elf $(OBJ) $(OBJ:.o=.d) $(EXT4_OBJ) $(EXT4_OBJ:.o=.d) user/init.o user/counter.o user/win_test.o user/bundle_demo.o user/explorer.o user/settings.o user/notepad.o user/task_manager.o user/console.o wyzar wyzar.iso myos myos.iso build/init.elf build/counter.elf build/win_test.elf build/bundle_demo.elf build/explorer.elf build/settings.elf build/notepad.elf build/quill.elf build/ledger.elf user/quill.o user/ledger.o build/task_manager.elf counter.wiz win_test.wiz bundle_demo.wiz initrd.tar
 
 # Refresh boot files and bundled system apps, preserving user files/settings.
 usb-image: all

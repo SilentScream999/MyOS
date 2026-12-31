@@ -662,6 +662,7 @@ static void open_selected() {
         if((int64_t)native_call(216,(uint64_t)app,(uint64_t)path)<=0)status("The default app could not open this file. Use Open with to choose another app.");
         else status("File opened in your default app.");return;
     }
+    if(tool_extension(path,".md")||tool_extension(path,".csv")||tool_extension(path,".docx")||tool_extension(path,".xlsx")){if(tool_open(path)<=0)status("Could not open document.");return;}
     if(text_document(path)){open_with_notepad();return;}
     if(image_document(path)){open_with_viewer();return;}
     if(native_music_file(path)){open_with_music();return;}
@@ -678,12 +679,14 @@ static void open_selected() {
     else dialog_text[n]=0;
     native_copy(dialog_target,sizeof(dialog_target),primary_entry().name);dialog=PREVIEW;dirty=true;
 }
-static constexpr const char* open_apps[]={"/bin/notepad.wiz","/bin/image_viewer.wiz","/bin/music_player.wiz","/bin/archive_manager.wiz","/bin/video_player.wiz"};
-static constexpr const char* open_names[]={"Notepad","Image Viewer","Music Player","Archive Manager","Video Player"};
+static constexpr const char* open_apps[]={"/bin/notepad.wiz","/bin/image_viewer.wiz","/bin/music_player.wiz","/bin/archive_manager.wiz","/bin/video_player.wiz","/bin/quill.wiz","/bin/ledger.wiz"};
+static constexpr const char* open_names[]={"Notepad","Image Viewer","Music Player","Archive Manager","Video Player","Wyzar Quill","Wyzar Ledger"};
 static constexpr int builtin_open_count=sizeof(open_apps)/sizeof(open_apps[0]);
 static const char* open_application(int choice){return choice<builtin_open_count?open_apps[choice]:open_custom;}
 static int open_choice_count(){return builtin_open_count+bool(open_custom[0]);}
-static int recommended_open_choice(){return image_document(primary_entry().name)?1:native_music_file(primary_entry().name)?2:tool_extension(primary_entry().name,".zip")?3:tool_extension(primary_entry().name,".mp4")?4:0;}
+static int recommended_open_choice(){return image_document(primary_entry().name)?1:native_music_file(primary_entry().name)?2:tool_extension(primary_entry().name,".zip")?3:tool_extension(primary_entry().name,".mp4")?4:
+    (tool_extension(primary_entry().name,".md")||tool_extension(primary_entry().name,".docx"))?5:
+    (tool_extension(primary_entry().name,".csv")||tool_extension(primary_entry().name,".xlsx"))?6:0;}
 static bool launch_open_application(const char* app,bool remember=false){
     char path[256];if(!selected_path(path)||primary_entry().type!=1)return false;
     if((int64_t)native_call(216,(uint64_t)app,(uint64_t)path)<=0){
@@ -1644,7 +1647,7 @@ static void draw_address(bool chrome,uint64_t present=0){
 static void draw_search(){
     int x=search_x(),width=search_width();uint32_t fill=search_edit?0xff58416f:0xff15131e;
     surface.rounded(x,ADDRESS_Y,width,ADDRESS_H,6,fill);
-    if(search_edit){search_input.cursor.visible=true;search_input.draw(surface,x+10,19,x+width-28,search_query,search_replace,12,INK,fill);}
+    if(search_edit){search_input.draw(surface,x+10,19,x+width-28,search_query,search_replace,12,INK,fill);}
     else surface.text(x+10,19,search_query[0]?search_query:"Search this folder",search_query[0]?INK:MUTED,x+width-28,12);
     if(search_view||search_query[0])surface.centered_text(x+width-26,ADDRESS_Y,24,ADDRESS_H,"x",INK,14);
 }
@@ -1809,9 +1812,10 @@ static void draw_open_with(){
         if(at==0)surface.document(r.x+10,icon_y,0xffc9b5ff);else if(at==1)surface.image_file(r.x+10,icon_y);
         else if(at==2)native_draw_icon(surface,NativeIcon::Music,r.x+10,icon_y,24,BLUE);
         else if(at==3)native_draw_icon(surface,NativeIcon::Archive,r.x+10,icon_y,24,BLUE);
+        else if(at==5||at==6)surface.file_icon(at==5?"file.docx":"file.xlsx",r.x+10,icon_y,24);
         else surface.wizard(r.x+10,icon_y,24);
         const char* name=at<builtin_open_count?open_names[at]:open_custom;if(at==builtin_open_count)for(const char* p=name;*p;++p)if(*p=='/')name=p+1;
-        const char* descriptions[]={"Text documents","PNG and JPEG images","MP3 audio","ZIP archives","H.264/AAC MP4 video","Your chosen application"};
+        const char* descriptions[]={"Text documents","PNG and JPEG images","MP3 audio","ZIP archives","H.264/AAC MP4 video","Word and Markdown","Excel and CSV","Your chosen application"};
         surface.text(r.x+46,r.y+(layout.row_height>=40?5:(r.h-14)/2),name,INK,r.x+r.w-28,14);
         if(layout.row_height>=40)surface.text(r.x+46,r.y+23,descriptions[at],MUTED,r.x+r.w-28,10);
         if(selected_app)native_draw_icon(surface,NativeIcon::Forward,r.x+r.w-23,r.y+(r.h-14)/2,14,BLUE);

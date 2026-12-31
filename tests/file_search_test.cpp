@@ -9,6 +9,10 @@ int main(int argc,char** argv){
     assert(search.begin("/home","NOTES"));search.step(1);assert(search.active);
     for(unsigned i=0;search.active&&i<100;++i)search.step(1);
     assert(!search.active&&search.count==3&&!search.skipped);
+    tool_open("/home/projects/notes.md");assert(opened_app=="/bin/quill.wiz");
+    tool_open("/home/sample.DOCX");assert(opened_app=="/bin/quill.wiz");
+    tool_open("/home/test.XLSX");assert(opened_app=="/bin/ledger.wiz");
+    tool_open("/home/data.CSV");assert(opened_app=="/bin/ledger.wiz");
     selected=0;open_selected();assert(opened_app=="/bin/notepad.wiz");
     open_selected(true);assert(opened_app=="/bin/explorer.wiz"&&opened_document=="/home");
     assert(search.begin("/home","notes"));search.step(1);search.cancel();unsigned count=search.count;

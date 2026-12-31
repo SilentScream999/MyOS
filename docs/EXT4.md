@@ -26,7 +26,7 @@ filename storage does not imply Unicode text rendering/shaping.
 
 ## Capacity setup
 
-Normal new/fresh images have a 256 MiB seed root and occupy 385 MiB total.
+Normal new/fresh images have a 256 MiB seed root and occupy 513 MiB total.
 Reserved LBA1 holds a CRC-protected policy bound to the seed UUID/start/count.
 On suitable larger media, first boot:
 
@@ -35,7 +35,7 @@ On suitable larger media, first boot:
 3. Copies regular files/directories and rereads size/CRC for verification.
 4. Cleanly closes/flushes the target, then publishes/readbacks the MBR root entry.
 
-The seed stays reserved. A 1 GiB disk can receive a 639 MiB root; if the tail
+The seed stays reserved. A 1 GiB disk can receive a 511 MiB root; if the tail
 would not be larger than the seed, the seed remains active. This is replacement
 provisioning, not in-place resize. It preserves contents/directories, not Linux
 permission, ownership or link semantics. Unsupported files/inventory overflow

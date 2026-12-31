@@ -4,9 +4,10 @@
 #include "src/gui/power_icons.h"
 
 enum class NativeIcon {
-    Up, Refresh, Open, Minus, Plus, Fit, ActualSize, Back, Forward,
+    Up, Refresh, Open, Minus, Plus, NarrowColumns, WideColumns, Fit, ActualSize, Back, Forward,
     NewFolder, NewFile, Rename, Copy, Cut, Paste, Delete, Install, Pin, ShowHidden, Eject, DisclosureDown,
-    Play, Pause, Stop, Music, Archive, Properties, SortDate, SortAscending, SortDescending, Favourite, Check, Network
+    Play, Pause, Stop, Music, Archive, Properties, SortDate, SortAscending, SortDescending, Favourite, Check, Network,
+    Save, SaveAs, Undo, Redo, Bold, Italic, Underline, List, Quote, Heading, Sum, Find
 };
 
 // Use the Start menu's restart artwork for refresh. Other toolbar symbols use
@@ -22,7 +23,36 @@ static unsigned native_icon_coverage(NativeIcon icon,int x,int y,int size){
             return distance>=(radius-6)*(radius-6)&&distance<=(radius+6)*(radius+6);
         };
         bool ink=false;
-        if(icon==NativeIcon::Play)ink=px>=-40&&px<=56&&py>=-64&&py<=64&&
+        if(icon==NativeIcon::Save||icon==NativeIcon::SaveAs){
+            ink=stroke(-56,-56,30,-56)||stroke(30,-56,56,-30)||stroke(56,-30,56,56)||
+                stroke(56,56,-56,56)||stroke(-56,56,-56,-56)||stroke(-26,-56,-26,-16)||
+                stroke(-26,-16,20,-16)||stroke(20,-16,20,-56)||stroke(-28,56,-28,14)||
+                stroke(-28,14,28,14)||stroke(28,14,28,56);
+            if(icon==NativeIcon::SaveAs&&px>16&&py>16)ink=stroke(28,50,76,50)||stroke(52,26,52,74);
+        }else if(icon==NativeIcon::Undo||icon==NativeIcon::Redo){
+            if(icon==NativeIcon::Redo)px=-px;
+            ink=stroke(-64,-18,-26,-56)||stroke(-64,-18,-26,20)||stroke(-64,-18,20,-18)||
+                stroke(20,-18,49,-4)||stroke(49,-4,60,18)||stroke(60,18,60,48);
+        }else if(icon==NativeIcon::Bold)ink=stroke(-35,-54,-35,54)||stroke(-35,-54,14,-54)||
+            stroke(14,-54,34,-42)||stroke(34,-42,34,-16)||stroke(34,-16,14,0)||stroke(-35,0,16,0)||
+            stroke(16,0,42,14)||stroke(42,14,42,39)||stroke(42,39,16,54)||stroke(16,54,-35,54);
+        else if(icon==NativeIcon::NarrowColumns||icon==NativeIcon::WideColumns){
+            int tip=icon==NativeIcon::WideColumns?40:10,tail=50-tip;
+            ink=stroke(-66,-55,-66,55)||stroke(66,-55,66,55)||
+                stroke(-tail,-30,-tip,0)||stroke(-tail,30,-tip,0)||
+                stroke(tail,-30,tip,0)||stroke(tail,30,tip,0);
+        }else if(icon==NativeIcon::Italic)ink=stroke(-8,-54,48,-54)||stroke(20,-54,-20,54)||stroke(-48,54,8,54);
+        else if(icon==NativeIcon::Underline)ink=stroke(-42,-60,-42,8)||stroke(-42,8,-24,28)||
+            stroke(-24,28,24,28)||stroke(24,28,42,8)||stroke(42,8,42,-60)||stroke(-55,60,55,60);
+        else if(icon==NativeIcon::List)ink=stroke(-20,-44,62,-44)||stroke(-20,0,62,0)||stroke(-20,44,62,44)||
+            stroke(-60,-44,-52,-44)||stroke(-60,0,-52,0)||stroke(-60,44,-52,44);
+        else if(icon==NativeIcon::Quote)ink=ring(-34,-16,19)||ring(34,-16,19)||stroke(-15,-16,-15,12)||
+            stroke(-15,12,-38,38)||stroke(53,-16,53,12)||stroke(53,12,30,38);
+        else if(icon==NativeIcon::Heading)ink=stroke(-42,-55,-42,55)||stroke(42,-55,42,55)||stroke(-42,0,42,0);
+        else if(icon==NativeIcon::Sum)ink=stroke(-48,-54,48,-54)||stroke(-48,-54,4,0)||
+            stroke(4,0,-48,54)||stroke(-48,54,48,54);
+        else if(icon==NativeIcon::Find)ink=ring(-14,-14,43)||stroke(16,16,60,60);
+        else if(icon==NativeIcon::Play)ink=px>=-40&&px<=56&&py>=-64&&py<=64&&
             (py<0?-py:py)*96<=(56-px)*64;
         else if(icon==NativeIcon::Pause)ink=py>=-56&&py<=56&&((px>=-48&&px<=-16)||(px>=16&&px<=48));
         else if(icon==NativeIcon::Stop)ink=px>=-48&&px<=48&&py>=-48&&py<=48;

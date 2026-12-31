@@ -15,7 +15,7 @@ from run_explorer_tests import save_png
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'.storage-test'
-OFFSET=(2048+262144)*512
+OFFSET=(1 + 256) * 1024**2
 
 def run(*args, **kwargs):
     return subprocess.run(*args, cwd=ROOT, check=True, **kwargs)

@@ -35,7 +35,7 @@ def main():
         with (ROOT / 'wyzar-usb.img').open('rb') as source, image.open('wb') as destination:
             copy_sparse(source, destination, (ROOT / 'wyzar-usb.img').stat().st_size)
         grow_image(image, 1024 * 2048)
-        offset = (2048 + 262144) * 512
+        offset = (1 + 256) * 1024**2
         with image.open('rb') as source, volume.open('wb') as destination:
             source.seek(offset); copy_sparse(source, destination, 1024 * 1024 * 1024)
         # The manifest's temporary paths contain no spaces; the executable can

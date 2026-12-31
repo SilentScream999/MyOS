@@ -1,6 +1,7 @@
 #ifndef WYZAR_NATIVE_TEXT_H
 #define WYZAR_NATIVE_TEXT_H
 #include "native_ui.h"
+#include "native_platform.h"
 #include "../src/gui/caret_blink.h"
 
 // Shared insertion caret. Cache the covered pixels during a normal repaint so
@@ -8,19 +9,32 @@
 struct NativeTextCursor {
     bool visible=true;
 private:
-    // Native controls are serviced by the app's nominal 60 Hz frame loop.
-    CaretBlink<unsigned, caret_half_period_ms * 60 / 1000> blink;
+    CaretBlink<uint64_t> blink;
+    bool active_before=false;
+    static uint64_t now(unsigned frame){
+#ifndef NATIVE_HOST_TEST
+        uint64_t ms=native_monotonic_ms();
+        if(ms!=UINT64_MAX)return ms;
+#endif
+        return uint64_t(frame)*1000/60;
+    }
     uint32_t background[64][text_caret_width]{};
     uint32_t* pixels=nullptr;
     int width=0,height=0,left=0,top=0,rows=0,columns=0;
     bool cached=false;
+    uint32_t color=text_caret_color;
 public:
-    void reset(unsigned frame){blink.reset(frame);visible=true;}
+    void reset(unsigned frame){blink.reset(now(frame));visible=true;active_before=true;}
     bool tick(unsigned frame,bool active=true){
-        bool next=blink.visible(frame,active);
+        if(!active&&!active_before&&!visible)return false;
+        uint64_t time=active?now(frame):0;
+        if(active&&!active_before)blink.reset(time);
+        active_before=active;
+        bool next=blink.visible(time,active);
         bool changed=next!=visible;visible=next;return changed;
     }
-    void draw(NativeSurface& surface,int x,int y,int caret_height){
+    void draw(NativeSurface& surface,int x,int y,int caret_height,uint32_t ink=text_caret_color){
+        color=ink;
         pixels=surface.pixels;width=surface.w;height=surface.h;left=x;top=y<0?0:y;
         int bottom=y+caret_height;if(bottom>height)bottom=height;
         rows=bottom-top;
@@ -28,7 +42,7 @@ public:
         cached=pixels&&x>=0&&columns>0&&rows>0&&rows<=64;
         if(cached)for(int r=0;r<rows;++r)for(int c=0;c<columns;++c)
             background[r][c]=pixels[(top+r)*width+left+c];
-        if(visible)surface.rect(x,y,text_caret_width,caret_height,text_caret_color);
+        if(visible)surface.rect(x,y,text_caret_width,caret_height,color);
     }
     // Run before the owner's normal repaint. A pending repaint invalidates the
     // old pixels (including on resize/focus changes); draw captures them again.
@@ -39,7 +53,7 @@ public:
         if(!changed)return false;
         if(!cached||surface.pixels!=pixels||surface.w!=width||surface.h!=height)return active;
         for(int r=0;r<rows;++r)for(int c=0;c<columns;++c)
-            pixels[(top+r)*width+left+c]=visible?text_caret_color:background[r][c];
+            pixels[(top+r)*width+left+c]=visible?color:background[r][c];
         native_call(204,window,left,top,columns,rows);
         if(!active)cached=false;
         return false;
@@ -141,7 +155,7 @@ struct NativeTextInput {
         replace=false;cursor.reset(frame);return true;
     }
     void draw(NativeSurface& surface,int x,int y,int right,const char* text,bool replace,int size=14,
-              uint32_t ink=0xffeeebf8,uint32_t background=0xff14121e,uint64_t window=0){
+              uint32_t ink=0xffeeebf8,uint32_t background=0xff14121e,uint64_t window=0,bool light=false){
         sync(native_length(text),replace);const UiFont* font=ui_font_for_pixels(size);
         surface.rect(x,y,right-x,font->height,background);
         if(first>position)first=position;
@@ -155,10 +169,10 @@ struct NativeTextInput {
                 if(i<start)left=after;
             }
             if(after>right)after=right;
-            surface.rect(left,y,after-left,font->height,0xff665384);
+            surface.rect(left,y,after-left,font->height,light?0xffc7dcff:0xff665384);
         }
         ui_text_draw(surface.pixels,surface.w,surface.h,surface.w,font,x,y,text+first,ink,x,y,right,y+font->height);
-        if(x+width+text_caret_width<=right)cursor.draw(surface,x+width,y,font->height);
+        if(x+width+text_caret_width<=right)cursor.draw(surface,x+width,y,font->height,light?ink:text_caret_color);
         if(window)native_call(204,window,x,y,right-x,font->height);
     }
 };
