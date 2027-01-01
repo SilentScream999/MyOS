@@ -22,10 +22,12 @@ int main(){
         assert(!native_https::resolve(base,bad,out));
     const char* types[]={"text/html; charset=UTF-8","TEXT/PLAIN","application/octet-stream",
                          "text/html\r\nContent-Type: text/plain","image/png","image/jpeg; x=1","IMAGE/WEBP","image/jpg",
-                         "text/css; charset=utf-8","application/javascript","text/javascript","text/javascriptx"};
+                         "text/css; charset=utf-8","application/javascript","text/javascript","text/javascriptx",
+                         "application/json; charset=UTF-8","image/svg+xml","application/jsonx"};
     using R=native_https::Response;
-    R::Media expected[]={R::Html,R::Text,R::Other,R::Other,R::Png,R::Jpeg,R::WebP,R::Other,
-                         R::Css,R::Javascript,R::Javascript,R::Other};
+    R::Media expected[]={R::Html,R::Text,R::Binary,R::Other,R::Png,R::Jpeg,R::WebP,R::Other,
+                         R::Css,R::Javascript,R::Javascript,R::Other,R::Json,R::Svg,R::Other};
+    static_assert(sizeof(types)/sizeof(*types)==sizeof(expected)/sizeof(*expected));
     for(unsigned i=0;i<sizeof(types)/sizeof(*types);++i){
         R r;char msg[256];
         int n=snprintf(msg,sizeof(msg),"HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: 1\r\n\r\nz",types[i]);

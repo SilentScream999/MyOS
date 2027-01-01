@@ -12,6 +12,34 @@ static bool decode(const std::string& wire,std::string& output,size_t step,bool 
     return response.finish(notify);
 }
 int main(){
+    const std::string hints="HTTP/1.1 103 Early Hints\r\nAccess-Control-Allow-Origin: *\r\n"
+        "Location: /ignore\r\nContent-Type: text/plain\r\nContent-Security-Policy: default-src 'none'\r\n\r\n";
+    const std::string final="HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nOK";
+    for(size_t step:{1u,7u,1024u}){
+        std::string body;
+        assert(decode("HTTP/1.1 100 Continue\r\n\r\n"+hints+final,body,step)&&body=="OK");
+    }
+    {
+        Response r;
+        auto wire=hints+final;
+        assert(r.feed((const unsigned char*)wire.data(),wire.size(),[](const unsigned char*,size_t){return true;}));
+        assert(r.status==200&&r.media==Response::Html&&!r.publicRead&&!r.content_policy&&!r.location[0]);
+        assert(r.header_used==final.size()-2&&!memcmp(r.header,final.data(),r.header_used));
+    }
+    for(std::string prefix:{"HTTP/1.1 101 Switching Protocols\r\n\r\n","HTTP/1.1 103 Early Hints\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: chunked\r\n\r\n","HTTP/1.1 103 Early Hints\r\n bad\r\n\r\n"}){
+        std::string body;
+        assert(!decode(prefix+final,body,3)&&body.empty());
+    }
+    {
+        std::string body,chain;
+        assert(!decode(hints,body,1));
+        for(int i=0;i<8;++i)chain+=hints;
+        assert(decode(chain+final,body,13)&&body=="OK");
+        body.clear();
+        chain+=hints;
+        assert(!decode(chain+final,body,13)&&body.empty());
+    }
     auto blocked=[](const std::string& headers,bool strict=false){
         std::string wire="HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"+headers+"\r\nContent-Length: 0\r\n\r\n";
         Response response;
@@ -127,5 +155,5 @@ int main(){
     char ours[96],host[96];assert(wyzar_tls_snprintf(ours,sizeof(ours),"%s %02x %08u %ld %.*s","test",15,27,-9223372036854775807l,3,"abcdef")==snprintf(host,sizeof(host),"%s %02x %08u %ld %.*s","test",15,27,-9223372036854775807l,3,"abcdef")&&!strcmp(ours,host));
     char nonterminated[3]={'a','b','c'};assert(wyzar_tls_snprintf(ours,sizeof(ours),"%.*s",3,nonterminated)==3&&!strcmp(ours,"abc"));
     assert(wyzar_tls_snprintf(ours,4,"abcdef")==6&&!strcmp(ours,"abc"));assert(wyzar_tls_snprintf(nullptr,0,"%u",123)==3);
-    puts("PASS: HTTPS URL bounds/injection rejection, fragmented fixed/chunked bodies, ambiguous/oversized/truncated response rejection, authenticated-close framing, redirects, parser mutation checks and bounded TLS formatting");
+    puts("PASS: HTTP interim isolation and bounds, HTTPS URL bounds/injection rejection, fragmented fixed/chunked bodies, ambiguous/oversized/truncated response rejection, authenticated-close framing, redirects, parser mutation checks and bounded TLS formatting");
 }

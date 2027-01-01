@@ -1,5 +1,7 @@
 #include "config.h"
 #include "GuestMedia.h"
+#include "Editor.h"
+#include "VisibleSelection.h"
 #include "DocumentLoader.h"
 #include "DocumentView.h"
 #include "Element.h"
@@ -33,6 +35,7 @@
 #include "ResourceResponse.h"
 #include "SubresourceLoader.h"
 #include "CachedResource.h"
+#include "MemoryCache.h"
 #include "NetworkLoadMetrics.h"
 #include "ResourceError.h"
 #include "ResourceLoaderOptions.h"
@@ -70,6 +73,7 @@ extern "C" uint64_t wyzarBlurCacheStats();
 extern "C" void wyzarSetBlurMemoDisabled(bool);
 
 #include "HTMLInputElement.h"
+#include "WindowEventLoop.h"
 #include "HTMLTextAreaElement.h"
 #include "HTMLFormElement.h"
 #include "HTMLNames.h"
@@ -241,6 +245,8 @@ struct Pending {
     bool ready{};
 };
 Pending pending[maxResources];
+SheetBudget sheets;
+ScriptBudget scriptsReceived;
 uint32_t nextTicket;
 unsigned queued, consumed;
 void compactPending(){
@@ -293,9 +299,24 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
         && protocolHostAndPortAreEqual(resourceRequest.url(),URL { String::fromUTF8(request.url) })
         && frame.document()->securityOrigin().isSameOriginAs(SecurityOrigin::create(resourceRequest.url()).get());
     bool media=type==CachedResource::Type::MediaResource;
+    // A shell-only page has no media route in the parent either.
+    if(media && request.boundedScripts){
+        done(nullptr);
+        return;
+    }
     bool mediaCors=media&&options.mode==FetchOptions::Mode::Cors&&options.credentials!=FetchOptions::Credentials::Include;
     bool dataRequest=sameData || (type==CachedResource::Type::RawResource && options.mode==FetchOptions::Mode::Cors
         && options.credentials!=FetchOptions::Credentials::Include);
+    char iconAddress[256];
+    bool staticIcon=request.boundedScripts && frame.isMainFrame() && dataRequest && !sameData
+        && frame.document() && frame.document()->url().host()=="www.youtube.com"_s
+        && asciiCopy(iconAddress,sizeof(iconAddress),resourceRequest.url().string()) && iconURL(iconAddress);
+    if(request.boundedScripts && !staticIcon &&
+        (resourceRequest.url().host()=="fonts.gstatic.com"_s || resourceRequest.url().host()=="www.gstatic.com"_s)
+        && resourceRequest.url().path().endsWith(".svg"_s)) {
+        wyzarConsole(true,1,0,0,resourceRequest.url().string(),!dataRequest?
+            "SVG request requires an anonymous CORS GET"_s:"SVG outside the static icon profile"_s);
+    }
     bool post=resourceRequest.httpMethod()=="POST"_s;
     if (post) {
         // XHR withCredentials also selects Include for same-origin requests.
@@ -344,7 +365,7 @@ void enqueue(LocalFrame& frame, CachedResource& resource, ResourceRequest&& reso
             return;
         }
     }
-    if ((!post && !child && !dataRequest && !mediaCors && kind!=PublicStyle && kind!=PublicScript && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || (!request.allowActive && (dataRequest || (kind==Script && !request.contentPolicy[0]))) || !resourceRequest.url().protocolIs("https"_s)
+    if ((!post && !child && !dataRequest && !mediaCors && kind!=PublicStyle && kind!=PublicScript && options.mode!=FetchOptions::Mode::NoCors) || queued>=maxResources || (!request.allowActive && ((dataRequest && !staticIcon) || (kind==Script && !request.contentPolicy[0]))) || !resourceRequest.url().protocolIs("https"_s)
         || (!post && resourceRequest.httpMethod()!="GET"_s) || (kind==Script && type!=CachedResource::Type::Script)) {
         done(nullptr);
         return;
@@ -450,7 +471,7 @@ bool drain()
         auto item=WTF::move(pending[consumed++]);
         auto& loader=item.loader;
         bool take=std::exchange(prefetched,false);
-        bool overBudget=(item.kind==PublicScript || item.kind==Script || item.kind==WebFrame::Image) && wyzarHeapBytes()>=192ull*1024*1024;
+        bool overBudget=(item.kind==PublicScript || item.kind==Script || item.kind==WebFrame::Image || (request.boundedScripts && item.kind==PublicData) || isSheet(item.kind)) && wyzarHeapBytes()>=192ull*1024*1024;
         if (!loader || loader->reachedTerminalState() || overBudget) {
             if (item.kind==DataPost && loader) widgetEvent(PostLoader);
             if (take) {
@@ -477,14 +498,18 @@ bool drain()
         }
         AssetReply received{};
         auto& length=received.length;
+        // This temporary vector becomes the SharedBuffer after all chunks
+        // and trailing policy metadata have been checked. No second copy.
+        Vector<uint8_t> extended;
+        auto* payload=asset;
         auto readPayload=[&]() {
             for (unsigned done=0; done<length;) {
                 if (!received.descriptor) {
-                    if (!web_transfer(0,asset+done,length-done)) return false;
+                    if (length>maxScript || !web_transfer(0,payload+done,length-done)) return false;
                     break;
                 }
                 unsigned count=std::min(length-done,maxResource);
-                if (!web_resource(asset+done,count,received.descriptor)) return false;
+                if (!web_resource(payload+done,count,received.descriptor)) return false;
                 done+=count;
                 if (done==length) break;
                 AssetReply next{};
@@ -537,8 +562,19 @@ bool drain()
             if (!web_transfer(1,&ask,sizeof(ask))
                 || (!upload.isEmpty() && !web_transfer(1,upload.mutableSpan().data(),upload.size()))
                 || !web_transfer(0,&received,sizeof(received))
-                || length>resourceLimit(item.kind))
+                || (request.boundedScripts&&item.kind==Script ?
+                    !scriptsReceived.accept(length,true) : isSheet(item.kind) ?
+                    !sheets.accept(length,request.boundedScripts && item.kind==WebFrame::Style && appSheet(ask.url)) :
+                    length>resourceLimit(item.kind)))
                 return false;
+            if(item.kind==PublicData && request.boundedScripts && length &&
+                (!iconURL(ask.url)||!received.svg||received.binary||length>iconBytes))return false;
+            if(length>maxScript){
+                if(!received.descriptor||received.binary||received.deferred||received.streamState||
+                    received.svg||received.plainText||wyzarHeapBytes()>=192ull*1024*1024||
+                    !extended.tryGrow(length))return false;
+                payload=extended.mutableSpan().data();
+            }
             if (!readPayload()) return false;
         }
         if(received.deferred){
@@ -605,15 +641,15 @@ bool drain()
                 || received.policyBytes>=length || received.policyBytes>=8192)
                 return false;
             length-=received.policyBytes;
-            responsePolicy=String::fromUTF8(std::span<const uint8_t>(asset+length,received.policyBytes));
+            responsePolicy=String::fromUTF8(std::span<const uint8_t>(payload+length,received.policyBytes));
             if (responsePolicy.isEmpty()) return false;
         }
-        std::span<const uint8_t> bytes(asset,length);
+        std::span<const uint8_t> bytes(payload,length);
         if (!length) {
             loader->didFail(ResourceError("Wyzar"_s,1,url,"Resource unavailable"_s));
             continue;
         }
-        String mime=item.kind==FrameDocument ? "text/html"_s : received.binary ? "application/octet-stream"_s : (item.kind==PublicData || item.kind==SameOriginData || item.kind==DataPost) ? (received.plainText ? "text/plain"_s : "application/json"_s) : item.kind==WebFrame::Image ? (received.svg ? "image/svg+xml"_s : asset[0]==255 ? "image/jpeg"_s : asset[0]=='R' ? "image/webp"_s : "image/png"_s) : (item.kind==WebFrame::Style || item.kind==PublicStyle) ? "text/css"_s : "text/javascript"_s;
+        String mime=item.kind==FrameDocument ? "text/html"_s : received.binary ? "application/octet-stream"_s : item.kind==PublicData && received.svg ? "image/svg+xml"_s : (item.kind==PublicData || item.kind==SameOriginData || item.kind==DataPost) ? (received.plainText ? "text/plain"_s : "application/json"_s) : item.kind==WebFrame::Image ? (received.svg ? "image/svg+xml"_s : asset[0]==255 ? "image/jpeg"_s : asset[0]=='R' ? "image/webp"_s : "image/png"_s) : (item.kind==WebFrame::Style || item.kind==PublicStyle) ? "text/css"_s : "text/javascript"_s;
         ResourceResponse response(WTF::move(url),WTF::move(mime),length,"UTF-8"_s);
         if (item.kind==FrameDocument && received.frameStatus!=200 && received.frameStatus!=400)
             return false;
@@ -627,7 +663,18 @@ bool drain()
             response.setHTTPHeaderField(HTTPHeaderName::ContentSecurityPolicy,responsePolicy);
         if (item.kind==PublicData || item.kind==PublicStyle || item.kind==PublicScript)
             response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin,"*"_s);
-        auto buffer=SharedBuffer::create(bytes);
+        // This one-shot source can exceed the entire reusable cache.
+        // A live client already holds the loader and its script. Let that
+        // client and WebCore's normal decoded-data timer own it instead of
+        // repeatedly pruning and decoding the source on image arrivals.
+        // Re-fetches still require a fresh grant and document budget.
+        if(item.kind==Script && request.boundedScripts && length>maxScript){
+            if(auto* resource=loader->cachedResource();resource && resource->inCache()
+                && resource->type()==CachedResource::Type::Script)
+                MemoryCache::singleton().remove(*resource);
+        }
+        if(!extended.isEmpty())extended.shrink(length);
+        auto buffer=extended.isEmpty()?SharedBuffer::create(bytes):SharedBuffer::create(WTF::move(extended));
         loader->didReceiveResponse(WTF::move(response),[loader,buffer,length] {
             if (!loader->reachedTerminalState())
                 loader->didReceiveBuffer(buffer.get(),length,DataPayloadWholeResource);
@@ -683,6 +730,16 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     char title[sizeof(reply.title)]{};
     const auto& navigation=wyzarRequestedNavigation();
     bool waitingDocument=mainDocument && mainStreaming && mainOffset==mainLength && consumed==queued && !hasDataStreams() && !wyzarMediaNeedsTick();
+    // A clean surface can still have scheduled rendering, timers or
+    // idle work. Advise the UI on quiet turns only. Its bounded poll
+    // budget is independent of resource and worker turn deadlines.
+    auto wantsTick=[&] {
+        if(!request.boundedScripts || request.streaming || request.rateLimited ||
+            !document->page() || consumed<queued || mainDocument)return false;
+        if(document->hasPendingIdleCallback() || document->page()->nextRenderingUpdateTimestamp())return true;
+        auto next=document->windowEventLoop().nextTimerFireTime();
+        return next && *next<=MonotonicTime::now()+100_ms;
+    };
     bool more=consumed<queued || bool(mainDocument) || hasDataStreams() || wyzarMediaNeedsTick();
     if(repeat && !moved && (!mainDocument||waitingDocument) && reply.more==more && !wyzarNeedsPaint()
         && !document->needsStyleRecalc() && !view->needsLayout()
@@ -691,7 +748,7 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
         && (!navigation.isValid() || navigation==document->url())
         && asciiCopy(title,sizeof(title),document->title()) && !strcmp(title,reply.title)){
         Message unchanged{Unchanged,{}};
-        unchanged.paired=waitingDocument;
+        unchanged.paired=waitingDocument ? 1 : wantsTick() ? 2 : 0;
         elapsed(6);
         return report() && web_transfer(1,&unchanged,sizeof(unchanged));
     }
@@ -722,6 +779,10 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     document->runScrollSteps();
     if (document->view()!=view) return false;
     document->updateLayoutIgnorePendingStylesheets();
+    if(request.boundedScripts && document->page() && document->hasResizeObservers()){
+        document->updateResizeObservations(*document->page());
+        if(document->view()!=view)return false;
+    }
     document->updateIntersectionObservers();
     if (document->view()!=view) return false;
     // Scroll handlers and observer callbacks can change the document height.
@@ -730,6 +791,19 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     if (!asciiCopy(reply.title,sizeof(reply.title),document->title()))
         reply.title[0]=0;
     elapsed(2);
+    // Link bounding boxes can extend under a sticky search field.
+    // Keep the visible field in WebCore's pointer path. Check the overlap
+    // with hit testing so hidden inputs cannot suppress unrelated links.
+    RefPtr<HTMLInputElement> searchInput;
+    FloatRect searchBox;
+    if(request.boundedScripts && reply.scroll){
+        auto found=document->querySelector("input[name=search_query]"_s);
+        if(!found.hasException())searchInput=dynamicDowncast<HTMLInputElement>(found.releaseReturnValue());
+        if(searchInput){
+            searchBox=searchInput->boundingClientRect();
+            searchBox.intersect(FloatRect(0,0,reply.columns,reply.rows));
+        }
+    }
     auto result = document->querySelectorAll("a[href]"_s);
     if (result.hasException())
         return false;
@@ -742,6 +816,14 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
         rect.intersect(FloatRect(0,0,reply.columns,reply.rows));
         if (rect.isEmpty())
             continue;
+        if(searchInput&&rect.intersects(searchBox)){
+            auto center=intersection(rect,searchBox).center();
+            RefPtr above=document->elementFromPoint(center.x(),center.y());
+            if(above.get()==searchInput.get()){
+                rect.intersect(FloatRect(0,searchBox.maxY(),reply.columns,reply.rows));
+                if(rect.isEmpty())continue;
+            }
+        }
         auto& link = reply.links[reply.count];
         auto href=anchor->href();
         if (!href.protocolIs("https"_s) || !asciiCopy(link.href,sizeof(link.href),href.string()))
@@ -768,6 +850,7 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     if (repeat && !moved && !viewport.clickX && !viewport.released && !viewport.keys[0]
         && metadata==lastMetadata && !wyzarNeedsPaint()) {
         Message unchanged{Unchanged,{}};
+        unchanged.paired=wantsTick()?2:0;
         reply.bytes=1;
         elapsed(6);
         return report() && web_transfer(1,&unchanged,sizeof(unchanged));
@@ -829,6 +912,7 @@ bool paint(Document* document, LocalFrameView* view, bool focused)
     comparable=!moved;
     if (repeat && identical) {
         Message unchanged{Unchanged,{}};
+        unchanged.paired=wantsTick()?2:0;
         reply.bytes=1;
         elapsed(6);
         return report() && web_transfer(1,&unchanged,sizeof(unchanged));
@@ -900,23 +984,67 @@ bool submitSearch(Document& document, HTMLFormControlElement& control, bool butt
     return asciiCopy(message.url,sizeof(message.url),target.string()) && web_transfer(1,&message,sizeof(message));
 }
 
+// Retain the physical click requirement. Do not follow a script moving
+// focus or turning an active text field into a different kind of input.
+bool supportedInput(const HTMLInputElement& input)
+{
+    return input.isText() || input.isSearchField()
+        || (input.isEmailField() && !input.multiple() && input.document().isTopDocument());
+}
+bool editableField(Document& document, HTMLTextFormControlElement& field)
+{
+    if(!field.isConnected() || &field.document()!=&document || document.focusedElement()!=&field
+        || field.isDisabledFormControl() || field.hasAttribute(HTMLNames::readonlyAttr))return false;
+    auto* input=dynamicDowncast<HTMLInputElement>(&field);
+    return input?supportedInput(*input):is<HTMLTextAreaElement>(field);
+}
 bool editField(Document& document, HTMLTextFormControlElement& field, uint8_t key)
 {
-    if (!field.isConnected() || field.isDisabledFormControl() || field.hasAttribute(HTMLNames::readonlyAttr))
-        return false;
+    if (!editableField(document,field))return false;
+    auto* input=dynamicDowncast<HTMLInputElement>(&field);
+    bool email=input && input->isEmailField();
+    // A browser shortcut for a user-entered query. No form serialization,
+    // untrusted action URL, hidden fields, API or script-driven submission.
+    if (key==13 && !email && request.view.typed[0] && request.boundedScripts && document.isTopDocument()
+        && document.focusedElement()==&field && is<HTMLInputElement>(field)
+        && document.url()==URL {String::fromUTF8(request.url)}
+        && document.url().host()=="www.youtube.com"_s
+        && (field.getAttribute(HTMLNames::nameAttr)=="search_query"_s
+            || field.getAttribute(HTMLNames::roleAttr)=="combobox"_s)) {
+        auto meta=document.querySelector("meta[http-equiv='content-security-policy' i]"_s);
+        Message query{QueryEnter,{}};
+        auto current=field.value();
+        if(!meta.hasException() && !meta.releaseReturnValue() && !current->isEmpty()
+            && current->length()<=128 && asciiCopy(query.body,sizeof(query.body),*current.operator->())
+            && !strcmp(query.body,request.view.typed))
+            return web_transfer(1,&query,sizeof(query));
+    }
     KeyboardEvent::Init init{};
     init.bubbles=true;
     init.cancelable=true;
     init.key=key==13?"Enter"_s:key==8?"Backspace"_s:key==1?"ArrowLeft"_s:key==2?"ArrowRight"_s:String::fromUTF8(std::span<const uint8_t>(&key,1));
     auto down=KeyboardEvent::create(eventNames().keydownEvent,init);
     field.dispatchEvent(down);
-    if (!down->defaultPrevented() && field.isConnected()) {
+    if (!down->defaultPrevented() && editableField(document,field)
+        && (!input || email==input->isEmailField())) {
         unsigned start=field.selectionStart(), end=field.selectionEnd(), size=field.value()->length();
-        if (key==13 && is<HTMLInputElement>(field)) return submitSearch(document,field,false);
+        if(key==13 && input && !email)return submitSearch(document,field,false);
+        if(start>end || end>size)return false;
         if (key==3) field.setSelectionRange(0,size);
         else if (key==1 || key==2) {
             unsigned at=key==1 ? start-(start==end && start) : end+(start==end && end<size);
             field.setSelectionRange(at,at);
+        } else if(email){
+            // Email controls deliberately do not expose setRangeText
+            // to DOM bindings. Route physical edits through WebCore's
+            // editor so beforeinput, validation and cancellation work.
+            RefPtr frame=document.frame();
+            int limit=field.maxLength();
+            if(frame && key==8 && (start||end))
+                frame->editor().deleteWithDirection(SelectionDirection::Backward,TextGranularity::CharacterGranularity,false,true);
+            else if(frame && key>=32 && key<=126 && size-(end-start)<4096
+                && (limit<0 || size-(end-start)<unsigned(limit)))
+                frame->editor().insertText(init.key,down.ptr());
         } else if (key!=8 || start || end) {
             if (key==8 && start==end) --start;
             String replacement=key==8?emptyString():key==13?String("\n"_s):init.key;
@@ -1012,6 +1140,12 @@ bool loadPage()
         return pageFailure(__LINE__);
     // This ephemeral guest has no service worker registration store.
     page->settings().setServiceWorkersEnabled(false);
+    if(request.boundedScripts){
+        // This process only has WebCore's dummy CacheStorage provider.
+        // Its foreground tick does service bounded idle callbacks.
+        page->settings().setCacheAPIEnabled(false);
+        page->settings().setRequestIdleCallbackEnabled(true);
+    }
     page->settings().setSuppressesIncrementalRendering(false);
     page->settings().setCrossOriginEmbedderPolicyEnabled(true);
     page->settings().setScriptEnabled(scripts);
@@ -1039,7 +1173,7 @@ bool loadPage()
     page->settings().setMediaEnabled(true);
     page->settings().setRequestVideoFrameCallbackEnabled(true);
     page->settings().setMediaPlaybackEnabled(true);
-    page->settings().setMediaPreloadingEnabled(true);
+    page->settings().setMediaPreloadingEnabled(!request.boundedScripts);
     page->settings().setRequiresUserGestureForAudioPlayback(true);
     page->settings().setRequiresUserGestureForVideoPlayback(false);
     page->settings().setRequiresUserGestureToLoadVideo(false);
@@ -1120,7 +1254,7 @@ bool loadPage()
             RefPtr<Document> owner=pressedFrame ? pressedFrame->contentDocument() : document.get();
             auto* focused=owner ? owner->focusedElement() : nullptr;
             auto* text=dynamicDowncast<HTMLInputElement>(focused);
-            if (is<HTMLTextAreaElement>(focused) || (text && (text->isText() || text->isSearchField())))
+            if (is<HTMLTextAreaElement>(focused) || (text && supportedInput(*text)))
                 field=dynamicDowncast<HTMLTextFormControlElement>(focused);
             if (input.released) pressedFrame=nullptr;
         }
@@ -1141,7 +1275,7 @@ bool loadPage()
             if (frame->document()!=document.get() || frame->view()!=view.ptr()) return pageFailure(__LINE__);
             view->updateLayoutAndStyleIfNeededRecursive();
             if (frame->document()!=document.get() || frame->view()!=view.ptr()
-                || !paint(document.get(),view.ptr(),field && field->isConnected())) return pageFailure(__LINE__);
+                || !paint(document.get(),view.ptr(),field && editableField(field->document(),*field))) return pageFailure(__LINE__);
             continue;
         }
         // The UI supplies a foreground tick even when the viewport is
@@ -1161,44 +1295,59 @@ bool loadPage()
         if (resumeAnimations) {
             remaining=0;
             if (!request.view.valid() || frame->view()!=view.ptr()
-                || !paint(document.get(),view.ptr(),field && field->isConnected())) return pageFailure(__LINE__);
+                || !paint(document.get(),view.ptr(),field && editableField(field->document(),*field))) return pageFailure(__LINE__);
             continue;
         }
         // Advance CSS transitions and Web Animations before script callbacks.
         // A finished animation can reveal content or fire a DOM event.
-        document->updateAnimationsAndSendEvents();
-        if (frame->document()!=document.get()) return pageFailure(__LINE__);
-        document->serviceRequestAnimationFrameCallbacks();
-        // Child views share the foreground clock. Snapshot references
-        // because animation callbacks can remove or replace frames.
-        Vector<RefPtr<Document>> children;
-        for (auto* child=frame->tree().firstChild(); child; child=child->tree().nextSibling()) {
-            auto* local=dynamicDowncast<LocalFrame>(child);
-            if (local && local->document() && local->document()->url().protocolIs("https"_s))
-                children.append(local->document());
-        }
-        for (auto& child:children) {
-            if (!child->view() || child->page()!=page.get()) continue;
-            if (request.rateLimited && child->window()) {
-                AddEventListenerOptions options;
-                options.capture=true;
-                options.passive=true;
-                auto& names=eventNames();
-                for (auto* name:{&names.clickEvent,&names.errorEvent,&names.unhandledrejectionEvent,
-                        &names.securitypolicyviolationEvent,&names.messageerrorEvent})
-                    child->window()->addEventListener(*name,observer.copyRef(),options);
+        if(request.boundedScripts){
+            // The software port has no compositing display link. Use
+            // WebCore's self-contained frame sequence for app pages,
+            // including reveal, media queries, content visibility and
+            // observation delivery even on a clean backing store.
+            page->isolatedUpdateRendering();
+            if(frame->document()!=document.get() || frame->view()!=view.ptr() ||
+                document->page()!=page.get())return pageFailure(__LINE__);
+        } else {
+            document->updateAnimationsAndSendEvents();
+            if (frame->document()!=document.get()) return pageFailure(__LINE__);
+            document->serviceRequestAnimationFrameCallbacks();
+            // Child views share the foreground clock. Snapshot references
+            // because animation callbacks can remove or replace frames.
+            Vector<RefPtr<Document>> children;
+            for (auto* child=frame->tree().firstChild(); child; child=child->tree().nextSibling()) {
+                auto* local=dynamicDowncast<LocalFrame>(child);
+                if (local && local->document() && local->document()->url().protocolIs("https"_s))
+                    children.append(local->document());
             }
-            child->updateAnimationsAndSendEvents();
-            if (child->view() && child->page()==page.get())
-                child->serviceRequestAnimationFrameCallbacks();
+            for (auto& child:children) {
+                if (!child->view() || child->page()!=page.get()) continue;
+                if (request.rateLimited && child->window()) {
+                    AddEventListenerOptions options;
+                    options.capture=true;
+                    options.passive=true;
+                    auto& names=eventNames();
+                    for (auto* name:{&names.clickEvent,&names.errorEvent,&names.unhandledrejectionEvent,
+                            &names.securitypolicyviolationEvent,&names.messageerrorEvent})
+                        child->window()->addEventListener(*name,observer.copyRef(),options);
+                }
+                child->updateAnimationsAndSendEvents();
+                if (child->view() && child->page()==page.get())
+                    child->serviceRequestAnimationFrameCallbacks();
+            }
+            wyzarMediaTick();
+            document->serviceRequestVideoFrameCallbacks();
+            for(auto& child:children)
+                if(child->view()&&child->page()==page.get())child->serviceRequestVideoFrameCallbacks();
         }
-        wyzarMediaTick();
-        document->serviceRequestVideoFrameCallbacks();
-        for(auto& child:children)
-            if(child->view()&&child->page()==page.get())child->serviceRequestVideoFrameCallbacks();
+        // A foreground renderer has no compositor-driven idle notification.
+        // Let WebCore decide if a pending callback fits before the next paint.
+        if(stationary && request.boundedScripts && !needsPaintSoon() && document->hasPendingIdleCallback()
+            && frame->document()==document.get() && frame->view()==view.ptr())
+            document->windowEventLoop().opportunisticallyRunIdleCallbacks(paintBy);
         if (needsPaintSoon()) remaining=0;
         if (!request.view.valid() || frame->document()!=document.get() || frame->view()!=view.ptr()
-            || !paint(document.get(),view.ptr(),field && field->isConnected()))
+            || !paint(document.get(),view.ptr(),field && editableField(field->document(),*field)))
             return pageFailure(__LINE__);
     } while (web_transfer(0,&request.view,sizeof(request.view)));
     return true;
@@ -1283,7 +1432,9 @@ RefPtr<StorageArea> wyzarStorageArea(Document& document,bool local)
 extern "C" unsigned render_web_frame()
 {
     ProcessWarming::initializeNames();
-    if (!web_transfer(0,&request,sizeof(request)) || request.version!=magic || request.url[2048] || request.contentPolicy[sizeof(request.contentPolicy)-1]
+    if (!web_transfer(0,&request,sizeof(request)) || request.version!=magic ||
+        request.boundedScripts>1 || (request.boundedScripts && (request.streaming||request.rateLimited||
+        request.allowActive||!request.contentPolicy[0])) || request.url[2048] || request.contentPolicy[sizeof(request.contentPolicy)-1]
         || !request.length || request.length>sizeof(html) || request.documentChunks>2 || request.streaming>1 || request.disableBlurMemo>1)
         return 2;
     unsigned done=0;

@@ -44,6 +44,13 @@ make -j4 iso OPT=-O2
 python3 tests/qemu_browser_test.py --start --public --ethernet
 python3 tests/qemu_browser_test.py --open
 python3 tests/qemu_browser_session.py
+python3 tests/qemu_browser_hints.py
+python3 tests/qemu_browser_unicode.py
+python3 tests/qemu_browser_frames.py
+python3 tests/qemu_browser_boundary.py
+python3 tests/qemu_browser_email.py
+python3 tests/qemu_browser_silent.py
+make test-browser test-browser-ipc test-browser-webcore-heap test-https
 make -j4 test-browser-webcore-navigation OPT=-O2
 python3 tests/qemu_browser_sites.py "$WEBCORE_BUILD" github --cpu --exercise --settle-seconds 200
 ```
@@ -61,6 +68,38 @@ the SDK. Use 1536 MiB of RAM for interactive QEMU testing. Run guest
 tests sequentially because they share capture paths and monitor ports.
 
 ## Loading and download scheduling
+
+Wyzar accepts up to eight HTTP/1.1 informational responses before the
+final response. It checks the header syntax and framing of each message
+and ignores interim metadata, including Early Hints preload links, cookies
+and policy headers. Protocol upgrades, interim body framing and missing
+final responses fail the request. Run `make test-https` for parser tests.
+The disposable HTTPS test in `tests/qemu_browser_hints.py` exercises a
+103 followed by a relative redirect, chunked gzip HTML and a script that
+turns the page green. Its test certificate is confined to the test package.
+
+For top-level HTTPS navigation Wyzar advertises application/json and
+displays that MIME type as escaped text with scripts disabled. The text
+and its escaped representation must fit the normal document budget.
+The same guest test serves compressed JSON containing HTML-like text and
+checks that the embedded image URL is never requested. This viewer does
+not parse, validate or pretty-print JSON. Resource requests and XHR keep
+their own MIME and origin checks.
+
+After an interactive streaming worker stops during a refresh, the browser
+can restore the current tab once from the complete verified HTTP 200 HTML
+GET. Recovery uses the existing decoded bytes, keeps the current history
+entry, disables scripting and preserves the broker's resource policy.
+The replacement worker may request allowed styles or images. If the
+original document was active and had no HTTP Content-Security-Policy
+header, automatic recovery retains anonymous public HTTPS images on
+port 443. Address checks also apply to same-host images and redirects.
+Manual script restrictions and documents with a policy header keep
+the existing restricted rules. The browser never
+resubmits a form or repeats the top-level GET. Incomplete streams and
+verification pages are ineligible. The local article fixture in
+`tests/qemu_browser_hints.py` stalls a timer after first paint and checks
+that Page Down works on the restored document with only one article GET.
 
 The main HTML parser receives decoded bytes during the network download,
 including gzip responses. It receives EOF only after HTTP framing and gzip
@@ -560,13 +599,27 @@ The stripped test executable exceeds the normal 32 MiB app limit. The
 disposable ISO omits the ramdisk shell and supplies the trusted test as
 Limine's initial ELF module. The kernel and installed Browser stay unchanged.
 The document allocator uses size-based free lists and grows in 256 KiB
-increments. The interactive browser permits a 256 MiB heap per WebCore
+increments. General blocks have 16-byte headers. Free list links use the
+released payload. Empty prefixes from aligned allocation stay out of the
+lists until coalesced. Reallocation can split an unused suffix or consume
+the following free block inside one reservation. The interactive browser permits a 256 MiB heap per WebCore
 worker. The offline guest still has the ordinary 192 MiB kernel arena.
 Each tab owns its worker. The browser closes the old worker's channel
 before starting a replacement and keeps its last pixels until the next
 paint. The kernel reclaims the arena when the worker is reaped.
 `test-browser-webcore-heap` checks alignment, reuse, coalescing and
 allocation failures under AddressSanitizer and UndefinedBehaviorSanitizer.
+
+JavaScriptCore cell storage uses 15 aligned 16 KiB slots inside a charged
+256 KiB allocation. Bookkeeping stays outside live collector objects.
+The last release returns the whole allocation to the general lists.
+Small heap objects up to 128 bytes share a slot by 16-byte size class.
+Their free chains live in that slot. A bitmap distinguishes them from
+JavaScriptCore cells. Empty slots return to their original batch.
+The resource admission threshold remains 192 MiB of committed arena
+space. The interpreter stays in the C loop without a JIT. The build
+optimizes nine profiled parser, bytecode, runtime and collector units for
+speed and treats a compiler stack frame over 64 KiB as a build error.
 
 The initial-task test displays a single offline frame. Keep it limited to
 trusted inputs.
@@ -831,8 +884,134 @@ an explicit script-src-elem or script-src match, JavaScript MIME type and
 a matching or wildcard CORS response. Classic no-CORS scripts, data requests, forms
 and profile or tab storage remain disabled on this path. Scripts allowed
 by the policy get temporary localStorage and sessionStorage within the
-worker. These start empty and disappear with the document. Combined, repeated, oversized
-and non-ASCII policies disable scripting and external assets. Local GLib
+worker. These start empty and disappear with the document. For top-level HTTP 200 HTML with two to four nonempty
+ASCII CSP fields, the broker forwards all policies in order as a comma-separated
+list for WebCore to enforce together. The combined value must fit 8191 bytes.
+The broker denies frames, general data and media on this path. Network images
+are limited to the still thumbnails described below. Same-origin CSS files can load anonymously only if no policy
+contains style-src (including style-src-elem or style-src-attr) or
+default-src. This conservative test can reject harmless substrings.
+Ordinary stylesheets require public HTTPS names on port 443 and a .css suffix.
+Reject queries, escapes, double dots and redirects. Enforce MIME, CORS
+where applicable, and the normal per-sheet and aggregate limits.
+
+Only a narrow pair of server policies can enable anonymous external
+scripts here. ScriptGrants.h recognizes one nonce-based strict-dynamic
+policy and one Trusted Types policy. The fully buffered GET supplies up
+to twelve literal, absolute same-origin script URLs, each with the
+matching nonce. WebCore still enforces both original policy fields.
+Unrecognized markup or policy syntax can leave valid scripts blocked.
+The broker keeps scripts on public HTTPS with no redirects or cookies.
+A delivered YouTube base module can authorize up to two additional
+application module requests matching the version, active module set
+and resource signature. The broker checks exact module names and
+rejects arbitrary query strings. Its URL check supplements WebCore
+and does not authenticate the script contents by itself.
+
+The browser renders eligible YouTube pages with the original site scripts.
+The restricted profile blocks page-initiated submissions and media
+requests. The search shortcut below uses a top-level navigation.
+Local silent video tests cover decoding only. YouTube playback and Google
+authentication remain unsupported.
+
+For the exact two policies above, neither has a style, image or default
+source directive. A literal YouTube application stylesheet link can
+carry its own nonce. It does not authorize any scripts. Only its exact
+same-origin URL can expand beyond 2.5 MiB, using the remaining portion
+of the existing 4 MiB CSS budget. Its wire limit stays at 2.5 MiB.
+Both broker and worker charge the decoded length. Both must be updated.
+
+The restricted profile receives at most one bundle larger than 4 MiB.
+It leaves the reusable cache before WebCore receives the body. The loader
+and its live script client still own the source and its normal decoded-data
+timer. This prevents the 8 MiB cache repeatedly discarding a live source as
+other resources arrive. A later request still needs a grant and budget.
+The reusable cache and worker heap limits are unchanged.
+
+For a verified www.youtube.com document with the recognized base script,
+the broker examines at most 256 candidate records and packs up to 96
+distinct still-image URLs into 8 KiB. It factors out the two fixed HTTPS
+prefixes and keeps an origin tag with each offset. The complete suffix
+must match a URL in this document. Records can share identical sqp values.
+The path, selector and signed tail must belong to the very same record.
+The i.ytimg.com /vi/ grammar requires
+an 11-character ID, a named JPEG path and an optional sqp and rs pair.
+At most 52 portrait stills, two numbered chapter stills and 18 fixed-size
+yt3.ggpht.com avatars can qualify. Avatar names use a bounded token with
+an optional ytc/ prefix. A scheme-relative avatar resolves to HTTPS.
+
+After base script delivery the broker permits at most 40 anonymous
+public still requests. It rejects redirects and requires HTTP 200 plus
+JPEG, PNG or WebP. Each lane reserves 128 KiB for a video still or
+32 KiB for an avatar before it opens a connection. A signed oar2.jpg
+portrait can use up to 144 KiB. The extra margin requires a fixed-length,
+uncompressed JPEG with matching length. Both lanes together
+have a 3 MiB document budget. Failed and cancelled attempts retain their
+entire reservation. A successful transfer releases the unused portion
+once, keeping the larger of the encoded and decoded byte counts.
+WebCore enforces both original CSP fields.
+
+The restricted app profile advertises idle callbacks, runs resize
+observers, and disables the Cache API because the ephemeral WebCore port
+has only a rejecting provider. Media preloading is disabled for this
+profile and the worker drops media requests before queuing them.
+The JavaScript icon loader can request versioned SVGs over anonymous
+CORS from fonts.gstatic.com/s/i/ and www.gstatic.com/youtube/img/icons/web/.
+Require the verified top-level YouTube policy pair, delivered base script,
+fixed YouTube icon families, bounded name and version, and a supported
+pixel size. Allow at most 40 requests of 16 KiB each, totaling 640 KiB. Require a public
+address, no redirects, HTTP 200 and SVG MIME. Enforce CORS and reject
+response policy headers, query strings, escaped paths and fragments.
+These responses never enter the streaming data path.
+
+For a scrolled document on this policy path, bound the search input
+rectangle to the viewport and hit-test its overlap with anchors. Clip
+the reported link when the input is in front. On stationary turns
+WebCore may run pending idle callbacks before the paint deadline.
+An isolated rendering update advances WebCore's normal document steps.
+For the restricted app profile only, pending idle work, a scheduled render
+or a timer due in 100 ms can request a 32 ms check on an unchanged frame.
+The document has 96 such checks. Quiet frames then use ordinary backoff.
+The active turn and network deadlines stay in force.
+
+Enter in a focused top-level YouTube search field can trigger a browser
+shortcut. Only fully buffered eligible pages qualify. The UI tracks up to
+128 printable ASCII characters since the last click or replacement.
+It preserves them across pixel replacement in that document. The worker
+checks for matching visible text and no meta CSP. The browser checks the
+physical Enter event and byte-for-byte equality again, then constructs
+a fixed same-origin results URL with percent encoding. It accepts no
+worker-supplied destination, hidden form values, cross-origin redirects
+as a form target or background submission. Use Ctrl+A before replacing
+an existing query. Cursor movement can invalidate the shortcut until
+the next replacement. Autocomplete, API requests and media stay disabled.
+
+A versioned PageWire request negotiates large script delivery for
+validated documents. Update the browser and WebCore worker together.
+Wire scripts still fit a 4 MiB lane. One matching late application
+module may expand to 10 MiB, within 12 MiB total decoded scripts for
+this policy path across paints. A failed inflation exhausts the budget.
+The broker validates gzip before delivery. The worker separately checks
+the document allowance and its resource memory threshold, receives
+checked chunks up to 512 KiB into a temporary vector and transfers
+ownership to SharedBuffer. The worker heap and watchdog are unchanged.
+
+The first mapped frame can cancel a deferred script hint after its
+matching first script under the document policy list. No
+download may have started. The rejected request still counts against
+the request budget, and a later request gets a fresh policy check.
+Active pairs still require a matching response or explicit discard.
+
+When the fixed
+buffer has room, Browser appends a separate `img-src data: blob:` policy
+to reject network images before they enter the worker queue. A deferred
+image can otherwise delay a parser-blocking script until the worker times
+out. All server restrictions remain in force. If space runs out, Browser
+sends the full list unchanged and the broker still rejects network images.
+These pages use the
+verified GET buffer so a worker failure before first paint can recover once
+without replaying the request. Pre-combined, empty, excess, oversized and
+non-ASCII policy fields keep scripting and external assets disabled. Local GLib
 resources are denied.
 
 Browser owns HTTPS, history and the cookie jar. It compares each asset
@@ -895,7 +1074,15 @@ It checks each gzip member and retries a failed top-level GET once with
 identity encoding on a new connection. Oversized responses and POSTs
 do not trigger this retry. The first two 512 KiB chunks of HTML can
 travel in shared mappings. Any remaining bytes use datagrams.
-Scripts can use up to 4 MiB and stylesheets up to 1 MiB. Encoded images can use up to 2 MiB; buffered data responses remain capped at 512 KiB. Native JPEG and WebP decoding is bounded to four megapixels and 4096 pixels per dimension.
+Ordinary scripts can use up to 4 MiB. Ordinary external stylesheets can use up to
+2.5 MiB on the wire and after gzip expansion. A worker shares a 4 MiB
+decoded CSS allowance across stylesheets, imports, repaints and frames.
+Both endpoints check the remaining allowance before handing CSS to WebCore.
+A failed CSS inflation costs its full output allowance in the browser, even
+on a late checksum error. Parallel downloads share the remaining budget in
+delivery order. The existing 512 KiB IPC chunks and script buffers are reused.
+The worker also skips new external CSS at the 192 MiB heap threshold.
+Encoded images can use up to 2 MiB; buffered data responses remain capped at 512 KiB. Native JPEG and WebP decoding is bounded to four megapixels and 4096 pixels per dimension.
 Anonymous binary data GETs can stream up to 64 MiB in bounded chunks.
 The broker coalesces around 16 KiB before handing data to WebCore.
 XHR receives incremental progress, and abort closes the download.
@@ -951,6 +1138,20 @@ elements. Closing a tab releases its worker and pixel buffer.
 #### Input and private profiles
 
 Click a text input, search field or textarea to type printable ASCII.
+A clicked top-level single-address email input can also be edited. WebCore
+handles selection, validation, cancellable beforeinput and input events.
+Each edit rechecks focus and the disabled and read-only state after keydown.
+Email inputs do not activate the Enter search shortcut. The browser still
+rejects password input and restricted form submission. A visible identifier
+field alone does not establish support for account authentication.
+The local HTTPS test in `tests/qemu_browser_boundary.py` checks both
+sides of this boundary. A fictitious identifier can be edited in the
+restricted two-policy profile. A local submit event can run, but the
+server must see only its initial navigation. The attempted frame, two
+credentialless probes and form must not reach that server. No address
+is included in a request. The ordinary same-origin GET control in
+`tests/qemu_browser_email.py` exercises an unrestricted profile.
+
 Backspace, left and right arrows, Ctrl+A and short ASCII pastes work
 through the foreground worker. The queue holds 64 bytes. Enter in a
 single-line field and submit buttons can navigate to a same-origin
@@ -965,6 +1166,21 @@ containing password or file inputs or HTTP-equivalent metadata, except
 for Content-Type encoding declarations. The encoded POST body
 is limited to 495 bytes. The broker rejects POST redirects. File upload,
 password entry and input methods remain unsupported.
+
+Run the disposable local HTTPS checks with a built browser and worker.
+From the repository root use `python3 tests/qemu_browser_email.py` for
+keyboard input, cancelled edits, dynamic read-only state, restricted Enter
+and ordinary GET navigation. Use `python3 tests/qemu_browser_silent.py`
+with a local libx264-capable FFmpeg to create synthetic silent pictures.
+The latter checks regular and fragmented H.264 MP4 files, a real click,
+motion, pause, seek, resume, completion, CSP and anonymous CORS. The
+decoder receives complete files. MediaSource, VP9 and YouTube streaming
+are unavailable. For visible video, disjoint raster damage uses one
+bounding clip to keep scaled video sampling consistent through the last
+frame. Use `python3 tests/qemu_browser_frames.py` to time 20 callbacks
+on a clean surface and `python3 tests/qemu_browser_unicode.py` to check
+lazy reads of a large non-ASCII source. All of these tests use temporary
+certificates and loopback listeners.
 
 The foreground worker runs scroll and resize steps and delivers layout
 and intersection observations. Active top-level pages can use localStorage
@@ -1073,9 +1289,11 @@ make test-browser-jsc-sandbox
 The first step builds ICU common and i18n with embedded data, then builds
 the JSCOnly C-loop interpreter from a private copy of the release. JIT and
 WebAssembly are off. The build uses emulated thread-local storage and
-optimizes for size except for the generated C-loop dispatch unit. That
-unit uses `-O1` with a 64 KiB stack frame check. Rebuild existing
-interpreter archives with `make webkit-jsc-source` to pick up this change.
+optimizes most code for size. The generated C-loop dispatch unit uses
+`-O2`. Selected parser, interpreter, GC and runtime units use `-O3`.
+The dispatch and selected unified sources have a 64 KiB stack frame
+check. Rebuild existing interpreter archives with
+`make webkit-jsc-source` to pick up these changes.
 The Linux test isolates the VM and its WTF symbols in an adapter library. It runs the content suite and a separate
 process over a socket pair using the guest's page loop and IPC frames.
 The test rejects direct dependencies on shared ICU or JavaScriptCore.

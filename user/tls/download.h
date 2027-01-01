@@ -77,7 +77,7 @@ struct Download {
         if(subresource&&embedded)return response.media==Response::Html&&!response.frameRestriction;
         if(subresource)return response.media==Response::Svg||response.media==Response::Text||response.media==Response::Json||response.media==Response::Css||response.media==Response::Javascript||response.image();
         return response.media==Response::Html||response.media==Response::Text||
-               (reader_formats&&response.image());
+               (reader_formats&&(response.image()||response.media==Response::Json));
     }
     bool active()const{return stage>=Dns&&stage<=Body;}
     void note(const char* text){native_copy(message,sizeof(message),text);}

@@ -1,11 +1,64 @@
 #include "user/browser/webcore/PassivePolicy.h"
 #include "user/browser/Search.h"
 #include <cassert>
+#include <string>
 #include <cstring>
 #include <cstdio>
 #include <initializer_list>
 
+static void multiplePolicies(){
+    using namespace native_https;
+    const std::string field="Content-Security-Policy: ";
+    const std::string one="script-src 'nonce-YWJj'";
+    const std::string two="require-trusted-types-for 'script'";
+    auto verify=[&](std::initializer_list<std::string> policies,bool valid){
+        std::string wire="HTTP/1.1 103 Early Hints\r\nContent-Security-Policy: ignored\r\n\r\n"
+                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n";
+        std::string joined;
+        for(auto& part:policies){
+            if(!joined.empty())joined+=',';
+            joined+=part;
+            wire+=field+part+"\r\n";
+        }
+        wire+="\r\nOK";
+        Response r{};
+        for(unsigned char c:wire)
+            assert(r.feed(&c,1,[](const unsigned char*,size_t){return true;}));
+        assert(r.finish(true));
+        WebFrame::PassivePolicy policy{};
+        policy.captureDocument(r);
+        assert(policy.multiple==valid);
+        assert(policy.text==(valid?joined:std::string()));
+        Url target{};assert(target.parse("https://example.org/x"));
+        assert(!policy.permits(true,true,target)&&!policy.permits(false,true,target,true));
+        assert(!policy.permits(false,true,target,false,false,true));
+        Url css{};
+        assert(css.parse("https://example.org/assets/main.css"));
+        const bool permitted=valid&&(joined==one+","+two||joined==two+","+one);
+        assert(policy.listSheet(true,css)==permitted);
+        assert(!policy.listSheet(false,css));
+        for(auto value:{"https://example.org/file.js","https://example.org/a.css?x","https://example.org/a%2fb.css",
+                        "https://example.org/../test.css","https://example.org:444/a.css","https://127.0.0.1/a.css"}){
+            assert(css.parse(value));
+            assert(!policy.listSheet(true,css));
+        }
+        policy.capture(r);
+        assert(!policy.multiple && !policy.text[0]);
+    };
+    verify({one,two},true);verify({two,one},true);
+    verify({one,"object-src 'none'; StYlE-SrC-eLeM 'self'"},true);
+    verify({"DEFAULT-SRC 'none'",two},true);
+    verify({one,"style-src *"},true);
+    verify({"default-src *",two},true);
+    verify({one,"script-src 'none'",two,"default-src *"},true);
+    verify({one,two,one,two,one},false);
+    verify({"",two},false);verify({one,""},false);
+    verify({one,two+",script-src 'none'"},false);
+    verify({one,std::string(8192,'a')},false);
+    puts("PASS multiple CSP fields, 103 isolation, closed network policy and malformed list rejection");
+}
 int main(){
+    multiplePolicies();
     constexpr char widget[]="<div class=\"g-recaptcha\">";
     constexpr char script[]="https://www.google.com/recaptcha/api.js";
     assert(BrowserSearch::verification("https://www.google.com/sorry/index",false,widget,sizeof(widget)-1));
@@ -38,6 +91,26 @@ int main(){
         memcpy(response.header,text,response.policyLength);
         policy.capture(response);
     };
+    native_https::Response document{};
+    document.status=200;
+    document.media=native_https::Response::Html;
+    policy.capture(document);
+    policy.recover(document,false);
+    assert(!policy.recoveredImage(target));
+    policy.recover(document,true);
+    assert(policy.recoveredImage(target)&&policy.blockScripts);
+    assert(!policy.permits(false,false,target,true)&&!policy.permits(true,false,target));
+    assert(target.parse("https://10.0.2.2/p.png")&&!policy.recoveredImage(target));
+    assert(target.parse("https://images.test:8443/p.png")&&!policy.recoveredImage(target));
+    assert(target.parse("https://images.test/thumb.jpg"));
+    policy.capture(document);
+    assert(!policy.recoveredImage(target));
+    document.content_policy=true;
+    for(auto header:{"","img-src 'none'","img-src *, img-src 'none'"}){
+        capture(header);
+        policy.recover(document,true);
+        assert(!policy.recoveredImage(target)&&!policy.permits(false,false,target));
+    }
     auto frame=[&]{return policy.permits(false,false,target,false,true);};
     capture("frame-src https://images.test/widget/; script-src https://images.test/widget/start.js");
     assert(target.parse("https://images.test/widget/start.js?v=1") && frame() && policy.permits(false,false,target,true));

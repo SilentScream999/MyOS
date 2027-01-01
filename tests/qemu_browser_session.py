@@ -23,11 +23,15 @@ def build(directory, worker=None, public=False, asset_port=None, benchmark=False
     header = directory/'roots.h'
     header.write_text('static const unsigned char tls_roots[] = {' +
                       ','.join(map(str,cert.read_bytes()))+',0};\n')
-    commands = subprocess.check_output(['make','-n','-W','user/browser/secure.cpp','-W','user/browser/main.cpp',
+    commands = subprocess.check_output(['make','-n','-W','user/browser/network.c','-W','user/browser/secure.cpp','-W','user/browser/main.cpp',
                                          'build/browser.elf'],cwd=ROOT,text=True)
     obj, elf, package = directory/'secure.o',directory/'browser.elf',directory/'browser.wiz'
     for line in commands.splitlines():
-        if worker and 'user/browser/main.cpp' in line and ' -c ' in line:
+        if 'user/browser/network.c' in line and ' -c ' in line:
+            args=shlex.split(line)
+            args[args.index('-o')+1]=str(directory/'network.o')
+            subprocess.run(args,cwd=ROOT,check=True)
+        if 'user/browser/main.cpp' in line and ' -c ' in line:
             args=shlex.split(line)
             args[args.index('-o')+1]=str(directory/'main.o')
             if not public and asset_port:
@@ -41,8 +45,8 @@ def build(directory, worker=None, public=False, asset_port=None, benchmark=False
             subprocess.run(args+[f'-DBROWSER_ROOTS_HEADER="{header}"'],cwd=ROOT,check=True)
         if line.startswith('ld.lld ') and ' -o build/browser.elf' in line:
             args=shlex.split(line)
-            if worker:
-                args[args.index('build/browser/main.o')]=str(directory/'main.o')
+            args[args.index('build/browser/network.o')]=str(directory/'network.o')
+            args[args.index('build/browser/main.o')]=str(directory/'main.o')
             if not public:
                 args[args.index('build/browser/secure.o')]=str(obj)
             args[args.index('-o')+1]=str(elf)

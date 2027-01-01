@@ -50,10 +50,13 @@ test-browser-ipc:
 	.storage-test/browser/ipc-test
 	$(CXX) -I. -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_passive_policy_test.cpp -o .storage-test/browser/passive-policy-test
 	.storage-test/browser/passive-policy-test
+	$(CXX) -I. -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all tests/browser_script_grants.cpp -o .storage-test/browser/script-grants-test
+	.storage-test/browser/script-grants-test </dev/null
 	$(CXX) -I. -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_blur_test.cpp -o .storage-test/browser/blur-test
 	.storage-test/browser/blur-test
 	$(CC) -I. -Ithird_party/zlib -O1 -g -fsanitize=address,undefined -c user/browser/document_decode.c -o .storage-test/browser/document-decode-test.o
-	$(CXX) -I. -Ithird_party/zlib -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_document_test.cpp .storage-test/browser/document-decode-test.o -l:libz.so.1 -o .storage-test/browser/document-test
+	$(CC) -I. -Ithird_party/libwebp -Ithird_party/libpng -idirafter user/browser/sdk -Ithird_party/zlib -O1 -g -ffunction-sections -fsanitize=address,undefined -c user/browser/media.c -o .storage-test/browser/media-test.o
+	$(CXX) -I. -Ithird_party/zlib -std=c++20 -O1 -g -no-pie -fsanitize=address,undefined tests/browser_document_test.cpp .storage-test/browser/document-decode-test.o -Wl,--gc-sections .storage-test/browser/media-test.o -l:libz.so.1 -o .storage-test/browser/document-test
 	.storage-test/browser/document-test
 test-browser-runtime: test-browser-ipc
 

@@ -264,13 +264,23 @@ bool buildPage(const char* url,unsigned size,bool streaming=false){
         web.borrowNavigation(transfer);
         workerReady=native_monotonic_ms();
         web.local=&profile.plain.local;
-        if(transfer.response.media==native_https::Response::Text||profile.blocked(url)){
+        if(transfer.response.inertDocument()||profile.blocked(url)){
             web.load.allowActive=0;
             web.load.contentPolicy[0]=0;
             web.policy.blockScripts=true;
         }
         verificationPage=transfer.response.media==native_https::Response::Html&&
             BrowserSearch::verification(url,web.load.rateLimited,page,size);
+        if(!streaming&&!transfer.formPost&&!verificationPage&&web.policy.multiple&&!web.policy.blockScripts)
+            web.policy.grants.capture(page,size,url,web.policy.text);
+        web.load.boundedScripts=web.policy.grants.count!=0;
+        if(web.policy.grants.thumbCount){
+            // Replace only our additional restriction, retaining all server policies.
+            constexpr char extra[]=",img-src data: blob: https://i.ytimg.com/vi/ https://yt3.ggpht.com";
+            unsigned n=native_length(web.policy.text);
+            if(n<=sizeof(web.load.contentPolicy)-sizeof(extra))
+                memcpy(web.load.contentPolicy+n,extra,sizeof(extra));
+        }
         char query[2049];
         web.load.search=!verificationPage && !web.load.rateLimited && !followingSearch && !transfer.formPost && !web.policy.blockScripts
             && (web.load.allowActive || web.load.contentPolicy[0]) && BrowserSearch::query(url,query);
@@ -296,6 +306,10 @@ void advanceDocumentStream(){
         if(streamTried || !owner || !transfer.active() || transfer.formPost ||
             response.state==native_https::Response::Headers || response.redirect ||
             response.status!=200 || response.media!=native_https::Response::Html || !response.received)return;
+        // Multi-policy pages may terminate their first worker before a
+        // paint. Use the existing bounded, fully verified GET buffer so
+        // one script-free retry can use the same bytes without a refetch.
+        if(response.content_policy && !response.policyLength)return;
         streamTried=true;
         if(!browser_document_init(&streamedDocument,documentBytes,sizeof(documentBytes),response.gzip))return;
     }
@@ -406,16 +420,30 @@ void receivePage(){
                 memset(web.message.body,0,sizeof(web.message.body));
                 return;
             }
-            // Retry a failed interactive CSP page once without scripts.
-            // Keep the original URL and history slot. Never submit a second
-            // navigation or replay input to the replacement process.
-            if(result<0 && bufferedTab==&tab() && surface->policy.text[0] && !surface->policy.blockScripts){
+            // A stopped or timed-out interactive frame may still have a complete,
+            // verified GET in the stream decoder. Reuse only that worker's
+            // document, after both HTTP framing and gzip validation. Never
+            // replay a navigation, form body or input to the replacement.
+            bool restoreStream=result<0 && streamFinished && !streamFailed &&
+                streamTab==&tab() && streamWorker==web.pid && surface->streaming &&
+                (surface->active || surface->policy.text[0]) && !verificationPage &&
+                !transfer.formPost && transfer.stage==Download::Complete &&
+                transfer.response.status==200 && transfer.response.media==native_https::Response::Html &&
+                streamedDocument.size && streamedDocument.size<=WebFrame::maxDocument;
+            bool restoreBuffered=result<0 && bufferedTab==&tab() && surface->policy.text[0];
+            if((restoreStream||restoreBuffered) && !surface->policy.blockScripts){
+                if(restoreStream){
+                    bufferedLength=streamedDocument.size;
+                    memcpy(page,documentBytes,bufferedLength);
+                    page[bufferedLength]=0;
+                    resetDocumentStream();
+                }
                 bufferedTab=nullptr;
                 web.close(client);
                 auto& t=tab();
                 if(web.start(t.current().url,bufferedLength,viewport(t.current().scroll),transfer.response)){
                     web.policy=surface->policy;
-                    web.policy.blockScripts=true;
+                    web.policy.recover(transfer.response,restoreStream && surface->active);
                     web.load.allowActive=0;web.load.search=0;
                     web.load.contentPolicy[0]=0;
                     owner=&t;
@@ -608,7 +636,7 @@ void finish(){
     else if(transfer.response.gzip&&!decodePage(t,finalUrl,size)){
         if(owner){dirty=true;return;}
     }
-    else if(transfer.response.media==native_https::Response::Text&&!wrapText(size))
+    else if(transfer.response.inertDocument()&&!wrapText(size))
         t.note("Text exceeds the WebKit document limit.",true);
     else {
         if(!transfer.response.image()){
@@ -745,6 +773,7 @@ void content(){
         return;
     }
 }
+static int chrome_focus=-1;
 void renderToolbar(){
     Tab& t=tab();
     view.rect(0,0,view.w,36,field);
@@ -782,6 +811,11 @@ void renderToolbar(){
     input.draw(view,126,52,view.w-56,address,editing&&replace,14,ink,field);
     if(!address[0]&&!editing)view.text(126,52,"Enter an HTTPS address",muted);
     arrow(view.w-34,60,1,accent);
+    if(chrome_focus>=0){
+        if(chrome_focus==0)native_focus_ring(view,112,43,view.w-126,34);
+        else if(chrome_focus<=3)native_focus_ring(view,6+34*(chrome_focus-1),43,33,34);
+        else native_focus_ring(view,8+selected*tw,5,tw-3,30);
+    }
 }
 #include "panels.h"
 void drawCpu(){
@@ -911,7 +945,35 @@ void event(const NativeEvent& e){
         }else if(!(e.mods&5))profile.type(e.key);
         return;
     }
+    if(e.type==1)chrome_focus=-1;
     if(panelEvent(e))return;
+    if(e.type==5&&!(e.mods&5)){
+        unsigned k=e.key;
+        if(k==0x203f){
+            if(chrome_focus<0){chrome_focus=0;focus();}
+            else {chrome_focus=-1;restore();}
+            return;
+        }
+        if(chrome_focus>=0){
+            if(k==27){chrome_focus=-1;restore();return;}
+            if(k==9){
+                chrome_focus=(chrome_focus+((e.mods&2)?4:1))%5;
+                if(!chrome_focus)focus();else{editing=false;dirty=true;}
+                return;
+            }
+            if(chrome_focus==4&&(k==0x1043||k==0x1044)){
+                select((selected+(k==0x1043?1:count-1))%count);editing=false;dirty=true;return;
+            }
+            if(chrome_focus&&(k==10||k==13||k==' ')){
+                int target=chrome_focus;chrome_focus=-1;restore();
+                if(target<3)history(target==1?-1:1);
+                else if(target==3)reload();
+                return;
+            }
+            if(chrome_focus)return;
+            if(k==10||k==13)chrome_focus=-1;
+        }
+    }else if(e.type==5)chrome_focus=-1;
     if(e.type==5&&(e.mods&7)==3&&(e.key=='l'||e.key=='L')){
         if(!owner&&panel==Closed&&tab().surface.info.requested[0]){
             native_copy(address,sizeof(address),tab().surface.info.requested);

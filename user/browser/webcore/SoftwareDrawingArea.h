@@ -1,5 +1,6 @@
 #pragma once
 #include "DrawingArea.h"
+#include "GuestMedia.h"
 #include "DrawingAreaProxyMessages.h"
 #include "WebPageCreationParameters.h"
 #include <WebCore/GraphicsContextCairo.h>
@@ -93,6 +94,11 @@ public:
         bool updating = std::exchange(scheduled, false);
         WebCore::Region repaint=fullDamage||!haveBacking||backingSize!=rect.size()?WebCore::Region(rect):WTF::move(damage);
         repaint.intersect(rect);
+        // A disjoint clip can split one scaled video frame into several
+        // Cairo sampling origins. Paint it once to keep the same phase
+        // as a full redraw. Static pages keep narrow damage strips.
+        if(!repaint.isRect() && wyzarVisibleVideo())
+            repaint=WebCore::Region(repaint.bounds());
         fullDamage=false;damage={};
         rasterPercent=unsigned(repaint.totalArea()*100/(uint64_t(rect.width())*rect.height()));
         // Scheduling a rendering opportunity alone does not invalidate pixels.

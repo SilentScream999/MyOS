@@ -61,6 +61,8 @@ struct Surface {
     // to the following stationary turns of this same document.
     uint64_t postUntil{};
     unsigned requests,quietFrames;
+    SheetBudget sheets;
+    ScriptBudget bundleBudget{};
     bool active,rateLimited,initialSearch,streaming;
     PassivePolicy policy;
     unsigned mappedBytes;
@@ -71,6 +73,7 @@ struct Surface {
     } pointer;
     uint8_t keys[64];
     unsigned keyCount;
+    TypedQuery typed{};
     void enqueue(uint8_t k){
         if(keyCount<sizeof(keys))keys[keyCount++]=k;
     }
@@ -85,6 +88,7 @@ struct Surface {
         pointer={};
         keyCount=0;
         info={};
+        typed={};
     }
     int hit(int x,int y) const {
         for(unsigned i=0;i<info.count;++i){
@@ -182,6 +186,8 @@ struct Client {
     Message message;
     Stage stage;
     unsigned offset,requests,length,changes;
+    SheetBudget sheets;
+    ScriptBudget bundleBudget{};
     AssetReply received;
     uint64_t deadline,hardDeadline;
     // One foreground transfer per window. Keep the zero-filled scratch
@@ -190,13 +196,16 @@ struct Client {
     // Frame receipt, top-level decoding and asset receipt are mutually exclusive.
     static inline uint8_t compressed[maxBytes];
     static inline char assets[2][maxScript+1];
+    NativeBuffer<char,maxBundle+1> expanded;
+    char* payload(){return expanded.data?expanded.data:assetBuffer(lane);}
+
     static inline char dataAssets[maxDataStreams][maxResource+1];
     static char* assetBuffer(unsigned i){return i<2?assets[i]:dataAssets[i-2];}
     struct Lane {
         native_https::Download download;
         Client* owner{};
         char assetURL[sizeof(Message::url)]{};
-        unsigned assetKind{};
+        unsigned assetKind{},stillHeld{};
         char assetOrigin[sizeof(Message::body)]{};
         bool assetPending{};
         uint64_t assetSlice{};
@@ -206,7 +215,7 @@ struct Client {
         unsigned streamIndex{};
         bool logged{},streamActive{};
         Message streamRequest{};
-        void stop(){download.cancel();download.evict();assetPending=streamActive=false;assetURL[0]=0;}
+        void stop(){download.cancel();download.evict();assetPending=streamActive=false;stillHeld=0;assetURL[0]=0;}
     } lanes[2+maxDataStreams];
     unsigned lane,aheadLane=1,tag,scrollHint;
     static bool deferredAsset(unsigned kind){return kind==Image||kind==Style||kind==PublicStyle;}
@@ -217,7 +226,7 @@ struct Client {
             if(lane.assetOrigin[i]!=message.body[i])return false;
         return true;
     }
-    bool ahead,started,deferred;
+    bool ahead,started,deferred,initialScriptPair=false;
     Message hint;
     bool documentReply=false;
     static inline char documentChunk[documentSlice];
@@ -272,13 +281,14 @@ struct Client {
         if(!retained)pooledPeer=0;
     }
     void close(Workers& client,const Surface* next=nullptr){
+        expanded.reset();
         if(!next||next->worker.peer!=audioPeer)closeAudio();
         if(!pid&&next&&next->worker.peer&&!ahead){
             pooledPeer=next->worker.peer;
             for(auto& lane:lanes)
                 if(!lane.assetPending && !lane.streamActive)lane.download.cancel();
         }else releaseAssets();
-        ahead=started=deferred=false;
+        ahead=started=deferred=initialScriptPair=false;
         lane=0;
         if(pid){
             Worker session{pid};
@@ -291,7 +301,7 @@ struct Client {
     }
     bool start(const char* url,unsigned size,Viewport view,const native_https::Response& response){
         bool active=!response.content_policy;
-        policy.capture(response);
+        policy.captureDocument(response);
         if(pid||!size||size>maxDocument)return false;
         unsigned slots=0;
         for(auto p:Workers::retired)if(!p)++slots;
@@ -307,10 +317,21 @@ struct Client {
         pid=child;
         stage=Start;
         requests=offset=changes=0;
+        sheets={};bundleBudget={};
         load={view,unsigned(active),magic,size};
         load.rateLimited=response.status==429;
         native_copy(load.url,sizeof(load.url),url);
         native_copy(load.contentPolicy,sizeof(load.contentPolicy),policy.text);
+        // The broker already denies all network images for policy lists.
+        // Apply that restriction in WebCore too, before a deferred image
+        // can occupy the queue ahead of a parser-blocking head script.
+        // Preserve the server policies as separate, complete list entries.
+        if(policy.multiple){
+            constexpr char imagePolicy[]=",img-src data: blob:";
+            unsigned used=native_length(load.contentPolicy);
+            if(used<=sizeof(load.contentPolicy)-sizeof(imagePolicy))
+                memcpy(load.contentPolicy+used,imagePolicy,sizeof(imagePolicy));
+        }
         deadline=native_monotonic_ms()+45000;
         hardDeadline=deadline+75000;
         return true;
@@ -341,9 +362,25 @@ struct Client {
         load.streaming=s.streaming;
         load.search=s.initialSearch;
         policy=s.policy;
+        load.boundedScripts=policy.grants.count!=0;
+        if(load.view.clickX)s.typed={};
+        native_https::Url source;
+        if(policy.multiple&&policy.grants.booted&&!policy.blockScripts&&!load.rateLimited&&
+           !load.allowActive&&!load.streaming&&source.parse(load.url)&&source.port==443&&
+           native_https::equalBytes(source.host,native_length(source.host),"www.youtube.com")){
+            for(auto c:load.view.keys){
+                if(!c)break;
+                if(c==13){
+                    if(!s.typed.invalid&&s.typed.size)native_copy(load.view.typed,sizeof(load.view.typed),s.typed.data);
+                    break;
+                }
+                s.typed.key(c);
+            }
+        }
         scrollHint=0;
         stage=Repaint;
         requests=s.requests;
+        sheets=s.sheets;bundleBudget=s.bundleBudget;
         offset=0;
         // A completed resource queue does not mean a child is interactive.
         // A verification frame can still be compiling scripts on its next
@@ -363,7 +400,8 @@ struct Client {
         native_https::Url origin;
         if(!origin.parse(client.load.url))return false;
         bool same=origin.port==target.port&&native_https::equal(target.host,native_length(target.host),origin.host);
-        return client.load.allowActive || client.policy.permits(false,same,target);
+        return client.load.allowActive || client.policy.recoveredImage(target) ||
+            client.policy.permits(false,same,target);
     }
     static bool mediaRedirect(void* context,const native_https::Url& target){
         auto& state=*static_cast<Lane*>(context);
@@ -380,14 +418,36 @@ struct Client {
         if(assetRequest.url[sizeof(assetRequest.url)-1]||!origin.parse(load.url)||
            !target.parse(assetRequest.url))return false;
         bool same=target.port==origin.port&&equal(target.host,native_length(target.host),origin.host);
-        bool style=assetRequest.kind==Style||assetRequest.kind==PublicStyle;
+        bool style=isSheet(assetRequest.kind);
         bool script=assetRequest.kind==PublicScript||assetRequest.kind==Script;
         bool frame=assetRequest.kind==FrameDocument;
+        bool icon=assetRequest.kind==PublicData && !same && policy.multiple && !policy.blockScripts &&
+            policy.grants.booted && !load.allowActive && !load.rateLimited && !load.streaming &&
+            origin.port==443 && equalBytes(origin.host,native_length(origin.host),"www.youtube.com") &&
+            iconURL(assetRequest.url) && !assetRequest.body[sizeof(assetRequest.body)-1] &&
+            equalBytes(assetRequest.body,native_length(assetRequest.body),"https://www.youtube.com");
+        if(icon){
+            if(policy.grants.icons>=iconStarts){postFailure="Icon request limit";return false;}
+            ++policy.grants.icons;
+        }
+        // Public shell tests never request streams or submit page data.
+        if(equal(origin.host,native_length(origin.host),"www.youtube.com")&&
+           (mediaRequest(assetRequest.kind)||(assetRequest.kind==PublicData&&!icon)||
+            assetRequest.kind==SameOriginData||assetRequest.kind==DataPost)){
+            postFailure="Media-free shell probe";return false;
+        }
+        const bool granted=assetRequest.kind==Script&&same&&!load.allowActive&&policy.multiple&&
+            !policy.blockScripts&&bundleBudget.available(true)&&policy.grants.take(assetRequest.url);
+        bool listStyle=style&&(policy.listSheet(same,target)||
+            (same&&policy.multiple&&!policy.blockScripts&&policy.grants.isStyle(assetRequest.url)));
+        const bool thumb=assetRequest.kind==Image&&policy.multiple&&!policy.blockScripts&&
+            !load.allowActive&&!same&&policy.grants.thumbnail(assetRequest.url);
+        bool recoveredImage=assetRequest.kind==Image && policy.recoveredImage(target);
         if(mediaRequest(assetRequest.kind)){
             if((!load.allowActive&&!policy.text[0])||(policy.text[0]&&!policy.permits(false,same,target,false,false,true))){postFailure="CSP media source restriction";return false;}
         }else if(frame){
             if(policy.blockScripts||(!load.allowActive&&!policy.permits(false,same,target,false,true))){postFailure="CSP source restriction";return false;}
-        }else if(!load.allowActive && ((!style && !script && assetRequest.kind!=Image) ||
+        }else if(!load.allowActive && !recoveredImage && !icon && !thumb && !listStyle && !granted && ((!style && !script && assetRequest.kind!=Image) ||
             !policy.permits(style,same,target,script))){postFailure="CSP source restriction";return false;}
         auto& assetState=lanes[index];
         if(deferredAsset(assetRequest.kind)&&assetState.assetPending&&sameAsset(assetState,assetRequest)){
@@ -396,6 +456,12 @@ struct Client {
         }
         if(assetState.assetPending)assetState.stop();
         if(deferredAsset(assetRequest.kind)&&++requests>maxRequests)return false;
+        assetState.stillHeld=0;
+        if(thumb){
+            if(!policy.grants.startStill(assetRequest.url)){postFailure="Thumbnail request limit";return false;}
+            assetState.stillHeld=ScriptGrants::stillLimit(assetRequest.url);
+        }
+        if(style&&!sheets.available()){postFailure="Page CSS limit";return false;}
         // A public asset must never inherit a connection opened under
         // the less restrictive same-origin address policy.
         if(assetRequest.kind==SameOriginData&&(!same||!load.allowActive||policy.blockScripts))return false;
@@ -415,7 +481,9 @@ struct Client {
             if(!accepted){postFailure="POST content type";return false;}
             refreshing->postUntil=0;
         }
-        bool publicOnly=!same||posting;
+        // Even same-host images restored without scripts must pass the
+        // public-address check after DNS and must not reuse private sockets.
+        bool publicOnly=granted||!same||posting||recoveredImage||listStyle;
         if(download.publicOnly!=publicOnly)download.evict();
         download.publicOnly=publicOnly;
 #ifdef WYZAR_ASSET_TEST_PORT
@@ -439,10 +507,10 @@ struct Client {
         bool sendOrigin=frame&&same&&load.rateLimited&&assetRequest.body[0]==1;
         download.transport=frame?(sendOrigin?&browser_origin_frames:&browser_frames):(assetRequest.kind==PublicScript||assetRequest.kind==PublicData||assetRequest.kind==MediaCorsData||assetRequest.kind==PublicStyle)?&browser_public_data:&browser_resources;
         download.embedded=frame;
-        download.dataFormats=assetRequest.kind==PublicData||assetRequest.kind==SameOriginData||mediaRequest(assetRequest.kind);
+        download.dataFormats=(assetRequest.kind==PublicData&&!icon)||assetRequest.kind==SameOriginData||mediaRequest(assetRequest.kind);
         auto& state=lanes[index];
         state.owner=this;
-        download.assetRedirect=assetRequest.kind==Image?imageRedirect:mediaRequest(assetRequest.kind)?mediaRedirect:nullptr;
+        download.assetRedirect=assetRequest.kind==Image&&!thumb?imageRedirect:mediaRequest(assetRequest.kind)?mediaRedirect:nullptr;
         if(mediaRequest(assetRequest.kind))native_copy(state.assetURL,sizeof(state.assetURL),assetRequest.url);
         download.assetRedirectContext=&state;
         state.assetPending=deferredAsset(assetRequest.kind);
@@ -456,7 +524,12 @@ struct Client {
         state.assetSlice=native_monotonic_ms()+40;
         download.reader_formats=!mediaRequest(assetRequest.kind);download.subresource=true;
         download.page_write=download.dataFormats?dataWrite:nullptr;
-        if(!download.begin_page(assetRequest.url,download.dataFormats?reinterpret_cast<char*>(&state):asset,download.dataFormats?native_https::DownloadLimit+1:resourceLimit(assetRequest.kind)+1,nullptr,0)){state.assetPending=false;postFailure=download.message;return false;}
+        unsigned limit=style?sheets.available():resourceLimit(assetRequest.kind);
+        if(icon)limit=iconBytes;
+        if(thumb)limit=ScriptGrants::stillLimit(assetRequest.url);
+        if(granted)limit=bundleBudget.available(false); // Wire bytes still fit the original lane.
+        if(!download.begin_page(assetRequest.url,download.dataFormats?reinterpret_cast<char*>(&state):asset,
+            download.dataFormats?native_https::DownloadLimit+1:limit+1,nullptr,0)){state.assetPending=false;postFailure=download.message;return false;}
         // A quiet frame can start a fetch from a timer or a click. Its
         // previous 7s/12s paint deadline may expire before the 12s idle
         // timeout can report the failure back to WebCore.
@@ -491,6 +564,7 @@ struct Client {
                 if(lanes[aheadLane].assetPending&&!sameAsset(lanes[aheadLane],message)
                     &&!lanes[1-aheadLane].assetPending)aheadLane=1-aheadLane;
             }
+            initialScriptPair=false;
             ahead=true;
             // GResolver permits only one active lookup. Resolve the
             // first asset before starting the hinted request.
@@ -530,6 +604,13 @@ struct Client {
                     if(lanes[i].assetPending&&sameAsset(lanes[i],message))lane=i;
             }
             postFailure=nullptr;
+            // A first script can synchronously create the body.
+            // The worker then yields for first paint before consuming its hint.
+            if(ahead){
+                if(initialScriptPair)return false;
+                initialScriptPair=policy.multiple&&!load.allowActive&&!refreshing&&
+                    (message.kind==Script||message.kind==PublicScript);
+            }
             if(beginAsset(lane,message))stage=Fetch;
             else record(message.url,message.kind,0,0,false,postFailure?postFailure:"Request blocked or unavailable");
         }
@@ -557,7 +638,7 @@ struct Client {
         unsigned count=length-transferred;
         if(count>maxResource)count=maxResource;
         if(!++tag)++tag;
-        if(offerBytes((documentReply?documentChunk:assetBuffer(lane))+transferred,count,tag))received.descriptor=tag;
+        if(offerBytes((documentReply?documentChunk:payload())+transferred,count,tag))received.descriptor=tag;
     }
     static void drainBuffered(native_https::Download& download){
         for(unsigned i=0;i<4&&download.active();++i){
@@ -575,7 +656,9 @@ struct Client {
         using namespace native_https;
         auto& download=lanes[lane].download;
         auto* asset=assetBuffer(lane);
-        if(ahead&&deferred&&download.stage!=Download::Dns){
+        // Keep multi-policy script hints dormant until the actual request.
+        // Their parser may yield to first paint between the two scripts.
+        if(ahead&&deferred&&!initialScriptPair&&download.stage!=Download::Dns){
             deferred=false;
             started=beginAsset(aheadLane,hint);
         }
@@ -637,22 +720,73 @@ struct Client {
         if(message.kind==FrameDocument && (r.status==200||r.status==400) && r.state!=Response::Headers &&
            r.state!=Response::Failed && r.media!=Response::Html)return drop("Expected HTML");
         if(download.stage!=Download::Complete)return drop(download.message);
+        const bool icon=message.kind==PublicData && policy.multiple && !load.allowActive;
+        if(icon&&(!iconURL(message.url)||!policy.grants.booted||r.status!=200||
+            r.media!=Response::Svg||r.received>iconBytes))return drop("Invalid icon");
         if(r.content_policy && message.kind==PublicData)
             return drop("Content security policy");
         if((message.kind==PublicStyle||message.kind==PublicScript||message.kind==PublicData)&&!r.publicRead)
             return drop("CORS");
         if((message.kind==FrameDocument&&((r.status!=200&&r.status!=400)||r.media!=Response::Html))||
-           ((message.kind==PublicData||message.kind==SameOriginData)&&r.media!=Response::Json&&r.media!=Response::Text)||
+           (!icon&&(message.kind==PublicData||message.kind==SameOriginData)&&r.media!=Response::Json&&r.media!=Response::Text)||
            ((message.kind==Style||message.kind==PublicStyle)&&r.media!=Response::Css)||
            (message.kind==Image&&!r.image()&&r.media!=Response::Svg)||
            ((message.kind==Script||message.kind==PublicScript)&&r.media!=Response::Javascript))return drop("Unexpected content type");
         length=r.received;
         if(!length)return drop("Empty response");
-        if(r.gzip&&browser_gzip_decode(asset,&length,resourceLimit(message.kind)+1,compressed)!=BROWSER_GZIP_OK){
+        // A paired request may have completed since beginAsset. Recheck
+        // before inflating and never forward partial CSS on overflow.
+        const bool app=message.kind==Style&&load.boundedScripts&&policy.grants.isStyle(message.url);
+        unsigned limit=isSheet(message.kind)?sheets.available(app):resourceLimit(message.kind);
+        if(icon)limit=iconBytes;
+        if(message.kind==Image&&policy.multiple&&!policy.recoveredImages){
+            limit=ScriptGrants::stillLimit(message.url);
+            if(!policy.grants.thumbnail(message.url) || !ScriptGrants::stillResponse(r,limit,length)){
+                length=0;return drop("Invalid thumbnail");
+            }
+            // The extra portrait margin never expands compressed input.
+            if(r.gzip && limit>ScriptGrants::stillBytes)limit=ScriptGrants::stillBytes;
+        }
+        const bool bounded=policy.multiple&&message.kind==Script;
+        bool eligible=bounded&&policy.grants.booted&&ScriptGrants::compatible(policy.grants.release,message.url);
+#ifdef WYZAR_ASSET_TEST_PORT
+        native_https::Url fixture;
+        if(bounded&&fixture.parse(message.url)&&fixture.literal&&fixture.address==0x0a000202&&
+           fixture.port==WYZAR_ASSET_TEST_PORT&&native_https::equalBytes(fixture.target,native_length(fixture.target),"/bundle.js"))eligible=true;
+#endif
+        if(bounded){
+            limit=bundleBudget.available(eligible);
+            if(length>limit){length=0;return drop("Document script limit");}
+        }
+        if(isSheet(message.kind)&&length>limit){
             length=0;
+            return drop("Page CSS limit");
+        }
+        // One transient private destination, never the other download lane.
+        // On failure no byte of the partially inflated program is offered.
+        const bool separate=r.gzip&&eligible&&limit>maxScript;
+        if(separate&&!expanded.ensure(limit+1,false)){length=0;return drop("Script buffer unavailable");}
+        auto decoded=!r.gzip?BROWSER_GZIP_OK:separate?
+            browser_gzip_into(asset,&length,limit+1,reinterpret_cast<uint8_t*>(expanded.data)):
+            browser_gzip_decode(asset,&length,limit+1,compressed);
+        if(separate)asset=expanded.data;
+        if(decoded!=BROWSER_GZIP_OK){
+            length=0;
+            // Failure may have consumed the entire output buffer before
+            // checksum validation. Bound repeated failed inflations too.
+            if(isSheet(message.kind))sheets.accept(limit,app);
+            if(bounded)bundleBudget.spent=maxScriptTotal;
+            if(bounded&&decoded==BROWSER_GZIP_LIMIT)return drop("Document script limit");
             return drop("Gzip decode failed");
         }
         if(!length)return drop("Empty body");
+        if(bounded&&!bundleBudget.accept(length,eligible)){
+            length=0;return drop("Document script limit");
+        }
+        if(isSheet(message.kind)&&!sheets.accept(length,app)){
+            length=0;
+            return drop("Page CSS limit");
+        }
         if(length&&message.kind==Image){
             unsigned char first=asset[0];
             if((r.media==Response::Png&&first!=137)||(r.media==Response::Jpeg&&first!=255)||
@@ -665,7 +799,7 @@ struct Client {
             // for WebCore without changing the embedding document's policy.
             PassivePolicy responsePolicy{};
             responsePolicy.capture(r);
-            if(!responsePolicy.text[0] || r.policyLength>resourceLimit(message.kind)-length){
+            if(!responsePolicy.text[0] || r.policyLength>(separate?limit:resourceLimit(message.kind))-length){
                 length=0;
                 return drop("Unsupported response CSP");
             }
@@ -674,10 +808,27 @@ struct Client {
                     if(equal(responsePolicy.text+i,15,"frame-ancestors")){length=0;return drop("CSP frame-ancestors");}
                 }
             }
+            if(bounded){
+                if(r.policyLength>maxScriptTotal-bundleBudget.spent){
+                    length=0;return drop("Script policy limit");
+                }
+                bundleBudget.spent+=r.policyLength;
+                bundleBudget.large|=length+r.policyLength>maxScript;
+            }
             policyBytes=r.policyLength;
             memcpy(asset+length,responsePolicy.text,policyBytes);
             length+=policyBytes;
         }
+        if(length&&state.stillHeld){
+            // Only the active lane can settle a successful reservation.
+            // A deferred retry has the same URL, origin and charge.
+            if(message.kind!=Image || !policy.multiple || !sameAsset(state,message) ||
+                state.stillHeld!=ScriptGrants::stillLimit(message.url) ||
+                !policy.grants.finishStill(state.stillHeld,unsigned(r.received),length)){
+                length=0;return drop("Thumbnail accounting");
+            }
+        }
+        if(bounded)policy.grants.delivered(message.url);
         offer();
         received.binary=message.kind==DataPost&&r.media==Response::Binary;
         received.policyBytes=policyBytes;
@@ -711,9 +862,11 @@ struct Client {
         auto pointer=surface.pointer;
         unsigned pendingCount=surface.keyCount;
         auto postUntil=refreshing==&surface?surface.postUntil:0;
+        auto typed=surface.typed;
         surface.clear(client);
         surface.postUntil=postUntil;
         if(refreshing==&surface){
+            surface.typed=typed;
             surface.pointer=pointer;
             surface.keyCount=pendingCount;
             surface.clickX=pendingX;
@@ -737,6 +890,7 @@ struct Client {
         surface.streaming=load.streaming;
         surface.policy=policy;
         surface.requests=requests;
+        surface.sheets=sheets;surface.bundleBudget=bundleBudget;
         surface.quietFrames=0;
         // Service visible changes at interactive cadence. Unchanged frames
         // quickly back off, and input bypasses the timer entirely.
@@ -771,8 +925,10 @@ struct Client {
                 if(stage==Fetch)return 0;
             }
 
+            if(stage==Request&&expanded.data)expanded.reset();
+            if(stage==Size&&length>maxScript&&!received.descriptor)return -1;
             if(stage==Size)received.scrollHint=refreshing?scrollHint:0;
-            void* parts[]={&load,html,&message,nullptr,&received,documentReply?documentChunk:assetBuffer(lane),&reply,compressed,&load.view,&ack,upload,audioInput,&audioResult};
+            void* parts[]={&load,html,&message,nullptr,&received,documentReply?documentChunk:payload(),&reply,compressed,&load.view,&ack,upload,audioInput,&audioResult};
             unsigned sizes[]={sizeof(load),load.length,sizeof(message),0,sizeof(received),length,sizeof(reply),reply.bytes,sizeof(load.view),sizeof(ack),post.size,audioPacket.bytes,sizeof(audioResult)};
             unsigned left=sizes[stage]-offset;
             int size=left>IPC_MAX?IPC_MAX:left;
@@ -900,7 +1056,26 @@ struct Client {
                 }
                 // A script can update storage before the second asset is
                 // consumed. Its acknowledgement still has to match the hint.
+                // First mapped frame cancels only an unstarted, deferred
+                // script hint. No data, download, or request credit is reused.
+                // Real pairs still require the exact original acknowledgement.
+                if(ahead&&initialScriptPair&&deferred&&!started&&message.kind==SurfaceReady&&message.paired){
+                    ahead=deferred=initialScriptPair=false;
+                    hint={};
+                }
                 if(ahead&&(message.kind!=hint.kind||message.paired==1))return -1;
+                if(message.kind==QueryEnter&&refreshing){
+                    native_https::Url origin;
+                    bool enter=false;
+                    for(auto k:load.view.keys){if(!k)break;if(k==13){enter=true;break;}}
+                    if(!enter||message.paired||message.url[0]||message.body[sizeof(message.body)-1]||
+                       !policy.multiple||policy.blockScripts||!policy.grants.booted||load.allowActive||
+                       load.rateLimited||load.streaming||!origin.parse(load.url)||origin.port!=443||
+                       !native_https::equalBytes(origin.host,native_length(origin.host),"www.youtube.com")||
+                       !refreshing->typed.url(message.body,message.url,sizeof(message.url)))return -1;
+                    refreshing->typed={};
+                    return 3;
+                }
                 if((message.kind==FormGet||message.kind==FormPost||message.kind==AutoFormPost) && refreshing){
                     bool gesture=load.view.clickX;
                     for(auto k:load.view.keys)if(k==13)gesture=true;
@@ -915,14 +1090,20 @@ struct Client {
                     return 3;
                 }
                 if(message.kind==Unchanged&&refreshing){
-                    if(message.paired>1 || (message.paired&&!load.streaming))return -1;
+                    if(message.paired>2 || (message.paired==1&&!load.streaming) ||
+                        (message.paired==2&&(!load.boundedScripts || load.streaming || load.rateLimited)))return -1;
+                    const bool soon=message.paired==2&&policy.grants.scheduleSoon();
                     refreshing->worker.peer=pid;
                     refreshing->requests=requests;
+                    refreshing->sheets=sheets;
+                    refreshing->bundleBudget=bundleBudget;
+                    refreshing->policy=policy;
                     // Poll quiet pages less often. Input, scroll and resize bypass
                     // this delay and queued resources continue on the next turn.
                     auto& quiet=refreshing->quietFrames;
-                    if(quiet<12)++quiet;
-                    refreshing->nextTick=native_monotonic_ms()+(message.paired?(quiet==1?40:100):refreshing->info.more?16:quiet==1?40:quiet==2?100:quiet<5?300:quiet<8?750:1500);
+                    if(soon)quiet=0;
+                    else if(quiet<12)++quiet;
+                    refreshing->nextTick=native_monotonic_ms()+(message.paired==1?(quiet==1?40:100):soon?32:refreshing->info.more?16:quiet==1?40:quiet==2?100:quiet<5?300:quiet<8?750:1500);
                     pid=0;
                     return 2;
                 }

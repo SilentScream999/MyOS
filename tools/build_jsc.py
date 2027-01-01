@@ -48,10 +48,24 @@ for name, before, after in (
 # consumes over 700 KiB on x86-64, exhausting a 4 MiB guest thread.
 # Preserve stack slot reuse. Skip LLVM's expensive replication of the
 # indirect dispatch branch across the generated opcode handlers.
+# Size optimization is the default. Optimize just the interpreter,
+# object access, GC visitor and parsing units measured on interactive
+# pages. Keep the C loop, non-executable heap and existing stack limit.
+speed = b'''
+foreach(target JavaScriptCore JavaScriptCoreJIT)
+    get_target_property(units ${target} SOURCES)
+    foreach(unit IN LISTS units)
+        if(unit MATCHES "UnifiedSource-(parser-1|llint-1|heap-7|interpreter-1|runtime-21|runtime-26|runtime-42|bytecompiler-1|bytecode-12)[.]cpp$")
+            set_source_files_properties(${unit} PROPERTIES COMPILE_OPTIONS "-O3;-Wframe-larger-than=65536;-Werror=frame-larger-than" SKIP_PRECOMPILE_HEADERS ON)
+            message(STATUS "Optimize ${unit}")
+        endif()
+    endforeach()
+endforeach()
+'''
 llint = Path('JavaScriptCore/CMakeLists.txt')
 write(tree / 'Source' / llint, (source / llint).read_bytes() +
       b'\ntarget_compile_options(LowLevelInterpreterLib PRIVATE -O2 "SHELL:-mllvm -disable-early-taildup" "SHELL:-mllvm -disable-tail-duplicate" -Wframe-larger-than=65536 -Werror=frame-larger-than)\n'
-      b'set_source_files_properties(parser/Parser.cpp parser/Lexer.cpp PROPERTIES COMPILE_OPTIONS "-O3" SKIP_PRECOMPILE_HEADERS ON)\n')
+      b'set_source_files_properties(parser/Parser.cpp parser/Lexer.cpp PROPERTIES COMPILE_OPTIONS "-O3" SKIP_PRECOMPILE_HEADERS ON)\n' + speed)
 
 def run(*args):
     subprocess.run(args, check=True)

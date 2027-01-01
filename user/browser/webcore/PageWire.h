@@ -4,18 +4,88 @@
 // One navigation per restricted process, x86-64 little endian. No pointers,
 // ambient session state or executable addresses across the datagram boundary.
 namespace WebFrame {
-constexpr unsigned magic=0x42504676, width=1440, height=1024, maxLinks=64;
+constexpr unsigned magic=0x4250467b, width=1440, height=1024, maxLinks=64;
 constexpr unsigned maxBytes=width*height*4+16384;
 constexpr unsigned maxDocument=4*1024*1024, documentSlice=256*1024;
 constexpr unsigned maxResource=512*1024, maxScript=4*1024*1024, maxResources=160, maxRequests=4096;
-enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, PublicScript, FrameDocument, DataPost, Unchanged, SurfaceReady, FormGet, FormPost, LocalStore, SessionStore, WidgetEvent, ConsoleBatch, SameOriginData, AutoFormPost, StreamContinue, PerformanceSample, DocumentContinue, MediaData, MediaCorsData, AudioPacket };
+enum Kind : uint32_t { Paint=1, Style, Image, Script, PublicData, PublicStyle, PublicScript, FrameDocument, DataPost, Unchanged, SurfaceReady, FormGet, FormPost, LocalStore, SessionStore, WidgetEvent, ConsoleBatch, SameOriginData, AutoFormPost, StreamContinue, PerformanceSample, DocumentContinue, MediaData, MediaCorsData, AudioPacket, QueryEnter };
 constexpr bool mediaRequest(unsigned kind){return kind==MediaData||kind==MediaCorsData;}
 struct AudioPacketInfo { uint32_t source,operation,bytes; };
+constexpr bool isSheet(unsigned kind){return kind==Style||kind==PublicStyle;}
+constexpr unsigned maxSheet=5*maxResource, maxSheets=4*1024*1024;
+static_assert(maxSheets<=maxScript);
+constexpr bool appSheet(const char* url){
+    for(char c:"https://www.youtube.com/s/_/ytmainappweb/_/ss/k=ytmainappweb."){
+        if(!c)break;
+        if(*url++!=c)return false;
+    }
+    return true;
+}
+// Count decoded external CSS once per worker, including imports and CORS.
+// A deferred or speculative transfer cannot reserve the other lane's bytes.
+// Only static, versioned public artwork. No query, percent escapes,
+// fragments, dot components, ports, alternate names or generic data URLs.
+// Repartition the same 640 KiB for small, versioned SVG responses.
+constexpr unsigned iconBytes=16*1024, iconStarts=40;
+static_assert(iconBytes*iconStarts<=640*1024);
+inline bool iconURL(const char* p){
+    auto consume=[&](const char* word){
+        auto q=p;
+        while(*word)if(*q++!=*word++)return false;
+        p=q;return true;
+    };
+    if(!consume("https://fonts.gstatic.com/s/i/")&&
+       !consume("https://www.gstatic.com/youtube/img/icons/web/"))return false;
+    if(!consume("youtube_outline")&&!consume("youtube_fill"))return false;
+    consume("_experimental");
+    if(!consume("/"))return false;
+    // Two named hyphenated wordmarks in the outline manifest.
+    auto first=p;
+    if(!consume("yt-logo-red-updated")&&!consume("yt-logo-updated"))
+        while((*p>='a'&&*p<='z')||*p=='_'||(*p>='0'&&*p<='9'))++p;
+    if(p==first||p-first>56||!consume("/v"))return false;
+    first=p;
+    while(*p>='0'&&*p<='9')++p;
+    if(p==first||p-first>3||!consume("/"))return false;
+    return (consume("12px.svg")||consume("16px.svg")||consume("18px.svg")||
+        consume("20px.svg")||consume("24px.svg")||consume("32px.svg")||
+        consume("36px.svg")||consume("48px.svg"))&&!*p;
+}
+struct SheetBudget {
+    unsigned used{};
+    constexpr unsigned available(bool app=false) const {
+        if(used>=maxSheets)return 0;
+        if(app)return maxSheets-used;
+        return maxSheets-used<maxSheet?maxSheets-used:maxSheet;
+    }
+    constexpr bool accept(unsigned length,bool app=false){
+        if(length>available(app))return false;
+        used+=length;
+        return true;
+    }
+};
 constexpr unsigned maxAudioPacket=32768;
 struct FrameSample { uint32_t ms[7]; uint32_t rasterPercent{},scrollCopies{},blurHits{},blurMisses{}; };
 struct ConsoleLine {
     uint32_t level, line, column, child;
     char host[56], text[176];
+};
+// Only a negotiated, verified document can receive one large script.
+// Keep normal script, CSS, image, IPC and worker heap limits unchanged.
+constexpr unsigned maxBundle=10*1024*1024, maxScriptTotal=12*1024*1024;
+struct ScriptBudget {
+    unsigned spent{};
+    bool large{};
+    constexpr unsigned available(bool eligible) const {
+        unsigned cap=eligible&&!large?maxBundle:maxScript;
+        return spent>=maxScriptTotal?0:(maxScriptTotal-spent<cap?maxScriptTotal-spent:cap);
+    }
+    constexpr bool accept(unsigned size,bool eligible){
+        if(size>available(eligible))return false;
+        large|=size>maxScript;
+        spent+=size;
+        return true;
+    }
 };
 enum WidgetCode : uint32_t { FramePress=1, FrameRelease, PostOrigin, PostPolicy, PostMode,
     PostBody, PostLimit, PostLoader, PostAddress, DomClick, FrameError,
@@ -24,7 +94,7 @@ enum WidgetCode : uint32_t { FramePress=1, FrameRelease, PostOrigin, PostPolicy,
 // chunks through the same preallocated script buffer.
 constexpr unsigned resourceLimit(unsigned kind) {
     return kind==Script||kind==PublicScript ? maxScript :
-        kind==Style||kind==PublicStyle ? 1024*1024 : kind==Image ? 2*1024*1024 : maxResource;
+        isSheet(kind) ? maxSheet : kind==Image ? 2*1024*1024 : maxResource;
 }
 constexpr unsigned maxPost=64*1024, maxDataStreams=4;
 struct PostInfo {
@@ -51,6 +121,7 @@ struct Message {
     uint32_t kind;
     char url[1536];
     char body[496]{};
+    // Unchanged uses 1 for a streaming wait and 2 for a scheduled turn.
     uint32_t paired{}; // Resource pair state, or a mapped Reply tag on SurfaceReady.
 };
 static_assert(sizeof(PostInfo)<=sizeof(Message::body));
@@ -61,7 +132,8 @@ struct Viewport {
     int16_t releaseX{},releaseY{}; // Zero-based, may be outside the view.
     uint32_t released{};
     uint32_t profile{};
-    bool valid() const { return profile<=2 && columns && columns<=width && rows && rows<=height && scroll<=0x3fffffff; }
+    char typed[129]{};
+    bool valid() const { return !typed[128] && profile<=2 && columns && columns<=width && rows && rows<=height && scroll<=0x3fffffff; }
 };
 // Bounded UTF-16 records keep embedded NULs and lone surrogates intact.
 struct Store {
@@ -82,7 +154,7 @@ struct Load {
     uint32_t allowActive;
     uint32_t version, length;
     char url[2049];
-    uint8_t documentChunks, search, rateLimited, streaming, disableBlurMemo;
+    uint8_t documentChunks, search, rateLimited, streaming, disableBlurMemo, boundedScripts;
     Store local,session;
     char contentPolicy[8192];
 };
@@ -109,5 +181,5 @@ struct Reply {
         return !title[127] && !requested[2048] && !searchCookie[1535];
     }
 };
-static_assert(sizeof(Load)==13384 && sizeof(Reply)==37036);
+static_assert(sizeof(Load)==13516 && sizeof(Reply)==37036);
 }

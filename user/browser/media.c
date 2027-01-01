@@ -8,7 +8,7 @@
 // The browser supplies its idle frame transport buffer. No second 4 MiB
 // allocation from the UI heap. Commit only after every gzip member passes
 // zlib's checksum and length checks. Reserve a terminating byte for callers.
-enum BrowserGzipResult browser_gzip_decode(char* bytes,unsigned* length,unsigned capacity,uint8_t* scratch){
+enum BrowserGzipResult browser_gzip_into(const char* bytes,unsigned* length,unsigned capacity,uint8_t* scratch){
     if(!bytes||!length||!scratch||!*length||capacity<2||*length>=capacity)return BROWSER_GZIP_INVALID;
     z_stream stream={0};
     int rc=inflateInit2(&stream,15+16);
@@ -25,14 +25,18 @@ enum BrowserGzipResult browser_gzip_decode(char* bytes,unsigned* length,unsigned
         if(rc!=Z_STREAM_END)break;
         if(!stream.avail_in){
             *length=capacity-stream.avail_out;
-            memcpy(bytes,scratch,*length);
-            bytes[*length]=0;
+            scratch[*length]=0;
             result=BROWSER_GZIP_OK;
             break;
         }
         if(inflateReset(&stream)!=Z_OK)break;
     }
     inflateEnd(&stream);
+    return result;
+}
+enum BrowserGzipResult browser_gzip_decode(char* bytes,unsigned* length,unsigned capacity,uint8_t* scratch){
+    enum BrowserGzipResult result=browser_gzip_into(bytes,length,capacity,scratch);
+    if(result==BROWSER_GZIP_OK)memcpy(bytes,scratch,*length+1);
     return result;
 }
 int browser_gzip(char* bytes,unsigned* length,unsigned capacity){

@@ -106,6 +106,8 @@ inline bool resolve(const Url& base,const char* ref,char (&out)[2049]){
 }
 struct Response {
     enum Media {Missing,Html,Text,Png,Jpeg,WebP,Css,Javascript,Json,Binary,Svg,Other};
+    // Only for top-level display. JSON remains distinct for fetch and XHR.
+    bool inertDocument()const{return media==Text||media==Json;}
     bool image()const{return media==Png||media==Jpeg||media==WebP;}
     int (*validate)(const char*,unsigned,unsigned,int,int,uint64_t)=nullptr;
     unsigned policyOffset=0,policyLength=0;
@@ -119,6 +121,7 @@ struct Response {
     enum State {Headers,Fixed,UntilClose,ChunkSize,ChunkData,ChunkEnd,Trailers,Done,Failed};
     State state=Headers;char header[32768]{},line[1024]{},location[2049]{};
     unsigned header_used=0,line_used=0,headers=0,trailer_bytes=0;bool cr=false,chunk_cr=false,chunk_lf=false;
+    unsigned informational=0;
     unsigned status=0;uint64_t received=0,remaining=0,content_length=0;bool known_length=false,redirect=false;
     const char* error=nullptr;
     bool fail(const char* reason){state=Failed;error=reason;return false;}
@@ -128,6 +131,13 @@ struct Response {
         unsigned end=0;while(end+1<header_used&&!(header[end]=='\r'&&header[end+1]=='\n'))++end;
         if(end<13||(!equal(header,8,"http/1.1")&&!equal(header,8,"http/1.0"))||header[8]!=' '||header[12]!=' ')return fail("Invalid HTTP status line");
         for(unsigned i=9;i<12;++i){if(header[i]<'0'||header[i]>'9')return fail("Invalid HTTP status");status=status*10+header[i]-'0';}
+        // An HTTP/1.1 interim message has no body. Only the final response
+        // may supply cookies, policy, CORS grants, metadata or a redirect.
+        bool interim=status>=100&&status<200;
+        if(interim){
+            if(status==101)return fail("HTTP protocol upgrades are unsupported");
+            if(header[7]!='1'||++informational>8)return fail("Invalid or excessive interim responses");
+        }
         bool corpSeen=false,coepSeen=false;
         bool transfer=false,encoding=false,located=false;unsigned at=end+2;
         while(at+2<header_used){end=at;while(end+1<header_used&&!(header[end]=='\r'&&header[end+1]=='\n'))++end;if(end==at)break;
@@ -137,6 +147,12 @@ struct Response {
             unsigned first=colon+1,last=end;while(first<last&&(header[first]==' '||header[first]=='\t'))++first;
             while(last>first&&(header[last-1]==' '||header[last-1]=='\t'))--last;
             const char* value=header+first;unsigned n=last-first;
+            if(interim){
+                if(equal(header+at,colon-at,"content-length")||equal(header+at,colon-at,"transfer-encoding"))
+                    return fail("Invalid interim body framing");
+                at=end+2;
+                continue;
+            }
             // Numeric Retry-After is a display hint only. Never schedule a
             // new request or show arbitrary server text in browser chrome.
             if(status==429&&equal(header+at,colon-at,"retry-after")){
@@ -210,6 +226,11 @@ struct Response {
         if(transfer&&known_length)return fail("Ambiguous HTTP body framing");
         if(validate&&!validate(header,header_used,status,transfer,known_length,content_length))
             return fail("HTTP response header mismatch");
+        if(interim){
+            status=headers=header_used=0;
+            header[0]=0;
+            return true;
+        }
         redirect=status==301||status==302||status==303||status==307||status==308;
         if(redirect){if(!located)return fail("Redirect has no Location");state=Done;return true;}
         if(status!=200&&!(media==Html&&((allowRateLimitPage&&status==429)||(allowFrameError&&status==400))))

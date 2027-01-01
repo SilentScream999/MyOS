@@ -20,10 +20,20 @@ static NativeHeap<8ull*1024*1024> parser_heap;
 #endif
 extern "C" {
 int* __errno_location();
-void* malloc(size_t n){return parser_heap.allocate(n?n:1);}
+void* malloc(size_t n){
+#ifdef WYZAR_WEBCORE_DOCUMENT
+    return parser_heap.allocateObject(n?n:1);
+#else
+    return parser_heap.allocate(n?n:1);
+#endif
+}
 void free(void* p){parser_heap.release(p);}
 size_t malloc_usable_size(void* p){
+#ifdef WYZAR_WEBCORE_DOCUMENT
+    return p?parser_heap.usable(p):0;
+#else
     return p?((decltype(parser_heap)::Block*)p-1)->size:0;
+#endif
 }
 // Split an ordinary allocation at an aligned payload boundary. The aligned
 // block still has a real NativeHeap header so free and realloc work unchanged.
@@ -36,9 +46,19 @@ int posix_memalign(void** out,size_t alignment,size_t n){
         *out=p;
         return 0;
     }
+#ifdef WYZAR_WEBCORE_DOCUMENT
+    if(n==DocumentHeap::cellBytes && alignment==n){
+        if(auto* ptr=parser_heap.allocateCell()){
+            *out=ptr;
+            return 0;
+        }
+        // A smaller free interval may still satisfy one aligned request.
+    }
+#endif
     if(!n)n=1;
     if(n>SIZE_MAX-alignment-sizeof(Block))return 12;
-    void* raw=malloc(n+alignment+sizeof(Block));
+    // This path needs a real header immediately before the payload.
+    void* raw=parser_heap.allocate(n+alignment+sizeof(Block));
     if(!raw)return 12;
     auto* original=(Block*)raw-1;
     uintptr_t addr=((uintptr_t)raw+sizeof(Block)+alignment-1)&~(alignment-1);
@@ -99,8 +119,14 @@ size_t strcspn(const char* s,const char* chars){
 void* realloc(void* p,size_t n){
     if(!p)return malloc(n);
     if(!n){free(p);return nullptr;}
-    auto size=((decltype(parser_heap)::Block*)p-1)->size;
+    auto size=malloc_usable_size(p);
+#ifdef WYZAR_WEBCORE_DOCUMENT
+    if(parser_heap.fixedSize(p)){
+        if(n<=size)return p;
+    }else if(parser_heap.resize(static_cast<DocumentHeap::Block*>(p)-1,n))return p;
+#else
     if(n<=size)return p;
+#endif
     auto next=malloc(n);
     if(next){memcpy(next,p,size);free(p);}
     return next;

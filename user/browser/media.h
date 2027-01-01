@@ -6,6 +6,8 @@ extern "C" {
 #endif
 int browser_scale(uint32_t* dst,int stride,int w,int h,const BrowserImage* source);
 enum BrowserGzipResult { BROWSER_GZIP_OK, BROWSER_GZIP_INVALID, BROWSER_GZIP_LIMIT, BROWSER_GZIP_MEMORY };
+// Separate destination. Discard its contents unless the whole stream verifies.
+enum BrowserGzipResult browser_gzip_into(const char* bytes,unsigned* length,unsigned capacity,uint8_t* destination);
 enum BrowserGzipResult browser_gzip_decode(char* bytes,unsigned* length,unsigned capacity,uint8_t* scratch);
 int browser_gzip(char* bytes,unsigned* length,unsigned capacity);
 typedef struct {

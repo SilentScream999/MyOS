@@ -123,6 +123,7 @@ public:
     }
     bool paused() const final {return !playing;}
     bool ended() const final {return ready>=MediaPlayer::ReadyState::HaveCurrentData&&position>=info.duration;}
+    bool visibleVideo() const {return image && visible && inViewport;}
     bool needsTick() const {return playing&&!endSignaled&&speed!=0&&(!video||(audio&&!muted&&volume>0)||(video&&visible&&inViewport));}
     bool hasVideo() const final {return info.width;}
     bool hasAudio() const final {return info.channels;}
@@ -345,6 +346,11 @@ extern "C" void wyzarMediaTick(){
     Vector<RefPtr<WebCore::GuestMedia>> retained;
     for(auto* media:WebCore::players)retained.append(media);
     for(auto& media:retained)media->tick();
+}
+// A paused frame, including the last frame, still participates in paint.
+extern "C" bool wyzarVisibleVideo(){
+    for(auto* media:WebCore::players)if(media->visibleVideo())return true;
+    return false;
 }
 extern "C" bool wyzarMediaNeedsTick(){for(auto* media:WebCore::players)if(media->needsTick())return true;return false;}
 #endif
