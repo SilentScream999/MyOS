@@ -183,6 +183,7 @@ static void complete_transfer() {
     if(dialog==TRANSFER||dialog==ERROR_ITEM)cancel_transfer();
     settle_listing();
 }
+static void press_key(unsigned k,unsigned mods=0){handle_event({5,0,0,k,mods,0});}
 static void paged_checks(const char* output);
 static void enhancement_checks(const char* output);
 static void polish_checks(const char* output);
@@ -429,6 +430,10 @@ int main(int argc,char** argv) {
     }
     handle_event({1,60,disclosure_y,1,0,0});assert(!devices_expanded&&!strcmp(current_dir,"/mnt"));
     handle_event({1,23,disclosure_y,1,0,0});assert(devices_expanded&&visible_drives()==2);
+    press_key(0x203f);assert(side_key==0);
+    for(int i=0;i<6+camera_row;++i)press_key(0x1042);
+    assert(side_key==6+camera_row);press_key(13);assert(!strcmp(current_dir,"/mnt/Camera"));
+    navigate("/mnt");settle_listing();
     handle_event({1,DRIVE_TEXT_X+5,drive_sidebar_top()+camera_row*DRIVE_ROW+DRIVE_ROW/2,1,0,0});
     assert(!strcmp(current_dir,"/mnt/Camera"));
     layout(600,360);pixels.assign(WIDTH*HEIGHT,0);surface={pixels.data(),WIDTH,HEIGHT};render();
@@ -1029,6 +1034,10 @@ static void enhancement_checks(const char* output){
     // Persistent favourites retain unavailable paths and failed saves leave the old config intact.
     navigate("/bulk-dest",true);settle_listing();clear_selection();toggle_favourite();assert(favourite_count==1&&favourite_available[0]);
     std::string config=get(favourites_file);favourite_count=0;read_favourites();assert(favourite_count==1&&!strcmp(favourites[0],"/bulk-dest"));
+    navigate("/home");settle_listing();
+    press_key(0x203f);press_key(9,2);assert(side_key==side_trash());
+    press_key(0x1041);assert(side_key==side_pins());press_key(' ');settle_listing();
+    assert(!strcmp(current_dir,"/bulk-dest"));
     favourites_save_failure=true;remove_favourite(0);assert(favourite_count==1&&get(favourites_file)==config);favourites_save_failure=false;
     fs::rename(sandbox/"bulk-dest",sandbox/"bulk-away");refresh_favourites();assert(favourite_count==1&&!favourite_available[0]);
     fs::rename(sandbox/"bulk-away",sandbox/"bulk-dest");refresh_favourites();assert(favourite_available[0]);

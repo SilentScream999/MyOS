@@ -33,10 +33,24 @@ struct NativeSavePrompt {
         if(choice==Cancel)return {layout.content_x(),layout.y+layout.h-46,w,30};
         return layout.button(w,choice==Discard?w+8:0);
     }
+    // Each client has one active prompt. Reset before handing off an action,
+    // including when Save opens a second overwrite confirmation.
+    static inline Choice selected=Save;
+    static Choice finish(Choice value){selected=Save;return value;}
+    static Choice navigate(uint32_t k,uint32_t mods,bool overwrite){
+        if(k==27)return finish(Cancel);
+        if(k=='\n'||k=='\r'||k==' ')return finish(selected);
+        if(k==9||(k>=0x1041&&k<=0x1044)){
+            bool back=k==9?(mods&2):k==0x1041||k==0x1044;
+            do{selected=Choice(1+(selected-1+(back?2:1))%3);}while(overwrite&&selected==Discard);
+        }
+        return Wait;
+    }
     static Choice key(uint32_t k){
         return k==27?Cancel:(k=='\n'||k=='\r')?Save:Wait;
     }
     Choice click(int x,int y)const{
+        selected=Save;
         if(button(Save).contains(x,y))return Save;
         if(!replacing&&button(Discard).contains(x,y))return Discard;
         if(button(Cancel).contains(x,y))return Cancel;
@@ -58,6 +72,7 @@ struct NativeSavePrompt {
         auto action=[&](Choice choice,const char* label){
             auto r=button(choice);
             s.rounded(r.x,r.y,r.w,r.h,7,choice==Save?colors.primary:colors.control);
+            if(selected==choice)native_focus_ring(s,r.x-3,r.y-3,r.w+6,r.h+6);
             s.centered_text(r.x,r.y,r.w,r.h,label,choice==Save?colors.primary_ink:colors.ink,12);
         };
         action(Cancel,"Cancel");

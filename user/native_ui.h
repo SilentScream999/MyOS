@@ -301,4 +301,16 @@ static bool native_accept_resize(uint64_t win,NativeSurface& surface) {
     NativeWindowInfo info{};if((int64_t)native_call(208,win,(uint64_t)&info)!=0)return false;
     surface.pixels=(uint32_t*)info.buffer;surface.w=info.width;surface.h=info.height;return true;
 }
+
+// Draw inside the control so the ring survives clipping at a pane edge.
+static inline void native_focus_ring(NativeSurface& s,int x,int y,int w,int h){
+    if(w<6||h<6)return;
+    for(int i=0;i<3;++i){
+        uint32_t color=i==0?0xff251e39:0xffdfcaff;
+        s.rect(x+i,y+i,w-i*2,1,color);
+        s.rect(x+i,y+h-i-1,w-i*2,1,color);
+        s.rect(x+i,y+i,1,h-i*2,color);
+        s.rect(x+w-i-1,y+i,1,h-i*2,color);
+    }
+}
 #endif

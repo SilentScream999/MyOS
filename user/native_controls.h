@@ -168,4 +168,34 @@ struct NativeToolbarButton {
         if(text_width)surface.text(start+size+5,y+(h-ui_font_for_pixels(12)->height)/2,label,ink,x+w-4,12);
     }
 };
+
+// Toolbar focus is opt-in. Until Tab enters the strip, apps retain their
+// arrows, playback controls and editing shortcuts. Escape exits the strip.
+struct NativeToolbarFocus {
+    int index=-1;
+    template<class Enabled,class Activate>
+    bool event(const NativeEvent& e,int count,Enabled enabled,Activate activate,bool& dirty){
+        if(e.type==1&&index>=0){index=-1;dirty=true;}
+        if(e.type!=5||(e.mods&5))return false;
+        if(e.key==9||(index>=0&&e.key>=0x1041&&e.key<=0x1044)){
+            bool back=e.key==9?(e.mods&2):e.key==0x1041||e.key==0x1044;
+            if(index<0&&back)index=0;
+            for(int n=0;n<count;++n){
+                index=(index+count+(back?-1:1))%count;
+                if(enabled(index)){dirty=true;return true;}
+            }
+            index=-1;dirty=true;return true;
+        }
+        if(index<0)return false;
+        if(e.key==27){index=-1;dirty=true;return true;}
+        if(e.key==10||e.key==13||e.key==' '){
+            if(enabled(index))activate(index);
+            dirty=true;return true;
+        }
+        return false;
+    }
+    void draw(NativeSurface& s,NativeToolbarButton b)const{
+        native_focus_ring(s,b.x-2,b.y-2,b.w+4,b.h+4);
+    }
+};
 #endif

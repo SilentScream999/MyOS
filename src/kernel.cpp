@@ -767,6 +767,17 @@ static void desktop_launch_menu_app(int index) {
 
 static bool desktop_shortcut(char key,uint32_t mods,bool repeat,uint32_t usage) {
     if(wm_shell_shortcut(key,mods,repeat,usage))return true;
+    if(g_desktop_ready&&((mods==WIN_MOD_ALT&&usage==0x3d)||(mods==WIN_MOD_CTRL&&key==27))){
+        if(repeat)return true;
+        TtyIrqGuard guard;
+        if(mods==WIN_MOD_CTRL){if(g_menu_open)wm_menu_close();else{wm_clipboard_close();wm_menu_open();}}
+        else if(g_menu_open)wm_menu_close();
+        else if(g_taskbar_popup||g_bar_focus>=0)wm_taskbar_close();
+        else if(g_clipboard_open)wm_clipboard_close();
+        else for(int i=0;i<g_window_count;++i)if(g_window_list[i]->id==g_focused_win_id){wm_close_window(i);break;}
+        return true;
+    }
+    if(wm_bar_key(key,mods,repeat,usage))return true;
     if(mods==WIN_MOD_GUI&&(key=='a'||key=='A'||key=='n'||key=='N'||key=='i'||key=='I')){
         if(!repeat&&fb&&g_desktop_ready){
             TtyIrqGuard guard;wm_relative_release();
@@ -1299,6 +1310,7 @@ extern "C" void mouse_process_input(int16_t dx, int16_t dy, uint8_t buttons) {
 
     g_mouse_prev_buttons = (uint8_t)g_mouse_buttons;
     g_mouse_buttons      = buttons;
+    if(buttons&&g_bar_focus>=0)wm_bar_select(-1);
     if(wm_relative_active()){
         // Accumulate before desktop clamping. Relative motion cannot hit an edge.
         g_relative_x+=dx;g_relative_y+=dy;

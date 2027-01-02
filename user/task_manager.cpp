@@ -405,6 +405,7 @@ static void render_kernel() {
         else if(i<KCPU_COUNT){native_number(kernel_usage.calls[i],value);surface.text(calls,y+7,value,MUTED,0,12);}
     }
 }
+static int keyboard_row=-1;
 static void render(){
     surface.rect(0,0,surface.w,surface.h,BG);
     surface.rect(0,0,surface.w,54,CARD);
@@ -422,6 +423,8 @@ static void render(){
     surface.rounded(details_x(),HEADER_Y,DETAILS_WIDTH,HEADER_ROW,5,PANEL);
     surface.centered_text(details_x(),HEADER_Y,DETAILS_WIDTH,HEADER_ROW,kernel_details?"Processes (P)":"Kernel details (K)",INK,12);
     if(kernel_details)render_kernel();else render_programs();
+    if(keyboard_row>=scroll&&keyboard_row<scroll+visible_rows()&&keyboard_row<row_count())
+        native_focus_ring(surface,INSET,LIST_TOP+(keyboard_row-scroll)*ROW_HEIGHT,surface.w-2*INSET,ROW_HEIGHT);
     if(row_count()>visible_rows()) {
         int track=visible_rows()*ROW_HEIGHT,thumb=track*visible_rows()/row_count();if(thumb<18)thumb=18;
         surface.rect(surface.w-7,LIST_TOP,3,track,LINE);
@@ -450,6 +453,36 @@ static void show_performance(bool enabled){
 static bool handle_event(const NativeEvent& e){
     if(e.type==7)return true;
     if(e.type==8&&native_accept_resize(window_id,surface)){cpu_drag_offset=-1;clamp_scroll();dirty=true;}
+    if(e.type==1)keyboard_row=-1;
+    if(e.type==5&&!(e.mods&5)){
+        if(e.key==9||e.key==27){
+            keyboard_row=-1;show_performance(e.key==9&&!performance);dirty=true;return false;
+        }
+        if(e.key>=0x1041&&e.key<=0x1044){
+            int step=e.key==0x1041||e.key==0x1044?-1:1;
+            if(performance){
+                if(e.key>=0x1043)gpu_tab=step>0;
+                else if(!gpu_tab)set_cpu_scroll(cpu_scroll_row()+step,cpu_layout());
+            }else if(e.key>=0x1043){keyboard_row=-1;toggle_details();}
+            else if(row_count()){
+                keyboard_row=keyboard_row<0?scroll:keyboard_row+step;
+                if(keyboard_row<0)keyboard_row=0;
+                if(keyboard_row>=row_count())keyboard_row=row_count()-1;
+                if(keyboard_row<scroll)scroll=keyboard_row;
+                if(keyboard_row>=scroll+visible_rows())scroll=keyboard_row-visible_rows()+1;
+                clamp_scroll();
+            }
+            dirty=true;return false;
+        }
+        if(e.key==10||e.key==13||e.key==' '){
+            if(performance&&!gpu_tab)logical_grid=!logical_grid;
+            else if(!performance&&!kernel_details&&keyboard_row>=0&&keyboard_row<usage.row_count&&usage.rows[keyboard_row]<0){
+                unsigned group=-1-usage.rows[keyboard_row];
+                usage.collapsed[group]=!usage.collapsed[group];usage.rebuild_rows();clamp_scroll();
+            }
+            dirty=true;return false;
+        }
+    }
     if(e.type==5&&(e.key=='g'||e.key=='G')){
         cpu_drag_offset=-1;gpu_tab=performance?!gpu_tab:true;
         show_performance(true);dirty=true;return false;

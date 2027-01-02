@@ -130,11 +130,18 @@ static void settings_draw_start(const SettingsLayout& layout){
     bool failed=taskbar_save_failed||start_save_failed;
     const char* status=taskbar_save_failed?"Could not save the taskbar style.":start_save_failed?"Could not save the Start button style.":
         taskbar_style<0||start_style<0?"Some styles are unavailable.":
-        taskbar_focus?"Left and Right change the taskbar. Tab selects Start.":"Left and Right change Start. Tab selects the taskbar.";
+        "Tab switches groups. Left and Right apply styles. Esc for categories.";
     surface.text(layout.left,489,status,failed?0xfff2b9b9:muted,surface.w-28,14);
 }
 
+static int settings_side=-1,settings_control=-1;
+static constexpr SettingsPage side_order[]={WALLPAPER_PAGE,START_PAGE,SOUND_PAGE,NETWORK_PAGE,ABOUT_PAGE};
+static int current_side(){
+    for(int i=0;i<5;++i)if(page==side_order[i])return i;
+    return 0;
+}
 static void settings_page(SettingsPage next){
+    settings_side=settings_control=-1;
     page=next;volume_drag=false;hovered=-1;dirty=true;
     if(page==WALLPAPER_PAGE&&!picture.pixels&&job==IDLE&&native_image_file(candidate.path))begin_load(candidate.path);
     if(page==ABOUT_PAGE){about_force=true;about_note[0]=0;about_focus=-1;}
@@ -169,6 +176,25 @@ static int settings_hit(int x,int y){
     }
     return -1;
 }
+// Hit-test the same layout used for pointer input so unavailable actions
+// (busy, missing hardware, volume endpoints) drop out of the tab order.
+struct SettingsControls {
+    NativeDialogRect items[12];
+    int count=0;
+    SettingsControls(){
+        auto l=SettingsLayout::current();
+        auto add=[&](NativeDialogRect r){
+            if(settings_hit(r.x+r.w/2,r.y+r.h/2)>=0)items[count++]=r;
+        };
+        if(page==WALLPAPER_PAGE){
+            if(job!=IDLE)add(l.cancel());
+            else{
+                add(l.choose());for(int i=0;i<4;++i)add(l.mode(i));
+                add(l.reset());add(l.apply());
+            }
+        }else if(page==SOUND_PAGE){add(l.slider());add(l.lower());add(l.raise());add(l.mute_button());}
+    }
+};
 void preview_work(){
     if(!preview_pending||page!=WALLPAPER_PAGE)return;
     auto l=SettingsLayout::current();int pw=l.preview.w-28,ph=l.preview.h-28;
@@ -251,6 +277,17 @@ void draw(){
         surface.text(l.mute.x+22,l.mute.y+46,mixer<0?"Audio output unavailable":(mixer&256)?"Output is muted":"Output is on",muted,l.mute_button().x-12,12);
         settings_button(l.mute_button(),mixer>=0&&(mixer&256)?"Unmute":"Mute",mixer>=0,false,mixer>=0&&(mixer&256),hovered==11);
     }
+    NativeDialogRect ring{};
+    if(settings_side>=0)ring=l.navigation(side_order[settings_side]);
+    else if(page==START_PAGE&&taskbar_focus&&taskbar_style>=0)ring=l.bar_choice(taskbar_style);
+    else if(page==START_PAGE&&start_style>=0)ring=l.start_choice(start_style);
+    else if(page==ABOUT_PAGE&&about_focus>=0)ring=about_button(l,about_focus);
+    else if(settings_control>=0){
+        SettingsControls controls;
+        if(settings_control>=controls.count)settings_control=-1;
+        else ring=controls.items[settings_control];
+    }
+    native_focus_ring(surface,ring.x,ring.y,ring.w,ring.h);
     dirty=(int64_t)native_call(222,window)<0;
 }
 static void slider_volume(int x){
@@ -262,6 +299,59 @@ bool event(const NativeEvent& e){
     if(e.type==7)return false;
     if(e.type==8&&native_accept_resize(window,surface))prepare_preview();
     if(picker.window)return true;
+    if(e.type==1)settings_side=settings_control=-1;
+    if(e.type==5&&!(e.mods&5)){
+        bool tab=e.key==9,arrow=e.key>=0x1041&&e.key<=0x1044;
+        bool activate=e.key==13||e.key==10||e.key==' ';
+        int step=(tab?(e.mods&2):e.key==0x1041||e.key==0x1044)?-1:1;
+        bool network_busy=page==NETWORK_PAGE&&(network_settings.active||network_settings.wireless||network_settings.focus>=0);
+        if(e.key==0x203f||(e.key==27&&job==IDLE&&!network_busy)){
+            settings_side=current_side();settings_control=about_focus=-1;dirty=true;return true;
+        }
+        if(settings_side>=0){
+            if(arrow||tab){settings_side=(settings_side+5+step)%5;dirty=true;return true;}
+            if(activate){
+                settings_page(side_order[settings_side]);
+                if(page==NETWORK_PAGE)settings_network_key({5,0,0,9,0,0});
+                else if(page==ABOUT_PAGE)about_focus=0;
+                else if(page==START_PAGE)taskbar_focus=false;
+                else if(SettingsControls().count)settings_control=0;
+                else settings_side=current_side();
+                return true;
+            }
+        }
+        if(page==ABOUT_PAGE){
+            if(tab||arrow){
+                int next=about_focus<0?(step>0?0:2):about_focus+step;
+                if(next<0||next>2){settings_side=current_side();about_focus=-1;}
+                else about_focus=next;
+                dirty=true;return true;
+            }
+            if(activate&&about_focus>=0){about_action(about_focus);return true;}
+        }else if(page!=NETWORK_PAGE&&page!=START_PAGE){
+            SettingsControls controls;
+            if(settings_control>=controls.count)settings_control=-1;
+            if(settings_control>=0){
+                auto r=controls.items[settings_control];
+                int x=r.x+r.w/2,y=r.y+r.h/2;
+                if(settings_hit(x,y)==12&&(activate||e.key==0x1043||e.key==0x1044)){
+                    if(activate)NativeAudio::control(NativeAudio::Mute,2);
+                    else NativeAudio::control(NativeAudio::Volume,step<0?((mixer&255)<5?0:(mixer&255)-5):((mixer&255)>95?100:(mixer&255)+5));
+                    refresh();dirty=true;return true;
+                }
+                if(activate){
+                    int previous=settings_control;
+                    event({1,x,y,1,0,0});settings_control=previous;dirty=true;return true;
+                }
+            }
+            if(tab||(arrow&&settings_control>=0)){
+                int next=settings_control<0?(step>0?0:controls.count-1):settings_control+step;
+                if(next<0||next>=controls.count){settings_control=-1;settings_side=current_side();}
+                else settings_control=next;
+                dirty=true;return true;
+            }
+        }
+    }
     if(e.type==5){
         if((e.mods&1)&&e.key=='1')settings_page(WALLPAPER_PAGE);
         if((e.mods&1)&&e.key=='2')settings_page(SOUND_PAGE);

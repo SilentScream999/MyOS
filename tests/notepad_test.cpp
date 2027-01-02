@@ -165,6 +165,22 @@ int main(int argc,char** argv){
         assert(dialog.click(button.x+button.w/2,button.y+15)==choice);
     }
     assert(NativeSavePrompt::key('d')==NativeSavePrompt::Wait);
+    using Prompt=NativeSavePrompt;
+    assert(Prompt::navigate(9,2,false)==Prompt::Wait&&Prompt::selected==Prompt::Discard);
+    assert(Prompt::navigate(27,0,false)==Prompt::Cancel&&Prompt::selected==Prompt::Save);
+    assert(Prompt::navigate(9,2,true)==Prompt::Wait&&Prompt::selected==Prompt::Cancel);
+    assert(Prompt::navigate(' ',0,true)==Prompt::Cancel&&Prompt::selected==Prompt::Save);
+    {
+        NativeFileDialog dialog;
+        dialog.focus=NativeFileDialog::NAME;
+        auto tab=[&](unsigned mods){dialog.event({5,0,0,9,mods,0},0);};
+        tab(2);assert(dialog.focus==NativeFileDialog::LIST);
+        tab(0);tab(0);assert(dialog.focus==NativeFileDialog::FORMAT);
+        tab(0);tab(0);assert(dialog.focus==NativeFileDialog::DISMISS);
+        assert(dialog.event({5,0,0,' ',0,0},0)==NativeFileDialog::CANCEL);
+        tab(0);assert(dialog.focus==NativeFileDialog::ADDRESS);
+        tab(2);assert(dialog.focus==NativeFileDialog::DISMISS);
+    }
     assert(!native_save_as(picker,"/home/test.txt",".txt")&&!picker.window);
     key_event(13,0);assert(modal==SAVE_PATH);native_copy(field,sizeof(field),"/home/notes.txt");submit_path();assert(modal==OVERWRITE);
     fail_save=true;key_event('\n',0);assert(!exiting&&modified&&modal==OVERWRITE);fail_save=false;

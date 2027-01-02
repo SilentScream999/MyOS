@@ -22,13 +22,13 @@ struct NativeFileDialog {
     char directory[256]="/home",address[256],filename[256],result[256],message[192];
     int count=0,selected=-1,scroll=0,last_click=-1;
     unsigned last_frame=0;
-    int hovered_navigation=-1;
+    int hovered_navigation=-1,place=0;
     // Apps enter at _start without running global C++ constructors. Keep
     // geometry/artwork in constant storage, independent of picker startup.
     static constexpr NativeToolbarButton navigation[2]={{12,14,36,30,NativeIcon::Up,nullptr,"Up one level (Alt+Up)"},
         {56,14,36,30,NativeIcon::Refresh,nullptr,"Refresh folder (Ctrl+R)"}};
     static constexpr int address_text_x=114,name_text_x=250;
-    enum Focus { LIST, NAME, ADDRESS } focus=NAME;
+    enum Focus { LIST, NAME, ADDRESS, FORMAT, CONFIRM, DISMISS, PLACE } focus=NAME;
     // Optional format switch for editors. The filename remains authoritative
     // when a user types an explicit extension.
     const char* chosen=nullptr;
@@ -212,6 +212,15 @@ struct NativeFileDialog {
         canvas.text(152,h-20,hovered_navigation>=0?navigation[hovered_navigation].hint:message,(saving?colors.muted:0xffb9aecb),w-12,12);
         // The compositor keeps its last complete snapshot until all rows,
         // including the scrollbar and caret, can be published together.
+        switch(focus){
+        case LIST:native_focus_ring(canvas,146,93,w-156,visible()*30+6);break;
+        case NAME:native_focus_ring(canvas,240,h-100,w-256,30);break;
+        case ADDRESS:native_focus_ring(canvas,104,14,w-120,30);break;
+        case FORMAT:native_focus_ring(canvas,154,h-58,180,30);break;
+        case CONFIRM:native_focus_ring(canvas,w-200,h-58,86,30);break;
+        case DISMISS:native_focus_ring(canvas,w-102,h-58,86,30);break;
+        case PLACE:native_focus_ring(canvas,8,100+40*place,126,36);break;
+        }
         dirty=(int64_t)native_call(222,window)<0;
     }
     Result event(const NativeEvent& e,unsigned frame){
@@ -221,13 +230,34 @@ struct NativeFileDialog {
         if(e.type==1){name_input.cursor.reset(frame);address_input.cursor.reset(frame);dirty=true;}
         if(e.type==7)return CANCEL;
         if(e.type==8){if(native_accept_resize(window,canvas)){bound_scroll();dirty=true;}return WAIT;}
+        const char* places[]={"/home","/home/Applications","/","/mnt"};
         if(e.type==5){uint32_t key=e.key;
             if(key==27)return CANCEL;
             if((e.mods&1)&&(key=='l'||key=='L')){focus=ADDRESS;replace_input=true;address_input.cursor.reset(frame);dirty=true;return WAIT;}
             if((e.mods&1)&&(key=='r'||key=='R')){navigate(directory);return WAIT;}
             if((e.mods&4)&&key==0x1041){navigate("..");return WAIT;}
-            if(key=='\t'){focus=focus==NAME?LIST:focus==LIST?ADDRESS:NAME;replace_input=true;
+            if(key=='\t'){
+                Focus order[]={ADDRESS,PLACE,LIST,NAME,FORMAT,CONFIRM,DISMISS};
+                int i=0;while(order[i]!=focus)++i;
+                do{i=(i+((e.mods&2)?6:1))%7;}while(order[i]==FORMAT&&folder_only);
+                focus=order[i];replace_input=true;
+                if(focus==LIST&&selected>=0)select(selected);
                 name_input.cursor.reset(frame);address_input.cursor.reset(frame);dirty=true;return WAIT;}
+            if(focus==PLACE&&(key==0x1041||key==0x1042)){
+                place=(place+(key==0x1041?3:1))%4;dirty=true;return WAIT;
+            }
+            if(key=='\n'||key=='\r'||key==' '){
+                if(focus==PLACE){if(navigate(places[place]))focus=LIST;return WAIT;}
+                if(focus==DISMISS)return CANCEL;
+                if(focus==CONFIRM)return submit(folder_only);
+                if(focus==FORMAT){
+                    if(saving&&primary)change_format();
+                    else{text_only=!text_only;navigate(directory);}
+                    return WAIT;
+                }
+                if(focus==LIST&&key==' '&&selected>=0)return submit();
+            }
+            if(focus>ADDRESS)return WAIT;
             if(key=='\n'||key=='\r')return submit(folder_only&&(e.mods&1));
             if(focus==LIST){if(key==0x1041)select(selected<0?0:selected-1);else if(key==0x1042)select(selected+1);else if(key==8)navigate("..");return WAIT;}
             char* buffer=focus==NAME?filename:address;
@@ -270,7 +300,6 @@ struct NativeFileDialog {
             int offset=(x<w-26?x:w-27)-name_text_x;
             name_input.click(filename,replace_input,offset,12,frame,focus==NAME,e.mods);
             focus=NAME;return WAIT;}
-        const char* places[]={"/home","/home/Applications","/","/mnt"};
         for(int i=0;i<4;++i)if(hit(x,y,8,100+i*40,126,36)){navigate(places[i]);return WAIT;}
         if(hit(x,y,148,96,w-164,visible()*30)){int index=scroll+(y-96)/30;if(index<count){
             bool twice=last_click==index&&frame-last_frame<=30;select(index);focus=LIST;last_click=index;last_frame=frame;

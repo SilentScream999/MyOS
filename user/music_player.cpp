@@ -45,6 +45,7 @@ static uint64_t pcm_cursor=0,seek_target=0,play_base=0,play_position=0,seek_prev
 static void publish_volume(){if(stream)NativeAudio::control(NativeAudio::StreamVolume,mixer&255,bool(mixer&256));}
 static mp3dec_t decoder;
 static AudioResampler resampler{};
+static NativeToolbarFocus toolbar_focus;
 static const NativeToolbarButton open_button={10,10,76,32,NativeIcon::Open,"Open...","Open MP3 (Ctrl+O)"};
 static void note(const char* value){native_copy(message,sizeof(message),value);dirty=true;}
 static void release_audio(){
@@ -290,6 +291,10 @@ static void render(){
     surface.rect(0,surface.h-28,surface.w,28,0xff242334);
     const char* hint=hovered==0?open_button.hint:hovered==1?play_button().hint:hovered==2?stop_button().hint:hovered==3?restart_button().hint:hovered==4?repeat_button().hint:message;
     surface.text(12,surface.h-21,hint,0xffc6bfd8,surface.w-12,12);
+    if(toolbar_focus.index>=0){
+        NativeToolbarButton strip[]={open_button,restart_button(),play_button(),stop_button(),repeat_button()};
+        toolbar_focus.draw(surface,strip[toolbar_focus.index]);
+    }
     dirty=(int64_t)native_call(222,window_id)<0;
 }
 static void handle_event(const NativeEvent& e){
@@ -297,6 +302,9 @@ static void handle_event(const NativeEvent& e){
     if(e.type==8){volume_dragging=seek_dragging=false;if(native_accept_resize(window_id,surface))dirty=true;return;}
     if(e.type==2){if(e.key&1){volume_dragging=false;if(seek_dragging){seek_dragging=false;seek_to(timeline_sample(e.x));}}return;}
     if(picker.window)return;
+    if(toolbar_focus.event(e,5,[](int i){return i==0||i==4||(i==3?file>=0:path[0]!=0);},[](int i){
+        if(i==0)open_picker();else if(i==1)restart();else if(i==2)toggle_play();else if(i==3)stop();else toggle_repeat();
+    },dirty))return;
     if(e.type==5){if((e.mods&1)&&(e.key=='o'||e.key=='O'))open_picker();
         else if(e.key==' ')toggle_play();else if(e.key=='s'||e.key=='S')stop();
         else if(e.key=='m'||e.key=='M')toggle_mute();

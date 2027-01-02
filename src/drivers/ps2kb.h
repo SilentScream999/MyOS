@@ -105,6 +105,10 @@ void ps2kb_irq_handler() {
         ps2_clipboard_v=g_clipboard_open||mods==WIN_MOD_GUI;
     }
 
+    // Normalize F4/F6 to the USB HID usages used by desktop shortcuts.
+    if(scancode==0x3e||scancode==0x40){
+        wm_dispatch_key(0,scancode-1,true,mods,repeat);return;
+    }
     // Arrow Keys (Set 1 scancodes: 0x48=Up, 0x50=Down, 0x4B=Left, 0x4D=Right)
     if (scancode == 0x48 || scancode == 0x50 || scancode == 0x4B || scancode == 0x4D) {
         uint32_t key=scancode==0x48?0x52:scancode==0x50?0x51:scancode==0x4B?0x50:0x4F;

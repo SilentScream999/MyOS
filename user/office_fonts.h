@@ -59,6 +59,7 @@ struct FontPicker {
         for(int i=0;i<count();++i){
             int at=top+i*row;
             if(i==hot||i==chosen)s.rounded(x+4,at,w-8,row,5,i==hot?paper::wash:ledger?0xffd9f2ea:paper::selection);
+            if(i==hot)native_focus_ring(s,x+4,at,w-8,row);
             if(i==chosen)native_draw_icon(s,NativeIcon::Check,x+7,at+(row-16)/2,16,ledger?paper::teal:paper::violet);
             if(field==Family){
                 auto font=face(i+1,15);
@@ -86,11 +87,11 @@ struct FontPicker {
         if(e.type==3){hot=item;return true;}
         if(e.type==5){
             int k=e.key;
-            if(k==0x1041||k==0x1042){
+            if(k==9||k==0x1041||k==0x1042){
                 if(hot<0)hot=index(st,ledger);
-                hot=(hot+count()+(k==0x1041?-1:1))%count();return true;
+                hot=(hot+count()+((k==0x1041||(k==9&&(e.mods&2)))?-1:1))%count();return true;
             }
-            if(k=='\n'||k=='\r')item=hot;
+            if(k=='\n'||k=='\r'||k==' ')item=hot;
             else {close();return k==27;}
         }else if(!click)return true;
         if(item>=0)choice={field,unsigned(field==Family?item+1:sizes[item]*2)};

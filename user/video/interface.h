@@ -2,7 +2,7 @@
 #define WYZAR_VIDEO_INTERFACE_H
 #include "src/gui/volume_popup.h"
 static bool want_open,want_pause,want_stop,want_fullscreen,picker_resume;
-static int seek_delta;
+static int seek_delta,keyboard_control=-1;
 static int64_t seek_click=-1;
 static void show_controls(){
     interaction_at=video_clock_ms();
@@ -43,7 +43,25 @@ static void poll(){
         if(e.type==8){resize_pending=true;continue;}
         if(e.type==3||e.type==1||e.type==4||e.type==5)show_controls();
         if(picker.window)continue;
+        if(e.type==1)keyboard_control=-1;
         if(e.type==5){
+            if(e.key==9&&!(e.mods&5)){
+                const int order[]={0,2,3,1,4,5,6,7};
+                int at=-1;for(int j=0;j<8;++j)if(order[j]==keyboard_control)at=j;
+                bool reverse=e.mods&2;if(at<0&&reverse)at=0;
+                do{
+                    at=(at+(reverse?7:1))%8;keyboard_control=order[at];
+                }while((fullscreen&&!keyboard_control)||(!media&&(keyboard_control==2||keyboard_control==3||keyboard_control==4)));
+                dirty=true;continue;
+            }
+            if(e.key==27&&keyboard_control>=0){keyboard_control=-1;dirty=true;if(!fullscreen)continue;}
+            if(e.key==0x1041||e.key==0x1042||(keyboard_control==6&&(e.key==0x1043||e.key==0x1044))){
+                int v=(int)volume+((e.key==0x1041||e.key==0x1043)?5:-5);volume=v<0?0:v>100?100:v;
+                if(stream)NativeAudio::control(NativeAudio::StreamVolume,volume,muted);dirty=true;continue;
+            }
+            if(keyboard_control>=0&&(e.key==13||e.key==10||e.key==' ')){
+                if(keyboard_control==6)keyboard_control=5;
+            }else{
             if((e.mods&1)&&(e.key=='o'||e.key=='O'))want_open=true;
             else if(e.key==' ')want_pause=!want_pause;
             else if(e.key=='s'||e.key=='S')want_stop=true;
@@ -53,6 +71,7 @@ static void poll(){
             else if(e.key==27&&fullscreen){set_fullscreen(false);}
             else if(e.key=='m'||e.key=='M'){muted=!muted;if(stream)NativeAudio::control(NativeAudio::StreamVolume,volume,muted);dirty=true;}
             continue;
+            }
         }
         if(e.type==4){int v=(int)volume+(e.delta>0?5:-5);volume=v<0?0:v>100?100:v;
             if(stream)NativeAudio::control(NativeAudio::StreamVolume,volume,muted);dirty=true;continue;}
@@ -62,8 +81,8 @@ static void poll(){
             if(volume_drag&&e.key&1)pointer_volume(e.x);
             int next=hit_control(e);if(next!=hover){hover=next;dirty=true;}continue;
         }
-        if(e.type!=1||e.key!=1)continue;
-        int target=hit_control(e);
+        if(e.type!=5&&(e.type!=1||e.key!=1))continue;
+        int target=e.type==5?keyboard_control:hit_control(e);
         switch(target){
             case 0:want_open=true;break;
             case 1:if((!media&&!path[0])||has_error)want_open=true;else want_pause=!want_pause;break;
@@ -186,6 +205,11 @@ static void render(){
             const char*hints[]={"Open video","Play / pause","Stop","Back 5 seconds","Forward 5 seconds","Mute","App volume","Fullscreen (F)","Seek"};
             if(hover>=0&&hover<9&&l.mute.x-(p.x+200)>110)surface.text(p.x+200,p.y+65,hints[hover],0xff91899f,l.mute.x-12,11);
             if(hint)surface.centered_text(0,18,surface.w,24,"Esc to leave fullscreen",0xffd4cadf,12);
+        }
+        if(keyboard_control>=0&&(!fullscreen||controls_visible)){
+            const VideoRect strip[]={l.open,l.play,l.stop,l.back,l.forward,l.mute,l.volume,l.full};
+            auto r=strip[keyboard_control];
+            native_focus_ring(surface,r.x,r.y,r.w,r.h);
         }
     };
     paint_controls();

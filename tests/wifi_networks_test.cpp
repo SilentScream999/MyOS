@@ -80,7 +80,29 @@ static void recent_mesh_selection(){
     assert(r.retries==2&&r.from==40&&r.since==4000&&!r.bound);
     r.begin(false,10,6000);assert(!r.retries&&!r.since&&!r.from);
 }
+static void keyboard_picker(){
+    WifiPicker p{};
+    p.owner=1;p.preview=true;p.count=2;
+    for(int i=0;i<2;++i){
+        p.entries[i].security=NET_WIFI_SECURITY_WPA2_CCMP;
+        p.entries[i].ssid_length=1;p.entries[i].ssid[0]='a'+i;p.groups[i].representative=i;
+    }
+    int row=p.next_row(0,1,true);
+    assert(row==1&&p.next_row(0,-1,true)==4&&p.next_row(0,-1,false)==3);
+    p.choose(row,1);assert(p.selected==1);
+    int focus=0;
+    auto key=[&](unsigned c,bool reverse=false){p.form_key(focus,c,reverse,false,2);};
+    key('a');key(9);key(13);assert(focus==1&&!p.submit);
+    key(9);key(' ');assert(p.selected==-1&&!p.length&&focus==row);
+    for(auto c:p.secret)assert(c==0);
+    p.choose(row,3);focus=0;
+    key(9,true);assert(focus==2);key(9);assert(!focus);
+    for(int i=0;i<8;++i)key(i==2?' ':'x');
+    key(9);key(13);assert(p.submit&&p.length==8&&p.secret[2]==' ');
+    p.reset();for(auto c:p.secret)assert(c==0);
+}
 static void retry_preview(){
+    keyboard_picker();
     WifiPicker p{};
     p.owner=1;p.epoch=7;p.preview=true;p.count=1;
     auto& row=p.entries[0];row.security=NET_WIFI_SECURITY_WPA2_CCMP;

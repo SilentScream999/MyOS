@@ -60,7 +60,15 @@ struct OfficeBar {
     const OfficeCommand* actions;
     int count;
     bool ledger=false;
-    int hover=-1;
+    int hover=-1,focus=-1;
+    // The font selectors precede the visible commands. Compact and Format
+    // follow them. Resolve visibility on each move after a resize.
+    void advance(int width,int step){
+        int n=count+4;
+        do{focus=(focus+n+step)%n;}
+        while((focus>=2&&focus<count+2&&!visible(focus-2,width))||
+              (focus==count+3&&paper::compact));
+    }
     static constexpr int toggle=100;
     // File and Edit still expose these shortcuts at narrow widths.
     bool visible(int i,int width)const{
@@ -77,6 +85,7 @@ struct OfficeBar {
         if(!paint&&mx>=end&&mx<width-8&&my>=y&&my<y+paper::height)return toggle;
         if(paint){
             s.rect(x-5,y+5,1,22,0xffc9cbd6);
+            if(focus==count+2)native_focus_ring(s,end,y,34,32);
             if(hover==toggle)s.rounded(end,y,34,32,7,paper::line);
             for(int j=0;j<7;++j){
                 int row=cy+(paper::compact?3-j:j-3);
@@ -120,6 +129,7 @@ struct OfficeBar {
                 if(a.icon==NativeIcon::Heading)
                     s.centered_text(x,y,w,32,a.key==0?"H1":"H2",color,w<26?12:14);
                 else native_draw_icon(s,a.icon,center-size/2,cy-size/2-(a.icon==NativeIcon::Open?2:0),size,color);
+                if(focus==i+2)native_focus_ring(s,x,y,w-1,32);
                 if(label)s.centered_text(center+12,y,label,32,a.label,color,12);
             }
             x+=w;
@@ -130,6 +140,7 @@ struct OfficeBar {
         return y<paper::tools_y()||y>=paper::bottom(width)?-1:layout(s,width,false,x,y);
     }
     const char* hint(const char* fallback)const{
+        if(focus>=2&&focus<count+2)return actions[focus-2].hint;
         if(hover==toggle)return paper::compact?"Show filename":"Compact toolbar";
         return hover>=0?actions[hover].hint:fallback;
     }

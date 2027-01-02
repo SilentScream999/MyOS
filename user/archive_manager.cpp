@@ -463,6 +463,29 @@ static void draw_open_option(int y){
     if(open_when_done)surface.centered_text(17,y+1,16,16,"x",0xffeeebf8,12);
     surface.text(43,y+2,"Open folder when finished",0xffc9b5ff,surface.w-16,12);
 }
+static int archive_focus=-1,option_focus=0;
+static NativeDialogRect archive_button(int i){
+    if(dialog_mode()){
+        NativeDialogRect dialog[]={{surface.w-106,64,90,30},{16,104,surface.w-32,28},
+            {surface.w-220,surface.h-46,94,30},{surface.w-116,surface.h-46,100,30}};
+        return dialog[i];
+    }
+    NativeDialogRect bar[]={{16,12,90,30},{116,12,110,30},{236,12,132,30},{378,12,64,30},{452,12,90,30}};
+    return bar[i];
+}
+static bool archive_enabled(int i){
+    if(dialog_mode())return i==3||(!extraction.active()&&(i!=2||archive.ready));
+    if(i==0)return !archive.indexing;
+    if(i==1)return archive.ready;
+    if(i==2)return archive.ready&&chosen_rows();
+    if(i==3)return archive_folder[0];
+    return archive.indexing||opening_preview>=0||(archive.ready&&!extraction_window);
+}
+static void archive_ring(){
+    if(archive_focus<0||archive_focus>=(dialog_mode()?4:5))return;
+    auto r=archive_button(archive_focus);
+    native_focus_ring(surface,r.x,r.y,r.w,r.h);
+}
 static void render_extract_dialog(){
     surface.rect(0,0,surface.w,surface.h,NativeDialogStyle::fill);
     surface.text(16,14,archive.path[0]?archive.path:"Choose Extract all on a ZIP in Explorer",NativeDialogStyle::accent,surface.w-16,12);
@@ -476,6 +499,7 @@ static void render_extract_dialog(){
     native_dialog_progress(surface,16,190,surface.w-32,width);surface.rect(16,surface.h-60,surface.w-32,1,NativeDialogStyle::edge);
     native_dialog_button(surface,{surface.w-220,surface.h-46,94,30},"Extract",archive.ready&&!extraction.active());
     native_dialog_button(surface,{surface.w-116,surface.h-46,100,30},extraction.active()?"Cancel":"Close");
+    archive_ring();
     dirty=(int64_t)native_call(222,window_id,0)<0;
 }
 static void render(){
@@ -501,7 +525,9 @@ static void render(){
     if(opening_preview>=0){surface.rect(16,surface.h-36,surface.w-32,5,0xff2b273b);
         uint64_t total=extraction.total?extraction.total:1;surface.rect(16,surface.h-36,(int)tool_progress(extraction.done,total,(unsigned)(surface.w-32)),5,0xffb69ddd);}
     surface.rect(0,surface.h-28,surface.w,28,0xff222131);surface.text(16,surface.h-21,message,0xffb9aecb,surface.w-16,12);
+    archive_ring();
     if(more_options){int x=surface.w-244;surface.rounded(x,44,228,76,5,0xff332a42);
+        native_focus_ring(surface,x+2,46+option_focus*36,224,35);
         surface.text(x+12,56,"i",0xffc9b5ff,0,14);surface.text(x+40,56,"Details       Alt+Enter",0xffeeebf8,x+220,12);
         surface.text(x+12,90,"?",0xffc9b5ff,0,14);surface.text(x+40,90,"Test archive   Ctrl+T",0xffeeebf8,x+220,12);}
     if(details_panel||test_panel)render_archive_panel();
@@ -521,15 +547,39 @@ static void handle_event(const NativeEvent& event){
         bool close_click=event.type==1&&event.key==1&&panel.button().contains(event.x,event.y);
         if(close_key||close_click){if(test_panel&&extraction.active())cancel_work();else details_panel=test_panel=false;dirty=true;}return;
     }
+    if(event.type==1)archive_focus=-1;
     if(!dialog_mode()&&more_options){
         if(event.type==5){if(event.key==27){more_options=false;dirty=true;return;}
-            if(event.key=='\n'||event.key=='\r'){show_details();return;}more_options=false;dirty=true;}
+            if(event.key==9||event.key==0x1041||event.key==0x1042){option_focus^=1;dirty=true;return;}
+            if(event.key==10||event.key==13||event.key==' '){
+                more_options=false;if(option_focus)begin_archive_test();else show_details();return;
+            }
+            more_options=false;dirty=true;}
         if(event.type==1&&event.key==1){int x=surface.w-244;more_options=false;dirty=true;
             if(tool_hit(event.x,event.y,x,44,228,36))show_details();
             else if(tool_hit(event.x,event.y,x,80,228,40))begin_archive_test();return;}
     }
     if(event.type==4){scroll-=event.delta*3;bound();dirty=true;return;}
     if(event.type==5){
+        if(event.key==0x203f||(archive_focus>=0&&!(event.mods&5))){
+            int n=dialog_mode()?4:5;
+            if(event.key==27||(event.key==0x203f&&archive_focus>=0)){archive_focus=-1;dirty=true;return;}
+            if(event.key==0x203f||event.key==9||(event.key>=0x1041&&event.key<=0x1044)){
+                int step=(event.mods&2)||event.key==0x1041||event.key==0x1044?-1:1;
+                if(archive_focus<0&&step<0)archive_focus=0;
+                do{archive_focus=(archive_focus+n+step)%n;}while(!archive_enabled(archive_focus));
+                destination_focus=false;dirty=true;return;
+            }
+            if(event.key==10||event.key==13||event.key==' '){
+                int i=archive_focus;archive_focus=-1;dirty=true;
+                if(i<n&&archive_enabled(i)){
+                    auto r=archive_button(i);option_focus=0;
+                    handle_event({1,r.x+r.w/2,r.y+r.h/2,1,0,0});
+                }
+            }
+            return;
+        }
+        archive_focus=-1;
         if(event.key==27){bool working=extraction.active();cancel_work();if(popup_dispatch)close_extract_prompt=true;else if(compact_mode)exiting=true;else if(!working&&archive_folder[0])archive_up();return;}
         if(dialog_mode()&&event.key==' '&&!destination_focus){open_when_done=!open_when_done;dirty=true;return;}
         if(!dialog_mode()&&(event.mods&1)&&(event.key=='o'||event.key=='O')){open_picker();return;}

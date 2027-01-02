@@ -519,7 +519,6 @@ static void wm_prepare_menu_cache(){
 static void wm_taskbar_close();
 static bool wm_taskbar_popup_open();
 static bool wm_taskbar_escape(char c,uint32_t mods);
-static bool wm_wifi_key(char c,uint32_t mods);
 // Action IDs never overlap catalog indices.
 static constexpr int MENU_RESTART = -2, MENU_SHUTDOWN = -3;
 static constexpr int MENU_PREVIOUS = -4, MENU_NEXT = -5;
@@ -1987,6 +1986,15 @@ static inline void wm_raise_window(int idx) {
     if (idx < 0 || idx >= g_window_count) return;
     Window* win = g_window_list[idx];
     if(!win||!win->visible||!wm_switch_workspace(win->workspace))return;
+    // A common picker suspends its owner's event loop. Returning via the
+    // taskbar or switcher must not strand the keyboard in that inactive app.
+    if(!win->is_system&&win->role!=WIN_ROLE_FILE_DIALOG){
+        for(int z=g_window_count-1;z>=0;--z){
+            int i=g_window_order[z];auto* dialog=g_window_list[i];
+            if(wm_workspace_member(dialog)&&!dialog->is_system&&dialog->owner_pid==win->owner_pid&&
+               dialog->role==WIN_ROLE_FILE_DIALOG){idx=i;win=dialog;break;}
+        }
+    }
     if (win && !win->minimized && g_focused_win_id == win->id &&
         g_window_order[g_window_count - 1] == idx) return;
     const int previous_focus=g_focused_win_id;
@@ -2343,15 +2351,15 @@ static inline void wm_dispatch_key(char c, uint32_t scancode, bool is_down, uint
     // Escape is always an OS-level escape from pointer capture, even if the
     // application is busy. Continue delivery so it can also open its menu.
     if(c==27||(mods&WIN_MOD_GUI)||((mods&WIN_MOD_ALT)&&c=='\t'))wm_relative_release();
-    if(wm_wifi_key(c,mods))return;
     if(g_desktop_shortcut_hook&&g_desktop_shortcut_hook(c,mods,repeat,scancode))return;
     if(wm_taskbar_escape(c,mods))return;
     if(wm_clipboard_key(c,scancode,mods,repeat))return;
     if (g_menu_open) {
         if (mods & (WIN_MOD_CTRL|WIN_MOD_ALT|WIN_MOD_GUI)) return;
         if(g_menu_power_open){
-            if(c==27||c=='\t'){wm_menu_show_power(false,true);return;}
-            if(scancode==0x51||scancode==0x52){
+            if(c==27){wm_menu_show_power(false,true);return;}
+            if(c==9||scancode==0x51||scancode==0x52){
+                if(c==9)scancode=(mods&WIN_MOD_SHIFT)?0x52:0x51;
                 int first=g_sleep_available?0:1;
                 int next=g_menu_power_selected;
                 if(next<first)next=scancode==0x51?first:2;
@@ -2587,6 +2595,7 @@ static inline void wm_test_render(Window* win) {
 
 static inline void wm_destroy_window(int id) {
     TtyIrqGuard guard;
+    bool restore_owner=g_focused_win_id==id;
     wm_desktop_close(id);
     g_file_exchange.close(id);
     if (g_focused_win_id == id) {
@@ -2627,6 +2636,14 @@ static inline void wm_destroy_window(int id) {
         for (int i = 0; i < g_window_count - 1; i++) if (g_window_order[i] > idx) g_window_order[i]--;
     }
     g_window_count--;
+    if(restore_owner&&win->role==WIN_ROLE_FILE_DIALOG){
+        for(int z=g_window_count-1;z>=0;--z){
+            int i=g_window_order[z];auto* owner=g_window_list[i];
+            if(wm_window_shown(owner)&&!owner->is_system&&owner->owner_pid==win->owner_pid){
+                wm_raise_window(i);break;
+            }
+        }
+    }
     ++g_resource_demand_generation; g_resources_requested=true;
     
     if (fb) {
@@ -5441,6 +5458,12 @@ retry_scene:
                     if(px>=x&&px<x+w&&px>=0&&px<(int)fb->width)pixels[px]=0xffeeeeff;
                 }
             }
+        }
+        if(g_bar_focus>=0){
+            auto r=wm_bar_target(tasks.layout,g_bar_focus);
+            uint32_t ink=0xffe0cbff;
+            paint(r.x,r.y,r.w,2,ink);paint(r.x,r.y+r.h-2,r.w,2,ink);
+            paint(r.x,r.y,2,r.h,ink);paint(r.x+r.w-2,r.y,2,r.h,ink);
         }
         if(cached){
             g_master_backbuffer=scanout;

@@ -151,6 +151,8 @@ void work(){
     }
     if(job!=IDLE&&frames%30==0)dirty=true;
 }
+NativeToolbarFocus toolbar_focus;
+bool enabled(int i){return i==0?job==IDLE:i==3?job!=IDLE:job==IDLE&&has_picture&&(i!=2||(selection.w&&selection.h));}
 NativeToolbarButton control(int i){
     static constexpr NativeToolbarButton buttons[]={
         {20,18,156,34,NativeIcon::ActualSize,"Capture desktop",nullptr},
@@ -167,7 +169,9 @@ void draw(){
             int w=(int64_t)selection.w*r.w/desktop.width,h=(int64_t)selection.h*r.h/desktop.height;
             surface.rect(x,y,w,2,0xffc9b5ff);surface.rect(x,y+h-2,w,2,0xffc9b5ff);surface.rect(x,y,2,h,0xffc9b5ff);surface.rect(x+w-2,y,2,h,0xffc9b5ff);}
     }else surface.centered_text(r.x,r.y,r.w,r.h,"Your capture will appear here",0xffb9aecb,18);
-    for(int i=0;i<4;++i)control(i).draw(surface,i==0?job==IDLE:i==3?job!=IDLE:job==IDLE&&has_picture&&(i!=2||(selection.w&&selection.h)));
+    for(int i=0;i<4;++i)control(i).draw(surface,enabled(i));
+    if(toolbar_focus.index>=0&&enabled(toolbar_focus.index)&&!confirm_replace&&!confirm_loss)
+        toolbar_focus.draw(surface,control(toolbar_focus.index));
     if(job==READING||job==SAVING){uint64_t total=job==READING?(uint64_t)desktop.width*desktop.height*4:encoder.total;
         uint64_t done=job==READING?read_offset:encoder.done;native_dialog_progress(surface,20,surface.h-68,surface.w-40,total?done*(surface.w-40)/total:0);}
     surface.text(20,surface.h-45,message,0xffc6bfd8,surface.w-20,12);
@@ -192,7 +196,8 @@ void event(const NativeEvent& e){
     if(picker.window)return;
     if(confirm_replace||confirm_loss){
         NativeSavePrompt prompt(surface,{},confirm_replace);
-        auto choice=e.type==5?prompt.key(e.key):e.type==1&&e.key==1?prompt.click(e.x,e.y):NativeSavePrompt::Wait;
+        if(e.type==5)dirty=true;
+        auto choice=e.type==5?prompt.navigate(e.key,e.mods,prompt.replacing):e.type==1&&e.key==1?prompt.click(e.x,e.y):NativeSavePrompt::Wait;
         if(choice==NativeSavePrompt::Save){
             if(confirm_replace)begin_save();
             else {confirm_loss=false;dirty=true;save_picker();}
@@ -200,6 +205,10 @@ void event(const NativeEvent& e){
         else if(choice==NativeSavePrompt::Cancel){pending=Next::None;confirm_loss=confirm_replace=false;dirty=true;}
         return;
     }
+    auto action=[](int i){
+        if(i==0)request_action(Next::Capture);else if(i==1)save_picker();else if(i==2){selection={};dirty=true;}else cancel();
+    };
+    if(toolbar_focus.event(e,4,enabled,action,dirty))return;
     if(e.type==5){
         if(e.key==27){if(job!=IDLE)cancel();else{selection={};dragging=false;dirty=true;}}
         else if((e.mods&1)&&(e.key=='n'||e.key=='N'))request_action(Next::Capture);
@@ -207,7 +216,7 @@ void event(const NativeEvent& e){
     }
     if(e.type==1&&e.key==1){
         for(int i=0;i<4;++i)if(control(i).hit(e.x,e.y)){
-            if(i==0)request_action(Next::Capture);else if(i==1)save_picker();else if(i==2&&job==IDLE){selection={};dirty=true;}else if(i==3&&job!=IDLE)cancel();return;}
+            if(enabled(i))action(i);return;}
         auto r=preview();if(has_picture&&job==IDLE&&e.x>=r.x&&e.x<r.x+r.w&&e.y>=r.y&&e.y<r.y+r.h)select_point(e.x,e.y,true);
     }else if(e.type==3&&dragging)select_point(e.x,e.y,false);
     else if(e.type==2&&dragging){select_point(e.x,e.y,false);dragging=false;}

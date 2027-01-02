@@ -148,6 +148,7 @@ static void draw_page(){
     }
     fmt::picker.draw(surface,rich_style(),false);
     render_menu();
+    fmt::focus_ring(surface,quill_bar);
     if(fmt::open)fmt::panel(surface,false,rich_style());
 }
 // Rewrite just the requested marker on affected lines. Keep all unrelated

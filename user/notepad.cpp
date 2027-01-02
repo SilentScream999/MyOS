@@ -569,10 +569,10 @@ static void key_event(uint32_t key,uint32_t mods){
     }
     if(modal==NORMAL&&menu>=0){
         if(key==27)menu=-1;
-        else if(key==0x1042)menu_item=(menu_item+1)%menu_count();
-        else if(key==0x1041)menu_item=(menu_item+menu_count()-1)%menu_count();
+        else if(key==0x1042||(key==9&&!shift))menu_item=(menu_item+1)%menu_count();
+        else if(key==0x1041||(key==9&&shift))menu_item=(menu_item+menu_count()-1)%menu_count();
         else if(key==0x1043||key==0x1044){menu=(menu+(key==0x1043?1:3))%4;menu_item=0;}
-        else if(key=='\n'||key=='\r')menu_execute();
+        else if(key=='\n'||key=='\r'||key==' ')menu_execute();
         else if(ctrl){menu=-1;key_event(key,mods);}dirty=true;return;
     }
     if(modal==OPEN_PATH||modal==SAVE_PATH){picker_event({5,0,0,key,mods,0});return;}
@@ -591,7 +591,7 @@ static void key_event(uint32_t key,uint32_t mods){
         else find_input.key(find_text,sizeof(find_text),key,dialog_replace,frame,mods);
         return;
     }
-    if(modal==UNSAVED||modal==OVERWRITE){save_choice(NativeSavePrompt::key(key));return;}
+    if(modal==UNSAVED||modal==OVERWRITE){dirty=true;save_choice(NativeSavePrompt::navigate(key,mods,modal==OVERWRITE));return;}
     if(modal!=NORMAL){if(key==27){cancel();return;}
         if(modal==ABOUT){if(key=='\n'||key=='\r')cancel();return;}
         if(key=='\n'||key=='\r'){submit_path();return;}
@@ -687,6 +687,10 @@ static void handle_event(const NativeEvent& e){
     if(e.type==7){preview=false;request(CLOSE_DOCUMENT);return;}
     if(e.type==8){if(native_accept_resize(window_id,surface)){paint_valid=false;reveal();}return;}
     if(quill&&modal==NORMAL&&menu<0&&!preview){
+        if(fmt::keyboard(surface,quill_bar,e,rich_style(),[](fmt::Choice c){apply_rich(c);},
+            [](unsigned k){if(k<7)format_text(k);else key_event(k,k=='S'?3:1);})){
+            dirty=true;paint_valid=false;reveal();return;
+        }
         if(fmt::picker.field>=0||e.type==1){
             fmt::Choice choice;
             if(fmt::picker.event(surface,e,rich_style(),false,choice)){

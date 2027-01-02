@@ -62,6 +62,11 @@ int main(int argc,char**){
 #ifdef WYZAR_QUILL
     surface={pixels.data(),760,520};
     check_toolbar(surface,quill_bar,480);
+    auto key=[](unsigned k,unsigned mods=0){handle_event({5,0,0,k,mods,0});};
+    key(0x203f);assert(quill_bar.focus==0);key(9);assert(quill_bar.focus==1);
+    key(9,2);key(13);assert(fmt::picker.field==fmt::Family);
+    key(27);key(0x203f,2);key(13);assert(fmt::open);
+    key(9,2);key(13);assert(!fmt::open&&quill_bar.focus<0);
     auto choose=[](int key,int row){
         handle_event({1,fmt::picker.left(surface.w,key)+8,paper::tools_y()+12,1});
         assert(fmt::picker.field==key);render();
@@ -165,6 +170,10 @@ int main(int argc,char**){
         strcpy(sheet.cells[79],bad);calc.reset(sheet);assert(!calc.evaluate(79));
     }
     render();
+    auto key=[](unsigned k,unsigned mods=0){event({5,0,0,k,mods,0});};
+    key(0x203f,2);key(13);assert(fmt::open);
+    key(9,2);assert(fmt::panel_focus==38);key(13);assert(!fmt::open);
+    key(9);assert(selected==1);key(9,2);assert(selected==0);
     event({1,paper::menu_x+104,paper::tools_y()+12,1});render();assert(grid::menu==2);
     event({1,175,paper::drop_y()+10,1});assert(!grid::lines);command(grid::Gridlines);
     int old_top=sheet_top();

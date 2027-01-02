@@ -9,6 +9,7 @@ static uint64_t window_id;
 static char path[256],message[192]="Open a PNG or JPEG image (Ctrl+O).";
 static bool dirty=true,exiting=false,fit=true,dragging=false;
 static int hovered_button=-1;
+static NativeToolbarFocus toolbar_focus;
 static const NativeToolbarButton viewer_buttons[]={
     {10,10,76,32,NativeIcon::Open,"Open...","Open image (Ctrl+O)"},
     {96,10,48,32,NativeIcon::Minus,nullptr,"Zoom out (-)"},
@@ -133,12 +134,19 @@ static void render(){
         int x=surface.w-136;surface.text(x,surface.h-21,w,0xffc6bfd8,surface.w-12,12);
         x+=ui_text_width(ui_font_for_pixels(12),w);surface.text(x,surface.h-21," x ",0xffc6bfd8,surface.w-12,12);
         x+=ui_text_width(ui_font_for_pixels(12)," x ");surface.text(x,surface.h-21,h,0xffc6bfd8,surface.w-12,12);}
+    if(toolbar_focus.index>=0)toolbar_focus.draw(surface,viewer_buttons[toolbar_focus.index]);
     native_call(201,window_id);dirty=false;
 }
 static void handle_event(const NativeEvent& e){
     if(e.type==7){exiting=true;return;}
     if(e.type==8){if(native_accept_resize(window_id,surface))dirty=true;return;}
     if(picker.window)return;
+    auto action=[](int i){
+        if(i==0)open_picker();else if(!picture.pixels)return;
+        else if(i==1)zoom_by(-1);else if(i==2)zoom_by(1);
+        else {fit=i==3;if(!fit)zoom=100;pan_x=pan_y=0;dirty=true;}
+    };
+    if(toolbar_focus.event(e,5,[](int i){return i==0||picture.pixels;},action,dirty))return;
     if(e.type==5){
         if((e.mods&1)&&(e.key=='o'||e.key=='O'))open_picker();
         else if(e.key=='+'||e.key=='=')zoom_by(1);else if(e.key=='-')zoom_by(-1);
@@ -158,9 +166,7 @@ static void handle_event(const NativeEvent& e){
     }
     if(e.type!=1||e.key!=1)return;
     if(e.y>=10&&e.y<42){for(int i=0;i<5;++i)if(viewer_buttons[i].hit(e.x,e.y)){
-        if(i==0)open_picker();else if(!picture.pixels)return;
-        else if(i==1)zoom_by(-1);else if(i==2)zoom_by(1);
-        else {fit=i==3;if(!fit)zoom=100;pan_x=pan_y=0;dirty=true;}return;}
+        action(i);return;}
     }else if(e.y>=52&&e.y<surface.h-28&&picture.pixels&&!fit){dragging=true;last_x=e.x;last_y=e.y;}
 }
 #ifndef NATIVE_HOST_TEST

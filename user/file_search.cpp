@@ -39,6 +39,7 @@ static void render(){
         surface.text(62,y+8,result.path,0xffeeebf8,surface.w-24,12);
     }
     surface.rect(0,surface.h-28,surface.w,28,0xff222131);surface.text(16,surface.h-21,message,0xffb9aecb,surface.w-16,12);
+    if(focus==2)native_focus_ring(surface,14,174,surface.w-28,surface.h-204);
     if((int64_t)native_call(222,window_id,0)<0)dirty=true;else dirty=false;
 }
 static void progress(){
@@ -57,10 +58,10 @@ static void handle_event(const NativeEvent& e){
     if(e.type==4){scroll-=e.delta*3;bound();dirty=true;return;}
     if(e.type==5){
         if(e.key==27){search.cancel();note("Cancelled. Partial results are kept.");return;}
-        if(e.key=='\t'){focus=(focus+1)%3;replace_field=true;dirty=true;return;}
+        if(e.key=='\t'){focus=(focus+((e.mods&2)?2:1))%3;replace_field=true;dirty=true;return;}
         if((e.mods&1)&&(e.key=='l'||e.key=='L')){focus=0;replace_field=true;dirty=true;return;}
         if((e.mods&1)&&(e.key=='f'||e.key=='F')){focus=1;replace_field=true;dirty=true;return;}
-        if(e.key=='\n'||e.key=='\r'){if(focus==2&&selected>=0)open_selected();else start_search();return;}
+        if(e.key=='\n'||e.key=='\r'||(focus==2&&e.key==' ')){if(focus==2&&selected>=0)open_selected(e.mods&4);else start_search();return;}
         if(focus==2){if(e.key==0x1041)select(selected<0?0:selected-1);else if(e.key==0x1042)select(selected+1);
             else if((e.mods&1)&&(e.key=='c'||e.key=='C')&&selected>=0)native_clipboard_set(search.results[selected].path,native_length(search.results[selected].path));return;}
         if(tool_input_key(focus==0?root_input:query_input,focus==0?root_field:query_field,focus==0?256:128,e.key,e.mods,replace_field,frame))dirty=true;

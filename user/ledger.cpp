@@ -271,6 +271,7 @@ static void render(){
     paper::header(canvas,path,modified,true,grid::menu);
     bar.layout(canvas,w,true);
     grid::formula();grid::table();grid::footer();fmt::picker.draw(canvas,cell_style(selected),true);grid::dropdown();
+    fmt::focus_ring(canvas,bar);
     if(fmt::open)fmt::panel(canvas,true,cell_style(selected));
     if(mode==Discard||mode==Overwrite){
         NativeSavePrompt(canvas,save_colors,mode==Overwrite).draw(canvas,mode==Discard?path:candidate);
@@ -353,6 +354,11 @@ static bool menu_event(const NativeEvent& e,bool click){
         grid::menu=grid::menu==tab?-1:tab;
         bar.hover=grid::hot=-1;dirty=true;return true;
     }
+    if(e.type==5&&e.mods==4){
+        unsigned key=e.key|32;
+        int next=key=='f'?0:key=='e'?1:key=='v'?2:key=='h'?3:-1;
+        if(next>=0){grid::menu=next;grid::hot=0;dirty=true;return true;}
+    }
     if(grid::menu<0)return false;
     int item=grid::item_at(e.x,e.y);
     if(e.type==3){
@@ -364,11 +370,11 @@ static bool menu_event(const NativeEvent& e,bool click){
     }else if(e.type==5){
         int n=grid::sizes[grid::menu];dirty=true;
         if(e.key==27)grid::menu=-1;
-        else if(e.key==0x1041)grid::hot=grid::hot<=0?n-1:grid::hot-1;
-        else if(e.key==0x1042)grid::hot=(grid::hot+1)%n;
+        else if(e.key==0x1041||(e.key==9&&(e.mods&2)))grid::hot=grid::hot<=0?n-1:grid::hot-1;
+        else if(e.key==0x1042||e.key==9)grid::hot=(grid::hot+1)%n;
         else if(e.key==0x1043||e.key==0x1044){
             grid::menu=(grid::menu+(e.key==0x1043?1:3))%4;grid::hot=0;
-        }else if((e.key=='\n'||e.key=='\r')&&grid::hot>=0)command(grid::menus[grid::menu][grid::hot].command);
+        }else if((e.key=='\n'||e.key=='\r'||e.key==' ')&&grid::hot>=0)command(grid::menus[grid::menu][grid::hot].command);
     }
     return true;
 }
@@ -379,7 +385,8 @@ static void event(NativeEvent e){
     bool click=e.type==1&&e.key==1;
     if(mode!=Grid){
         NativeSavePrompt prompt(canvas,save_colors,mode==Overwrite);
-        auto choice=click?prompt.click(e.x,e.y):e.type==5?prompt.key(e.key):NativeSavePrompt::Wait;
+        if(e.type==5)dirty=true;
+        auto choice=click?prompt.click(e.x,e.y):e.type==5?prompt.navigate(e.key,e.mods,prompt.replacing):NativeSavePrompt::Wait;
         if(choice==NativeSavePrompt::Cancel)cancel();
         else if(choice==NativeSavePrompt::Discard)perform();
         else if(choice==NativeSavePrompt::Save){
@@ -388,6 +395,12 @@ static void event(NativeEvent e){
         return;
     }
     if(e.type==2)dragging=false;
+    if(grid::menu<0){
+        if(e.type==5&&e.key==0x203f)commit();
+        if(fmt::keyboard(canvas,bar,e,cell_style(selected),[](fmt::Choice c){commit();format_range(c);},command)){
+            dirty=true;reveal();return;
+        }
+    }
     if(grid::menu<0&&(fmt::picker.field>=0||click)){
         fmt::Choice choice;
         if(fmt::picker.event(canvas,e,cell_style(selected),true,choice)){

@@ -43,7 +43,24 @@ static int g_taskbar_group_id=0,g_taskbar_first=0,g_taskbar_anchor=0;
 // 6 Quick Settings, 7 Alt+Tab, 8 Task View, 9 Notifications.
 static int g_taskbar_popup=0;
 static bool g_volume_drag=false;
-static int g_quick_selected=0;
+static int g_quick_selected=0,g_bar_focus=-1;
+static int wm_bar_count(const TaskbarLayout& l){return 4+l.shown+(l.overflow_width?1:0);}
+static FlyoutRect wm_bar_target(const TaskbarLayout& l,int i){
+    auto start=wm_start_button_rect();
+    auto r=wm_desktop_button();
+    int n=wm_bar_count(l),clock=(int)fb->width-6-wm_clock_width();
+    if(i<=0||i>=n)return {start.x1,start.y1,start.x2-start.x1,r.h};
+    if(i==1)return r;
+    if(i==n-1)return {clock,r.y,(int)fb->width-clock-2,r.h};
+    if(i==n-2)return {wm_volume_tray_x(),r.y,clock-wm_volume_tray_x(),r.h};
+    if(i==l.shown+2)return {l.overflow_x,r.y,l.overflow_width,r.h};
+    return {l.start+(i-2)*(l.width+l.gap),r.y,l.width,r.h};
+}
+static void wm_bar_select(int i){
+    g_bar_focus=i;
+    wm_dirty_add(0,fb->width-1,fb->height-g_taskbar_h,fb->height-1);
+    g_needs_refresh=true;
+}
 static void (*g_quick_open_settings)()=nullptr;
 // Small in-memory notification history only for real state changes.
 static const char* g_quick_notices[3]{};
@@ -148,19 +165,12 @@ static void wm_quick_notice(const char* message){
     if(g_taskbar_popup==9)wm_taskbar_damage(false);
 }
 static void wm_taskbar_close() {
+    if(g_bar_focus>=0)wm_bar_select(-1);
     if(!g_taskbar_popup)return;
     if(g_taskbar_popup==5)wm_picker.dismiss(g_tick_count);
     if(g_taskbar_popup==7){g_alt_tab_count=0;g_alt_tab_index=-1;g_alt_tab_source=nullptr;}
     if(g_taskbar_popup==8){g_view_count=0;g_view_selected=0;g_view_on_desktops=false;}
     g_taskbar_popup=0;g_taskbar_first=0;g_volume_drag=false;wm_taskbar_damage();
-}
-static bool wm_wifi_key(char c,uint32_t mods){
-    if(g_taskbar_popup!=5||wm_picker.selected<0)return false;
-    if(c==27){wm_taskbar_close();return true;}
-    if(!(mods&(WIN_MOD_CTRL|WIN_MOD_GUI|WIN_MOD_ALT))){
-        wm_picker.input((unsigned char)c,g_tick_count);wm_taskbar_damage(false);
-    }
-    return true;
 }
 static bool wm_taskbar_escape(char c,uint32_t mods) {
     if(c!=27||mods||!g_taskbar_popup)return false;
@@ -324,7 +334,14 @@ static bool wm_quick_key(char c,uint32_t mods,bool repeat,uint32_t usage){
     if(g_taskbar_popup!=6&&g_taskbar_popup!=9)return false;
     if(mods&(WIN_MOD_GUI|WIN_MOD_ALT|WIN_MOD_CTRL))return false;
     if(c==27){wm_taskbar_close();return true;}
-    if(g_taskbar_popup==9)return true;
+    if(g_taskbar_popup==9){
+        int n=1;while(n<3&&g_quick_notices[n])++n;
+        if(c==9||(usage>=0x4f&&usage<=0x52)){
+            int step=(mods&2)||usage==0x50||usage==0x52?-1:1;
+            g_quick_selected=(g_quick_selected+n+step)%n;wm_taskbar_damage(false);
+        }else if(c==13||c==10||c==' ')wm_taskbar_close();
+        return true;
+    }
     if(g_quick_selected==4&&(usage==0x4f||usage==0x50||usage==0x4a||usage==0x4d)){
         wm_quick_volume(usage==0x4a?0:usage==0x4d?100:(int)g_audio_mixer.value.percent+(usage==0x4f?5:-5));return true;
     }
@@ -489,11 +506,90 @@ static bool wm_taskbar_popup_click(int x,int y) {
     }
     wm_taskbar_close();wm_taskbar_activate(id);return true;
 }
+// Re-evaluate the network rows and trailing controls after every scan.
+static FlyoutRect wm_wifi_target(const TaskbarPopup& p,int i){
+    int y=p.y+wm_picker.extra();
+    if(wm_picker.selected>=0){
+        if(i==1)return {p.x+p.w/2,y+36,p.w/2-12,34};
+        if(i==2)return {p.x+12,y+36,p.w/2-12,34};
+        if(i==3)return {p.x+10,y-28,p.w-20,28};
+        return {p.x+10,y,p.w-20,31};
+    }
+    if(i<(int)wm_picker.count)return {p.x+8,p.y+74+(i-(int)wm_picker.first)*32,p.w-16,31};
+    switch(i-wm_picker.count){
+    case 0:return {p.x+8,y+78,p.w-16,28};
+    case 1:return {p.x+8,y+110,p.w-16,28};
+    default:return {p.x+p.w-84,p.y+3,80,32};
+    }
+}
+static bool wm_bar_key(char c,uint32_t mods,bool repeat,uint32_t usage){
+    if(!fb||!g_desktop_ready)return false;
+    if((mods==WIN_MOD_GUI&&(c=='t'||c=='T'))||(mods==(WIN_MOD_CTRL|WIN_MOD_ALT)&&c==' ')||
+       (c==9&&!(mods&~WIN_MOD_SHIFT)&&g_focused_win_id<0&&g_bar_focus<0&&!g_menu_open&&!g_taskbar_popup&&!g_clipboard_open)){
+        if(!repeat){
+            wm_relative_release();wm_menu_close();wm_clipboard_close();wm_taskbar_close();wm_bar_select(0);
+        }
+        return true;
+    }
+    if(mods&(WIN_MOD_GUI|WIN_MOD_CTRL|WIN_MOD_ALT)){
+        if(g_bar_focus>=0)wm_bar_select(-1);
+        return false;
+    }
+    bool move=c==9||(usage>=0x4f&&usage<=0x52);
+    int step=(mods&2)||usage==0x50||usage==0x52?-1:1;
+    bool activate=!repeat&&(c==10||c==13||c==' ');
+    if(g_bar_focus>=0){
+        auto l=wm_taskbar_snapshot().layout;
+        int n=wm_bar_count(l),i=g_bar_focus<n?g_bar_focus:0;
+        if(move)wm_bar_select((i+n+step)%n);
+        else if(c==27)wm_bar_select(-1);
+        else if(activate){
+            wm_bar_select(-1);
+            auto r=wm_bar_target(l,i);
+            if(!i)wm_menu_open();
+            else if(i==1)wm_task_view_open();
+            else wm_taskbar_click_bar(r.x+r.w/2);
+        }
+        return true;
+    }
+    if(g_taskbar_popup!=1&&g_taskbar_popup!=2&&g_taskbar_popup!=5&&g_taskbar_popup!=4)return false;
+    if(c==27||g_taskbar_popup==4){if(c==27||activate)wm_taskbar_close();return true;}
+    bool wifi=g_taskbar_popup==5;
+    if(wifi&&wm_picker.submit)return true;
+    if(wifi&&wm_picker.selected>=0){
+        wm_picker.form_key(g_quick_selected,(unsigned char)c,step<0,repeat,g_tick_count);
+        wm_taskbar_damage();return true;
+    }
+    auto panel=wm_taskbar_panel(wm_taskbar_snapshot());
+    int n=wifi?(int)wm_picker.count+2+wm_wifi_status.available:panel.count;
+    if(n<=0){wm_taskbar_close();return true;}
+    if(g_quick_selected>=n)g_quick_selected=0;
+    if(move){
+        int i=g_quick_selected=wifi?wm_picker.next_row(g_quick_selected,step,wm_wifi_status.available):(g_quick_selected+n+step)%n;
+        if(wifi&&i<(int)wm_picker.count){
+            if(i<(int)wm_picker.first)wm_picker.first=i;
+            if(i>=(int)(wm_picker.first+wm_picker.rows()))wm_picker.first=i+1-wm_picker.rows();
+        }else if(!wifi)g_taskbar_first=flyout_max(0,flyout_min(i,panel.count-panel.rows));
+        wm_taskbar_damage(false);
+    }else if(activate){
+        int i=g_quick_selected;
+        if(wifi){
+            if(i<(int)wm_picker.count&&(i<(int)wm_picker.first||i>=(int)(wm_picker.first+wm_picker.rows()))){
+                g_quick_selected=wm_picker.first;wm_taskbar_damage(false);return true;
+            }
+            auto r=wm_wifi_target(panel,i);
+            wm_taskbar_popup_click(r.x+r.w/2,r.y+r.h/2);
+            if(wm_picker.selected>=0)g_quick_selected=0;
+        }else wm_taskbar_popup_click(panel.x+10,panel.y+40+(i-g_taskbar_first)*32);
+    }
+    return true;
+}
 static void wm_taskbar_scroll(int delta) {
     if(g_taskbar_popup==5){
         int first=(int)wm_picker.first+delta,last=wm_picker.count-wm_picker.rows();
         if(wm_picker.selected<0&&last>0){
             wm_picker.first=first<0?0:first>last?last:first;
+            g_quick_selected=wm_picker.first;
             wm_taskbar_damage(false);
         }
         return;
@@ -672,6 +768,8 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         bool scanning=wm_picker.submit||(wm_picker.owner?(!wm_picker.count||wm_picker.refreshing||wm_picker.preview):state.busy);
         label(offset+78,28,state.selected?"Disconnect":scanning?"Cancel":"Find networks",
               state.available&&!off?0xffeeeeff:0xff77819d,wm_clock_scale());
+        auto r=wm_wifi_target(panel,g_quick_selected);
+        rect(r.x,r.y,r.w,2,0xffdfcaff);rect(r.x,r.y+r.h-2,r.w,2,0xffdfcaff);
         return;
     }
     // Rounded inset controls on an opaque cached flyout. A one-pixel focus
@@ -756,7 +854,7 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
             if(!text&&i==0)text="No recent notifications";
             if(!text)continue;
             FlyoutRect r{panel.x+px(12),panel.y+px(58+i*44),panel.w-px(24),px(38)};
-            frame(r,px(7),0xff39445c,0xff252d40);
+            frame(r,px(7),i==g_quick_selected?0xffd5c0ff:0xff39445c,i==g_quick_selected?0xff383c59:0xff252d40);
             wm_draw_string(r.x+px(12),r.y+(r.h-(int)wm_text_height(wm_clock_scale()))/2,text,0xffe5e9f8,wm_clock_scale(),r.w-px(24));
         }
         return;
@@ -953,7 +1051,7 @@ static void wm_taskbar_paint_popup(const TaskbarPopup& panel,int min_y,int max_y
         Window* win=wm_find_window(panel.ids[g_taskbar_first+row]);if(!win)continue;
         int y=panel.y+36+row*32;
         bool hover=g_mouse_x>=panel.x&&g_mouse_x<panel.x+panel.w&&g_mouse_y>=y&&g_mouse_y<y+32;
-        if(hover)rect(panel.x+2,y,panel.w-4,32,0xff364366);
+        if(g_taskbar_first+row==g_quick_selected||hover)rect(panel.x+2,y,panel.w-4,32,0xff364366);
         const Image& icon=wm_window_icons(win).popup;
         int slot_x=panel.x+8,slot_y=y+4,size=resources::popup_icon_size;
         int top=min_y>g_ui_clip_top?min_y:g_ui_clip_top;

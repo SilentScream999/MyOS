@@ -80,6 +80,28 @@ struct WifiPicker {
         replacing=true;caret.reset(now);caret_visible=true;
         note="Enter the new WPA2 password";
     }
+    int next_row(int row,int step,bool radio)const{
+        int n=(int)count+2+(radio?1:0);
+        return (row+n+step)%n;
+    }
+    // Password or saved profile, Connect, Cancel, optional auto-connect.
+    // A pending submission belongs to the service until it completes.
+    void form_key(int& focus,unsigned c,bool reverse,bool repeat,uint64_t now){
+        if(selected<0||submit)return;
+        int n=policy?4:3;
+        if(focus<0||focus>=n)focus=0;
+        if(c==9){focus=(focus+n+(reverse?-1:1))%n;return;}
+        if(repeat&&(c==10||c==13||focus!=0))return;
+        if(focus==0){
+            if(c==' '&&using_saved())change_password(now);
+            else input(c,now);
+            return;
+        }
+        if(c!=10&&c!=13&&c!=' ')return;
+        if(focus==1)input(13,now);
+        else if(focus==2){focus=selected;erase();selected=-1;note="Choose a network";}
+        else policy=policy==WIFI_AUTOMATIC?WIFI_MANUAL:WIFI_AUTOMATIC;
+    }
     void input(unsigned c,uint64_t now){
         if(expired||submit)return;
         if(using_saved()&&c!=10&&c!=13)return;
